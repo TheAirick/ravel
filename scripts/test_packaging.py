@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Offline negative controls for packaging and launcher boundaries."""
+import io
+import os
+from pathlib import Path
+import subprocess
+import tarfile
+import tempfile
+import unittest
+
+from lib.receive_artifacts import receive
+
+ROOT = Path(__file__).resolve().parents[1]
+BUILD = (ROOT / "scripts/build-release-assets.sh").read_text()
+
+
+def section(source, start, end):
+    i = source.index(start)
+    return source[i:source.index(end, i)]
+
+
+class Packaging(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.d = Path(tmp.name)
+        self.env = dict(PATH=os.environ["PATH"], HOME=tmp.name, TMPDIR=tmp.name,
+                        QT_QPA_PLATFORM="offscreen", SRC=str(ROOT))
+
+    def shell(self, cmd, ok=True):
+        r = subprocess.run(["bash", "-eu", "-c", cmd], env=self.env, cwd=self.d,
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode == 0, ok, r.stdout + r.stderr)
+        return r.stdout
+
+    def test_bundle(self):
+        root = self.d / "bundle & test"
+        for sub in ("libexec", "nix/store/pkg/share/applications", "nix/store/pkg/share/icons"):
+            (root / sub).mkdir(parents=True, exist_ok=True)
+        share = root / "nix/store/pkg/share"
+        (share / "applications/com.ravelbrowser.ravel.desktop").write_bytes(
+            (ROOT / "packaging/com.ravelbrowser.ravel.desktop").read_bytes())
+        for size in ("64x64", "128x128", "256x256", "512x512", "scalable"):
+            folder = share / "icons/hicolor" / size / "apps"
+            folder.mkdir(parents=True)
+            (folder / ("ravel.svg" if size == "scalable" else "ravel.png")).write_text("icon")
+        sentinel = self.d / "sentinel"
+        sentinel.write_text("untouched")
+        icon = self.d / ".local/share/icons/hicolor/64x64/apps/ravel.png"
+        icon.parent.mkdir(parents=True)
+        icon.symlink_to(sentinel)
+        helper = root / "libexec/nix-user-chroot"
+        helper.write_text('#!/bin/sh\n[ "$3" = --version ] || exit 2\nenv\n')
+        self.env.update(root=str(root), portable_path="/nix/store/pkg", XDG_BIN_HOME=str(self.d / 'my & "bin"'))
+        self.shell(section(BUILD, '  cat > "$root/libexec/run-in-bundle.sh"', '  cat > "$root/README.txt"'))
+        self.shell('"$root/install.sh"')
+        self.assertEqual(sentinel.read_text(), "untouched")
+        self.assertFalse(icon.is_symlink())
+        desktop = (self.d / ".local/share/applications/com.ravelbrowser.ravel.desktop").read_text()
+        self.assertIn('ravel-shell" -- %u', desktop)
+        self.assertIn('ravel-shell" --peek -- %u', desktop)
+        self.assertIn(r'my & \\"bin\\"', desktop)
+        self.env.update(QT_QPA_GENERIC_PLUGINS="bad", LADYBIRD_SANDBOX_DEBUG="1",
+                        SSL_CERT_FILE="/tmp/rogue.pem", RAVEL_BIN="/tmp/evil", LD_LIBRARY_PATH="/tmp")
+        out = self.shell('"$XDG_BIN_HOME/ravel-shell" --version')
+        for key in ("QT_QPA_GENERIC_PLUGINS", "LADYBIRD_SANDBOX_DEBUG", "SSL_CERT_FILE", "RAVEL_BIN", "LD_LIBRARY_PATH"):
+            self.assertNotIn(key + "=", out)
+
+    def test_isolation(self):
+        verify = section(BUILD, "verify_portable_in_rootfs() {", "verify_portable_asset() {")
+        for flag in ("--clearenv", "--new-session", "--die-with-parent", "--unshare-net",
+                     "--unshare-pid", "--unshare-uts", "--unshare-ipc", "--cap-drop ALL"):
+            self.assertIn(flag, verify)
+        self.assertNotIn("resolv.conf", verify)
+        self.assertNotIn("--unshare-net", section(BUILD, '  cat > "$root/libexec/', '  cat > "$root/README.txt"'))
+        profile = (ROOT / "packaging/apparmor/ravel-portable").read_text()
+        self.assertTrue(profile.startswith("abi <abi/4.0>,\n#include <tunables/global>"))
+        self.assertNotIn("Downloads", profile)
+        self.assertIn("/libexec/nix-user-chroot flags=(unconfined) {\n  userns,", profile)
+
+    def test_signatures(self):
+        self.shell("ssh-keygen -q -t ed25519 -N '' -f key")
+        signers = self.d / "allowed_signers"
+        signers.write_text('release@ravelbrowser.com namespaces="ravel-release" ' +
+                           (self.d / "key.pub").read_text())
+        self.env["RAVEL_RELEASE_SIGNING_KEY"] = "key"
+        sign = section(BUILD, "sign_release() (", "main() {") + 'sign_release "$PWD" "$PWD/allowed_signers"'
+        checksums = self.d / "SHA256SUMS"
+        checksums.write_text("test\n")
+        self.shell(sign)
+        checksums.write_text("tampered\n")
+        self.shell("ssh-keygen -Y verify -f allowed_signers -I release@ravelbrowser.com "
+                   "-n ravel-release -s SHA256SUMS.sig < SHA256SUMS", False)
+        (self.d / "SHA256SUMS.sig").unlink()
+        signers.write_text("# no trusted key\n")
+        self.shell(sign, False)
+        self.assertFalse((self.d / "SHA256SUMS.sig").exists())
+
+    def test_archives(self):
+        for kind, good in (("fast", "summary.md"), ("arch", "out/result.txt"), ("release", "SHA256SUMS")):
+            for attack, name in ((tarfile.SYMTYPE, good), (tarfile.LNKTYPE, good), (tarfile.CHRTYPE, good),
+                                 (tarfile.REGTYPE, "../escape"), (tarfile.REGTYPE, "/absolute")):
+                data = io.BytesIO()
+                with tarfile.open(fileobj=data, mode="w") as archive:
+                    member = tarfile.TarInfo(name)
+                    member.type = attack
+                    member.linkname = "/etc/passwd"
+                    archive.addfile(member)
+                data.seek(0)
+                with self.assertRaises(ValueError):
+                    receive(kind, self.d, data)
+                self.assertFalse(list(self.d.iterdir()))
+
+    def test_dependency_and_version_rejection(self):
+        src = (ROOT / "scripts/arch-early-check.sh").read_text()
+        parser = section(src, '  package_list=$(python3', "  mapfile -t packages")
+        self.env["PKGBUILD"] = str(self.d / "PKGBUILD")
+        (self.d / "PKGBUILD").write_text('depends=($(touch marker))\nmakedepends=(git)\n')
+        self.shell('machine() { exit 12; }\n' + parser, False)
+        (self.d / "Cargo.toml").write_text('version = "0.1.0; touch marker"\n')
+        (self.d / "changes").mkdir()
+        (self.d / "changes/nightly.json").write_text("{}")
+        version = section(BUILD, "  REL_VER=$(python3", "  ARCH_PKGVER=")
+        self.shell('parse() { ROOT=$PWD SHA=none WORKTREE=1\n' + version + '}\nparse', False)
+        self.assertFalse((self.d / "marker").exists())
+
+    def test_rofi(self):
+        stub = self.d / "cli"
+        stub.write_text('#!/bin/sh\ncase "$2" in list) echo "ravel error: <b>&" >&2; exit 2;; '
+                        'exec) echo "$*" > "$HOME/args";; esac\n')
+        stub.chmod(0o700)
+        self.env.update(RAVEL_BIN=str(stub), ROFI_RETV="0")
+        cmd = 'sh "$SRC/integrations/launchers/rofi/ravel-rofi"'
+        out = self.shell(cmd)
+        self.assertIn("\0markup-rows\x1ffalse", out)
+        self.assertIn("&lt;b&gt;&amp;", out)
+        self.assertFalse(list(self.d.glob("ravel-rofi.*")))
+        for value in ("invalid", "tab:1:2", "tab:1\n", "a.b:x", "--bad", "tab:;"):
+            self.env.update(ROFI_RETV="1", ROFI_INFO=value)
+            self.shell(cmd)
+            self.assertFalse((self.d / "args").exists())
+        self.env["ROFI_INFO"] = "tab:123"
+        self.shell(cmd + '; for i in {1..10000}; do [ ! -s args ] || break; done')
+        self.assertEqual((self.d / "args").read_text().strip(), "palette exec -- tab:123")
+
+
+if __name__ == "__main__":
+    unittest.main()

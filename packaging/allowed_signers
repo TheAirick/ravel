@@ -1,0 +1,4 @@
+# The maintainer adds their independently verified OpenSSH public key here.
+# Start the line with release@ravelbrowser.com namespaces="ravel-release"
+# followed by a space and the full contents of the public .pub file.
+# With no trusted keys, requested signing fails verification.

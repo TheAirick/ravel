@@ -22,6 +22,18 @@
 # Cloud VM configuration, lock and ref-count: see scripts/lib/cloud-vm.sh.
 set -uo pipefail
 
+# Run locally after checking the reply. Never send the signing key to a builder.
+sign_release() (
+  local key=${RAVEL_RELEASE_SIGNING_KEY-} signers=$2
+  [[ -v RAVEL_RELEASE_SIGNING_KEY ]] || return 0
+  [[ -n $key && -f $signers ]] || return 1
+  [[ $key == /* ]] || key=$PWD/$key
+  cd "$1" || return 1
+  ssh-keygen -Y sign -f "$key" -n ravel-release SHA256SUMS &&
+    ssh-keygen -Y verify -f "$signers" -I release@ravelbrowser.com -n ravel-release \
+      -s SHA256SUMS.sig < SHA256SUMS || { rm -f SHA256SUMS.sig; return 1; }
+)
+
 main() {
   local ROOT REV=HEAD WORKTREE=0 OUT="" ONLY=all SKIP_VERIFY=0 HOST="" HOST_KEY="" NO_LOCK=0
   ROOT=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
@@ -82,17 +94,20 @@ def read_file(rel: str) -> str:
 
 cargo = read_file("Cargo.toml")
 m = re.search(r'(?m)^version\s*=\s*"([^"]+)"', cargo)
-base = m.group(1) if m else "0.1.0"
+if not m or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", m[1]):
+    sys.exit("invalid workspace version")
+base = m[1]
 nightly = json.loads(read_file("changes/nightly.json"))
 num = int(nightly.get("number", 0))
 print(f"{base}-nightly.{num}" if num > 0 else base)
 PY
   ) || return 2
+  [[ $REL_VER =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$ ]] || return 2
   ARCH_PKGVER=${REL_VER/-/}
   ARCH_PKGVER=${ARCH_PKGVER//-/.}
 
-  mkdir -p "$OUT"
-  OUT=$(cd "$OUT" && pwd)
+  mkdir -p "$OUT" && OUT=$(cd "$OUT" && pwd -P) || return 2
+  [ -z "$(ls -A "$OUT")" ] || { echo "use an empty release directory" >&2; return 2; }
 
   # shellcheck source=scripts/lib/cloud-vm.sh
   . "$ROOT/scripts/lib/cloud-vm.sh"
@@ -135,7 +150,7 @@ PY
   COMMIT_EPOCH=$(git -C "$SRC_CLONE" show -s --format=%ct HEAD)
   python3 "$ROOT/scripts/changelog.py" --root "$SRC_CLONE" --check-release >/dev/null 2>&1 || BUILD_LABEL="$REL_VER+dev"
 
-  local SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -o ServerAliveInterval=30)
+  local SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -o ServerAliveInterval=30)
   [ -f "$KEY" ] && SSH_OPTS+=(-i "$KEY")
   [ -n "$HOST_KEY" ] && SSH_OPTS+=(-o UserKnownHostsFile="$(dirname "$HOST_KEY")/known_hosts")
 
@@ -495,7 +510,7 @@ build_portable_asset() {
   CLEANUP_DIRS+=("$stage")
 
   cp -f "$nuc_bin" "$root/libexec/nix-user-chroot"
-  chmod 0755 "$root/libexec/nix-user-chroot"
+  install -Dm644 "$SRC/packaging/apparmor/ravel-portable" "$root/share/apparmor/ravel-portable"
 
   # Copy closure store paths preserving permissions and symlinks.
   local rel_list="$stage/closure-rel.txt"
@@ -507,6 +522,18 @@ build_portable_asset() {
 #!/usr/bin/env sh
 set -eu
 HERE=\$(CDPATH= cd -- "\$(dirname -- "\$0")/.." && pwd)
+unset LD_PRELOAD LD_AUDIT LD_LIBRARY_PATH QT_PLUGIN_PATH QML_IMPORT_PATH QML2_IMPORT_PATH \
+  QT_QPA_GENERIC_PLUGINS RAVEL_BIN RAVEL_DOWNLOADS_DIR RAVEL_FALLBACK_GL_DRIVER_DIR \
+  RAVEL_LAUNCH_WRAPPER RAVEL_CONTENT_BLOCKER_LISTS_DIR LADYBIRD_SANDBOX_DEBUG
+trusted_ca() {
+  case "\$1" in *:*) return 1 ;; esac
+  case "\$(readlink -f -- "\$1" 2>/dev/null)" in
+    /etc/*|/usr/*|/nix/store/*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+trusted_ca "\${SSL_CERT_FILE:-}" || unset SSL_CERT_FILE
+trusted_ca "\${SSL_CERT_DIR:-}" || unset SSL_CERT_DIR
 BIN_NAME=\$1
 shift
 NUC="\$HERE/libexec/nix-user-chroot"
@@ -523,12 +550,10 @@ if [ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] \
 Ravel portable could not start because this system restricts unprivileged user namespaces
 (this is the default on Ubuntu 24.04 and newer).
 
-To allow it until reboot:
-  sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-
-Or permanently:
-  echo 'kernel.apparmor_restrict_unprivileged_userns=0' | sudo tee /etc/sysctl.d/60-ravel-userns.conf
-  sudo sysctl --system
+Move the verified bundle to ~/.local/opt/ravel-VERSION. From that folder run:
+  HERE=\$(pwd -P)
+  sudo install -Dm644 "\$HERE/share/apparmor/ravel-portable" /etc/apparmor.d/ravel-portable
+  sudo apparmor_parser -r /etc/apparmor.d/ravel-portable
 
 Then run Ravel again.
 MSG
@@ -540,24 +565,29 @@ fi
 
 exec "\$NUC" "\$HERE/nix" "\$TARGET" "\$@"
 EOF
-  chmod 0755 "$root/libexec/run-in-bundle.sh"
 
   cat > "$root/ravel" <<'EOF'
 #!/usr/bin/env sh
-HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+set -eu
+SELF=$(readlink -f -- "$0" 2>/dev/null || realpath -- "$0")
+HERE=$(dirname -- "$SELF")
 exec "$HERE/libexec/run-in-bundle.sh" ravel-shell "$@"
 EOF
   cat > "$root/ravel-cli" <<'EOF'
 #!/usr/bin/env sh
-HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+set -eu
+SELF=$(readlink -f -- "$0" 2>/dev/null || realpath -- "$0")
+HERE=$(dirname -- "$SELF")
 exec "$HERE/libexec/run-in-bundle.sh" ravel "$@"
 EOF
   cat > "$root/raveld" <<'EOF'
 #!/usr/bin/env sh
-HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+set -eu
+SELF=$(readlink -f -- "$0" 2>/dev/null || realpath -- "$0")
+HERE=$(dirname -- "$SELF")
 exec "$HERE/libexec/run-in-bundle.sh" raveld "$@"
 EOF
-  chmod 0755 "$root/ravel" "$root/ravel-cli" "$root/raveld"
+  chmod 0555 "$root/ravel" "$root/ravel-cli" "$root/raveld" "$root/libexec/run-in-bundle.sh" "$root/libexec/nix-user-chroot"
 
   cat > "$root/install.sh" <<EOF
 #!/usr/bin/env sh
@@ -568,21 +598,41 @@ BIN_DIR="\${XDG_BIN_HOME:-\$HOME/.local/bin}"
 DATA_DIR="\${XDG_DATA_HOME:-\$HOME/.local/share}"
 
 mkdir -p "\$BIN_DIR" "\$DATA_DIR/applications"
-ln -sf "\$HERE/ravel" "\$BIN_DIR/ravel-shell"
-ln -sf "\$HERE/ravel-cli" "\$BIN_DIR/ravel"
-ln -sf "\$HERE/raveld" "\$BIN_DIR/raveld"
+ln -sTf "\$HERE/ravel" "\$BIN_DIR/ravel-shell"
+ln -sTf "\$HERE/ravel-cli" "\$BIN_DIR/ravel"
+ln -sTf "\$HERE/raveld" "\$BIN_DIR/raveld"
 
-sed "s|^Exec=ravel-shell|Exec=\$BIN_DIR/ravel-shell|" \
-  "\$HERE${portable_path}/share/applications/com.ravelbrowser.ravel.desktop" \
-  > "\$DATA_DIR/applications/com.ravelbrowser.ravel.desktop"
+desktop=\$DATA_DIR/applications/com.ravelbrowser.ravel.desktop
+tmp=\$(mktemp "\$desktop.XXXXXX")
+trap 'rm -f -- "\$tmp"' EXIT
+python3 - "\$HERE${portable_path}/share/applications/com.ravelbrowser.ravel.desktop" "\$BIN_DIR/ravel-shell" > "\$tmp" <<'PYDESKTOP'
+import sys
+from pathlib import Path
+exe = sys.argv[2]
+if not exe.startswith("/") or any(ord(c) < 32 for c in exe):
+    sys.exit("Expected an absolute application path without control characters")
+# Quote the executable for Exec, then escape backslashes for the desktop file.
+slash = chr(92)
+special = (slash, chr(34), chr(36), chr(96))
+quoted = "".join(slash + c if c in special else c for c in exe)
+quoted = quoted.replace(slash, slash * 2).replace("%", "%%")
+for line in Path(sys.argv[1]).read_text().splitlines():
+    if line.startswith("Exec=ravel-shell "):
+        line = 'Exec="' + quoted + '" ' + line.split(" ", 1)[1]
+    print(line)
+PYDESKTOP
+chmod 644 "\$tmp"
+mv -fT -- "\$tmp" "\$desktop"
 
 for sz in 64 128 256 512; do
   mkdir -p "\$DATA_DIR/icons/hicolor/\${sz}x\${sz}/apps"
-  cp -f "\$HERE${portable_path}/share/icons/hicolor/\${sz}x\${sz}/apps/ravel.png" \
+  rm -f -- "\$DATA_DIR/icons/hicolor/\${sz}x\${sz}/apps/ravel.png"
+  cp -T --no-dereference "\$HERE${portable_path}/share/icons/hicolor/\${sz}x\${sz}/apps/ravel.png" \
     "\$DATA_DIR/icons/hicolor/\${sz}x\${sz}/apps/ravel.png"
 done
 mkdir -p "\$DATA_DIR/icons/hicolor/scalable/apps"
-cp -f "\$HERE${portable_path}/share/icons/hicolor/scalable/apps/ravel.svg" \
+rm -f -- "\$DATA_DIR/icons/hicolor/scalable/apps/ravel.svg"
+cp -T --no-dereference "\$HERE${portable_path}/share/icons/hicolor/scalable/apps/ravel.svg" \
   "\$DATA_DIR/icons/hicolor/scalable/apps/ravel.svg"
 
 echo "Installed Ravel into \$BIN_DIR and \$DATA_DIR/applications."
@@ -606,9 +656,14 @@ Graphics notes:
     package instead for native NVIDIA GPU acceleration.
 
 Ubuntu 24.04+ note:
-  Ubuntu 24.04 restricts unprivileged user namespaces by default. If ./ravel says user
-  namespaces are blocked, allow them with:
-    sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+Move the verified bundle to ~/.local/opt/ravel-VERSION. From that folder run:
+  HERE=\$(pwd -P)
+  sudo install -Dm644 "\$HERE/share/apparmor/ravel-portable" /etc/apparmor.d/ravel-portable
+  sudo apparmor_parser -r /etc/apparmor.d/ravel-portable
+
+The launcher uses nix-user-chroot to provide /nix. Ravel can still read and
+write your home folder like a native application. Ladybird applies its own
+helper process restrictions separately. Desktop integration needs Python 3.
 EOF
 
   local tar_name="${bundle_dir_name}.tar.zst"
@@ -641,16 +696,16 @@ verify_portable_in_rootfs() {
   # bwrap uses pivot_root (NOT chroot), so nested nix-user-chroot unshare(CLONE_NEWUSER) works
   # while /nix does NOT exist in the container rootfs at all!
   mkdir -p "$rootfs/work" "$rootfs/etc"
-  rm -f "$rootfs/etc/resolv.conf"
-  : > "$rootfs/etc/resolv.conf"
   "$bwrap_bin" \
+    --clearenv --new-session --die-with-parent \
+    --unshare-net --unshare-pid --unshare-ipc --unshare-uts --cap-drop ALL \
+    --setenv HOME /tmp/ravel-home \
     --ro-bind "$rootfs" / \
     --dev /dev \
     --proc /proc \
     --tmpfs /tmp \
     --tmpfs /run \
     --bind "$test_work" /work \
-    --ro-bind /etc/resolv.conf /etc/resolv.conf \
     --setenv PATH /usr/bin:/bin \
     --chdir /work/"$bundle_dir_name" \
     /bin/sh -eu -c '
@@ -680,6 +735,12 @@ verify_portable_asset() {
     | grep -oE 'ubuntu-base-24\.04(\.[0-9]+)?-base-amd64\.tar\.gz' | sort -u | tail -n1)
   [ -n "$ub_file" ] || ub_file="ubuntu-base-24.04.5-base-amd64.tar.gz"
   fetch_cached "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/$ub_file" "$CACHE/$ub_file"
+  local ub_url=https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release
+  curl -fsSL --proto '=https' -o "$RUN/SHA256SUMS" -- "$ub_url/SHA256SUMS"
+  curl -fsSL --proto '=https' -o "$RUN/SHA256SUMS.gpg" -- "$ub_url/SHA256SUMS.gpg"
+  gpgv --keyring "${RAVEL_UBUNTU_KEYRING:-/usr/share/keyrings/ubuntu-archive-keyring.gpg}" \
+    "$RUN/SHA256SUMS.gpg" "$RUN/SHA256SUMS"
+  verify_bootstrap "$CACHE/$ub_file" "$RUN/SHA256SUMS" || return 1
   local ub_root="$RUN/rootfs-ubuntu2404"
   mkdir -p "$ub_root"
   CLEANUP_DIRS+=("$ub_root")
@@ -693,8 +754,14 @@ verify_portable_asset() {
   fed_ver=$(curl -fsSL "https://dl.fedoraproject.org/pub/fedora/linux/releases/" \
     | grep -oE 'href="[0-9]+/"' | tr -dc '0-9\n' | sort -n | tail -n1)
   fed_file=$(curl -fsSL "https://dl.fedoraproject.org/pub/fedora/linux/releases/${fed_ver}/Container/x86_64/images/" \
-    | grep -oE 'Fedora-Container-Base-Generic-[^"<>]+\.oci\.tar\.xz' | head -n1)
+    | grep -oE 'Fedora-Container-Base-Generic-[0-9.]+-[0-9.]+\.x86_64\.oci\.tar\.xz' | head -n1)
   fetch_cached "https://dl.fedoraproject.org/pub/fedora/linux/releases/${fed_ver}/Container/x86_64/images/$fed_file" "$CACHE/$fed_file"
+  local fed_url="https://dl.fedoraproject.org/pub/fedora/linux/releases/$fed_ver/Container/x86_64/images"
+  [[ $fed_file =~ ^Fedora-Container-Base-Generic-([0-9.]+-[0-9.]+)\.x86_64\.oci\.tar\.xz$ ]] || return 1
+  curl -fsSL --proto '=https' -o "$RUN/CHECKSUM" -- "$fed_url/Fedora-Container-${BASH_REMATCH[1]}-x86_64-CHECKSUM"
+  gpgv --keyring "${RAVEL_FEDORA_KEYRING:-/usr/share/keyrings/fedora.gpg}" \
+    --output "$RUN/fedora-sums" "$RUN/CHECKSUM"
+  verify_bootstrap "$CACHE/$fed_file" "$RUN/fedora-sums" || return 1
   local fed_oci="$RUN/oci-fedora"
   local fed_root="$RUN/rootfs-fedora"
   mkdir -p "$fed_oci" "$fed_root"
@@ -730,7 +797,7 @@ if [ "$ONLY" = "all" ] || [ "$ONLY" = "portable" ]; then
   build_portable_asset
 fi
 
-(cd "$OUT" && sha256sum -- *.tar.zst 2>/dev/null > SHA256SUMS || true)
+(cd "$OUT" && LC_ALL=C sha256sum -- *.tar.zst > SHA256SUMS)
 log ""
 log "=== Finished assets ==="
 ls -lh "$OUT" | tee -a "$REPORT"
@@ -739,7 +806,11 @@ REMOTE
   "${SSH[@]}" "cat > \"\$HOME/$RUN_DIR/runner.sh\" && chmod +x \"\$HOME/$RUN_DIR/runner.sh\"" < "$RUNNER" \
     || { echo "build-release-assets: uploading runner failed" >&2; return 70; }
 
-  "${SSH[@]}" "RUN_DIR='$RUN_DIR' REL_VER='$REL_VER' ARCH_PKGVER='$ARCH_PKGVER' SHORT_SHA='$SHORT_SHA' COMMIT_EPOCH='$COMMIT_EPOCH' BUILD_SHA='$BUILD_SHA' BUILD_LABEL='$BUILD_LABEL' ONLY='$ONLY' SKIP_VERIFY='$SKIP_VERIFY' bash \"\$HOME/$RUN_DIR/runner.sh\""
+  local remote_env
+  printf -v remote_env '%q ' "RUN_DIR=$RUN_DIR" "REL_VER=$REL_VER" "ARCH_PKGVER=$ARCH_PKGVER" \
+    "SHORT_SHA=$SHORT_SHA" "COMMIT_EPOCH=$COMMIT_EPOCH" "BUILD_SHA=$BUILD_SHA" "BUILD_LABEL=$BUILD_LABEL" \
+    "ONLY=$ONLY" "SKIP_VERIFY=$SKIP_VERIFY"
+  "${SSH[@]}" "env ${remote_env}bash \"\$HOME/$RUN_DIR/runner.sh\""
   local rc=$?
   if [ "$rc" != 0 ]; then
     echo "build-release-assets: remote build failed (exit $rc)" >&2
@@ -747,12 +818,20 @@ REMOTE
   fi
 
   echo "build-release-assets: copying finished assets to $OUT ..." >&2
-  "${SSH[@]}" "tar -C \"\$HOME/$RUN_DIR/out\" -cf - ." | tar -C "$OUT" -xf -
+  "${SSH[@]}" "tar -C \"\$HOME/$RUN_DIR/out\" -cf - ." | python3 "$ROOT/scripts/lib/receive_artifacts.py" release "$OUT"
   local cp_st=("${PIPESTATUS[@]}")
   if [ "${cp_st[0]}" != 0 ] || [ "${cp_st[1]}" != 0 ]; then
     echo "build-release-assets: copying assets back failed" >&2
     return 70
   fi
+
+  # Compare to locally computed lines, never read filenames from an untrusted manifest.
+  (cd "$OUT" && sha256sum -- *.tar.zst | cmp -s - SHA256SUMS) || {
+    echo "build-release-assets: missing assets or inconsistent checksums" >&2; return 70;
+  }
+  sign_release "$OUT" "$ROOT/packaging/allowed_signers" || {
+    echo "build-release-assets: requested signing or verification failed" >&2; return 70;
+  }
 
   # Clean remote run directory after copying back (keep cache dir for future runs).
   "${SSH[@]}" "rm -rf \"\$HOME/$RUN_DIR\"" >/dev/null 2>&1 || true
