@@ -7424,6 +7424,14 @@ void test_hover_overlay_and_qml_policy()
                                                                     && ::bind(dListenFd, reinterpret_cast<sockaddr const*>(&dAddr), sizeof(dAddr)) == 0
                                                                     && ::listen(dListenFd, 16) == 0;
 
+                                                                enum class DelayBatchMode {
+                                                                    Normal,
+                                                                    CloseEmpty,
+                                                                    LuaRequired,
+                                                                    MixedError,
+                                                                    UnchangedCoords,
+                                                                    DropVerifyClient,
+                                                                };
                                                                 std::mutex dMtx;
                                                                 int dClientX = 10;
                                                                 int dClientY = 10;
@@ -7433,9 +7441,41 @@ void test_hover_overlay_and_qml_policy()
                                                                 bool dPinned = false;
                                                                 int batchReceivedCount = 0;
                                                                 int allowedBatchRelease = 0;
-                                                                bool failNextBatch = false;
+                                                                int luaEvalCount = 0;
+                                                                bool dropVerifyClients = false;
+                                                                DelayBatchMode batchMode = DelayBatchMode::Normal;
                                                                 std::atomic<bool> stopDelayMock { false };
                                                                 qint64 const dPid = QCoreApplication::applicationPid();
+
+                                                                // Pure command-acceptance and client-target validation checks
+                                                                {
+                                                                    Ravel::HyprlandPipPlacement::HyprClient c;
+                                                                    c.address = QStringLiteral("0xbeef02");
+                                                                    c.mapped = true;
+                                                                    c.hidden = false;
+                                                                    c.floating = true;
+                                                                    c.pinned = true;
+                                                                    c.x = 2996;
+                                                                    c.y = 2260;
+                                                                    c.width = 420;
+                                                                    c.height = 236;
+                                                                    QRect const target(2996, 2260, 420, 236);
+                                                                    bool const acceptOk = Ravel::HyprlandPipPlacement::isPlacementCommandAccepted(QByteArrayLiteral("ok"), false)
+                                                                        && Ravel::HyprlandPipPlacement::isPlacementCommandAccepted(QByteArrayLiteral("ok\nok\nok\nok"), false)
+                                                                        && !Ravel::HyprlandPipPlacement::isPlacementCommandAccepted(QByteArrayLiteral("ok\nerror: no such window"), false)
+                                                                        && !Ravel::HyprlandPipPlacement::isPlacementCommandAccepted(QByteArrayLiteral("ok\ninvalid dispatcher"), false)
+                                                                        && !Ravel::HyprlandPipPlacement::isPlacementCommandAccepted(QByteArray(), false);
+                                                                    bool const matchExact = Ravel::HyprlandPipPlacement::clientMatchesTarget(c, QStringLiteral("0xbeef02"), target);
+                                                                    c.x = 10;
+                                                                    bool const rejectWrongPos = !Ravel::HyprlandPipPlacement::clientMatchesTarget(c, QStringLiteral("0xbeef02"), target);
+                                                                    c.x = 2996;
+                                                                    c.pinned = false;
+                                                                    bool const rejectUnpinned = !Ravel::HyprlandPipPlacement::clientMatchesTarget(c, QStringLiteral("0xbeef02"), target);
+                                                                    c.pinned = true;
+                                                                    bool const rejectWrongAddr = !Ravel::HyprlandPipPlacement::clientMatchesTarget(c, QStringLiteral("0xother"), target);
+                                                                    check(acceptOk && matchExact && rejectWrongPos && rejectUnpinned && rejectWrongAddr,
+                                                                        "RAV-491: Hyprland placement validation rejects mixed error batches, wrong coordinates, unpinned windows, and address mismatches");
+                                                                }
 
                                                                 std::vector<std::thread> batchWorkers;
                                                                 std::thread dThread;
@@ -7463,43 +7503,73 @@ void test_hover_overlay_and_qml_policy()
                                                                                 QByteArray resp;
                                                                                 {
                                                                                     std::lock_guard<std::mutex> lock(dMtx);
-                                                                                    resp = QStringLiteral(
-                                                                                        "[{\"address\":\"0xbeef02\",\"mapped\":true,\"hidden\":false,"
-                                                                                        "\"at\":[%1,%2],\"size\":[%3,%4],\"floating\":%5,\"pinned\":%6,"
-                                                                                        "\"pid\":%7,\"title\":\"Picture-in-Picture \\u2014 Ravel\"}]")
-                                                                                               .arg(dClientX).arg(dClientY).arg(dClientW).arg(dClientH)
-                                                                                               .arg(dFloating ? QStringLiteral("true") : QStringLiteral("false"))
-                                                                                               .arg(dPinned ? QStringLiteral("true") : QStringLiteral("false"))
-                                                                                               .arg(dPid).toUtf8();
+                                                                                    if (dropVerifyClients) {
+                                                                                        resp = QByteArrayLiteral("[]");
+                                                                                    } else {
+                                                                                        resp = QStringLiteral(
+                                                                                            "[{\"address\":\"0xbeef02\",\"mapped\":true,\"hidden\":false,"
+                                                                                            "\"at\":[%1,%2],\"size\":[%3,%4],\"floating\":%5,\"pinned\":%6,"
+                                                                                            "\"pid\":%7,\"title\":\"Picture-in-Picture \\u2014 Ravel\"}]")
+                                                                                                   .arg(dClientX).arg(dClientY).arg(dClientW).arg(dClientH)
+                                                                                                   .arg(dFloating ? QStringLiteral("true") : QStringLiteral("false"))
+                                                                                                   .arg(dPinned ? QStringLiteral("true") : QStringLiteral("false"))
+                                                                                                   .arg(dPid).toUtf8();
+                                                                                    }
                                                                                 }
                                                                                 (void)::send(cfd, resp.constData(), static_cast<size_t>(resp.size()), MSG_NOSIGNAL);
                                                                                 ::close(cfd);
+                                                                            } else if (req.startsWith("eval ")) {
+                                                                                {
+                                                                                    std::lock_guard<std::mutex> lock(dMtx);
+                                                                                    ++luaEvalCount;
+                                                                                }
+                                                                                QByteArray const okResp = QByteArrayLiteral("ok");
+                                                                                (void)::send(cfd, okResp.constData(), static_cast<size_t>(okResp.size()), MSG_NOSIGNAL);
+                                                                                ::close(cfd);
                                                                             } else if (req.startsWith("[[BATCH]]")) {
                                                                                 int mySeq = 0;
-                                                                                bool doFail = false;
+                                                                                DelayBatchMode myMode = DelayBatchMode::Normal;
                                                                                 {
                                                                                     std::lock_guard<std::mutex> lock(dMtx);
                                                                                     mySeq = ++batchReceivedCount;
-                                                                                    doFail = failNextBatch;
+                                                                                    myMode = batchMode;
                                                                                 }
-                                                                                if (doFail) {
+                                                                                if (myMode == DelayBatchMode::CloseEmpty) {
+                                                                                    ::close(cfd);
+                                                                                } else if (myMode == DelayBatchMode::MixedError) {
+                                                                                    QByteArray const errResp = QByteArrayLiteral("ok\nok\nerror: no such window\n");
+                                                                                    (void)::send(cfd, errResp.constData(), static_cast<size_t>(errResp.size()), MSG_NOSIGNAL);
+                                                                                    ::close(cfd);
+                                                                                } else if (myMode == DelayBatchMode::UnchangedCoords) {
+                                                                                    QByteArray const okResp = QByteArrayLiteral("ok");
+                                                                                    (void)::send(cfd, okResp.constData(), static_cast<size_t>(okResp.size()), MSG_NOSIGNAL);
+                                                                                    ::close(cfd);
+                                                                                } else if (myMode == DelayBatchMode::DropVerifyClient) {
+                                                                                    {
+                                                                                        std::lock_guard<std::mutex> lock(dMtx);
+                                                                                        dropVerifyClients = true;
+                                                                                    }
+                                                                                    QByteArray const okResp = QByteArrayLiteral("ok");
+                                                                                    (void)::send(cfd, okResp.constData(), static_cast<size_t>(okResp.size()), MSG_NOSIGNAL);
                                                                                     ::close(cfd);
                                                                                 } else {
-                                                                                    batchWorkers.emplace_back([&, cfd, req, mySeq]() {
+                                                                                    batchWorkers.emplace_back([&, cfd, req, mySeq, myMode]() {
                                                                                         while (!stopDelayMock.load(std::memory_order_acquire)) {
                                                                                             {
                                                                                                 std::lock_guard<std::mutex> lock(dMtx);
                                                                                                 if (allowedBatchRelease >= mySeq) {
-                                                                                                    dFloating = true;
-                                                                                                    dPinned = true;
-                                                                                                    QList<QByteArray> const parts = req.mid(9).split(';');
-                                                                                                    for (QByteArray const& part : parts) {
-                                                                                                        if (part.startsWith("dispatch resizewindowpixel exact ")) {
-                                                                                                            QList<QByteArray> const wh = part.mid(33).split(',').first().split(' ');
-                                                                                                            if (wh.size() == 2) { dClientW = wh[0].toInt(); dClientH = wh[1].toInt(); }
-                                                                                                        } else if (part.startsWith("dispatch movewindowpixel exact ")) {
-                                                                                                            QList<QByteArray> const xy = part.mid(31).split(',').first().split(' ');
-                                                                                                            if (xy.size() == 2) { dClientX = xy[0].toInt(); dClientY = xy[1].toInt(); }
+                                                                                                    if (myMode == DelayBatchMode::Normal) {
+                                                                                                        dFloating = true;
+                                                                                                        dPinned = true;
+                                                                                                        QList<QByteArray> const parts = req.mid(9).split(';');
+                                                                                                        for (QByteArray const& part : parts) {
+                                                                                                            if (part.startsWith("dispatch resizewindowpixel exact ")) {
+                                                                                                                QList<QByteArray> const wh = part.mid(33).split(',').first().split(' ');
+                                                                                                                if (wh.size() == 2) { dClientW = wh[0].toInt(); dClientH = wh[1].toInt(); }
+                                                                                                            } else if (part.startsWith("dispatch movewindowpixel exact ")) {
+                                                                                                                QList<QByteArray> const xy = part.mid(31).split(',').first().split(' ');
+                                                                                                                if (xy.size() == 2) { dClientX = xy[0].toInt(); dClientY = xy[1].toInt(); }
+                                                                                                            }
                                                                                                         }
                                                                                                     }
                                                                                                     break;
@@ -7507,8 +7577,10 @@ void test_hover_overlay_and_qml_policy()
                                                                                             }
                                                                                             QThread::msleep(5);
                                                                                         }
-                                                                                        QByteArray const okResp = QByteArrayLiteral("ok");
-                                                                                        (void)::send(cfd, okResp.constData(), static_cast<size_t>(okResp.size()), MSG_NOSIGNAL);
+                                                                                        QByteArray const resp = (myMode == DelayBatchMode::LuaRequired)
+                                                                                            ? QByteArrayLiteral("error: use hl.dispatch in lua")
+                                                                                            : QByteArrayLiteral("ok");
+                                                                                        (void)::send(cfd, resp.constData(), static_cast<size_t>(resp.size()), MSG_NOSIGNAL);
                                                                                         ::close(cfd);
                                                                                     });
                                                                                 }
@@ -7615,7 +7687,7 @@ void test_hover_overlay_and_qml_policy()
                                                                 QCoreApplication::processEvents();
                                                                 {
                                                                     std::lock_guard<std::mutex> lock(dMtx);
-                                                                    failNextBatch = true;
+                                                                    batchMode = DelayBatchMode::CloseEmpty;
                                                                 }
                                                                 Ravel::RavelConfig::instance()->loadFromTomlStrings(
                                                                     QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"full\"\n"));
@@ -7628,6 +7700,99 @@ void test_hover_overlay_and_qml_policy()
                                                                 }, 600, PollMode::Animation);
                                                                 check(fallbackOnFailedIpc,
                                                                     "RAV-491: failed Hyprland placement socket command settles cleanly via bounded fallback timer");
+
+                                                                // (d) Delayed Lua-required reply after external no-rect handoff sends ZERO obsolete eval
+                                                                {
+                                                                    int targetSeq = 0;
+                                                                    {
+                                                                        std::lock_guard<std::mutex> lock(dMtx);
+                                                                        batchMode = DelayBatchMode::LuaRequired;
+                                                                        dropVerifyClients = false;
+                                                                        luaEvalCount = 0;
+                                                                        dClientX = 10; dClientY = 10; dClientW = 800; dClientH = 450;
+                                                                        dFloating = false; dPinned = false;
+                                                                        targetSeq = batchReceivedCount + 1;
+                                                                        allowedBatchRelease = batchReceivedCount;
+                                                                    }
+                                                                    tabMgr->activateTab(vidTab);
+                                                                    QCoreApplication::processEvents();
+                                                                    mediaCtrl->handlePipRequest(QStringLiteral("pip_enter"), { true, true, QRect(-1900, -100, 800, 450) });
+                                                                    bool const gotLuaBatch = wait_until([&]() {
+                                                                        std::lock_guard<std::mutex> lock(dMtx);
+                                                                        return batchReceivedCount >= targetSeq;
+                                                                    }, 600);
+                                                                    // Hand off to external desktop (no rectangle) BEFORE the delayed Lua-required reply arrives!
+                                                                    mediaCtrl->handlePipRequest(QStringLiteral("pip_enter"), { true, false, {} });
+                                                                    QCoreApplication::processEvents();
+                                                                    {
+                                                                        std::lock_guard<std::mutex> lock(dMtx);
+                                                                        allowedBatchRelease = targetSeq;
+                                                                    }
+                                                                    QElapsedTimer luaWait;
+                                                                    luaWait.start();
+                                                                    while (luaWait.elapsed() < 60) {
+                                                                        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                                                                        QThread::msleep(5);
+                                                                    }
+                                                                    int observedLuaEvals = -1;
+                                                                    {
+                                                                        std::lock_guard<std::mutex> lock(dMtx);
+                                                                        observedLuaEvals = luaEvalCount;
+                                                                    }
+                                                                    check(gotLuaBatch && observedLuaEvals == 0 && !hyprPlacement->placementApplied(),
+                                                                        "RAV-491: delayed Lua-required reply after external no-rect handoff sends zero obsolete eval commands");
+                                                                }
+
+                                                                // (e) Unchanged coords, (f) mixed success/error batch, and (g) missing verification client
+                                                                //     all reject early reveal and settle via the bounded 160ms fallback.
+                                                                {
+                                                                    auto runRejectedPlacement = [&](DelayBatchMode mode) -> bool {
+                                                                        Ravel::RavelConfig::instance()->loadFromTomlStrings(
+                                                                            QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"off\"\n"));
+                                                                        QCoreApplication::processEvents();
+                                                                        mediaCtrl->exitPip(false);
+                                                                        QCoreApplication::processEvents();
+                                                                        int expectedSeq = 0;
+                                                                        {
+                                                                            std::lock_guard<std::mutex> lock(dMtx);
+                                                                            batchMode = mode;
+                                                                            dropVerifyClients = false;
+                                                                            dClientX = 10; dClientY = 10; dClientW = 420; dClientH = 236;
+                                                                            dFloating = false; dPinned = false;
+                                                                            expectedSeq = batchReceivedCount + 1;
+                                                                        }
+                                                                        Ravel::RavelConfig::instance()->loadFromTomlStrings(
+                                                                            QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"full\"\n"));
+                                                                        QCoreApplication::processEvents();
+                                                                        mediaCtrl->enterPip(vidTab);
+                                                                        bool const gotBatch = wait_until([&]() {
+                                                                            std::lock_guard<std::mutex> lock(dMtx);
+                                                                            return batchReceivedCount >= expectedSeq;
+                                                                        }, 600);
+                                                                        emitFrameForSize(420, 236);
+                                                                        QElapsedTimer verifyWait;
+                                                                        verifyWait.start();
+                                                                        while (verifyWait.elapsed() < 55) {
+                                                                            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                                                                            QThread::msleep(5);
+                                                                        }
+                                                                        bool const noEarlyReveal = gotBatch
+                                                                            && !hyprPlacement->placementApplied()
+                                                                            && pipWin->property("_waitingForEnterFrame").toBool()
+                                                                            && pipWin->property("cardOpacity").toReal() <= 0.05;
+                                                                        bool const fallbackRevealed = wait_until([&]() {
+                                                                            return !hyprPlacement->placementApplied()
+                                                                                && pipWin->property("cardOpacity").toReal() >= 0.99;
+                                                                        }, 600, PollMode::Animation);
+                                                                        return noEarlyReveal && fallbackRevealed;
+                                                                    };
+
+                                                                    bool const unchangedOk = runRejectedPlacement(DelayBatchMode::UnchangedCoords);
+                                                                    bool const mixedErrOk = runRejectedPlacement(DelayBatchMode::MixedError);
+                                                                    bool const missingClientOk = runRejectedPlacement(DelayBatchMode::DropVerifyClient);
+                                                                    check(unchangedOk && mixedErrOk && missingClientOk,
+                                                                        "RAV-491: unchanged coordinates, mixed success/error batch, and missing verification client all reject early reveal and fall back cleanly");
+                                                                }
 
                                                                 Ravel::RavelConfig::instance()->loadFromTomlStrings(
                                                                     QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"off\"\n"));
@@ -7797,11 +7962,97 @@ void test_hover_overlay_and_qml_policy()
                                                                         && rectReentryWaits && rectRevealed,
                                                                     "RAV-491: rapid re-entry (A->exit->B, direct swap, A->exit->A before paint, changed dock rect) resets cardOpacity and waits for target frame");
 
+                                                                // (e) Resize-after-fit -> exit -> re-enter (off Hyprland) invalidates saved fit;
+                                                                //     a matching frame clears wait immediately before the 160ms fallback.
                                                                 Ravel::RavelConfig::instance()->loadFromTomlStrings(
                                                                     QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"off\"\n"));
                                                                 QCoreApplication::processEvents();
                                                                 mediaCtrl->exitPip(false);
                                                                 QCoreApplication::processEvents();
+                                                                pipGeomStore->resetToDefaults();
+                                                                Ravel::RavelConfig::instance()->loadFromTomlStrings(
+                                                                    QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"full\"\n"));
+                                                                QCoreApplication::processEvents();
+                                                                mediaCtrl->enterPip(vidTab);
+                                                                QCoreApplication::processEvents();
+                                                                emitFrameOn(vidWebView, pipWin->width(), pipWin->height());
+                                                                wait_until([&]() { return pipWin->property("cardOpacity").toReal() >= 0.99; }, 500, PollMode::Animation);
+                                                                // Resize settled PiP from 420x236 -> 560x315 without painting a new frame.
+                                                                pipWin->setWidth(560);
+                                                                pipWin->setHeight(315);
+                                                                QCoreApplication::processEvents();
+                                                                bool const settledResizeStayedOpaque = pipWin->property("cardOpacity").toReal() >= 0.99;
+                                                                mediaCtrl->exitPip(false);
+                                                                QCoreApplication::processEvents();
+                                                                mediaCtrl->enterPip(vidTab);
+                                                                QCoreApplication::processEvents();
+                                                                bool const resizeInvalidatedFit = pipWin->property("_waitingForEnterFrame").toBool()
+                                                                    && pipWin->property("cardOpacity").toReal() <= 0.05;
+                                                                QElapsedTimer delayResizeFrame;
+                                                                delayResizeFrame.start();
+                                                                while (delayResizeFrame.elapsed() < 40) {
+                                                                    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                                                                    QThread::msleep(5);
+                                                                }
+                                                                bool const stillWaitingBeforeFrame = pipWin->property("_waitingForEnterFrame").toBool()
+                                                                    && pipWin->property("cardOpacity").toReal() <= 0.05;
+                                                                emitFrameOn(vidWebView, 560, 315);
+                                                                QCoreApplication::processEvents();
+                                                                bool const clearedBeforeFallback = !pipWin->property("_waitingForEnterFrame").toBool();
+                                                                bool const resizedRevealed = wait_until([&]() {
+                                                                    return pipWin->property("cardOpacity").toReal() >= 0.99;
+                                                                }, 500, PollMode::Animation);
+
+                                                                // (f) Mid-reveal dock change while enterTransitionAnim is running stops the old
+                                                                //     fade and waits for the new dock target frame before clearing wait.
+                                                                Ravel::RavelConfig::instance()->loadFromTomlStrings(
+                                                                    QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"off\"\n"));
+                                                                QCoreApplication::processEvents();
+                                                                mediaCtrl->exitPip(false);
+                                                                QCoreApplication::processEvents();
+                                                                pipGeomStore->resetToDefaults();
+                                                                Ravel::RavelConfig::instance()->loadFromTomlStrings(
+                                                                    QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"full\"\n"));
+                                                                QCoreApplication::processEvents();
+                                                                mediaCtrl->enterPip(vidTab);
+                                                                QCoreApplication::processEvents();
+                                                                emitFrameOn(vidWebView, pipWin->width(), pipWin->height());
+                                                                // Let enterTransitionAnim progress partway (mid-reveal).
+                                                                bool const midRevealReached = wait_until([&]() {
+                                                                    qreal const op = pipWin->property("cardOpacity").toReal();
+                                                                    return op > 0.05 && op < 0.95;
+                                                                }, 250, PollMode::Animation);
+                                                                mediaCtrl->handlePipRequest(QStringLiteral("pip_enter"), { true, true, QRect(120, 120, 640, 360) });
+                                                                QCoreApplication::processEvents();
+                                                                bool const midRevealReset = pipWin->property("_waitingForEnterFrame").toBool()
+                                                                    && pipWin->property("cardOpacity").toReal() <= 0.05
+                                                                    && pipWin->width() == 640 && pipWin->height() == 360;
+                                                                QElapsedTimer delayDockFrame;
+                                                                delayDockFrame.start();
+                                                                while (delayDockFrame.elapsed() < 40) {
+                                                                    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                                                                    QThread::msleep(5);
+                                                                }
+                                                                bool const midRevealStillWaiting = pipWin->property("_waitingForEnterFrame").toBool()
+                                                                    && pipWin->property("cardOpacity").toReal() <= 0.05;
+                                                                emitFrameOn(vidWebView, 640, 360);
+                                                                QCoreApplication::processEvents();
+                                                                bool const midRevealClearedImmediately = !pipWin->property("_waitingForEnterFrame").toBool();
+                                                                bool const midRevealDone = wait_until([&]() {
+                                                                    return pipWin->property("cardOpacity").toReal() >= 0.99;
+                                                                }, 500, PollMode::Animation);
+                                                                check(settledResizeStayedOpaque && resizeInvalidatedFit && stillWaitingBeforeFrame
+                                                                        && clearedBeforeFallback && resizedRevealed
+                                                                        && midRevealReached && midRevealReset && midRevealStillWaiting
+                                                                        && midRevealClearedImmediately && midRevealDone,
+                                                                    "RAV-491: resize-after-fit invalidates saved fit and mid-reveal dock change stops old fade until target frame paints");
+
+                                                                Ravel::RavelConfig::instance()->loadFromTomlStrings(
+                                                                    QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"off\"\n"));
+                                                                QCoreApplication::processEvents();
+                                                                mediaCtrl->exitPip(false);
+                                                                QCoreApplication::processEvents();
+                                                                pipGeomStore->resetToDefaults();
                                                                 tabMgr->closeTab(vidTab2);
                                                                 QCoreApplication::processEvents();
                                                             }
@@ -7874,6 +8125,56 @@ void test_hover_overlay_and_qml_policy()
                                                                     vidWebView->setCrashStateForTesting(false, false);
                                                                 check(crashedExitedPip && noPendingReturnOnCrash && noCoverAfterSpaceSwitch,
                                                                     "RAV-491: crashing in PiP while hidden never re-arms the return cover on a later Space switch");
+
+                                                                // Page recreation (pageViewUnloaded while tab stays loaded & uncrashed) during
+                                                                // exit fade must invalidate return cover eligibility on both visible and hidden panes.
+                                                                {
+                                                                    // (a) Visible pane
+                                                                    tabMgr->activateTab(vidTab);
+                                                                    QCoreApplication::processEvents();
+                                                                    mediaCtrl->enterPip(vidTab);
+                                                                    QCoreApplication::processEvents();
+                                                                    emitFrameForSize(pipWin->width(), pipWin->height());
+                                                                    wait_until([&]() { return pipWin->property("cardOpacity").toReal() >= 0.99; }, 500, PollMode::Animation);
+                                                                    mediaCtrl->exitPip(false);
+                                                                    QCoreApplication::processEvents();
+                                                                    if (vidWebView)
+                                                                        emit vidWebView->pageViewUnloaded();
+                                                                    QCoreApplication::processEvents();
+                                                                    bool const visibleExited = wait_until([&]() {
+                                                                        return !pipWin->isVisible() && vidWebView && !vidWebView->pipHosted();
+                                                                    }, 500, PollMode::Animation);
+                                                                    bool const visibleNoCover = visibleExited
+                                                                        && vidPaneBody
+                                                                        && !vidPaneBody->property("pipReturning").toBool()
+                                                                        && (!pipPlaceholder || !pipPlaceholder->isVisible());
+
+                                                                    // (b) Hidden pane subsequently activated
+                                                                    mediaCtrl->enterPip(vidTab);
+                                                                    QCoreApplication::processEvents();
+                                                                    emitFrameForSize(pipWin->width(), pipWin->height());
+                                                                    wait_until([&]() { return pipWin->property("cardOpacity").toReal() >= 0.99; }, 500, PollMode::Animation);
+                                                                    tabMgr->activateTab(docTab);
+                                                                    QCoreApplication::processEvents();
+                                                                    mediaCtrl->exitPip(false);
+                                                                    QCoreApplication::processEvents();
+                                                                    if (vidWebView)
+                                                                        emit vidWebView->pageViewUnloaded();
+                                                                    QCoreApplication::processEvents();
+                                                                    bool const hiddenExited = wait_until([&]() {
+                                                                        return !pipWin->isVisible() && vidWebView && !vidWebView->pipHosted();
+                                                                    }, 500, PollMode::Animation);
+                                                                    bool const hiddenClearedPending = hiddenExited
+                                                                        && vidPaneBody
+                                                                        && !vidPaneBody->property("_awaitingPipReturnReveal").toBool();
+                                                                    tabMgr->activateTab(vidTab);
+                                                                    QCoreApplication::processEvents();
+                                                                    bool const hiddenActivatedNoCover = vidPaneBody
+                                                                        && !vidPaneBody->property("pipReturning").toBool()
+                                                                        && (!pipPlaceholder || !pipPlaceholder->isVisible());
+                                                                    check(visibleNoCover && hiddenClearedPending && hiddenActivatedNoCover,
+                                                                        "RAV-491: page recreation during exit fade never re-arms the return cover on visible or hidden-then-activated panes");
+                                                                }
                                                             }
 
                                                             tabMgr->activateTab(docTab);

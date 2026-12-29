@@ -134,6 +134,11 @@ public:
         QPoint const& targetPos,
         QSize const& targetSize);
     static bool responseRequiresLuaDispatch(QByteArray const& response);
+    static bool isPlacementCommandAccepted(QByteArray const& response, bool isLuaEval);
+    static bool clientMatchesTarget(
+        HyprClient const& client,
+        QString const& expectedAddress,
+        QRect const& expectedRect);
 
     // Local Unix-domain socket IPC helper with strict non-blocking connect/read/write timeout.
     static QByteArray sendIpcCommand(
@@ -185,6 +190,7 @@ private:
     QString expectedWindowTitle() const;
     qint64 expectedPid() const;
     QSize currentScreenSize() const;
+    void invalidateCurrentShow();
     void pollOnce();
     void handlePollResponse(
         quint64 generation,
@@ -203,6 +209,7 @@ private:
     qint64 m_expectedPidOverride { -1 };
 
     std::shared_ptr<std::atomic<bool>> m_alive { std::make_shared<std::atomic<bool>>(true) };
+    std::shared_ptr<std::atomic<bool>> m_showToken;
     quint64 m_showGeneration { 0 };
     bool m_cancelledByUserInteraction { false };
     bool m_pollQueryInFlight { false };

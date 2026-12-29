@@ -456,7 +456,7 @@ Item {
                 onPageProblemChanged: {
                     if (pageProblem) {
                         problemCardEverShown = true
-                        cancelPipReturnCover()
+                        invalidatePipReturnEligibility()
                     }
                 }
                 property bool readerOverlayActive: false
@@ -660,10 +660,26 @@ Item {
                 property bool pipReturning: false
                 property real pipReturnCoverOpacity: 0.0
                 property bool _awaitingPipReturnReveal: false
+                property Item _awaitingPipReturnView: null
+                property bool _pipReturnEligible: false
+                property Item _pipEnteredView: null
 
                 function canArmPipReturnCover() {
                     return Boolean(Motion.fadesAllowed
+                        && _pipReturnEligible
+                        && _pipEnteredView !== null
+                        && paneBody.webViewItem === _pipEnteredView
                         && tabSlot
+                        && tabSlot.isLoaded
+                        && tabSlot.internalPage === ""
+                        && !paneBody.pageProblem
+                        && !paneBody.webViewItem.crashed)
+                }
+
+                function canShowPipReturnCoverNow() {
+                    return Boolean(Motion.fadesAllowed
+                        && tabSlot
+                        && tabSlot.paneVisible
                         && tabSlot.isLoaded
                         && tabSlot.internalPage === ""
                         && !paneBody.pageProblem
@@ -675,15 +691,23 @@ Item {
                     pipReturnWaitTimer.stop()
                     pipReturnFadeAnim.stop()
                     _awaitingPipReturnReveal = false
+                    _awaitingPipReturnView = null
                     pipReturning = false
                     pipReturnCoverOpacity = 0.0
+                }
+
+                function invalidatePipReturnEligibility() {
+                    _pipReturnEligible = false
+                    _pipEnteredView = null
+                    cancelPipReturnCover()
                 }
 
                 function beginPipReturnCover() {
                     pipReturnWaitTimer.stop()
                     pipReturnFadeAnim.stop()
                     _awaitingPipReturnReveal = false
-                    if (!canArmPipReturnCover() || !tabSlot.paneVisible) {
+                    _awaitingPipReturnView = null
+                    if (!canShowPipReturnCoverNow()) {
                         pipReturning = false
                         pipReturnCoverOpacity = 0.0
                         return
@@ -735,13 +759,28 @@ Item {
                     if (isInPip) {
                         pipPlaceholderEverShown = true
                         cancelPipReturnCover()
-                    } else if (canArmPipReturnCover()) {
-                        if (tabSlot.paneVisible)
-                            beginPipReturnCover()
-                        else
-                            _awaitingPipReturnReveal = true
+                        _pipEnteredView = paneBody.webViewItem
+                        _pipReturnEligible = Boolean(paneBody.webViewItem
+                            && !paneBody.webViewItem.crashed
+                            && !paneBody.pageProblem
+                            && tabSlot
+                            && tabSlot.isLoaded
+                            && tabSlot.internalPage === "")
                     } else {
-                        cancelPipReturnCover()
+                        var eligible = canArmPipReturnCover()
+                        var enteredView = _pipEnteredView
+                        _pipReturnEligible = false
+                        _pipEnteredView = null
+                        if (eligible) {
+                            if (tabSlot.paneVisible) {
+                                beginPipReturnCover()
+                            } else {
+                                _awaitingPipReturnReveal = true
+                                _awaitingPipReturnView = enteredView
+                            }
+                        } else {
+                            cancelPipReturnCover()
+                        }
                     }
                 }
                 onBorrowedByChanged: syncViewHost()
@@ -785,16 +824,19 @@ Item {
                             if (paneBody.pipReturning || paneBody.pipReturnCoverOpacity > 0.0)
                                 paneBody.cancelPipReturnCover()
                         } else if (paneBody._awaitingPipReturnReveal && !paneBody.isInPip) {
-                            paneBody.beginPipReturnCover()
+                            if (paneBody._awaitingPipReturnView === paneBody.webViewItem && paneBody.canShowPipReturnCoverNow())
+                                paneBody.beginPipReturnCover()
+                            else
+                                paneBody.cancelPipReturnCover()
                         }
                     }
                     function onIsLoadedChanged() {
                         if (!paneBody.tabSlot || !paneBody.tabSlot.isLoaded)
-                            paneBody.cancelPipReturnCover()
+                            paneBody.invalidatePipReturnEligibility()
                     }
                     function onInternalPageChanged() {
                         if (paneBody.tabSlot && paneBody.tabSlot.internalPage.length > 0)
-                            paneBody.cancelPipReturnCover()
+                            paneBody.invalidatePipReturnEligibility()
                     }
                 }
 
@@ -830,7 +872,7 @@ Item {
                         xScale: paneBody.settling ? canvasFrame.settleScale : 1.0
                         yScale: xScale
                     }
-                    onItemChanged: paneBody.cancelPipReturnCover()
+                    onItemChanged: paneBody.invalidatePipReturnEligibility()
                     onLoaded: {
                         paneBody.syncViewHost()
                         if (paneBody.tabSlot && paneBody.tabSlot.isActive
@@ -951,14 +993,14 @@ Item {
                             // it back to its tab, where the crash card offers Reload.
                             onCrashedChanged: {
                                 if (tabWebView.crashed) {
-                                    paneBody.cancelPipReturnCover()
+                                    paneBody.invalidatePipReturnEligibility()
                                     if (paneBody.isInPip && canvasFrame.mediaController)
                                         canvasFrame.mediaController.exitPip(false)
                                 }
                             }
 
                             onPageViewUnloaded: {
-                                paneBody.cancelPipReturnCover()
+                                paneBody.invalidatePipReturnEligibility()
                             }
 
                             onFramePainted: function(frameWidth, frameHeight) {

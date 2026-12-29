@@ -46,7 +46,9 @@ Window {
     property real cardScale: 1.0
     property bool _waitingForEnterFrame: false
     property bool _enterFrameReady: false
-    property bool _hasPaintedFrameForSession: false
+    property Item _fittedFrameView: null
+    property int _fittedFrameWidth: -1
+    property int _fittedFrameHeight: -1
     property var _activePipSessionGen: 0
     readonly property bool pipSurfaceTransitioning: _waitingForEnterFrame
         || enterTransitionAnim.running
@@ -185,12 +187,31 @@ Window {
         _hostedWebView = found
     }
 
+    function invalidateFittedFrame() {
+        _fittedFrameView = null
+        _fittedFrameWidth = -1
+        _fittedFrameHeight = -1
+    }
+
+    function hasValidFittedFrame() {
+        return _hostedWebView !== null
+            && _fittedFrameView === _hostedWebView
+            && Math.abs(pipWin.width - _fittedFrameWidth) <= 1
+            && Math.abs(pipWin.height - _fittedFrameHeight) <= 1
+    }
+
+    function recordFittedFrame(view) {
+        _fittedFrameView = view
+        _fittedFrameWidth = pipWin.width
+        _fittedFrameHeight = pipWin.height
+    }
+
     function beginEnterWait() {
         enterTransitionAnim.stop()
         exitTransitionAnim.stop()
         pipTransitionExiting = false
         _pendingExitAction = ""
-        _hasPaintedFrameForSession = false
+        invalidateFittedFrame()
         if (!Motion.fadesAllowed) {
             enterFallbackTimer.stop()
             _waitingForEnterFrame = false
@@ -211,7 +232,7 @@ Window {
             return
         if (!pipWin._enterFrameReady || pipWin._waitingForPlacement)
             return
-        pipWin._hasPaintedFrameForSession = true
+        pipWin.recordFittedFrame(pipWin._hostedWebView)
         pipWin.revealPipCard()
     }
 
@@ -241,7 +262,7 @@ Window {
         exitTransitionAnim.stop()
         _waitingForEnterFrame = false
         _enterFrameReady = false
-        _hasPaintedFrameForSession = false
+        invalidateFittedFrame()
         var pendingAction = _pendingExitAction
         _pendingExitAction = ""
         geometrySaveDebounce.stop()
@@ -338,13 +359,13 @@ Window {
                 externalRect = rect
                 applyInitialGeometry()
                 if (pipWin.visible) {
-                    _hasPaintedFrameForSession = false
+                    invalidateFittedFrame()
                     startPlacement()
                 }
             }
             noFocus = mediaController.pipNoFocus
             if (pipTransitionExiting) {
-                var canReverseFade = !tabChanged && !reposition && _hasPaintedFrameForSession && !pipWin._waitingForPlacement
+                var canReverseFade = !tabChanged && !reposition && hasValidFittedFrame() && !pipWin._waitingForPlacement
                 if (canReverseFade) {
                     exitTransitionAnim.stop()
                     _pendingExitAction = ""
@@ -364,7 +385,7 @@ Window {
             } else if (tabChanged) {
                 beginEnterWait()
                 syncHostedWebViewRef()
-            } else if (reposition && _waitingForEnterFrame) {
+            } else if (reposition && (_waitingForEnterFrame || enterTransitionAnim.running || cardOpacity < 0.995)) {
                 beginEnterWait()
                 syncHostedWebViewRef()
             }
@@ -381,7 +402,7 @@ Window {
             pipTransitionExiting = false
             transitionPipTabId = -1
             _pendingExitAction = ""
-            _hasPaintedFrameForSession = false
+            invalidateFittedFrame()
         }
     }
 
@@ -424,7 +445,7 @@ Window {
             if (!view || !view.frameFitsView(frameWidth, frameHeight))
                 return
             if (!pipWin._waitingForPlacement)
-                pipWin._hasPaintedFrameForSession = true
+                pipWin.recordFittedFrame(view)
             if (pipWin._waitingForEnterFrame) {
                 pipWin._enterFrameReady = true
                 pipWin.tryRevealPipCard()
@@ -542,7 +563,7 @@ Window {
             enterFallbackTimer.stop()
             _waitingForEnterFrame = false
             _enterFrameReady = false
-            _hasPaintedFrameForSession = false
+            invalidateFittedFrame()
             geometrySaveDebounce.stop()
             if (_geometryInitialized) {
                 persistCurrentGeometry(true)
@@ -575,9 +596,10 @@ Window {
     }
 
     onWidthChanged: {
+        if (Math.abs(width - _fittedFrameWidth) > 1)
+            invalidateFittedFrame()
         if (visible && _waitingForEnterFrame) {
             _enterFrameReady = false
-            _hasPaintedFrameForSession = false
             tryRevealPipCard()
         }
         if (visible && _geometryInitialized) {
@@ -588,9 +610,10 @@ Window {
     }
 
     onHeightChanged: {
+        if (Math.abs(height - _fittedFrameHeight) > 1)
+            invalidateFittedFrame()
         if (visible && _waitingForEnterFrame) {
             _enterFrameReady = false
-            _hasPaintedFrameForSession = false
             tryRevealPipCard()
         }
         if (visible && _geometryInitialized) {
