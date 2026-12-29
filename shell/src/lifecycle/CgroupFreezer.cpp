@@ -183,7 +183,8 @@ int openCgroupFile(QString const& path, int flags, bool fakeTree)
     if (fd < 0 || fakeTree)
         return fd;
     struct statfs fs {};
-    if (::fstatfs(fd, &fs) == 0 && fs.f_type == CGROUP2_SUPER_MAGIC)
+    if (::fstatfs(fd, &fs) == 0 && fs.f_type == CGROUP2_SUPER_MAGIC
+        && ::fcntl(fd, F_SETFL, 0) == 0)
         return fd;
     ::close(fd);
     errno = EXDEV;
@@ -2685,7 +2686,8 @@ void CgroupFreezer::killPlaceholder(pid_t pid, void* stack)
     do {
         result = ::waitid(P_PIDFD, static_cast<id_t>(pidfd), &info, WEXITED | __WALL);
     } while (result < 0 && errno == EINTR);
-    if (result == 0 || (result < 0 && errno == ECHILD))
+    pollfd exited { pidfd, POLLIN, 0 };
+    if (result == 0 || (::poll(&exited, 1, 0) == 1 && (exited.revents & POLLIN)))
         ::munmap(stack, kPlaceholderStackBytes);
     ::close(pidfd);
 }

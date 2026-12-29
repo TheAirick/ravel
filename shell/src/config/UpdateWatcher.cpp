@@ -695,8 +695,25 @@ bool UpdateWatcher::finishRestartToUpdate()
                 setUpdateAvailable(false, m_updateSummary);
             return failRestart();
         }
-    } else if (!probeBinary(program).valid) {
-        return failRestart();
+    }
+    // Immutable profiles can contain script wrappers. For a mutable install
+    // pin the ELF before callbacks run, and validate the descriptor itself.
+    QFile pinned;
+    QString executable = program;
+    if (!m_symlinkMode) {
+        auto const approved = probeBinary(program);
+        if (!approved.valid)
+            return failRestart();
+        int const fd = ::open(QFile::encodeName(program).constData(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+        if (fd < 0)
+            return failRestart();
+        if (!pinned.open(fd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
+            ::close(fd);
+            return failRestart();
+        }
+        executable = QStringLiteral("/proc/self/fd/%1").arg(fd);
+        if (probeBinary(executable) != approved)
+            return failRestart();
     }
 
     emit beforeRestartRequested();
@@ -718,7 +735,7 @@ bool UpdateWatcher::finishRestartToUpdate()
     // RAV-58: the new Ravel picks its own drivers (this one's Mesa may be a stale generation).
     HostEnvironment::restore(restartEnv);
     // The new Ravel sets its own open-file and core-dump limits; it starts from the user's, as the first one did.
-    if (!HostEnvironment::startReplacement(program, restartEnv, exePath))
+    if (!HostEnvironment::startReplacement(executable, restartEnv, exePath))
         return failRestart();
 
     QTimer::singleShot(0, QCoreApplication::instance(), &QCoreApplication::quit);

@@ -234,13 +234,18 @@ int main(int argc, char* argv[])
         // Restart launches the approved wrapper and invokes hooks in order
         QStringList order;
         uw->setSaveSessionCallback([&]() { order.append(QStringLiteral("saveSession")); });
-        uw->setPreRestartCallback([&]() { order.append(QStringLiteral("stopSockets")); });
+        uw->setPreRestartCallback([&]() {
+            order.append(QStringLiteral("stopSockets"));
+            check(atomicSwapSymlink(sys3, currentLink), "RAV-506 moved profile during restart");
+        });
         bool const restarted = uw->restartToUpdate();
         check(restarted
                 && order == QStringList({ QStringLiteral("saveSession"), QStringLiteral("stopSockets") })
                 && uw->restartRequestedForTesting()
                 && uw->lastRestartProgramForTesting() == hashBWrapper,
             "Nix symlink mode: restartToUpdate relaunches the canonical wrapper with session save & socket stop");
+
+        check(atomicSwapSymlink(sys2, currentLink), "RAV-506 restored test profile");
 
         // Dismiss hides updateAvailable for hash-b and stays suppressed across polls
         uw->dismissUpdate();

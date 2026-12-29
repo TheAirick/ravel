@@ -399,8 +399,8 @@ inline bool startDetachedExternalApp(
 inline bool startReplacement(QString const& program, QProcessEnvironment const& env, QString const& argv0 = {})
 {
     QByteArray path = QFile::encodeName(program);
-    QByteArray name = argv0.isEmpty() ? path : QFile::encodeName(argv0);
-    char* const argv[] = { name.data(), nullptr };
+    QByteArray launchName = argv0.isEmpty() ? path : QFile::encodeName(argv0);
+    char* const argv[] = { launchName.data(), nullptr };
     std::vector<QByteArray> storage;
     for (QString const& name : env.keys()) {
         // A value we didn't change goes on byte for byte: it may not be valid text.
