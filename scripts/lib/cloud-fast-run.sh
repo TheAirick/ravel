@@ -46,9 +46,9 @@ compile() {
     timeout -k 5 "$timeout" ninja -C "$build" -j16 "${objects[@]:i:80}" || return
   done
   timeout -k 5 "$timeout" ninja -C "$build" -j16 "${requested[@]}" || return
-  # The bridge exercises the real CLI. Build it from the same checkout even
-  # when the caller requested just the gate without the Rust test suite.
-  if [[ " $gates " == *" agent-bridge "* ]]; then
+  # Both gates exercise the real CLI. Build it from the same checkout even
+  # when the caller requested just one gate without the Rust test suite.
+  if [[ " $gates " == *" agent-bridge "* || " $gates " == *" palette "* ]]; then
     timeout -k 5 "$timeout" cargo build --locked -p ravel-cli
   fi
 }
@@ -65,9 +65,11 @@ isolated() (
   export DBUS_SESSION_BUS_ADDRESS=disabled:
   if [[ $1 == */ravel-shell ]]; then
     export RAVEL_DISABLE_MPRIS=1 RAVEL_DISABLE_HYPRLAND_PIP_IPC=1
+    if [[ ${2:-} == --verify-agent-bridge || ${2:-} == --verify-palette ]]; then
+      export RAVEL_CLI_BIN="$CARGO_TARGET_DIR/debug/ravel"
+    fi
     if [[ ${2:-} == --verify-agent-bridge ]]; then
       # As in cloud-test, the freeze checks need the VM's user systemd.
-      export RAVEL_CLI_BIN="$CARGO_TARGET_DIR/debug/ravel"
       export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$UID/bus"
     fi
   else

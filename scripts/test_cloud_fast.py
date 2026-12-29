@@ -191,23 +191,32 @@ echo 'warnings=2'
         self.assertFalse(list((self.tmp / "active").iterdir()))
         self.assertIn("instances stop", (self.vm / "events").read_text())
 
-    def test_agent_bridge_alone_gets_cli_and_user_bus(self):
+    def test_palette_and_bridge_get_cli_but_only_bridge_gets_user_bus(self):
         self.env["RAVEL_CLI_BIN"] = "unexpected"
         self.fake("cargo", '''echo "$*" >> "$VM/cargo"
 mkdir -p "$CARGO_TARGET_DIR/debug"
 cp "$VM/test" "$CARGO_TARGET_DIR/debug/ravel"''')
         with (self.vm / "test").open("a") as script:
             script.write('''
-if [[ ${1:-} == --verify-agent-bridge ]]; then
+if [[ ${1:-} == --verify-agent-bridge || ${1:-} == --verify-palette ]]; then
   [[ $RAVEL_CLI_BIN == "$CARGO_TARGET_DIR/debug/ravel" && -x $RAVEL_CLI_BIN ]]
+else
+  [[ -z ${RAVEL_CLI_BIN+x} ]]
+fi
+if [[ ${1:-} == --verify-agent-bridge ]]; then
   [[ $DBUS_SESSION_BUS_ADDRESS == "unix:path=/run/user/$UID/bus" ]]
 else
-  [[ -z ${RAVEL_CLI_BIN+x} && $DBUS_SESSION_BUS_ADDRESS == disabled: ]]
+  [[ $DBUS_SESSION_BUS_ADDRESS == disabled: ]]
 fi
 ''')
-        self.invoke("--out", self.out, "--tests", "ravel-palette-tests", "--gates", "agent-bridge,peek")
-        self.assertEqual((self.vm / "cargo").read_text().splitlines(), ["build --locked -p ravel-cli"])
-        self.assertIn("verify-agent-bridge | PASS", (self.out / "summary.md").read_text())
+        for gates in ("palette", "agent-bridge", "agent-bridge,palette,peek"):
+            with self.subTest(gates=gates):
+                out = self.tmp / gates
+                self.invoke("--out", out, "--tests", "ravel-palette-tests", "--gates", gates)
+                self.assertEqual((self.vm / "cargo").read_text().splitlines(), ["build --locked -p ravel-cli"])
+                (self.vm / "cargo").unlink()
+                for gate in gates.split(","):
+                    self.assertIn(f"verify-{gate} | PASS", (out / "summary.md").read_text())
 
     def test_tampering_prevents_build(self):
         self.fake("ssh", '''cd "$VM"; export HOME="$VM"
