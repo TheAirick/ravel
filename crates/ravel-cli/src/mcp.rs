@@ -518,23 +518,16 @@ fn opt_str(args: &Value, key: &str) -> Option<String> {
                 Some(t.to_owned())
             }
         }
-        Value::Number(n) => Some(n.to_string()),
+        Value::Number(n) if key == "tab_id" && n.is_u64() => Some(n.to_string()),
         _ => None,
     })
 }
 
-/// Text exactly as given (spaces kept). A number is taken as its digits.
+/// Text exactly as given (spaces kept).
 fn opt_raw_string(args: &Value, key: &str) -> Option<String> {
-    args.get(key).and_then(|v| match v {
-        Value::String(s) => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
-        _ => None,
-    })
+    args.get(key)?.as_str().map(str::to_owned)
 }
 
-/// Checks a call's arguments against the tool's own schema, so a misspelt name or a wrong type is an
-/// error that says what to send, never silently ignored (`{"tab": 5}` must not act on another tab).
-/// Returns the arguments with `tab` read as `tab_id`. Unknown tools are reported later.
 // Keep the same small selector grammar as AuthReadPolicy::validateAgentCssSelector.
 // Only simple selectors and descendant/child combinators. No escapes or pseudo-classes.
 fn valid_selector(selector: &str) -> bool {
@@ -592,6 +585,9 @@ fn simple_selector(s: &str) -> bool {
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '#' | '.' | ' ' | '>' | '*'))
 }
 
+/// Checks a call's arguments against the tool's own schema, so a misspelt name or a wrong type is an
+/// error that says what to send, never silently ignored (`{"tab": 5}` must not act on another tab).
+/// Returns the arguments with `tab` read as `tab_id`. Unknown tools are reported later.
 fn check_tool_arguments(tool_name: &str, args: &Value) -> Result<Value, String> {
     let name = match tool_name {
         "leave_for_user" => "ravel_leave_for_user",
@@ -1516,7 +1512,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                     "tab_id": { "type": "string" },
                     "space": { "type": "string" },
                     "ref": { "type": "string" },
-                    "selector": { "type": "string" }
+                    "selector": { "type": "string", "maxLength": 1024 }
                 }
             }
         }),
@@ -1535,8 +1531,8 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                     "tab_id": { "type": "string" },
                     "space": { "type": "string" },
                     "ref": { "type": "string" },
-                    "selector": { "type": "string" },
-                    "value": { "type": "string" }
+                    "selector": { "type": "string", "maxLength": 1024 },
+                    "value": { "type": "string", "maxLength": 65536 }
                 },
                 "required": ["value"]
             }
@@ -1556,7 +1552,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                     "tab_id": { "type": "string" },
                     "space": { "type": "string" },
                     "ref": { "type": "string" },
-                    "selector": { "type": "string" },
+                    "selector": { "type": "string", "maxLength": 1024 },
                     "paths": {
                         "type": "array",
                         "items": { "type": "string" },
@@ -1581,7 +1577,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                 "properties": {
                     "tab_id": { "type": "string" },
                     "space": { "type": "string" },
-                    "text": { "type": "string" }
+                    "text": { "type": "string", "maxLength": 65536 }
                 },
                 "required": ["text"]
             }
@@ -1636,7 +1632,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                 "properties": {
                     "tab_id": { "type": "string" },
                     "space": { "type": "string" },
-                    "selector": { "type": "string" },
+                    "selector": { "type": "string", "maxLength": 1024 },
                     "text": { "type": "string" },
                     "ms": { "type": "integer", "maximum": 15000 },
                     "timeout_ms": { "type": "integer", "maximum": 15000 }
@@ -1994,6 +1990,22 @@ mod tests {
             assert!(check_tool_arguments(tool, &args).is_err(), "{tool}");
         }
         assert!(check_tool_arguments("ravel_click", &json!({"tab_id":2,"ref":"@e1"})).is_ok());
+    }
+
+    #[test]
+    fn anonymous_read_honors_default_trust_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("config.toml");
+        fs::write(&cfg, "[automation]\nenabled=true\ndefault_trust=\"off\"\n").unwrap();
+        let socket = dir.path().join("never.sock");
+        let input = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ravel_read","arguments":{"url":"https://example.com"}}}"#;
+        let (lines, hits) = with_socket(&socket, || call_mcp(input, &cfg, &socket), |_| {});
+        assert_eq!(hits, 0);
+        assert_eq!(lines[0]["result"]["isError"], true);
+        assert!(lines[0]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("trust_off"));
     }
 
     #[test]
