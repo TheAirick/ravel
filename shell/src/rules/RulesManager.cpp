@@ -897,8 +897,23 @@ QVariantList RulesManager::testUrl(QString const& rawUrl) const
 
 bool RulesManager::openInEditor(QString const& rawPath, int line)
 {
-    QString const path = rawPath.isEmpty() ? mainFilePath() : rawPath;
-    if (!QFileInfo(path).isFile())
+    QFileInfo const file(rawPath.isEmpty() ? mainFilePath() : rawPath);
+    if (!file.isAbsolute() || file.isSymLink() || !file.isFile())
+        return false;
+
+    // Even an explicit --rules file does not grant the editor access outside
+    // the profile. Check both the spelling and the resolved destination.
+    QDir const root(configDir());
+    QString const base = root.canonicalPath();
+    QString const path = file.canonicalFilePath();
+    if (base.isEmpty() || path.isEmpty() || QFileInfo(root.absolutePath()).isSymLink())
+        return false;
+    QString const relative = root.relativeFilePath(file.absoluteFilePath());
+    bool const dropIn = relative == QStringLiteral("rules.d/") + file.fileName()
+        && file.fileName().endsWith(QStringLiteral(".toml"))
+        && !QFileInfo(root.filePath(QStringLiteral("rules.d"))).isSymLink();
+    if ((!dropIn && relative != QStringLiteral("rules.toml"))
+        || path != QDir(base).filePath(relative))
         return false;
     int const ln = std::max(1, line);
     QStringList argv;

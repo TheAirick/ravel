@@ -27,36 +27,36 @@ const LAUNCHER_SPECS: &[LauncherSpec] = &[
         id: "walker",
         name: "Walker (Omarchy)",
         binaries: &["walker"],
-        command_snippet: "ravel palette list --dmenu | walker --dmenu --placeholder 'Ravel > ' | cut -f1 | xargs -r ravel palette exec",
-        adapter_doc: "# Walker (Omarchy) dmenu binding\nravel palette list --dmenu | walker --dmenu --placeholder 'Ravel > ' | cut -f1 | xargs -r ravel palette exec",
+        command_snippet: "ravel launchers connect -- walker",
+        adapter_doc: "# Walker (Omarchy) launcher setup\nravel launchers connect -- walker",
     },
     LauncherSpec {
         id: "vicinae",
         name: "Vicinae",
         binaries: &["vicinae"],
-        command_snippet: "ravel palette list --dmenu | vicinae dmenu --placeholder 'Ravel > ' | cut -f1 | xargs -r ravel palette exec",
-        adapter_doc: "# Vicinae dmenu binding\nravel palette list --dmenu | vicinae dmenu --placeholder 'Ravel > ' | cut -f1 | xargs -r ravel palette exec",
+        command_snippet: "ravel launchers connect -- vicinae",
+        adapter_doc: "# Vicinae launcher setup\nravel launchers connect -- vicinae",
     },
     LauncherSpec {
         id: "fuzzel",
         name: "Fuzzel",
         binaries: &["fuzzel"],
-        command_snippet: "ravel palette list --dmenu | fuzzel --dmenu --prompt 'Ravel > ' | cut -f1 | xargs -r ravel palette exec",
-        adapter_doc: "# Fuzzel dmenu binding\nravel palette list --dmenu | fuzzel --dmenu --prompt 'Ravel > ' | cut -f1 | xargs -r ravel palette exec",
+        command_snippet: "ravel launchers connect -- fuzzel",
+        adapter_doc: "# Fuzzel launcher setup\nravel launchers connect -- fuzzel",
     },
     LauncherSpec {
         id: "rofi",
         name: "Rofi",
         binaries: &["rofi"],
-        command_snippet: "ravel palette list --dmenu | rofi -dmenu -p 'Ravel' | cut -f1 | xargs -r ravel palette exec",
-        adapter_doc: "# Rofi dmenu binding\nravel palette list --dmenu | rofi -dmenu -p 'Ravel' | cut -f1 | xargs -r ravel palette exec",
+        command_snippet: "ravel launchers connect -- rofi",
+        adapter_doc: "# Rofi launcher setup\nravel launchers connect -- rofi",
     },
     LauncherSpec {
         id: "wofi",
         name: "Wofi",
         binaries: &["wofi"],
-        command_snippet: "ravel palette list --dmenu | wofi --dmenu --prompt 'Ravel' | cut -f1 | xargs -r ravel palette exec",
-        adapter_doc: "# Wofi dmenu binding\nravel palette list --dmenu | wofi --dmenu --prompt 'Ravel' | cut -f1 | xargs -r ravel palette exec",
+        command_snippet: "ravel launchers connect -- wofi",
+        adapter_doc: "# Wofi launcher setup\nravel launchers connect -- wofi",
     },
     LauncherSpec {
         id: "krunner",
@@ -69,15 +69,15 @@ const LAUNCHER_SPECS: &[LauncherSpec] = &[
         id: "tofi",
         name: "Tofi",
         binaries: &["tofi"],
-        command_snippet: "ravel palette list --dmenu | tofi --prompt-text 'Ravel > ' | cut -f1 | xargs -r ravel palette exec",
-        adapter_doc: "# Tofi dmenu binding\nravel palette list --dmenu | tofi --prompt-text 'Ravel > ' | cut -f1 | xargs -r ravel palette exec",
+        command_snippet: "ravel launchers connect -- tofi",
+        adapter_doc: "# Tofi launcher setup\nravel launchers connect -- tofi",
     },
     LauncherSpec {
         id: "anyrun",
         name: "Anyrun",
         binaries: &["anyrun"],
-        command_snippet: "ravel palette list --dmenu | anyrun --plugins libstdin.so | cut -f1 | xargs -r ravel palette exec",
-        adapter_doc: "# Anyrun stdin plugin binding\nravel palette list --dmenu | anyrun --plugins libstdin.so | cut -f1 | xargs -r ravel palette exec",
+        command_snippet: "ravel launchers connect -- anyrun",
+        adapter_doc: "# Anyrun launcher setup\nravel launchers connect -- anyrun",
     },
 ];
 
@@ -235,6 +235,18 @@ mod tests {
             ]
         );
         assert_eq!(found[3].program, link_fuzzel.to_string_lossy());
+    }
+
+    #[test]
+    fn launcher_setup_uses_a_single_literal_argument() {
+        for id in ["walker", "vicinae", "fuzzel", "rofi", "wofi", "tofi", "anyrun"] {
+            let command = format!("ravel launchers connect -- {id}");
+            assert_eq!(launcher_command_snippet(id), Some(command.as_str()));
+            assert_eq!(
+                launcher_adapter_snippet(id).unwrap().lines().last(),
+                Some(command.as_str())
+            );
+        }
     }
 
     #[test]

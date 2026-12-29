@@ -25,31 +25,31 @@ constexpr LauncherSpec kLaunchers[] = {
         "walker",
         "Walker (Omarchy)",
         { "walker" },
-        "ravel palette list --dmenu | walker --dmenu --placeholder 'Ravel > ' | cut -f1 | xargs -r ravel palette exec",
+        "ravel launchers connect -- walker",
     },
     {
         "vicinae",
         "Vicinae",
         { "vicinae" },
-        "ravel palette list --dmenu | vicinae dmenu --placeholder 'Ravel > ' | cut -f1 | xargs -r ravel palette exec",
+        "ravel launchers connect -- vicinae",
     },
     {
         "fuzzel",
         "Fuzzel",
         { "fuzzel" },
-        "ravel palette list --dmenu | fuzzel --dmenu --prompt 'Ravel > ' | cut -f1 | xargs -r ravel palette exec",
+        "ravel launchers connect -- fuzzel",
     },
     {
         "rofi",
         "Rofi",
         { "rofi" },
-        "ravel palette list --dmenu | rofi -dmenu -p 'Ravel' | cut -f1 | xargs -r ravel palette exec",
+        "ravel launchers connect -- rofi",
     },
     {
         "wofi",
         "Wofi",
         { "wofi" },
-        "ravel palette list --dmenu | wofi --dmenu --prompt 'Ravel' | cut -f1 | xargs -r ravel palette exec",
+        "ravel launchers connect -- wofi",
     },
     {
         "krunner",
@@ -61,13 +61,13 @@ constexpr LauncherSpec kLaunchers[] = {
         "tofi",
         "Tofi",
         { "tofi" },
-        "ravel palette list --dmenu | tofi --prompt-text 'Ravel > ' | cut -f1 | xargs -r ravel palette exec",
+        "ravel launchers connect -- tofi",
     },
     {
         "anyrun",
         "Anyrun",
         { "anyrun" },
-        "ravel palette list --dmenu | anyrun --plugins libstdin.so | cut -f1 | xargs -r ravel palette exec",
+        "ravel launchers connect -- anyrun",
     },
 };
 

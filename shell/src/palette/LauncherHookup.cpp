@@ -8,7 +8,7 @@
 #include <QJSEngine>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QStandardPaths>
+#include <QRegularExpression>
 
 namespace Ravel {
 
@@ -24,8 +24,12 @@ QString& launchWrapper()
 
 QString ravelCommand()
 {
-    QString const own = qEnvironmentVariable("RAVEL_BIN");
-    QStringList places { own };
+    QStringList places;
+#if RAVEL_BUILD_TESTS
+    places << qEnvironmentVariable("RAVEL_BIN");
+#endif
+    // main has already checked the wrapper against the immutable Nix store.
+    // A missing companion must never select an unrelated program on PATH.
     for (QString const& shell : { launchWrapper(), QCoreApplication::applicationFilePath() }) {
         if (!shell.isEmpty())
             places << QFileInfo(shell).absolutePath() + QStringLiteral("/ravel");
@@ -35,7 +39,7 @@ QString ravelCommand()
         if (!place.isEmpty() && file.isFile() && file.isExecutable())
             return file.absoluteFilePath();
     }
-    return QStandardPaths::findExecutable(QStringLiteral("ravel"));
+    return {};
 }
 
 }
@@ -87,6 +91,11 @@ void LauncherHookup::next()
     if (m_running || m_queue.isEmpty())
         return;
     QString const verb = m_queue.first()[0], launcher = m_queue.first()[1];
+    static QRegularExpression const validName(QStringLiteral("\\A[a-z0-9-]+\\z"));
+    if (!validName.match(launcher).hasMatch()) {
+        finish(false, false);
+        return;
+    }
     // Runic's palette reads Ravel by itself, and a profile that keeps nothing leaves nothing behind.
     if (launcher == QStringLiteral("runic") || !RavelConfig::instance()->persistenceEnabled()) {
         finish(true, false);
@@ -100,7 +109,7 @@ void LauncherHookup::next()
     m_running = true;
     m_process.setProcessEnvironment(HostEnvironment::forHostPrograms());
     m_limit.start();
-    m_process.start(command, { QStringLiteral("--json"), QStringLiteral("launchers"), verb, launcher });
+    m_process.start(command, { QStringLiteral("--json"), QStringLiteral("launchers"), verb, QStringLiteral("--"), launcher });
 }
 
 // Told from what the command says, not from its exit code: the engine collects every child process
