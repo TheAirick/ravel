@@ -90,6 +90,7 @@ private:
     bool m_persistenceEnabled { false };
     bool m_dirty { false };
     bool m_propagatingZoom { false };
+    double storedZoom(QString const& hostKey, bool recordUse) const;
     void touchHost(QString const& host) const;
     mutable QHash<QString, qint64> m_lastUsedMs;
     mutable qint64 m_lastUse { 0 };

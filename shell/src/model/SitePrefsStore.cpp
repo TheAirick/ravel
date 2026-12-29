@@ -575,7 +575,10 @@ void SitePrefsStore::applyYouTubePrefsToView(int tabId, RavelWebViewItem* view, 
     Q_UNUSED(tabId);
     if (!view || !view->hasLivePageView() || !isYouTubeHost(url))
         return;
-    view->runJavaScript(build_youtube_theater_sync_script(youtubeTheater()));
+    bool const theater = view->privateSession()
+        ? m_sitePrefs.value(QStringLiteral("youtube.com")).value(QStringLiteral("theater")).toBool()
+        : youtubeTheater();
+    view->runJavaScript(build_youtube_theater_sync_script(theater));
 }
 
 void SitePrefsStore::syncActiveTabNow()
@@ -734,7 +737,17 @@ double SitePrefsStore::zoomForUrl(QString const& rawUrl) const
     QString const hostKey = canonicalSiteKey(rawUrl);
     if (hostKey.isEmpty())
         return RavelWebViewItem::kDefaultZoomLevel;
-    QVariant const val = sitePref(hostKey, QStringLiteral("zoom"));
+    return storedZoom(hostKey, true);
+}
+
+double SitePrefsStore::storedZoom(QString const& hostKey, bool recordUse) const
+{
+    auto const it = m_sitePrefs.constFind(hostKey);
+    if (it == m_sitePrefs.cend())
+        return RavelWebViewItem::kDefaultZoomLevel;
+    if (recordUse)
+        touchHost(hostKey);
+    QVariant const val = it.value().value(QStringLiteral("zoom"));
     if (!val.isValid())
         return RavelWebViewItem::kDefaultZoomLevel;
     bool ok = false;
@@ -768,6 +781,7 @@ double SitePrefsStore::zoomForUrlInSession(QString const& rawUrl, bool isPrivate
         auto it = m_privateZoom.constFind(hostKey);
         if (it != m_privateZoom.constEnd())
             return roundedZoom(it.value());
+        return storedZoom(hostKey, false);
     }
     return zoomForUrl(rawUrl);
 }
@@ -782,7 +796,7 @@ void SitePrefsStore::setZoomForUrlInSession(QString const& rawUrl, double zoomLe
     if (hostKey.isEmpty() || !std::isfinite(zoomLevel))
         return;
     double const rounded = roundedZoom(zoomLevel);
-    double const normalZoom = zoomForUrl(rawUrl);
+    double const normalZoom = storedZoom(hostKey, false);
     if (std::abs(rounded - normalZoom) < 0.005 && std::abs(rounded - RavelWebViewItem::kDefaultZoomLevel) < 0.005) {
         if (m_privateZoom.remove(hostKey) > 0)
             emit prefsChanged();

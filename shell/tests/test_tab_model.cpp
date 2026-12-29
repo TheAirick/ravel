@@ -15512,7 +15512,7 @@ static void testResourceLimits()
         "RAV-506 staged windows count against process and tab limits");
     QTemporaryDir dir;
     QFile config(dir.filePath(QStringLiteral("config.toml")));
-    config.open(QIODevice::WriteOnly);
+    check(config.open(QIODevice::WriteOnly), "RAV-506 creates isolated lifecycle settings");
     config.write("[lifecycle]\nmax_awake_processes = 41\n");
     config.close();
     check(PopupLimits::awakeLimit({}) == 32 && PopupLimits::awakeLimit(config.fileName()) == 41,

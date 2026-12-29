@@ -89,10 +89,12 @@ void RibbonItem::inputsMayHaveChanged()
 QByteArray readRibbonIcon(QUrl const& url)
 {
     constexpr qint64 maxBytes = 1024 * 1024;
-    QString const path = url.toString();
-    QString const resource = url.scheme() == QLatin1String("qrc") && url.authority().isEmpty()
-        ? QLatin1Char(':') + url.path()
-        : path;
+    if (!url.scheme().isEmpty() && url.scheme() != QLatin1String("qrc"))
+        return {};
+    if (!url.authority().isEmpty())
+        return {};
+    QString const path = url.path();
+    QString const resource = url.scheme().isEmpty() ? path : QLatin1Char(':') + path;
     if (!resource.startsWith(QStringLiteral(":/")))
         return {};
     QFile file(resource);
