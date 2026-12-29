@@ -101,6 +101,25 @@ class Packaging(unittest.TestCase):
         self.shell(sign, False)
         self.assertFalse((self.d / "SHA256SUMS.sig").exists())
 
+    def test_release_round_trip(self):
+        portable = "ravel-0.1.0-nightly.15-linux-x86_64.tar.zst"
+        arch = "ravel-browser-bin-0.1.0-nightly.15-x86_64.pkg.tar.zst"
+        names = ("SHA256SUMS", "build-report.txt", "ravel-browser-bin.PKGBUILD",
+                 "ravel-browser-bin.SRCINFO", portable, portable + ".sha256", arch, arch + ".sha256")
+        files = {name: name.encode() for name in names}
+        data = io.BytesIO()
+        with tarfile.open(fileobj=data, mode="w") as archive:
+            root = tarfile.TarInfo(".")
+            root.type = tarfile.DIRTYPE
+            archive.addfile(root)
+            for name, contents in files.items():
+                member = tarfile.TarInfo("./" + name)
+                member.size = len(contents)
+                archive.addfile(member, io.BytesIO(contents))
+        data.seek(0)
+        receive("release", self.d, data)
+        self.assertEqual({p.name: p.read_bytes() for p in self.d.iterdir()}, files)
+
     def test_archives(self):
         for kind, good in (("fast", "summary.md"), ("arch", "out/result.txt"), ("release", "SHA256SUMS")):
             for attack, name in ((tarfile.SYMTYPE, good), (tarfile.LNKTYPE, good), (tarfile.CHRTYPE, good),

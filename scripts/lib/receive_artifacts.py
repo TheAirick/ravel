@@ -10,7 +10,7 @@ from pathlib import Path
 LAYOUT = {
     "arch": r"out/(?:result[.]txt|errors[.]txt|versions[.]txt|[a-z-]+[.]log)",
     "fast": r"(?:summary[.]md|logs/[A-Za-z0-9._+-]+)",
-    "release": r"(?:SHA256SUMS|build-report[.]txt|ravel-browser-bin[.](?:PKGBUILD|SRCINFO)|ravel-[a-zA-Z0-9.-]+[.]tar[.]zst(?:[.]sha256)?)",
+    "release": r"(?:SHA256SUMS|build-report[.]txt|ravel-browser-bin[.](?:PKGBUILD|SRCINFO)|ravel-[a-zA-Z0-9._-]+[.]tar[.]zst(?:[.]sha256)?)",
 }
 
 
