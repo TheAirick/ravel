@@ -198,7 +198,7 @@ void checkWindowDetachWhileRunning()
     QString const localIcon = QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/icons/ravel.svg");
     check(!read(localIcon).isEmpty() && readRibbonIcon(QUrl::fromLocalFile(localIcon)).isEmpty()
             && readRibbonIcon(QUrl(localIcon)).isEmpty(), "RAV-506 rejects local ribbon icons");
-    QUrl const resource(QStringLiteral("qrc:/ravel.svg"));
+    QUrl const resource(QStringLiteral("qrc:/icons/ravel.svg"));
     check(readRibbonIcon(resource) == read(localIcon), "RAV-506 accepts the embedded ribbon icon");
     item.setProperty("icon", resource);
     item.assumeGraphics(RibbonItem::Graphics::Card);
