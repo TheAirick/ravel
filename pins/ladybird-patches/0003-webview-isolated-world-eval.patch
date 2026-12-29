@@ -21,7 +21,7 @@
 +        .extension_load_serial = 1,
 +        .api_bootstrap_json = "{}"_string,
 +        // A root URL denotes dynamic code and must not reuse cached file bytecode.
-+        .files = { { String::formatted("moz-extension://{}/", world_name), source, ContentScriptWorld::Isolated } },
++        .files = { { MUST(String::formatted("moz-extension://{}/", world_name)), source, ContentScriptWorld::Isolated } },
 +        .run_at = ContentInjectionTime::DocumentStart,
 +    };
 +    page().async_inject_extension_content(traversable().id(), traversable().active_document().id(), injection, m_page_requests.track([complete = move(complete)](IPC::ReplyOr<Messages::WebContentServer::InjectExtensionContentResponse> reply) {
