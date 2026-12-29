@@ -8421,8 +8421,8 @@ QString rav62Ids(QVector<int> const& ids)
 void test_media_controller_rav62_spaces()
 {
     // 1. The Space filter for every Playing media × Paused media combination (§5.2).
-    for (QString const playing : { QStringLiteral("follow"), QStringLiteral("stay"), QStringLiteral("pause") }) {
-        for (QString const paused : { QStringLiteral("stay"), QStringLiteral("follow") }) {
+    for (QString const& playing : { QStringLiteral("follow"), QStringLiteral("stay"), QStringLiteral("pause") }) {
+        for (QString const& paused : { QStringLiteral("stay"), QStringLiteral("follow") }) {
             Rav62Fixture f;
             f.cfg.setMediaPlayingElsewhere(playing);
             f.cfg.setMediaPausedElsewhere(paused);
@@ -9932,7 +9932,7 @@ void test_media_controller_rav62_player_rules()
     }
 
     // S12: Playing elsewhere, all 3 settings — Space 1 play/pause never changes V.
-    for (QString const mode : { QStringLiteral("follow"), QStringLiteral("stay"), QStringLiteral("pause") }) {
+    for (QString const& mode : { QStringLiteral("follow"), QStringLiteral("stay"), QStringLiteral("pause") }) {
         Rav62Fixture f;
         f.cfg.setMediaPlayingElsewhere(mode);
         f.cfg.setMediaPausedElsewhere(QStringLiteral("stay"));
@@ -10246,9 +10246,9 @@ void test_media_controller_rav62_player_rules()
         {
             bool matrixOk = true;
             QString matrixDetail;
-            for (QString const left : { QStringLiteral("hide"), QStringLiteral("show") }) {
-                for (QString const pe : { QStringLiteral("stay"), QStringLiteral("follow") }) {
-                    for (QString const kp : { QStringLiteral("dismissed"), QStringLiteral("1h"), QStringLiteral("1d"), QStringLiteral("off") }) {
+            for (QString const& left : { QStringLiteral("hide"), QStringLiteral("show") }) {
+                for (QString const& pe : { QStringLiteral("stay"), QStringLiteral("follow") }) {
+                    for (QString const& kp : { QStringLiteral("dismissed"), QStringLiteral("1h"), QStringLiteral("1d"), QStringLiteral("off") }) {
                         // Play -> pause -> switch tab (stay in same Space).
                         {
                             Rav62Fixture f;
@@ -11991,6 +11991,7 @@ void test_before_unload_close_and_quit()
             .requestClosePreflight = {},
             .requestCloseWithoutPrompting = {},
             .answerBeforeUnload = [&](int tid, bool leave) { answers.append({ tid, leave }); },
+            .restoreDrainedTab = {},
         });
 
         QVector<int> promptedTabs;
@@ -12123,6 +12124,7 @@ void test_before_unload_close_and_quit()
             .requestClosePreflight = [&](int tid) { preflightRequests.append(tid); },
             .requestCloseWithoutPrompting = [&](int tid) { withoutPromptRequests.append(tid); },
             .answerBeforeUnload = [&](int tid, bool leave) { answers.append({ tid, leave }); },
+            .restoreDrainedTab = {},
         });
 
         int approvedCount = 0;
@@ -12205,6 +12207,7 @@ void test_before_unload_close_and_quit()
             .requestClosePreflight = [](int) {},
             .requestCloseWithoutPrompting = [&](int tid) { withoutPromptRequests.append(tid); },
             .answerBeforeUnload = {},
+            .restoreDrainedTab = {},
         });
         int approvedCount = 0;
         QObject::connect(&hangQuitMgr, &Ravel::TabManager::windowCloseApproved, &hangQuitMgr, [&]() { ++approvedCount; });
@@ -12229,6 +12232,7 @@ void test_before_unload_close_and_quit()
             },
             .requestCloseWithoutPrompting = {},
             .answerBeforeUnload = {},
+            .restoreDrainedTab = {},
         });
         int drainApproved = 0;
         QObject::connect(&drainHangMgr, &Ravel::TabManager::windowCloseApproved, &drainHangMgr, [&]() { ++drainApproved; });
@@ -12252,6 +12256,7 @@ void test_before_unload_close_and_quit()
             .requestClosePreflight = {},
             .requestCloseWithoutPrompting = {},
             .answerBeforeUnload = {},
+            .restoreDrainedTab = {},
         });
         int const archTab = archMgr.createTab(QStringLiteral("https://unsaved-form.example/"), false);
         int const otherTab = archMgr.createTab(QStringLiteral("https://active.example/"), true);
@@ -12287,6 +12292,7 @@ void test_before_unload_close_and_quit()
             .requestClosePreflight = [&](int tid) { preflightRequests.append(tid); },
             .requestCloseWithoutPrompting = [&](int tid) { withoutPromptRequests.append(tid); },
             .answerBeforeUnload = {},
+            .restoreDrainedTab = {},
         });
 
         int bulkCancelledCount = 0;
@@ -12425,6 +12431,7 @@ void test_before_unload_close_and_quit()
             .requestClosePreflight = [](int) {},
             .requestCloseWithoutPrompting = {},
             .answerBeforeUnload = {},
+            .restoreDrainedTab = {},
         });
         int restartApproved = 0;
         int restartCancelled = 0;
@@ -13054,6 +13061,92 @@ void test_rav74_cross_site_favicon_clearing()
         "RAV-74 #5: headless navigateActive keeps favicon on same-site navigation and drops it on cross-site navigation");
 }
 
+void test_rav490_space_switch_loaded_tab()
+{
+    Ravel::TabManager tabs;
+    tabs.setAutoSaveEnabled(false);
+    QString const home = tabs.activeWorkspaceId();
+    QString const work = tabs.createWorkspace(QStringLiteral("Work"));
+    auto showing = [&](int id) {
+        return id >= 0 && tabs.activeTabId() == id && tabs.startPageState() == QStringLiteral("none");
+    };
+
+    int const today = tabs.createTab(QStringLiteral("https://today.example/"), true);
+    tabs.nextWorkspace();
+    check(tabs.activeWorkspaceId() == work && tabs.activeTabId() == -1 && tabs.quietResting()
+            && tabs.startPageState() == QStringLiteral("resting") && tabs.rowCount() == 1,
+        "RAV-490: an empty Space rests without creating a tab");
+    int const report = tabs.createTab(QStringLiteral("https://report.example/"), true);
+    tabs.previousWorkspace();
+    check(tabs.activeWorkspaceId() == home && showing(today),
+        "RAV-490: cycling Spaces returns directly to the Today tab");
+
+    QString const parent = tabs.createGroup(QStringLiteral("Projects"), true);
+    QString const folder = tabs.createGroup(QStringLiteral("Reading"), true, QColor(), parent);
+    int const pinned = tabs.createTabInGroup(folder, QStringLiteral("https://reading.example/"), true);
+    tabs.setGroupExpanded(parent, false);
+    check(tabs.switchWorkspaceByIndex(1) && showing(report) && tabs.workspaceLastActiveTabId(home) == pinned
+            && tabs.switchWorkspaceByIndex(0) && showing(pinned) && tabs.isTabInCollapsedFolder(pinned),
+        "RAV-490: return to the pinned page inside a folded ancestor without expanding it");
+
+    int const second = tabs.createTabInGroup(folder, QStringLiteral("https://second.example/"), true);
+    QString const split = tabs.splitTabs(pinned, second);
+    tabs.activateTab(pinned);
+    check(!split.isEmpty() && tabs.switchWorkspace(work) && tabs.switchWorkspace(home)
+            && showing(pinned) && tabs.activeSplitGroupId() == split && tabs.isTabInActiveSplit(second),
+        "RAV-490: a folded Split View returns with the same pane focused");
+
+    int const essential = tabs.createTab(QStringLiteral("https://mail.example/"), false);
+    tabs.setTabEssential(essential, true);
+    tabs.activateTab(essential);
+    check(tabs.switchWorkspace(work) && showing(report) && tabs.switchWorkspace(home) && showing(pinned),
+        "RAV-490: leaving an Essential uses each Space's own last page");
+    tabs.beginDraft();
+    check(tabs.switchWorkspace(work) && tabs.switchWorkspace(home) && showing(pinned),
+        "RAV-490: an untouched New Tab does not replace the last page");
+
+    tabs.activateTab(today);
+    tabs.switchWorkspace(work);
+    tabs.setTabLifecycleState(today, Ravel::LifecycleState::Frozen);
+    check(!tabs.isTabUnloaded(today) && tabs.switchWorkspace(home) && showing(today)
+            && tabs.tabLifecycleState(today) == QStringLiteral("active"),
+        "RAV-490: a frozen page is still loaded and resumes on return");
+
+    tabs.beginDraft();
+    int const loading = tabs.commitDraft(QStringLiteral("https://opening.example/"));
+    check(tabs.startPageState() == QStringLiteral("handoff") && tabs.switchWorkspace(work)
+            && tabs.switchWorkspace(home) && showing(loading),
+        "RAV-490: a newly committed page returns directly during Start Page handoff");
+
+    Ravel::TabManager fallback;
+    fallback.setAutoSaveEnabled(false);
+    QString const origin = fallback.activeWorkspaceId();
+    QString const away = fallback.createWorkspace(QStringLiteral("Away"));
+    int const pin = fallback.createTab(QStringLiteral("https://pin.example/"), true);
+    fallback.setTabPinned(pin, true);
+    int const last = fallback.createTab(QStringLiteral("https://last.example/"), true);
+    int const background = fallback.createTab(QStringLiteral("https://background.example/"), false);
+    fallback.switchWorkspace(away);
+    fallback.unloadTab(last);
+    check(fallback.switchWorkspace(origin) && fallback.activeTabId() == pin && fallback.isTabUnloaded(last),
+        "RAV-490: an unloaded last tab yields to the most recently used loaded pin");
+    fallback.switchWorkspace(away);
+    fallback.closeTab(pin);
+    check(fallback.switchWorkspace(origin) && fallback.activeTabId() == background,
+        "RAV-490: a closed last tab leaves a loaded background page available");
+    fallback.switchWorkspace(away);
+    fallback.registerWindowActiveTab(QStringLiteral("other"), background);
+    check(fallback.switchWorkspace(origin) && fallback.activeTabId() == -1 && fallback.quietResting(),
+        "RAV-490: switching Spaces never takes a page from another window");
+    fallback.unregisterWindowActiveTab(QStringLiteral("other"));
+    fallback.switchWorkspace(away);
+    fallback.unloadTab(background);
+    check(fallback.switchWorkspace(origin) && fallback.activeTabId() == -1 && fallback.quietResting()
+            && fallback.startPageState() == QStringLiteral("resting")
+            && fallback.isTabUnloaded(last) && fallback.isTabUnloaded(background),
+        "RAV-490: returning to an entirely unloaded Space leaves its tabs unloaded");
+}
+
 void test_rav76_workspace_last_active_tab_id()
 {
     Ravel::TabManager mgr;
@@ -13616,6 +13709,7 @@ void test_rav265_closed_together_comes_back_together()
             .requestClosePreflight = [](int) {},
             .requestCloseWithoutPrompting = [](int) {},
             .answerBeforeUnload = {},
+            .restoreDrainedTab = {},
         });
         int const a = m.createTab(url("a"), true);
         int const b = m.createTab(url("b"), false);
@@ -13929,6 +14023,7 @@ void test_rav268_closed_folder_comes_back()
             .requestClosePreflight = [](int) {},
             .requestCloseWithoutPrompting = [](int) {},
             .answerBeforeUnload = {},
+            .restoreDrainedTab = {},
         });
         QString const folder = m.createGroup(QStringLiteral("Asks"), true);
         m.createTabInGroup(folder, url(QStringLiteral("a")), true);
@@ -15402,6 +15497,7 @@ int main(int argc, char* argv[])
     test_rav74_manual_vs_auto_pip_return();
     test_rav74_auto_pip_just_paused_video();
     test_rav74_cross_site_favicon_clearing();
+    test_rav490_space_switch_loaded_tab();
     test_rav76_workspace_last_active_tab_id();
     test_rav88_space_switch_replaces_rows_cleanly();
     test_workspace_reordering();

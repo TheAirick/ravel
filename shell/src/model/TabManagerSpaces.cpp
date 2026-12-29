@@ -2025,37 +2025,33 @@ bool TabManager::switchWorkspace(QString const& id)
     emit workspacesChanged();
     emit startPageShortcutsChanged();
 
-    // RAV-67: Activate incoming workspace's lastActiveTabId or MRU tab ONLY if already awake
-    // and not in a collapsed folder; never wake a sleeping tab on Space switch.
-    int targetTabId = -1;
+    // RAV-490: returning to a Space is different from closing a tab. A folded
+    // folder only hides rows, and a frozen page is still loaded. activateTab()
+    // thaws it without reloading. Never choose a discarded page or another window's tab.
     QSet<int> const otherWindowTabs = activeTabIdsInOtherWindows(QStringLiteral("main"));
-    if (auto const* nextWs = workspaceById(id); nextWs && nextWs->lastActiveTabId >= 0) {
-        if (auto const* t = tabById(nextWs->lastActiveTabId);
-            t && !t->isEssential && !t->isDraftTab && t->workspaceId == id
-            && isTabAwake(*t) && !isTabInCollapsedFolder(*t) && !otherWindowTabs.contains(t->id)) {
-            targetTabId = t->id;
-        }
-    }
-    if (targetTabId < 0)
-        targetTabId = pickNextTabId(id, {}, -1, QStringLiteral("main"), /*allowEssentials=*/false);
-    if (targetTabId < 0 && isAutomationWorkspace(id)) {
-        // Live Peek into Automation Space: show the newest awake agent tab instead of a Start Page,
-        // while still never waking any sleeping tab.
-        qint64 bestStamp = 0;
-        for (auto const& t : m_tabs) {
-            if (t.isEssential || t.isDraftTab || t.leftForUser || t.workspaceId != id)
+    auto available = [&](TabEntry const& tab) {
+        return tab.workspaceId == id && !tab.isEssential && !tab.isDraftTab && !tab.leftForUser
+            && tab.isLoaded && !otherWindowTabs.contains(tab.id);
+    };
+    auto const* nextWs = workspaceById(id);
+    auto const* target = nextWs ? tabById(nextWs->lastActiveTabId) : nullptr;
+    if (!target || !available(*target)) {
+        // Prefer the most recently used page, including pins. A background
+        // page only wins if no visited page remains. Unvisited agent tabs
+        // are for the Automation Space unless explicitly selected above.
+        target = nullptr;
+        bool const automation = isAutomationWorkspace(id);
+        for (auto const& tab : m_tabs) {
+            if (!available(tab) || (tab.agentOpened && !tab.userVisited && !automation))
                 continue;
-            if (!isTabAwake(t) || isTabInCollapsedFolder(t) || otherWindowTabs.contains(t.id))
-                continue;
-            if (t.lastActivatedMs >= bestStamp) {
-                bestStamp = t.lastActivatedMs;
-                targetTabId = t.id;
-            }
+            if (!target || tab.lastUsedMs > target->lastUsedMs
+                || (tab.lastUsedMs == target->lastUsedMs && tab.lastActivatedMs > target->lastActivatedMs))
+                target = &tab;
         }
     }
 
-    if (targetTabId >= 0) {
-        activateTab(targetTabId);
+    if (target) {
+        activateTab(target->id);
     } else {
         deactivateActiveTabInternal();
         emit structureChanged();
