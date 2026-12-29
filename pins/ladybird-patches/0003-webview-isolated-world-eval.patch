@@ -1,0 +1,41 @@
+--- a/Libraries/LibWebView/ViewImplementation.h
++++ b/Libraries/LibWebView/ViewImplementation.h
+@@ -603,2 +603,3 @@
+     void run_javascript(String const&);
++    void run_javascript_isolated(String const&, StringView world_name, Function<void(Optional<String>)>);
+     void js_console_input(String const&, DevTools::DevToolsDelegate::OnScriptEvaluationComplete);
+--- a/Libraries/LibWebView/ViewImplementation.cpp
++++ b/Libraries/LibWebView/ViewImplementation.cpp
+@@ -3697,1 +3697,32 @@
++// Evaluate in a named wrapper world, bound to the current top-level document.
++// Only return a string result. A navigation, exception or lost reply fails closed.
++void ViewImplementation::run_javascript_isolated(String const& source, StringView world_name, Function<void(Optional<String>)> complete)
++{
++    using namespace Web::WebExtensions;
++    if (!has_traversable() || !traversable().active_document().host() || !page().is_open()) {
++        complete({});
++        return;
++    }
++    ContentInjection injection {
++        .extension_uuid = MUST(String::from_utf8(world_name)),
++        .extension_load_serial = 1,
++        .api_bootstrap_json = "{}"_string,
++        // A root URL denotes dynamic code and must not reuse cached file bytecode.
++        .files = { { String::formatted("moz-extension://{}/", world_name), source, ContentScriptWorld::Isolated } },
++        .run_at = ContentInjectionTime::DocumentStart,
++    };
++    page().async_inject_extension_content(traversable().id(), traversable().active_document().id(), injection, m_page_requests.track([complete = move(complete)](IPC::ReplyOr<Messages::WebContentServer::InjectExtensionContentResponse> reply) {
++        if (!reply.is_error() && reply.value().outcome() == ContentInjectionOutcome::Done) {
++            if (auto result = reply.value().take_result(); result.has_value()) {
++                auto json = JsonValue::from_string(*result);
++                if (!json.is_error() && json.value().is_string()) {
++                    complete(json.value().as_string());
++                    return;
++                }
++            }
++        }
++        complete({});
++    }));
++}
++
+ void ViewImplementation::js_console_input(String const& js_source, DevTools::DevToolsDelegate::OnScriptEvaluationComplete on_complete)

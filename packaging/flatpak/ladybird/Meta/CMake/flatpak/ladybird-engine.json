@@ -897,6 +897,10 @@
         {
           "type": "patch",
           "path": "../../../patches/0002-getter-only-message.patch"
+        },
+        {
+          "type": "patch",
+          "path": "../../../patches/0003-webview-isolated-world-eval.patch"
         }
       ],
       "build-options": {

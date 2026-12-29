@@ -139,6 +139,7 @@
       ladybirdSdkHeaders = "CacheLevel.h IsPrivate.h SiteBinding.h";
 
       # RAV-59 patch queue: pins/ladybird-patches/NNNN-short-name.patch, in name order.
+      # Includes 0003-webview-isolated-world-eval.patch for browser-owned scripts.
       ladybirdQueuePatches =
         let
           dir = ./pins/ladybird-patches;
