@@ -247,7 +247,34 @@ _LINK_TARGET = re.compile(
     r"""[ \t]*https?://[^\s`<>()\\]+(?:[ \t]+(?:"[^"`\\\n]*"|'[^'`\\\n]*'|\([^`()\\\n]*\)))?[ \t]*""",
     re.I,
 )
-_CODE_SPAN = re.compile(r"(?<![\\`])(`+)(?!`)[^\n]*?(?<!`)\1(?!`)")
+
+
+def _outside_inline_code(line: str) -> str | None:
+    """Return visible prose, or None if a backtick run has no matching close."""
+    if "`" not in line:
+        return line
+    plain = []
+    width = 0
+    i = 0
+    while i < len(line):
+        if line[i] == "`":
+            start = i
+            while i < len(line) and line[i] == "`":
+                i += 1
+            if not width:
+                width = i - start
+                plain.append(" ")
+            elif i - start == width:
+                width = 0
+        elif width:
+            # Backslashes are literal in code, even just before its closing run.
+            i += 1
+        else:
+            # Consume each escape pair together, including a doubled backslash.
+            end = i + (2 if line[i] == "\\" else 1)
+            plain.append(line[i:end])
+            i = end
+    return None if width else "".join(plain)
 
 
 def markup_problems(text: str) -> list[str]:
@@ -260,8 +287,16 @@ def markup_problems(text: str) -> list[str]:
         if not target or not closing.match(text, target.end()):
             problems.append("use only simple HTTP or HTTPS links without backticks")
             break
-    plain = text if problems else _CODE_SPAN.sub("", text)
-    if re.search(r"<[a-zA-Z/!]", plain):
+    # Markdown can carry a span across lines. If any delimiter is ambiguous,
+    # validate the whole original text, including previously matched spans.
+    lines = []
+    for number, line in enumerate(text.splitlines(), 1):
+        plain = _outside_inline_code(line)
+        if plain is None:
+            problems.append(f"line {number}: unclosed inline code span (close it on the same line)")
+            break
+        lines.append(plain)
+    if re.search(r"<[a-zA-Z/!]", text if problems else "\n".join(lines)):
         problems.append("raw HTML is not allowed outside inline code")
     return problems
 

@@ -235,6 +235,22 @@ class PlainWordsTests(unittest.TestCase):
 
 
 class ChangelogCheckTests(unittest.TestCase):
+    def test_inline_code_delimiters(self):
+        for good in ("`<script>`", "`javascript:alert(1)`", r"\\`<script>`", r"\\\\`<img>`",
+                     r"`<script>\`", "``one ` <img> ``", "`one `` <svg> `", r"\`literal"):
+            with self.subTest(good=good):
+                self.assertEqual(changelog.markup_problems(good), [])
+        for bad in (r"\`<script>`", r"`foo\` <script>", "``foo`", "`foo``"):
+            with self.subTest(bad=bad):
+                self.assertTrue(changelog.markup_problems(bad))
+
+    def test_unclosed_code_checks_the_entire_raw_text(self):
+        for bad in ("`<img>`\nunfinished `", "unfinished `\n`<img>`", "<img>\nunfinished `"):
+            with self.subTest(bad=bad):
+                problems = changelog.markup_problems(bad)
+                self.assertTrue(any("unclosed inline code" in p for p in problems), problems)
+                self.assertTrue(any("raw HTML" in p for p in problems), problems)
+
     def test_good(self):
         text = changelog.CHANGELOG_INTRO + "\n" + GOOD_HEADER + "\n\n### Fixed\n\n- **It works.** Really it does.\n"
         self.assertEqual(changelog.check_changelog(text), [])
@@ -266,6 +282,24 @@ class ChangelogCheckTests(unittest.TestCase):
 
 
 class CheckCommandTests(RepoCase):
+    def test_unclosed_code_in_changelog_intro(self):
+        original = self.changelog.read_text()
+        for bad in ("`", "`foo\nbar`", "`foo\nbar` <script>alert(1)</script> `",
+                    "`foo\nbar` <img src=x onerror=alert(1)> `", "```\nfoo\n```",
+                    "~~~\n`foo\n~~~", "    `foo\nbar` <svg> `",
+                    r"\\`foo` <script>alert(1)</script> `",
+                    r"\\\\`foo` <script>alert(1)</script> `"):
+            with self.subTest(bad=bad):
+                text = bad + "\n\n" + original
+                problems = changelog.check_changelog(text)
+                self.assertTrue(any("unclosed inline code" in p for p in problems), problems)
+                if "<" in bad:
+                    self.assertTrue(any("raw HTML" in p for p in problems), problems)
+                self.changelog.write_text(text)
+                code, _, err = self.run_main("--check")
+                self.assertEqual(code, 1, err)
+                self.assertIn("unclosed inline code", err)
+
     def test_ok_with_no_fragments(self):
         code, out, _ = self.run_main("--check")
         self.assertEqual(code, 0)
