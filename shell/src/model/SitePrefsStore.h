@@ -90,6 +90,9 @@ private:
     bool m_persistenceEnabled { false };
     bool m_dirty { false };
     bool m_propagatingZoom { false };
+    void touchHost(QString const& host) const;
+    mutable QHash<QString, qint64> m_lastUsedMs;
+    mutable qint64 m_lastUse { 0 };
     QHash<QString, QVariantMap> m_sitePrefs;
     QHash<QString, double> m_privateZoom;
 

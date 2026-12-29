@@ -31,7 +31,7 @@ namespace {
 
 QString encode_favicon_data_url(Gfx::Bitmap const& bitmap)
 {
-    if (bitmap.width() <= 0 || bitmap.height() <= 0)
+    if (bitmap.width() <= 0 || bitmap.height() <= 0 || bitmap.width() > 128 || bitmap.height() > 128)
         return {};
 
     QImage::Format format = QImage::Format_Invalid;
@@ -67,7 +67,8 @@ QString encode_favicon_data_url(Gfx::Bitmap const& bitmap)
     if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "PNG"))
         return {};
 
-    return QStringLiteral("data:image/png;base64,") + QString::fromLatin1(pngBytes.toBase64());
+    QString const result = QStringLiteral("data:image/png;base64,") + QString::fromLatin1(pngBytes.toBase64());
+    return result.size() <= 64 * 1024 ? result : QString();
 }
 
 }
@@ -215,11 +216,22 @@ void RavelWebViewItem::setCornerRadius(qreal radius)
     update();
 }
 
-void RavelWebViewItem::updateFaviconFromBitmap(Optional<Gfx::Bitmap const&> bitmap)
+void RavelWebViewItem::queueFavicon(Optional<Gfx::Bitmap const&> bitmap)
 {
+    // Reject oversized backing stores before retaining the engine bitmap.
+    if (bitmap.has_value() && (bitmap->width() > 128 || bitmap->height() > 128))
+        return;
+    m_queuedFavicon = bitmap.has_value() ? &*bitmap : nullptr;
+    m_faviconTimer.start();
+}
+
+void RavelWebViewItem::flushFavicon()
+{
+    m_faviconTimer.stop();
     QString nextSource;
-    if (bitmap.has_value())
-        nextSource = encode_favicon_data_url(*bitmap);
+    if (m_queuedFavicon)
+        nextSource = encode_favicon_data_url(*m_queuedFavicon);
+    m_queuedFavicon.clear();
     m_faviconUrl = nextSource.isEmpty() ? QString() : m_url;
     if (m_faviconSource == nextSource)
         return;
@@ -268,6 +280,23 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
     setAcceptHoverEvents(true);
     setActiveFocusOnTab(true);
     setCursor(Qt::ArrowCursor);
+
+    for (auto* timer : { &m_titleTimer, &m_urlTimer, &m_faviconTimer }) {
+        timer->setSingleShot(true);
+        timer->setInterval(timer == &m_faviconTimer ? 250 : 150);
+    }
+    connect(&m_titleTimer, &QTimer::timeout, this, &RavelWebViewItem::flushPageTitle);
+    connect(&m_urlTimer, &QTimer::timeout, this, &RavelWebViewItem::flushPageUrl);
+    connect(&m_faviconTimer, &QTimer::timeout, this, &RavelWebViewItem::flushFavicon);
+    connect(this, &RavelWebViewItem::aboutToNavigate, this, &RavelWebViewItem::flushPageMetadata);
+    connect(this, &RavelWebViewItem::pageViewUnloaded, this, [this] {
+        m_titleTimer.stop();
+        m_urlTimer.stop();
+        m_faviconTimer.stop();
+        m_queuedFavicon.clear();
+        m_queuedUrl.clear();
+        m_queuedTitle.clear();
+    });
 
     m_dmaBufReleaseTimer.setSingleShot(true);
     m_dmaBufReleaseTimer.setInterval(16);

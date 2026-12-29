@@ -7,6 +7,9 @@
 #include "engine/GlassBridge.h"
 #include "engine/HoverOverlayRenderer.h"
 #include "engine/RavelWebViewItem.h"
+#include "engine/StringUtils.h"
+#include "model/DownloadsManager.h"
+#include <LibGfx/Bitmap.h>
 #include "ipc/ShellHandoff.h"
 #include "lifecycle/DiscardBlockers.h"
 #include "lifecycle/DiscardSnapshot.h"
@@ -15443,6 +15446,108 @@ void test_rav464_automation_space_sandboxed_seeding_and_transitions()
         "RAV-464: flipping allow_agent_auth under logins=sandboxed does not spuriously unload or wipe snapshots");
 }
 
+namespace Ravel {
+
+namespace PopupLimits {
+bool admit(QList<qint64>&, qint64);
+int awakeLimit(QString const&);
+bool hasRoom(TabManager const&, int, int);
+}
+
+struct PageMetadataTest {
+    static void run()
+    {
+        RavelWebViewItem view;
+        view.queuePageUrl(QStringLiteral("https://example.org/"));
+        int titles = 0, urls = 0, icons = 0;
+        QObject::connect(&view, &RavelWebViewItem::titleChanged, [&] { ++titles; });
+        QObject::connect(&view, &RavelWebViewItem::urlChanged, [&] { ++urls; });
+        QObject::connect(&view, &RavelWebViewItem::faviconSourceChanged, [&] { ++icons; });
+        auto small = MUST(Gfx::Bitmap::create(Gfx::BitmapFormat::BGRA8888, { 128, 128 }));
+        auto big = MUST(Gfx::Bitmap::create(Gfx::BitmapFormat::BGRA8888, { 129, 1 }));
+        view.queueFavicon(*big);
+        check(!view.m_faviconTimer.isActive(), "RAV-506 rejects oversized favicon before encoding");
+        for (int i = 0; i < 100; ++i) {
+            view.queuePageUrl(QStringLiteral("https://example.org/%1").arg(i));
+            view.queuePageTitle(utf16_string_from_qstring(QStringLiteral("\n\u061c\u202e\u2066Title%1\u007f").arg(i)), {});
+            view.queueFavicon(*small);
+        }
+        check(!titles && !urls && !icons && view.m_titleTimer.interval() == 150
+                && view.m_urlTimer.interval() == 150 && view.m_faviconTimer.interval() == 250,
+            "RAV-506 a burst queues three trailing updates");
+        QEventLoop loop;
+        QTimer::singleShot(400, &loop, &QEventLoop::quit);
+        loop.exec();
+        check(titles == 1 && urls == 1 && icons == 1 && view.title() == QStringLiteral("Title99")
+                && view.url().endsWith(QStringLiteral("/99")) && view.faviconSource().size() <= 65536,
+            "RAV-506 one sanitized title, final address and bounded PNG per burst");
+        view.queuePageTitle(utf16_string_from_qstring(QString(4096, QChar('x'))), {});
+        view.queueFavicon({});
+        view.queuePageUrl(QStringLiteral("https://other.example/"));
+        check(view.title().size() == 512 && titles == 2 && icons == 2 && urls == 2
+                && !view.m_titleTimer.isActive() && !view.m_faviconTimer.isActive(),
+            "RAV-506 changing origin flushes and caps metadata immediately");
+        view.queuePageTitle(utf16_string_from_qstring(QStringLiteral("discarded")), {});
+        emit view.pageViewUnloaded();
+        view.flushPageMetadata();
+        check(titles == 2, "RAV-506 unloaded pages cannot deliver a late title");
+    }
+};
+
+}
+
+static void testResourceLimits()
+{
+    using namespace Ravel;
+    PageMetadataTest::run();
+    QList<qint64> burst, other;
+    check(PopupLimits::admit(burst, 0) && PopupLimits::admit(burst, 100)
+            && PopupLimits::admit(burst, 200) && !PopupLimits::admit(burst, 4999)
+            && PopupLimits::admit(other, 4999) && PopupLimits::admit(burst, 5000)
+            && !PopupLimits::admit(burst, 5001),
+        "RAV-506 popup allowance slides independently per source");
+    TabManager manager;
+    check(PopupLimits::hasRoom(manager, 32, 31) && !PopupLimits::hasRoom(manager, 32, 32)
+            && !PopupLimits::hasRoom(manager, 300, 200),
+        "RAV-506 staged windows count against process and tab limits");
+    QTemporaryDir dir;
+    QFile config(dir.filePath(QStringLiteral("config.toml")));
+    config.open(QIODevice::WriteOnly);
+    config.write("[lifecycle]\nmax_awake_processes = 41\n");
+    config.close();
+    check(PopupLimits::awakeLimit({}) == 32 && PopupLimits::awakeLimit(config.fileName()) == 41,
+        "RAV-506 default and explicit lifecycle process limits");
+
+    DownloadsManager downloads(true);
+    auto put = [&](int id, QString const& state) {
+        downloads.upsertDownloadForTesting(QString::number(id), {}, {}, {}, 0, 1, state);
+    };
+    for (int i = 0; i <= 200; ++i)
+        put(i, QStringLiteral("downloading"));
+    check(downloads.items().size() == 201 && downloads.activeCount() == 201,
+        "RAV-506 all active downloads survive overflow");
+    put(1, QStringLiteral("completed"));
+    put(2, QStringLiteral("cancelled"));
+    put(3, QStringLiteral("failed"));
+    put(201, QStringLiteral("completed"));
+    check(downloads.items().size() == 200 && downloads.activeCount() == 198
+            && downloads.items().at(198).toMap().value(QStringLiteral("id")) == QStringLiteral("3"),
+        "RAV-506 evicts oldest settled downloads including on completion");
+
+    SitePrefsStore prefs;
+    prefs.setPrefsPathForTesting(dir.filePath(QStringLiteral("prefs.json")));
+    QString const key = QStringLiteral("zoom");
+    for (int i = 0; i < 2000; ++i)
+        prefs.setSitePref(QString::number(i), key, 2);
+    prefs.sitePref(QStringLiteral("0"), key);
+    prefs.setSitePref(QStringLiteral("new"), key, 3);
+    check(!prefs.sitePref(QStringLiteral("1"), key).isValid() && prefs.saveNow() && prefs.load(),
+        "RAV-506 removes the least recently used host and saves the bounded store");
+    prefs.setSitePref(QStringLiteral("newer"), key, 4);
+    check(prefs.sitePref(QStringLiteral("0"), key).isValid() && !prefs.sitePref(QStringLiteral("2"), key).isValid(),
+        "RAV-506 host recency survives a restart");
+}
+
 int main(int argc, char* argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -15451,6 +15556,7 @@ int main(int argc, char* argv[])
     if (argc >= 3 && QByteArray(argv[1]) == "--rav55-crash-mid-save")
         return run_rav55_crash_mid_save_child(QString::fromLocal8Bit(argv[2]));
 
+    testResourceLimits();
     test_tab_creation_switching_and_closing();
     test_rav265_closed_together_comes_back_together();
     test_rav264_split_moves_and_take_out();

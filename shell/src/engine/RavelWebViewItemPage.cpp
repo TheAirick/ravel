@@ -285,6 +285,7 @@ bool RavelWebViewItem::handPageOver(RavelWebViewItem& from, std::function<void()
     if (!makeReceiver || !from.canHandOverPage() || s_pendingAdoptedPageView)
         return false;
 
+    from.flushPageMetadata();
     PageHandover state;
     state.url = from.m_url;
     state.title = from.m_title;
@@ -350,6 +351,72 @@ void RavelWebViewItem::componentComplete()
     emit RavelWebViewRegistry::instance()->viewAdded(this);
     if (!m_deferredLoad)
         ensurePageView();
+}
+
+static QString boundedPageTitle(Utf16String const& title)
+{
+    // Limit work before transcoding, including on a long run of controls.
+    auto const count = std::min<size_t>(512, title.length_in_code_units());
+    QString result;
+    result.reserve(count);
+    for (size_t i = 0; i < count; ++i) {
+        auto const c = title.code_unit_at(i);
+        if (c < 0x20 || (c >= 0x7f && c <= 0x9f) || c == 0x061c || c == 0x200e || c == 0x200f
+            || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069))
+            continue;
+        result.append(QChar(c));
+    }
+    if (!result.isEmpty() && result.back().isHighSurrogate())
+        result.chop(1);
+    return result;
+}
+
+void RavelWebViewItem::queuePageTitle(Utf16String const& title, QString const& address)
+{
+    m_queuedTitle = boundedPageTitle(title);
+    m_queuedTitleIsAddress = !address.isEmpty() && m_queuedTitle == address;
+    m_titleTimer.start();
+}
+
+void RavelWebViewItem::flushPageTitle()
+{
+    m_titleTimer.stop();
+    m_titleIsPageAddress = m_queuedTitleIsAddress;
+    if (m_title != m_queuedTitle) {
+        m_title = m_queuedTitle;
+        emit titleChanged();
+    }
+}
+
+void RavelWebViewItem::queuePageUrl(QString const& url)
+{
+    // An origin change must revoke the old page's authority immediately.
+    auto const origin = normalizedOriginKey(url);
+    if (origin.isEmpty() || origin != normalizedOriginKey(m_url)) {
+        flushPageMetadata();
+        applyUrlChange(url);
+        return;
+    }
+    // Invalidate outstanding requests even during a continuous history burst.
+    ++m_navigationGeneration;
+    m_queuedUrl = url;
+    m_urlTimer.start();
+}
+
+void RavelWebViewItem::flushPageUrl()
+{
+    m_urlTimer.stop();
+    applyUrlChange(std::exchange(m_queuedUrl, QString()));
+}
+
+void RavelWebViewItem::flushPageMetadata()
+{
+    if (m_urlTimer.isActive())
+        flushPageUrl();
+    if (m_titleTimer.isActive())
+        flushPageTitle();
+    if (m_faviconTimer.isActive())
+        flushFavicon();
 }
 
 bool RavelWebViewItem::applyUrlChange(QString const& serialized)
@@ -565,25 +632,20 @@ void RavelWebViewItem::ensurePageView()
         auto const serialized = qstring_from_ak_string(new_url.serialize());
         if (blockIfDisallowedAboutWebUi(serialized))
             return;
-        applyUrlChange(serialized);
+        queuePageUrl(serialized);
     };
 
     m_pageView->on_title_change = [this](Utf16String const& new_title) {
         noteHangRendererMessage();
         if (m_blockingAboutWebUi)
             return;
+        QString address;
         if (m_pageView && m_pageView->has_traversable()) {
-            bool const hasCertWarning = m_pageView->certificate_warning().has_value();
-            if (is_blocked_about_webui_url(qstring_from_ak_string(m_pageView->url().serialize()), hasCertWarning))
+            address = qstring_from_ak_string(m_pageView->url().serialize());
+            if (is_blocked_about_webui_url(address, m_pageView->certificate_warning().has_value()))
                 return;
         }
-        auto const qt_title = qstring_from_ak_string(new_title.to_utf8());
-        m_titleIsPageAddress = m_pageView && m_pageView->has_traversable()
-            && qt_title == qstring_from_ak_string(m_pageView->url().serialize());
-        if (m_title != qt_title) {
-            m_title = qt_title;
-            emit titleChanged();
-        }
+        queuePageTitle(new_title, address);
     };
 
     m_pageView->on_load_start = [this]() {
@@ -597,6 +659,7 @@ void RavelWebViewItem::ensurePageView()
         }
         if (maybeInterceptUncommittedNavigationForPeek(PeekInterceptSource::ViewLoadStart))
             return;
+        flushPageMetadata();
         // A new document: files chosen on the previous one are gone (or were just submitted).
         m_filesSelected = false;
         disarmAgentFilePicker(0, AgentFilePickerDisarmReason::Navigated);
@@ -669,6 +732,7 @@ void RavelWebViewItem::ensurePageView()
         auto const serialized = qstring_from_ak_string(loaded_url.serialize());
         if (blockIfDisallowedAboutWebUi(serialized))
             return;
+        flushPageMetadata();
         if (m_pageView)
             m_pageView->has_committed_document = true;
         if (!applyUrlChange(serialized))
@@ -733,7 +797,7 @@ void RavelWebViewItem::ensurePageView()
     };
 
     m_pageView->on_favicon_change = [this](Optional<Gfx::Bitmap const&> bitmap, Optional<URL::URL const&>) {
-        updateFaviconFromBitmap(bitmap);
+        queueFavicon(bitmap);
     };
 
     m_pageView->on_theme_color_change = [this](Gfx::Color color) {
@@ -750,7 +814,8 @@ void RavelWebViewItem::ensurePageView()
     };
 
     m_pageView->on_link_hover = [this](URL::URL const& hovered) {
-        setHoveredUrl(qstring_from_ak_string(hovered.serialize()));
+        auto const text = hovered.serialize();
+        setHoveredUrl(text.bytes_as_string_view().length() <= 8192 ? qstring_from_ak_string(text) : QString());
     };
 
     m_pageView->on_link_unhover = [this]() {
@@ -1419,7 +1484,7 @@ void RavelWebViewItem::ensurePageView()
             clearFaviconIfCrossSite(prevUrl, adoptedUrl);
             emit urlChanged();
         }
-        QString const adoptedTitle = qstring_from_ak_string(m_pageView->title().to_utf8());
+        QString const adoptedTitle = boundedPageTitle(m_pageView->title());
         if (!adoptedTitle.isEmpty() && m_title != adoptedTitle) {
             m_title = adoptedTitle;
             m_titleIsPageAddress = adoptedTitle == adoptedUrl;

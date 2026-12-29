@@ -12,6 +12,7 @@
 #include <AK/Function.h>
 #include <AK/NonnullRefPtr.h>
 #include <AK/OwnPtr.h>
+#include <AK/RefPtr.h>
 #include <AK/String.h>
 #include <AK/Vector.h>
 #include <LibWebCommon/PixelUnits.h>
@@ -746,7 +747,14 @@ private:
     void setCanGoBack(bool value);
     void setCanGoForward(bool value);
     void setLoadProgress(qreal value);
-    void updateFaviconFromBitmap(Optional<Gfx::Bitmap const&> bitmap);
+    friend struct PageMetadataTest;
+    void queuePageTitle(Utf16String const&, QString const& address);
+    void queuePageUrl(QString const&);
+    void queueFavicon(Optional<Gfx::Bitmap const&>);
+    void flushPageTitle();
+    void flushPageUrl();
+    void flushFavicon();
+    void flushPageMetadata();
     void updateCursorFromLadybird(int standardCursor);
     void applyWebCursor(Qt::CursorShape shape);
     void resetHiddenCursor();
@@ -897,6 +905,13 @@ private:
     QString m_lastContextSelectedText;
     quint64 m_contextMenuRequestGeneration { 0 };
     std::optional<QString> m_selectedTextOverrideForTesting;
+    QTimer m_titleTimer;
+    QTimer m_urlTimer;
+    QTimer m_faviconTimer;
+    QString m_queuedTitle;
+    bool m_queuedTitleIsAddress { false };
+    QString m_queuedUrl;
+    RefPtr<Gfx::Bitmap const> m_queuedFavicon;
     QString m_faviconSource;
     QString m_faviconUrl;
     QColor m_themeColor;

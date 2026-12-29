@@ -254,6 +254,15 @@ DownloadsManager* DownloadsManager::create(QQmlEngine*, QJSEngine*)
 
 void DownloadsManager::emitDownloadsChangedImmediate()
 {
+    // Items are newest first. Retry on completion too, since a burst of
+    // simultaneous transfers can temporarily exceed the history limit.
+    constexpr qsizetype kMaxDownloadItems = 200;
+    for (qsizetype i = m_items.size(); m_items.size() > kMaxDownloadItems && i > 0;) {
+        auto const& state = m_items.at(--i).state;
+        if (state == QStringLiteral("completed") || state == QStringLiteral("failed")
+            || state == QStringLiteral("cancelled"))
+            m_items.removeAt(i);
+    }
     m_progressEmitTimer.stop();
     m_progressEmitPending = false;
     emit downloadsChanged();

@@ -10,6 +10,7 @@
 #include <LibWebView/Settings.h>
 
 #include <QAbstractItemModel>
+#include <QDateTime>
 #include <QDir>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -22,6 +23,8 @@
 namespace Ravel {
 
 namespace {
+
+constexpr qsizetype kMaxSitePrefsEntries = 2000;
 
 double roundedZoom(double zoom)
 {
@@ -656,12 +659,20 @@ void SitePrefsStore::setYoutubeTheater(bool enabled)
     setSitePref(QStringLiteral("youtube.com"), QStringLiteral("theater"), enabled);
 }
 
+void SitePrefsStore::touchHost(QString const& host) const
+{
+    // Break ties even when a batch of changes lands in the same millisecond.
+    m_lastUse = std::max(m_lastUse + 1, QDateTime::currentMSecsSinceEpoch());
+    m_lastUsedMs.insert(host, m_lastUse);
+}
+
 QVariant SitePrefsStore::sitePref(QString const& siteKey, QString const& key, QVariant const& defaultValue) const
 {
     QString const normSite = siteKey.trimmed().toLower();
     auto it = m_sitePrefs.constFind(normSite);
     if (it == m_sitePrefs.constEnd())
         return defaultValue;
+    touchHost(normSite);
     return it.value().value(key, defaultValue);
 }
 
@@ -671,6 +682,12 @@ void SitePrefsStore::setSitePref(QString const& siteKey, QString const& key, QVa
     if (normSite.isEmpty() || key.trimmed().isEmpty())
         return;
 
+    if (!m_sitePrefs.contains(normSite) && m_sitePrefs.size() >= kMaxSitePrefsEntries) {
+        auto oldest = std::min_element(m_lastUsedMs.cbegin(), m_lastUsedMs.cend());
+        m_sitePrefs.remove(oldest.key());
+        m_lastUsedMs.erase(oldest);
+    }
+    touchHost(normSite);
     QVariantMap& map = m_sitePrefs[normSite];
     if (map.contains(key) && map.value(key) == value)
         return;
@@ -690,8 +707,12 @@ void SitePrefsStore::removeSitePref(QString const& siteKey, QString const& key)
     if (it == m_sitePrefs.end() || !it.value().contains(key))
         return;
     it.value().remove(key);
-    if (it.value().isEmpty())
+    if (it.value().isEmpty()) {
         m_sitePrefs.erase(it);
+        m_lastUsedMs.remove(normSite);
+    } else {
+        touchHost(normSite);
+    }
     emit prefsChanged();
     if (m_persistenceEnabled) {
         m_dirty = true;
@@ -702,7 +723,10 @@ void SitePrefsStore::removeSitePref(QString const& siteKey, QString const& key)
 QStringList SitePrefsStore::sitePrefKeys(QString const& siteKey) const
 {
     auto it = m_sitePrefs.constFind(siteKey.trimmed().toLower());
-    return it == m_sitePrefs.constEnd() ? QStringList() : it.value().keys();
+    if (it == m_sitePrefs.constEnd())
+        return {};
+    touchHost(it.key());
+    return it.value().keys();
 }
 
 double SitePrefsStore::zoomForUrl(QString const& rawUrl) const
@@ -781,18 +805,30 @@ bool SitePrefsStore::load()
     if (!SessionStore::loadJsonFromFile(prefsPath(), root))
         return false;
 
-    QHash<QString, QVariantMap> nextPrefs;
+    m_sitePrefs.clear();
+    m_lastUsedMs.clear();
+    m_lastUse = 0;
+    auto const usage = root.value(QStringLiteral("lastUsedMs")).toObject();
     QJsonObject const sitesObj = root.value(QStringLiteral("sites")).toObject();
-    for (auto it = sitesObj.constBegin(); it != sitesObj.constEnd(); ++it) {
-        if (!it.value().isObject())
+    auto keys = sitesObj.keys();
+    std::stable_sort(keys.begin(), keys.end(), [&](QString const& a, QString const& b) {
+        return usage.value(a).toInteger() > usage.value(b).toInteger();
+    });
+    qint64 const now = QDateTime::currentMSecsSinceEpoch();
+    for (auto const& key : std::as_const(keys)) {
+        if (m_sitePrefs.size() >= kMaxSitePrefsEntries)
+            break;
+        if (!sitesObj.value(key).isObject())
             continue;
-        QString const siteKey = it.key().trimmed().toLower();
+        QString const siteKey = key.trimmed().toLower();
         if (siteKey.isEmpty())
             continue;
-        nextPrefs.insert(siteKey, it.value().toObject().toVariantMap());
+        m_sitePrefs.insert(siteKey, sitesObj.value(key).toObject().toVariantMap());
+        auto const used = std::clamp<qint64>(usage.value(key).toInteger(), 0, now + kMaxSitePrefsEntries);
+        m_lastUsedMs.insert(siteKey, used);
+        m_lastUse = std::max(m_lastUse, used);
     }
 
-    m_sitePrefs = std::move(nextPrefs);
     m_dirty = false;
     if (m_tabManager) {
         for (auto const& tab : m_tabManager->tabs()) {
@@ -818,12 +854,16 @@ bool SitePrefsStore::saveNow()
         return false;
 
     QJsonObject sitesObj;
-    for (auto it = m_sitePrefs.constBegin(); it != m_sitePrefs.constEnd(); ++it)
+    QJsonObject usage;
+    for (auto it = m_sitePrefs.constBegin(); it != m_sitePrefs.constEnd(); ++it) {
         sitesObj.insert(it.key(), QJsonObject::fromVariantMap(it.value()));
+        usage.insert(it.key(), m_lastUsedMs.value(it.key()));
+    }
 
     QJsonObject root;
     root.insert(QStringLiteral("version"), kSchemaVersion);
     root.insert(QStringLiteral("sites"), sitesObj);
+    root.insert(QStringLiteral("lastUsedMs"), usage);
 
     bool const ok = SessionStore::saveJsonToFile(prefsPath(), root);
     if (ok)
