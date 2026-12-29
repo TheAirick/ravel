@@ -8421,8 +8421,8 @@ QString rav62Ids(QVector<int> const& ids)
 void test_media_controller_rav62_spaces()
 {
     // 1. The Space filter for every Playing media × Paused media combination (§5.2).
-    for (QString const playing : { QStringLiteral("follow"), QStringLiteral("stay"), QStringLiteral("pause") }) {
-        for (QString const paused : { QStringLiteral("stay"), QStringLiteral("follow") }) {
+    for (QString const& playing : { QStringLiteral("follow"), QStringLiteral("stay"), QStringLiteral("pause") }) {
+        for (QString const& paused : { QStringLiteral("stay"), QStringLiteral("follow") }) {
             Rav62Fixture f;
             f.cfg.setMediaPlayingElsewhere(playing);
             f.cfg.setMediaPausedElsewhere(paused);
@@ -9932,7 +9932,7 @@ void test_media_controller_rav62_player_rules()
     }
 
     // S12: Playing elsewhere, all 3 settings — Space 1 play/pause never changes V.
-    for (QString const mode : { QStringLiteral("follow"), QStringLiteral("stay"), QStringLiteral("pause") }) {
+    for (QString const& mode : { QStringLiteral("follow"), QStringLiteral("stay"), QStringLiteral("pause") }) {
         Rav62Fixture f;
         f.cfg.setMediaPlayingElsewhere(mode);
         f.cfg.setMediaPausedElsewhere(QStringLiteral("stay"));
@@ -10246,9 +10246,9 @@ void test_media_controller_rav62_player_rules()
         {
             bool matrixOk = true;
             QString matrixDetail;
-            for (QString const left : { QStringLiteral("hide"), QStringLiteral("show") }) {
-                for (QString const pe : { QStringLiteral("stay"), QStringLiteral("follow") }) {
-                    for (QString const kp : { QStringLiteral("dismissed"), QStringLiteral("1h"), QStringLiteral("1d"), QStringLiteral("off") }) {
+            for (QString const& left : { QStringLiteral("hide"), QStringLiteral("show") }) {
+                for (QString const& pe : { QStringLiteral("stay"), QStringLiteral("follow") }) {
+                    for (QString const& kp : { QStringLiteral("dismissed"), QStringLiteral("1h"), QStringLiteral("1d"), QStringLiteral("off") }) {
                         // Play -> pause -> switch tab (stay in same Space).
                         {
                             Rav62Fixture f;
@@ -11991,6 +11991,7 @@ void test_before_unload_close_and_quit()
             .requestClosePreflight = {},
             .requestCloseWithoutPrompting = {},
             .answerBeforeUnload = [&](int tid, bool leave) { answers.append({ tid, leave }); },
+            .restoreDrainedTab = {},
         });
 
         QVector<int> promptedTabs;
@@ -12123,6 +12124,7 @@ void test_before_unload_close_and_quit()
             .requestClosePreflight = [&](int tid) { preflightRequests.append(tid); },
             .requestCloseWithoutPrompting = [&](int tid) { withoutPromptRequests.append(tid); },
             .answerBeforeUnload = [&](int tid, bool leave) { answers.append({ tid, leave }); },
+            .restoreDrainedTab = {},
         });
 
         int approvedCount = 0;
@@ -12205,6 +12207,7 @@ void test_before_unload_close_and_quit()
             .requestClosePreflight = [](int) {},
             .requestCloseWithoutPrompting = [&](int tid) { withoutPromptRequests.append(tid); },
             .answerBeforeUnload = {},
+            .restoreDrainedTab = {},
         });
         int approvedCount = 0;
         QObject::connect(&hangQuitMgr, &Ravel::TabManager::windowCloseApproved, &hangQuitMgr, [&]() { ++approvedCount; });
@@ -12229,6 +12232,7 @@ void test_before_unload_close_and_quit()
             },
             .requestCloseWithoutPrompting = {},
             .answerBeforeUnload = {},
+            .restoreDrainedTab = {},
         });
         int drainApproved = 0;
         QObject::connect(&drainHangMgr, &Ravel::TabManager::windowCloseApproved, &drainHangMgr, [&]() { ++drainApproved; });
@@ -12252,6 +12256,7 @@ void test_before_unload_close_and_quit()
             .requestClosePreflight = {},
             .requestCloseWithoutPrompting = {},
             .answerBeforeUnload = {},
+            .restoreDrainedTab = {},
         });
         int const archTab = archMgr.createTab(QStringLiteral("https://unsaved-form.example/"), false);
         int const otherTab = archMgr.createTab(QStringLiteral("https://active.example/"), true);
@@ -12287,6 +12292,7 @@ void test_before_unload_close_and_quit()
             .requestClosePreflight = [&](int tid) { preflightRequests.append(tid); },
             .requestCloseWithoutPrompting = [&](int tid) { withoutPromptRequests.append(tid); },
             .answerBeforeUnload = {},
+            .restoreDrainedTab = {},
         });
 
         int bulkCancelledCount = 0;
@@ -12425,6 +12431,7 @@ void test_before_unload_close_and_quit()
             .requestClosePreflight = [](int) {},
             .requestCloseWithoutPrompting = {},
             .answerBeforeUnload = {},
+            .restoreDrainedTab = {},
         });
         int restartApproved = 0;
         int restartCancelled = 0;
@@ -13702,6 +13709,7 @@ void test_rav265_closed_together_comes_back_together()
             .requestClosePreflight = [](int) {},
             .requestCloseWithoutPrompting = [](int) {},
             .answerBeforeUnload = {},
+            .restoreDrainedTab = {},
         });
         int const a = m.createTab(url("a"), true);
         int const b = m.createTab(url("b"), false);
@@ -14015,6 +14023,7 @@ void test_rav268_closed_folder_comes_back()
             .requestClosePreflight = [](int) {},
             .requestCloseWithoutPrompting = [](int) {},
             .answerBeforeUnload = {},
+            .restoreDrainedTab = {},
         });
         QString const folder = m.createGroup(QStringLiteral("Asks"), true);
         m.createTabInGroup(folder, url(QStringLiteral("a")), true);
