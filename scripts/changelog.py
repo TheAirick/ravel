@@ -248,12 +248,16 @@ _LINK_TARGET = re.compile(
     re.I,
 )
 
+# Every URI scheme starts with an ASCII letter, so the HTML prefix also
+# rejects URI autolinks (including HTTP and HTTPS). Email can start with
+# punctuation. Match the first @ after one character to avoid backtracking
+# over every possible separator in a malformed address.
+_ANGLE_MARKUP = re.compile(r"<[a-zA-Z/!?]|<[^\s<>][^\s<>@]*@[^\s<>]+>")
 
-def _outside_inline_code(line: str) -> str | None:
-    """Return visible prose, or None if a backtick run has no matching close."""
-    if "`" not in line:
-        return line
-    plain = []
+
+def _scan_inline(line: str) -> tuple[bool, bool]:
+    """Return whether the line contains forbidden markup and an unclosed span."""
+    forbidden = False
     width = 0
     i = 0
     while i < len(line):
@@ -263,18 +267,27 @@ def _outside_inline_code(line: str) -> str | None:
                 i += 1
             if not width:
                 width = i - start
-                plain.append(" ")
             elif i - start == width:
                 width = 0
         elif width:
             # Backslashes are literal in code, even just before its closing run.
             i += 1
+        elif line[i] == "<" and _ANGLE_MARKUP.match(line, i):
+            # The opening angle bracket wins over backticks inside the construct.
+            forbidden = True
+            terminator = ">"
+            if line.startswith("<?", i):
+                terminator = "?>"
+            elif line.startswith("<!--", i):
+                terminator = "-->"
+            end = line.find(terminator, i + 1)
+            if end == -1:
+                break
+            i = end + len(terminator)
         else:
             # Consume each escape pair together, including a doubled backslash.
-            end = i + (2 if line[i] == "\\" else 1)
-            plain.append(line[i:end])
-            i = end
-    return None if width else "".join(plain)
+            i += 2 if line[i] == "\\" else 1
+    return forbidden, bool(width)
 
 
 def markup_problems(text: str) -> list[str]:
@@ -289,15 +302,15 @@ def markup_problems(text: str) -> list[str]:
             break
     # Markdown can carry a span across lines. If any delimiter is ambiguous,
     # validate the whole original text, including previously matched spans.
-    lines = []
+    forbidden = False
     for number, line in enumerate(text.splitlines(), 1):
-        plain = _outside_inline_code(line)
-        if plain is None:
+        has_markup, unclosed = _scan_inline(line)
+        forbidden |= has_markup
+        if unclosed:
             problems.append(f"line {number}: unclosed inline code span (close it on the same line)")
             break
-        lines.append(plain)
-    if re.search(r"<[a-zA-Z/!]", text if problems else "\n".join(lines)):
-        problems.append("raw HTML is not allowed outside inline code")
+    if forbidden or (problems and _ANGLE_MARKUP.search(text)):
+        problems.append("raw HTML and angle-bracket links are not allowed outside inline code")
     return problems
 
 

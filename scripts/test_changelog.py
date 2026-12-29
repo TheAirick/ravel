@@ -97,6 +97,11 @@ class ParseFragmentTests(RepoCase):
                 with self.assertRaises(changelog.FragmentError):
                     changelog.parse_fragment(self.add("RAV-1-test.md", fragment_text(detail=bad)))
 
+    def test_processing_instruction_in_fragment(self):
+        detail = "See <?php echo 1; ?> here."
+        with self.assertRaisesRegex(changelog.FragmentError, "raw HTML"):
+            changelog.parse_fragment(self.add("RAV-1-test.md", fragment_text(detail=detail)))
+
     def test_reference_label_cannot_consume_an_earlier_link(self):
         for bad in ("[x](javascript:x)", "[x](https://example.com/`) <script>alert(1)</script> `"):
             with self.subTest(bad=bad):
@@ -235,6 +240,22 @@ class PlainWordsTests(unittest.TestCase):
 
 
 class ChangelogCheckTests(unittest.TestCase):
+    def test_angle_brackets_inside_inline_code(self):
+        for good in ("`<?php echo 1; ?>`", "`<user@example.com>`", "`<scheme:path>`",
+                     "``<? ` ?> <1`@a.b> <img> ``", "Takes < 5 ms.", r"\<img>"):
+            with self.subTest(good=good):
+                self.assertEqual(changelog.markup_problems(good), [])
+
+    def test_backticks_in_angle_markup_are_literal(self):
+        for bad in ("<? ` ?>", "<? > ` ?>", "<!-- > ` -->", "<!DOCTYPE `>", '<img alt="`">',
+                    r"\\<? ` ?>", r"\\<1`@a.b>",
+                    "<`@a.b>", "<1`@a.b>", "<_name`@example.com>", "<1@a.b>",
+                    "<custom+app:foo`>", "<https://example.com/`>", "<http://example.com/`>"):
+            with self.subTest(bad=bad):
+                problems = changelog.markup_problems(bad)
+                self.assertTrue(problems)
+                self.assertFalse(any("unclosed inline code" in p for p in problems), problems)
+
     def test_inline_code_delimiters(self):
         for good in ("`<script>`", "`javascript:alert(1)`", r"\\`<script>`", r"\\\\`<img>`",
                      r"`<script>\`", "``one ` <img> ``", "`one `` <svg> `", r"\`literal"):
@@ -282,6 +303,20 @@ class ChangelogCheckTests(unittest.TestCase):
 
 
 class CheckCommandTests(RepoCase):
+    def test_angle_markup_cannot_hide_html_in_changelog(self):
+        original = self.changelog.read_text()
+        for bad in ("<?php echo 1; ?>", "<? ` ?> <script>alert(1)</script> `",
+                    "<? ` ?> <img src=x onerror=alert(1)> `", "<`@a.b> <script>alert(1)</script> `",
+                    "<1`@a.b> <img src=x onerror=alert(1)> `", "<`@a.b> <img src=x onerror=alert(1)> `",
+                    "<custom:foo`> <img> `", "<https://example.com/`> <img> `"):
+            with self.subTest(bad=bad):
+                text = bad + "\n\n" + original
+                self.assertTrue(changelog.markup_problems(bad))
+                self.assertTrue(changelog.check_changelog(text))
+                self.changelog.write_text(text)
+                code, _, err = self.run_main("--check")
+                self.assertEqual(code, 1, err)
+
     def test_unclosed_code_in_changelog_intro(self):
         original = self.changelog.read_text()
         for bad in ("`", "`foo\nbar`", "`foo\nbar` <script>alert(1)</script> `",
