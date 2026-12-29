@@ -31,7 +31,8 @@ let
     else
       generatedConfig;
 
-  domainRegex = "[a-z0-9]([a-z0-9.-]*[a-z0-9])?";
+  label = "[a-z0-9]([a-z0-9-]*[a-z0-9])?";
+  domainRegex = "${label}([.]${label})*";
 in
 {
   options.programs.ravel = {
@@ -56,6 +57,8 @@ in
         }
       '';
       description = ''
+        Files in /nix/store are world-readable, including by sandboxed graphics and video helpers.
+        Keep secrets out of these settings.
         Written to {file}`$XDG_CONFIG_HOME/ravel/config.toml`. Sections and keys match Ravel's
         config.toml exactly ([chrome], [sidebar], [window], [theme], [appearance], ...).
         When set, the file is a read-only Nix store link and changes made in Ravel's Settings
@@ -87,7 +90,7 @@ in
       type = lib.types.attrsOf lib.types.lines;
       default = { };
       example = lib.literalExpression ''{ "news.ycombinator.com" = "body { max-width: 900px; margin: auto; }"; }'';
-      description = "Per-site CSS written to {file}`$XDG_CONFIG_HOME/ravel/boosts/<domain>.css`.";
+      description = "Files in /nix/store are world-readable, including by sandboxed graphics and video helpers. Keep secrets out of boosts. Per-site CSS written to {file}`$XDG_CONFIG_HOME/ravel/boosts/<domain>.css`.";
     };
 
     defaultBrowser = lib.mkOption {
@@ -152,6 +155,12 @@ in
         X-Restart-Triggers = lib.optional (mergedSettings != { }) "${checkedConfig}";
       };
       Service = {
+        UMask = "0077";
+        NoNewPrivileges = true;
+        RestrictSUIDSGID = true;
+        LockPersonality = true;
+        RestrictRealtime = true;
+        SystemCallArchitectures = "native";
         ExecStart = "${lib.getExe' cfg.package "raveld"} run";
         Restart = "on-failure";
         RestartSec = 2;

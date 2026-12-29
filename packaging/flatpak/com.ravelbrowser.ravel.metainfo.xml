@@ -3,7 +3,7 @@
 <component type="desktop-application">
   <id>com.ravelbrowser.ravel</id>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>BSD-2-Clause AND OFL-1.1</project_license>
+  <project_license>BSD-2-Clause AND OFL-1.1 AND ISC AND MIT AND (GPL-3.0-or-later OR CC-BY-SA-3.0)</project_license>
 
   <name>Ravel</name>
   <summary>A web browser composed for Linux</summary>
@@ -17,11 +17,14 @@
       A web browser composed for Linux, built on the independent Ladybird engine.
       Scriptable, customizable, and no telemetry.
     </p>
+    <p>Ravel can talk directly to the desktop Secret Service for autofill and saved
+      logins. This permission covers the whole service, including unlocked items
+      from other applications. It is broader than a per-app secret portal.</p>
     <p>Highlights:</p>
     <ul>
       <li>A vertical sidebar with Spaces, Essentials, Pinned Tabs, folders and tile grids</li>
       <li>Split View, Reader Mode and Zero-Chrome for distraction-free reading</li>
-      <li>One-click import of bookmarks and pinned tabs from other browsers</li>
+      <li>Import of bookmarks and pinned tabs from other browsers</li>
       <li>Idle tabs freeze and unload on their own to save memory</li>
       <li>Password autofill from the desktop Secret Service</li>
       <li>Per-site styles (Boosts) and keyboard link hints</li>

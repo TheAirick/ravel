@@ -1,0 +1,21 @@
+{
+  "https://chromium.googlesource.com/external/github.com/open-source-parsers/jsoncpp.git#master": "b4599d326dc9a7657b864ed5e84af199e2f48757",
+  "https://code.videolan.org/videolan/dav1d.git#1.5.4": "54706fc6bc0cdecab7e9593974a4039cc038fca7",
+  "https://github.com/AOMediaCodec/libavif.git#v1.4.2": "c5240fc79fe5c2407e10afd35f5505ef6333ea49",
+  "https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git#v3.5.0": "0f1a757da579831283413295cc7f3b47eb521c77",
+  "https://github.com/corrosion-rs/corrosion.git#v0.5.1": "b1fab721655c5c4b1b08a083d3cd29f163af75d0",
+  "https://github.com/facebook/zstd.git#v1.6.0": "916e8e70b33317d469a41ee837e47317807815c8",
+  "https://github.com/fastfloat/fast_float.git#v8.3.3": "dbeabeeb3e6791cb96994c2a7a084c36e62ccfb2",
+  "https://github.com/google/brotli.git#v1.2.1": "db24a98aed38a16de78cc05ca15cdd8dc2a0d92d",
+  "https://github.com/google/wuffs-mirror-release-c.git#v0.3.5": "7411f488fe2e2c205c3d3b3d28638b7356522930",
+  "https://github.com/jeremy-rifkin/cpptrace.git#v1.0.4": "3db8da80111171c219ab5839905771386bee06b3",
+  "https://github.com/libsdl-org/SDL.git#release-3.4.20": "f00dc919ca35b9756316e86c4777392de442f9b2",
+  "https://github.com/microsoft/mimalloc.git#v2.2.7": "6a53d72d46a1a641d8e5793db37cb2da60e04192",
+  "https://github.com/mozilla/pdf.js.git#v6.5.438": "0a4153349dc473ba950fc17941c5ca7eda43c1de",
+  "https://github.com/rockdaboot/libpsl.git#0.23.3": "c486db8d221cbac55f87508d4da4db4497760997",
+  "https://github.com/simdjson/simdjson.git#v5.1.1": "40a686ab89dc5ee58ec10d0514dd5c99abbc472b",
+  "https://github.com/simdutf/simdutf.git#v9.5.0": "9064366fa571fac03bcd28db35af597e97fba842",
+  "https://github.com/unicode-org/icu.git#release-78.3": "21d1eb0f306e1141c10931e914dfc038c06121da",
+  "https://github.com/vitaut/zmij#v1.2": "d1682cb47e67474319ed146d3ca2c0e1a70f9429",
+  "https://github.com/webmproject/libwebp.git#v1.6.0": "4fa21912338357f89e4fd51cf2368325b59e9bd9"
+}

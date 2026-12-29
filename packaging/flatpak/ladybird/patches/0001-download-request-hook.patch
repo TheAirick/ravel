@@ -1,0 +1,98 @@
+Why: A page can save files the user never sees and a remembered Block can't stop (security): the engine writes a blob:, data: or fully read download before Ravel learns which page started it. This hook asks the embedder first, with the page's view and whether it was a GET.
+Upstream: not filed yet (draft: docs/upstream/ladybird-download-attribution.md)
+Test: tests/ladybird-regressions/download-attribution/run.sh
+Drop-when: upstream lets the embedder decide a download before it is written, knowing the view that started it (or ships its own "site wants to download multiple files" protection); move RavelWebApplication to that and delete this patch. Dropping it is manual: the shell uses this API, so it won't build without the patch and the nightly stops with build-broke instead of dropping it.
+
+diff --git a/Libraries/LibWebView/Application.h b/Libraries/LibWebView/Application.h
+index 7c674728c..a2fbeb689 100644
+--- a/Libraries/LibWebView/Application.h
++++ b/Libraries/LibWebView/Application.h
+@@ -503,6 +503,14 @@ public:
+     virtual bool should_capture_web_content_output() const { return false; }
+ 
+     virtual ErrorOr<LexicalPath> default_path_for_downloaded_file(ByteString const& file) const;
++    // Which page started a download, and how.
++    struct DownloadOrigin {
++        Optional<u64> view_id {}; // The view the page is in.
++        IsPrivate is_private { IsPrivate::No };
++        bool is_get { true }; // False if the response came from a POST, which a plain GET may not get again.
++    };
++    // Where to save a download that a page started. ECANCELED skips it silently.
++    virtual ErrorOr<LexicalPath> choose_download_destination(DownloadOrigin const&, URL::URL const&, ByteString const& suggested_filename) const { return default_path_for_downloaded_file(suggested_filename); }
+     NonnullRefPtr<Core::Promise<LexicalPath>> path_for_downloaded_file(ByteString const& file) const;
+ 
+     virtual void display_download_confirmation_dialog(StringView download_name, LexicalPath const& path) const;
+diff --git a/Libraries/LibWebView/FileDownloader.h b/Libraries/LibWebView/FileDownloader.h
+index ece21cb87..cffa5e887 100644
+--- a/Libraries/LibWebView/FileDownloader.h
++++ b/Libraries/LibWebView/FileDownloader.h
+@@ -135,6 +135,7 @@ public:
+     struct PendingDownload {
+         NonnullRefPtr<BrowsingSession> session;
+         NonnullRefPtr<FetchController> controller;
++        Optional<u64> view_id {};
+     };
+     void add_pending_download(u64, PendingDownload);
+     Optional<PendingDownload> pending_download(u64) const;
+diff --git a/Libraries/LibWebView/WebContentPage.cpp b/Libraries/LibWebView/WebContentPage.cpp
+index 1ccf6c8ba..2bbcd7067 100644
+--- a/Libraries/LibWebView/WebContentPage.cpp
++++ b/Libraries/LibWebView/WebContentPage.cpp
+@@ -11,6 +11,7 @@
+ #include <AK/JsonValue.h>
+ #include <AK/Random.h>
+ #include <AK/ScopeGuard.h>
++#include <AK/TemporaryChange.h>
+ #include <LibCore/ElapsedTimer.h>
+ #include <LibCore/EventLoop.h>
+ #include <LibCore/StatsLog.h>
+@@ -130,9 +131,12 @@ static JsonObject parse_json(StringView json, StringView name)
+     return move(parsed_tree.release_value().as_object());
+ }
+ 
++// The origin of the download that handle_as_a_download() is handling.
++static Application::DownloadOrigin s_download_origin;
++
+ static Optional<LexicalPath> choose_download_destination_or_report_error(URL::URL const& url, ByteString const& suggested_filename)
+ {
+-    auto destination = Application::the().default_path_for_downloaded_file(suggested_filename);
++    auto destination = Application::the().choose_download_destination(s_download_origin, url, suggested_filename);
+     if (destination.is_error()) {
+         if (!destination.error().is_errno() || destination.error().code() != ECANCELED)
+             Application::the().display_error_dialog(ByteString::formatted("Unable to download {}: {}", url, destination.error()));
+@@ -4476,6 +4480,7 @@ void WebContentPage::fetch_download(SourceOfNavigation source, Web::HTML::Serial
+                     return;
+                 ArmedScopeGuard finish_pending = [&] { downloader->finish_pending_download(pending_download_id); };
+                 auto& session = pending->session;
++                TemporaryChange download_origin { s_download_origin, { pending->view_id, session->is_private() } };
+ 
+                 // 1. Handle as a download response with subject's node navigable and null.
+                 if (response->is_network_error()) {
+@@ -4553,6 +4558,7 @@ void WebContentPage::fetch_download(SourceOfNavigation source, Web::HTML::Serial
+                     }
+                     ScopeGuard finish_pending = [&] { downloader->finish_pending_download(pending_download_id); };
+                     auto& session = pending->session;
++                    TemporaryChange download_origin { s_download_origin, { pending->view_id, session->is_private() } };
+                     auto const* bytes = result.get_pointer<ByteBuffer>();
+                     if (!bytes) {
+                         handle_as_a_download(*session, response_url, *header_list, DownloadFailure { "Response body could not be read"_string }, proposed_filename, chosen_destination, interface_origin, FileDownloader::MayIssueOwnRequests::No, {}, move(report_download_finished));
+@@ -4568,7 +4574,7 @@ void WebContentPage::fetch_download(SourceOfNavigation source, Web::HTML::Serial
+                     source.report_violation(*directive, client->policy_index, violation.resource); },
+             .on_transport_activity = {},
+         });
+-    downloader.add_pending_download(pending_download_id, { *session, move(fetch_controller) });
++    downloader.add_pending_download(pending_download_id, { *session, move(fetch_controller), view ? view->view_id() : Optional<u64> {} });
+ }
+ 
+ // https://html.spec.whatwg.org/multipage/browsing-the-web.html#attempt-to-populate-the-history-entry's-document
+@@ -4612,6 +4618,10 @@ void WebContentPage::handle_navigation_response_as_a_download(NavigationLoader&
+         return;
+     }
+ 
++    auto const* view = view_if_exists();
++    auto is_get = !loader.request().history_entry.document_state.resource.has<Web::HTML::POSTResource>();
++    TemporaryChange download_origin { s_download_origin, { view ? view->view_id() : Optional<u64> {}, client().session().is_private(), is_get } };
++
+     //          1. Handle as a download navigationParams's response with navigable and navigationId.
+     if (auto const* bytes = navigation_params.response_body.get_pointer<ByteBuffer>()) {
+         handle_as_a_download(client().session(), response_url, *header_list, bytes->bytes(), {}, {}, loader.source_origin(), FileDownloader::MayIssueOwnRequests::Yes, {}, move(report_download_finished));

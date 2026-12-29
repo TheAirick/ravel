@@ -1,0 +1,2 @@
+# Preserve upstream unified diff context markers, including blank context lines.
+ladybird/**/*.patch -whitespace

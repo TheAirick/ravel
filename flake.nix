@@ -545,7 +545,7 @@
                       [ -e "$exe" ] || continue
                       name="$(basename "$exe")"
                       makeWrapper "$exe" "$out/$dir/$name" \
-                        --prefix LD_LIBRARY_PATH : "${runtimeDlopenLibPath}"
+                        --set LD_LIBRARY_PATH "${runtimeDlopenLibPath}"
                     done
                   done
                 ''
@@ -849,14 +849,15 @@ EOF
             # Host /run/opengl-driver Vulkan/VA-API/EGL discovery is handled inside
             # shell/src/main.cpp with existence checks so unset XDG_DATA_DIRS keeps
             # its standard /usr/local/share:/usr/share fallback.
+            NIX_CFLAGS_COMPILE = "-ffile-prefix-map=/build/source=. -fmacro-prefix-map=/build/source=.";
             qtWrapperArgs = [
-              "--prefix"
+              "--unset"
+              "QT_QPA_GENERIC_PLUGINS"
+              "--set"
               "QML_IMPORT_PATH"
-              ":"
               "${qtQmlPath}"
-              "--prefix"
+              "--set"
               "QML2_IMPORT_PATH"
-              ":"
               "${qtQmlPath}"
               "--set-default"
               "FONTCONFIG_FILE"
@@ -867,7 +868,7 @@ EOF
               "--set"
               "LADYBIRD_LIBEXEC_DIR"
               "${ladybirdEngine}/libexec"
-              "--set-default"
+              "--set"
               "RAVEL_CONTENT_BLOCKER_LISTS_DIR"
               "${ravelBlockLists}/share/ravel/content-blocking"
               # RAV-103: qmlcachegen and libQt6Qml come from the same Nix closure, so precompiled
@@ -885,6 +886,10 @@ EOF
               license = [
                 pkgs.lib.licenses.bsd2
                 pkgs.lib.licenses.ofl # the bundled Inter font
+                pkgs.lib.licenses.isc
+                pkgs.lib.licenses.mit
+                pkgs.lib.licenses.gpl3Plus
+                pkgs.lib.licenses.cc-by-sa-30
               ];
               platforms = supportedSystems;
               mainProgram = "ravel-shell";
@@ -954,6 +959,12 @@ EOF
               '';
 
           ravelAssets = pkgs.runCommand "ravel-desktop-assets-${ravelVersion}" { } ''
+            dest="$out/share/licenses/ravel"
+            install -Dm644 ${./LICENSE} "$dest/LICENSE"
+            install -Dm644 ${./shell/fonts/Inter-LICENSE.txt} "$dest/Inter-LICENSE.txt"
+            install -Dm644 ${./shell/qml/licenses/lucide.txt} "$dest/lucide.txt"
+            install -m644 ${./packaging/content-blocking}/*.txt "$dest"
+            ${pkgs.python3}/bin/python3 ${./packaging/scripts/crate-notice.py} ${./Cargo.lock} > "$dest/Rust-crates.txt"
             install -Dm644 ${./packaging/com.ravelbrowser.ravel.desktop} "$out/share/applications/com.ravelbrowser.ravel.desktop"
             install -Dm644 ${./packaging/ravel.svg} "$out/share/icons/hicolor/scalable/apps/ravel.svg"
             install -Dm644 ${./packaging/icons/hicolor/64x64/apps/ravel.png} "$out/share/icons/hicolor/64x64/apps/ravel.png"
@@ -1071,7 +1082,7 @@ EOF
                 # Note: every commit (including docs-only) produces a new wrapper store path so
                 # UpdateWatcher offers a restart to pick up the updated About build version, date, and hash.
                 makeWrapper "${ravelShell}/bin/ravel-shell" "$out/bin/ravel-shell" --inherit-argv0 \
-                  --set-default RAVEL_LAUNCH_WRAPPER "$out/bin/ravel-shell" \
+                  --set RAVEL_LAUNCH_WRAPPER "$out/bin/ravel-shell" \
                   ${buildInfoFlags}
                 if ! grep -qaF "RAVEL_LAUNCH_WRAPPER" "$out/bin/ravel-shell" || ! grep -qaF "$out/bin/ravel-shell" "$out/bin/ravel-shell"; then
                   echo "error: the ravel wrapper does not pass RAVEL_LAUNCH_WRAPPER=$out/bin/ravel-shell" >&2
@@ -1106,6 +1117,10 @@ EOF
               license = [
                 pkgs.lib.licenses.bsd2
                 pkgs.lib.licenses.ofl # the bundled Inter font
+                pkgs.lib.licenses.isc
+                pkgs.lib.licenses.mit
+                pkgs.lib.licenses.gpl3Plus
+                pkgs.lib.licenses.cc-by-sa-30
               ];
               platforms = supportedSystems;
               mainProgram = "ravel-shell";
@@ -1128,8 +1143,8 @@ EOF
               rm "$out/bin/ravel-shell"
               # --inherit-argv0: UpdateWatcher finds the profile link (and so updates) through argv[0].
               makeWrapper "${ravel}/bin/ravel-shell" "$out/bin/ravel-shell" --inherit-argv0 \
-                --set-default RAVEL_LAUNCH_WRAPPER "$out/bin/ravel-shell" \
-                --set-default RAVEL_FALLBACK_GL_DRIVER_DIR "${pkgs.mesa}"
+                --set RAVEL_LAUNCH_WRAPPER "$out/bin/ravel-shell" \
+                --set RAVEL_FALLBACK_GL_DRIVER_DIR "${pkgs.mesa}"
               if ! grep -qaF "${pkgs.mesa}" "$out/bin/ravel-shell" || ! grep -qaF "RAVEL_LAUNCH_WRAPPER" "$out/bin/ravel-shell" || ! grep -qaF "$out/bin/ravel-shell" "$out/bin/ravel-shell"; then
                 echo "error: the ravel-portable wrapper is missing Mesa or RAVEL_LAUNCH_WRAPPER=$out/bin/ravel-shell" >&2
                 exit 1

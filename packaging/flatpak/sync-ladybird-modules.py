@@ -5,7 +5,9 @@ Reads Meta/CMake/flatpak/org.ladybird.Ladybird.json from a Ladybird checkout at 
 pins/ladybird.json rev, copies every local file it references (keeping the same relative
 layout so paths stay valid), and writes one nested module, ladybird-engine.json.
 
-Only three things change from upstream, all in the Ladybird module:
+Unpinned upstream refs require a reviewed URL#ref entry in git-pins.json
+(use git ls-remote and peel annotated tags). Also apply the numbered patch queue.
+In the Ladybird module:
   * it builds from the pinned git commit instead of a local dir;
   * it installs headers (ENABLE_INSTALL_HEADERS=ON) so Ravel can build its SDK overlay;
   * it installs the generated LibURL/RustFFI.h (the Flatpak SDK has no cbindgen).
@@ -15,6 +17,7 @@ Usage: sync-ladybird-modules.py <ladybird-source> [<repo-root>]
 
 import json
 import pathlib
+import re
 import shutil
 import sys
 
@@ -29,6 +32,17 @@ def main() -> int:
     src = pathlib.Path(sys.argv[1]).resolve()
     repo = pathlib.Path(sys.argv[2] if len(sys.argv) == 3 else ".").resolve()
     pin = json.loads((repo / "pins/ladybird.json").read_text())
+
+    refs = json.loads((repo / "packaging/flatpak/git-pins.json").read_text())
+
+    def pin_git(source):
+        if source.get("type") != "git":
+            return
+        ref = source.pop("tag", None) or source.pop("branch", None)
+        if "commit" not in source:
+            source["commit"] = refs[f"{source['url']}#{ref}"]
+        if not re.fullmatch("[0-9a-f]{40}", source["commit"]):
+            raise ValueError(f"Invalid commit for {source['url']}")
 
     manifest_path = src / UPSTREAM_FLATPAK_DIR / "org.ladybird.Ladybird.json"
     manifest = json.loads(manifest_path.read_text())
@@ -47,13 +61,17 @@ def main() -> int:
         shutil.copyfile(upstream_file, dest)
         copied.add(str(repo_rel))
         if rel.endswith(".json"):
-            for entry in json.loads(upstream_file.read_text()):
+            entries = json.loads(upstream_file.read_text())
+            for entry in entries:
                 visit_source(entry, base=pathlib.Path(rel).parent)
+            if entries != json.loads(upstream_file.read_text()):
+                dest.write_text(json.dumps(entries, indent=4) + "\n")
 
     def visit_source(source, base=pathlib.Path(".")) -> None:
         if isinstance(source, str):
             vendor(str(base / source))
             return
+        pin_git(source)
         for key in ("path", "paths"):
             value = source.get(key)
             if value is None:
@@ -91,6 +109,11 @@ def main() -> int:
             )
         for source in module.get("sources", []):
             visit_source(source)
+        if module["name"] == "Ladybird":
+            for patch in sorted((repo / "pins/ladybird-patches").glob("[0-9][0-9][0-9][0-9]-*.patch")):
+                (out_root / "patches").mkdir(exist_ok=True)
+                shutil.copyfile(patch, out_root / "patches" / patch.name)
+                module["sources"].append({"type": "patch", "path": "../../../patches/" + patch.name})
         engine_modules.append(module)
 
     engine = {
@@ -104,6 +127,12 @@ def main() -> int:
         json.dumps(engine, indent=2) + "\n"
     )
     (out_root / "PIN").write_text(f"{pin['rev']}\n")
+    app = repo / "packaging/flatpak/com.ravelbrowser.ravel.yml"
+    updated, count = re.subn(r"(?m)^        commit: [a-f0-9]{40}(?=\n        dest: ladybird-src)",
+                             "        commit: " + pin["rev"], app.read_text())
+    if count != 1:
+        raise ValueError("expected one ladybird-src pin")
+    app.write_text(updated)
     print(f"vendored {len(copied)} files and {len(engine_modules)} modules at {pin['rev']}")
     return 0
 

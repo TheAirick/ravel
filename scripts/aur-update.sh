@@ -114,7 +114,7 @@ run_printsrcinfo() {
 
   (
     cd "$pkg_dir"
-    env -u RAVEL_GIT_URL -u RAVEL_GIT_REF -u RAVEL_BIN_URL -u RAVEL_BIN_SHA256 \
+    env -u RAVEL_GIT_URL -u RAVEL_GIT_REV -u RAVEL_BIN_URL -u RAVEL_BIN_SHA256 \
       -u PKGDEST -u SRCDEST -u SRCPKGDEST -u LOGDEST -u BUILDDIR \
       PATH="$run_path" \
       "$MAKEPKG_BIN" "${args[@]}"
@@ -136,7 +136,7 @@ validate_bin_pkgbuild() {
 
 update_src_pkgbuild() {
   local pkgbuild=$1 rel_ver=$2 pkgver=$3 pkgrel=$4 ladybird_rev=$5 easylist_rev=$6 easylist_sha=$7
-  python3 "$STAMPER" --mode stamp-src \
+  python3 "$STAMPER" --mode stamp-src --ravel-rev "$(git -C "$ROOT" rev-parse --verify "refs/tags/v$rel_ver^{commit}")" \
     --pkgbuild "$pkgbuild" --rel-ver "$rel_ver" --pkgver "$pkgver" \
     --pkgrel "$pkgrel" --ladybird-rev "$ladybird_rev" \
     --easylist-rev "$easylist_rev" --easylist-sha "$easylist_sha" >/dev/null
@@ -299,9 +299,12 @@ if src_rel:
     expected_pkgver = rel_ver_to_pkgver(src_rel)
     if bin_ver != expected_pkgver:
         errs.append(f"pkgver ({bin_ver!r}) != expected AUR form ({expected_pkgver!r}) for _release_ver={src_rel!r}")
-    expected_tag = f"v{src_rel}"
+    pin = re.search(r"(?m)^_ravel_rev=([0-9a-f]{40})$", src_pkg)
+    expected_rev = pin[1] if pin else ""
+    if not expected_rev:
+        errs.append("ravel-browser: missing full Ravel commit")
     ravel_sources = [s for s in src_info.get("source", []) if s.startswith("ravel::")]
-    want_src = f"ravel::git+https://github.com/TheAirick/ravel.git#tag={expected_tag}"
+    want_src = f"ravel::git+https://github.com/TheAirick/ravel.git#commit={expected_rev}"
     if ravel_sources != [want_src]:
         errs.append(f"ravel-browser: ravel:: source must be [{want_src!r}], got {ravel_sources}")
 
@@ -330,6 +333,8 @@ if src_rel:
         stderr=subprocess.DEVNULL,
     ).returncode == 0
     if has_tag:
+        if subprocess.check_output(["git", "-C", str(root), "rev-parse", tag_ref], text=True).strip() != expected_rev:
+            errs.append("ravel-browser: pinned commit differs from release tag")
         lb_pin = json.loads(
             subprocess.check_output(["git", "-C", str(root), "show", f"v{src_rel}:pins/ladybird.json"], text=True)
         )["rev"]

@@ -320,9 +320,8 @@ build_arch_asset() {
     python /work/ravel/scripts/lib/stamp_arch_pkgbuild.py \
       --root /work/ravel \
       --pkgbuild /work/ravel/packaging/aur/ravel-browser/PKGBUILD \
-      --rel-ver '${REL_VER}'
+      --rel-ver '${REL_VER}' --ravel-rev '${BUILD_SHA}'
     export RAVEL_GIT_URL='file:///work/ravel'
-    export RAVEL_GIT_REF='branch=main'
     export MAKEFLAGS='-j${build_jobs}'
     export CMAKE_BUILD_PARALLEL_LEVEL='${build_jobs}'
     export VCPKG_MAX_CONCURRENCY='${build_jobs}'

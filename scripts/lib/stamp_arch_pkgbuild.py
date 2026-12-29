@@ -111,6 +111,7 @@ def stamp_src_pkgbuild(
     easylist_rev: str,
     easylist_sha: str = "",
     *,
+    ravel_rev: str | None = None,
     pkgver: str | None = None,
     pkgrel: str | None = None,
 ) -> str:
@@ -120,6 +121,10 @@ def stamp_src_pkgbuild(
     text = replace_once(text, r"^pkgver=.*$", f"pkgver={resolved_pkgver}", "pkgver", pkgbuild)
     if pkgrel is not None:
         text = replace_once(text, r"^pkgrel=.*$", f"pkgrel={pkgrel}", "pkgrel", pkgbuild)
+    if ravel_rev is not None:
+        if not HEX40.fullmatch(ravel_rev):
+            raise SystemExit("expected a full Ravel commit")
+        text = replace_once(text, r"^_ravel_rev=[0-9a-f]{40}$", f"_ravel_rev={ravel_rev}", "_ravel_rev", pkgbuild)
     text = replace_once(text, r"^_ladybird_rev=.*$", f"_ladybird_rev={ladybird_rev}", "_ladybird_rev", pkgbuild)
     text = replace_once(text, r"^_easylist_rev=.*$", f"_easylist_rev={easylist_rev}", "_easylist_rev", pkgbuild)
     if easylist_sha:
@@ -142,6 +147,7 @@ def stamp_pkgbuild(
     pkgbuild: Path,
     rel_ver: str,
     easylist_url_template: str = DEFAULT_EASYLIST_URL,
+    ravel_rev: str | None = None,
 ) -> str:
     lb_rev = read_pin_rev(root / "pins" / "ladybird.json")
     el_rev = read_pin_rev(root / "pins" / "content-blocker-lists.json")
@@ -156,7 +162,7 @@ def stamp_pkgbuild(
         el_sha = cur_el_sha
         sha_status = "unchanged"
 
-    stamp_src_pkgbuild(pkgbuild, rel_ver, lb_rev, el_rev, el_sha, pkgver=pkgver)
+    stamp_src_pkgbuild(pkgbuild, rel_ver, lb_rev, el_rev, el_sha, pkgver=pkgver, ravel_rev=ravel_rev)
     return (
         f"stamped PKGBUILD: _release_ver={rel_ver} pkgver={pkgver} "
         f"_ladybird_rev={lb_rev} _easylist_rev={el_rev} "
@@ -179,6 +185,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pkgrel", help="PKGBUILD pkgrel value")
     parser.add_argument("--asset-name", help="Release asset filename (for --mode stamp-bin)")
     parser.add_argument("--asset-sha", help="Release asset SHA-256 (for --mode stamp-bin)")
+    parser.add_argument("--ravel-rev", help="Ravel commit SHA")
     parser.add_argument("--ladybird-rev", help="Ladybird commit SHA (for --mode stamp-src)")
     parser.add_argument("--easylist-rev", help="EasyList commit SHA (for --mode stamp-src)")
     parser.add_argument("--easylist-sha", default="", help="Optional EasyList archive SHA-256")
@@ -246,6 +253,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.ladybird_rev,
                 args.easylist_rev,
                 args.easylist_sha,
+                ravel_rev=args.ravel_rev,
                 pkgver=args.pkgver,
                 pkgrel=args.pkgrel,
             )
@@ -254,7 +262,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.root or not args.pkgbuild or not args.rel_ver:
         parser.error("--mode release-src requires --root, --pkgbuild, and --rel-ver")
-    print(stamp_pkgbuild(args.root, args.pkgbuild, args.rel_ver, args.easylist_url))
+    print(stamp_pkgbuild(args.root, args.pkgbuild, args.rel_ver, args.easylist_url, args.ravel_rev))
     return 0
 
 

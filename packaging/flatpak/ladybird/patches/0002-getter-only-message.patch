@@ -1,0 +1,87 @@
+Why: console.hetzner.com never lists servers or load balancers. Its script sets a property that has only a getter and ignores the error only if the message says so ("getter", "read-only" or "readonly property"), as in every other browser. Ladybird's message leaves the reason out; this adds it, for that case only.
+Upstream: https://github.com/LadybirdBrowser/ladybird/issues/15593
+Test: tests/ladybird-regressions/getter-only-message/run.sh
+Drop-when: Ladybird's own message says that the property has only a getter, in any wording (the test passes without this patch). Its fix belongs in the lines changed here, so this stops applying then, and the nightly runs the test and drops it.
+
+diff --git a/Libraries/LibJS/Rust/src/bytecode/property_access.rs b/Libraries/LibJS/Rust/src/bytecode/property_access.rs
+index 3168086..e60f00b 100644
+--- a/Libraries/LibJS/Rust/src/bytecode/property_access.rs
++++ b/Libraries/LibJS/Rust/src/bytecode/property_access.rs
+@@ -18,7 +18,7 @@ use crate::layout::cell::Gc;
+ use crate::layout::function_object::FunctionObject;
+ use crate::layout::value::Value;
+ use crate::runtime::abstract_operations::{call_function_object, call_getter};
+-use crate::runtime::accessor::Accessor;
++use crate::runtime::accessor::{Accessor, accessor_flag};
+ use crate::runtime::class_field_definition::ClassElementName;
+ use crate::runtime::common_property_names::NAMES;
+ use crate::runtime::completion::{Must, ThrowCompletionOr};
+@@ -783,6 +783,38 @@ pub(crate) fn put_through_cache(
+     CachedPut::Miss
+ }
+ 
++/// Whether looking `name` up in `object` finds an accessor without a setter, for the message of a put that failed. This
++/// runs no code and makes nothing: it only reads the storage of objects with the ordinary lookups, and gives up (false)
++/// at any other object, like a proxy.
++#[cold]
++#[inline(never)]
++fn is_getter_only_property(object: Gc<Object>, name: &PropertyKey) -> bool {
++    if name.is_number() {
++        return false;
++    }
++    let mut next = Some(object);
++    while let Some(object) = next {
++        // NB: The "length" of an array is not in its shape.
++        if !object.has_ordinary_named_property_lookup()
++            || (object.has_magical_length_property() && *name == NAMES.length)
++        {
++            return false;
++        }
++        if let Some(metadata) = object.shape().lookup(name) {
++            let value = object.get_direct(metadata.offset);
++            if !value.is_accessor() {
++                return false;
++            }
++            // NB: An accessor that is shared, or whose setter was not made yet, may have a setter.
++            let accessor = value.as_accessor();
++            return accessor.flags.get() & (accessor_flag::SHARED | accessor_flag::LAZY_SETTER) == 0
++                && accessor.setter_if_made().is_none();
++        }
++        next = object.prototype();
++    }
++    false
++}
++
+ /// Puts `value` into `object` without a cache, and returns what a cache can remember to make such a put.
+ pub(crate) fn put_on_cache_miss(
+     vm: &Vm,
+@@ -812,11 +844,12 @@ pub(crate) fn put_on_cache_miss(
+             return Ok(None);
+         }
+         if base.is_object() {
+-            return vm.throw_completion(
+-                ErrorKind::TypeError,
+-                ErrorType::ReferenceNullishSetProperty,
+-                &[name, &base],
+-            );
++            let error_type = if is_getter_only_property(object, name) {
++                ErrorType::ReferenceGetterOnlySetProperty
++            } else {
++                ErrorType::ReferenceNullishSetProperty
++            };
++            return vm.throw_completion(ErrorKind::TypeError, error_type, &[name, &base]);
+         }
+         return vm.throw_completion(
+             ErrorKind::TypeError,
+diff --git a/Libraries/LibJS/Rust/src/runtime/error_types.rs b/Libraries/LibJS/Rust/src/runtime/error_types.rs
+index 8bc716d..dd49e5e 100644
+--- a/Libraries/LibJS/Rust/src/runtime/error_types.rs
++++ b/Libraries/LibJS/Rust/src/runtime/error_types.rs
+@@ -198,6 +198,7 @@ define_error_types! {
+     ProxySetNonConfigurableAccessor => "Proxy handler's set trap violates invariant: cannot return true for a property on the target which is a non-configurable own accessor property with an undefined set attribute",
+     ProxySetPrototypeOfNonExtensible => "Proxy handler's setPrototypeOf trap violates invariant: the argument must match the prototype of the target if the target is non-extensible",
+     ReduceNoInitial => "Reduce of empty array with no initial value",
++    ReferenceGetterOnlySetProperty => "Cannot set property '{}' of {} which has only a getter",
+     ReferenceNullishDeleteProperty => "Cannot delete property '{}' of {}",
+     ReferenceNullishSetProperty => "Cannot set property '{}' of {}",
+     ReferencePrimitiveSetProperty => "Cannot set property '{}' of {} '{}'",

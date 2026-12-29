@@ -32,7 +32,7 @@ class FontLicence(unittest.TestCase):
 
     def test_flatpak(self):
         info = ET.parse(ROOT / "packaging/flatpak/com.ravelbrowser.ravel.metainfo.xml")
-        self.assertEqual(info.findtext("project_license"), "BSD-2-Clause AND OFL-1.1")
+        self.assertEqual(info.findtext("project_license"), "BSD-2-Clause AND OFL-1.1 AND ISC AND MIT AND (GPL-3.0-or-later OR CC-BY-SA-3.0)")
 
     def test_arch(self):
         for package in ("ravel-browser", "ravel-browser-bin"):
