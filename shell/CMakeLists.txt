@@ -722,7 +722,12 @@ if(RAVEL_SHELL_ARCHIVE)
         message(FATAL_ERROR "Only a test build can import an existing production shell archive")
     endif()
     qt_add_executable(ravel-shell ${_ravel_variant_sources})
-    qt_add_resources(ravel-shell "ravel_test_qml" PREFIX "/qt/qml/Ravel/Shell" FILES ${_ravel_hook_qml})
+    # The selected FolderTile and SplitTabRow resolve their script relative
+    # to the selector directory, even though the module also embeds it.
+    set_source_files_properties(qml/components/SplitReorder.js PROPERTIES
+        QT_RESOURCE_ALIAS "components/+raveltests/SplitReorder.js")
+    qt_add_resources(ravel-shell "ravel_test_qml" PREFIX "/qt/qml/Ravel/Shell"
+        FILES ${_ravel_hook_qml} qml/components/SplitReorder.js)
     target_compile_definitions(ravel-shell PRIVATE RAVEL_TEST_QML_SELECTOR=1)
     # The archive owns AUTOMOC, QML registration, compiled QML and resources.
     # Keep even the objects whose only job is a static initializer.
