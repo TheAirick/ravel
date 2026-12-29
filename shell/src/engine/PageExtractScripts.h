@@ -113,93 +113,104 @@ namespace Ravel {
     }
     function isSensitiveInput(el) {
         if (!el || __S.get(el,'nodeType') !== 1) return false;
-        const tag = (__S.get(el,'tagName') || '').toLowerCase();
-        if (tag !== 'input' && tag !== 'textarea' && tag !== 'select' && !__S.get(el,'isContentEditable') && !__S.call(el,'hasAttribute','contenteditable'))
-            return false;
         const seenSensitive = __S.state.sensitive;
-        const style = getComputedStyle(el);
-        if (/disc|circle|square/i.test([style.getPropertyValue('-webkit-text-security'),
-            style.getPropertyValue('text-security'), (__S.call(el,'getAttribute','style') || '').match(/(?:-webkit-)?text-security\s*:\s*(disc|circle|square)/i)].join(' ')))
-            return true;
-        if (seenSensitive && typeof seenSensitive.has === 'function' && seenSensitive.has(el))
-            return true;
+        if (seenSensitive.has(el)) return true;
+        const tag = (__S.get(el,'tagName') || '').toLowerCase();
+        const editable = __S.get(el,'isContentEditable');
+        if (tag !== 'input' && tag !== 'textarea' && tag !== 'select' && !editable && !__S.call(el,'hasAttribute','contenteditable'))
+            return false;
 
-        const propType = ('' + (__S.get(el,'type') || '')).toLowerCase();
-        const attrType = ('' + (__S.call(el,'getAttribute','type') || '')).toLowerCase();
-        if (propType === 'password' || attrType === 'password') {
-            if (seenSensitive && typeof seenSensitive.add === 'function')
-                seenSensitive.add(el);
-            return true;
-        }
-        if (__S.call(el,'getAttribute','data-ravel-was-password') === 'true')
-            return true;
+        function isOwnSensitive(node) {
+            const style = getComputedStyle(node);
+            if (/disc|circle|square/i.test([style.getPropertyValue('-webkit-text-security'),
+                style.getPropertyValue('text-security'), (__S.call(node,'getAttribute','style') || '').match(/(?:-webkit-)?text-security\s*:\s*(disc|circle|square)/i)].join(' ')))
+                return true;
 
-        const ac = ('' + (__S.call(el,'getAttribute','autocomplete') || '')).toLowerCase();
-        if (ac) {
-            const tokens = ac.split(/\s+/);
-            const sensitiveAc = [
-                'current-password', 'new-password', 'one-time-code',
-                'cc-number', 'cc-csc', 'cc-exp', 'cc-exp-month', 'cc-exp-year',
-                'cc-name', 'cc-given-name', 'cc-additional-name', 'cc-family-name', 'cc-type'
-            ];
-            for (const t of tokens) {
-                if (sensitiveAc.indexOf(t) !== -1 || t.indexOf('cc-') === 0) {
-                    if (seenSensitive && typeof seenSensitive.add === 'function')
-                        seenSensitive.add(el);
-                    return true;
+            const propType = ('' + (__S.get(node,'type') || '')).toLowerCase();
+            const attrType = ('' + (__S.call(node,'getAttribute','type') || '')).toLowerCase();
+            if (propType === 'password' || attrType === 'password') {
+                return true;
+            }
+            if (__S.call(node,'getAttribute','data-ravel-was-password') === 'true')
+                return true;
+
+            const ac = ('' + (__S.call(node,'getAttribute','autocomplete') || '')).toLowerCase();
+            if (ac) {
+                const tokens = ac.split(/\s+/);
+                const sensitiveAc = [
+                    'current-password', 'new-password', 'one-time-code',
+                    'cc-number', 'cc-csc', 'cc-exp', 'cc-exp-month', 'cc-exp-year',
+                    'cc-name', 'cc-given-name', 'cc-additional-name', 'cc-family-name', 'cc-type'
+                ];
+                for (const t of tokens) {
+                    if (sensitiveAc.indexOf(t) !== -1 || t.indexOf('cc-') === 0) {
+                        return true;
+                    }
                 }
             }
-        }
 
-        const labelTexts = [];
-        const extractLabelText = (lbl) => {
-            if (!lbl) return;
-            if (labelTexts.length >= 64 || Date.now() > __deadline) throw new Error('Label budget exhausted');
-            let txt = '';
-            const walker = __S.call(document,'createTreeWalker',lbl, NodeFilter.SHOW_TEXT);
-            let node;
-            while (txt.length < 4096 && (node = __S.call(walker,'nextNode'))) {
-                if (--__remainingNodes < 0 || Date.now() > __deadline) throw new Error('Label budget exhausted');
-                const parentTag = __S.get(node,'parentElement') ? (__S.get(__S.get(node,'parentElement'),'tagName') || '').toLowerCase() : '';
-                if (parentTag === 'option' || parentTag === 'select' || parentTag === 'script' || parentTag === 'style')
-                    continue;
-                txt += ' ' + (__S.get(node,'nodeValue') || '').slice(0,4096);
-            }
-            if (txt.trim()) labelTexts.push(txt.trim());
-        };
-        try {
-            if (ravelLabels(el).length) {
-                for (let i = 0; i < ravelLabels(el).length; ++i)
-                    extractLabelText(ravelLabels(el)[i]);
-            }
-            if (__S.has(el,'closest')) {
-                const wrapLbl = __S.call(el,'closest','label');
-                if (wrapLbl) extractLabelText(wrapLbl);
-            }
-            const labelledBy = ('' + (__S.call(el,'getAttribute','aria-labelledby') || '')).trim();
-            if (labelledBy.length > 1024) return true;
-            if (labelledBy) {
-                for (const lid of labelledBy.split(/\s+/)) {
-                    const refEl = __S.byId(__S.call(el, 'getRootNode'), lid);
-                    if (refEl) extractLabelText(refEl);
+            const labelTexts = [];
+            const extractLabelText = (lbl) => {
+                if (!lbl) return;
+                if (labelTexts.length >= 64 || Date.now() > __deadline) throw new Error('Label budget exhausted');
+                let txt = '';
+                const walker = __S.call(document,'createTreeWalker',lbl, NodeFilter.SHOW_TEXT);
+                let textNode;
+                while (txt.length < 4096 && (textNode = __S.call(walker,'nextNode'))) {
+                    if (--__remainingNodes < 0 || Date.now() > __deadline) throw new Error('Label budget exhausted');
+                    const parentTag = __S.get(textNode,'parentElement') ? (__S.get(__S.get(textNode,'parentElement'),'tagName') || '').toLowerCase() : '';
+                    if (parentTag === 'option' || parentTag === 'select' || parentTag === 'script' || parentTag === 'style')
+                        continue;
+                    txt += ' ' + (__S.get(textNode,'nodeValue') || '').slice(0,4096);
                 }
-            }
-        } catch (_) { return true; }
+                if (txt.trim()) labelTexts.push(txt.trim());
+            };
+            try {
+                if (ravelLabels(node).length) {
+                    for (let i = 0; i < ravelLabels(node).length; ++i)
+                        extractLabelText(ravelLabels(node)[i]);
+                }
+                if (__S.has(node,'closest')) {
+                    const wrapLbl = __S.call(node,'closest','label');
+                    if (wrapLbl) extractLabelText(wrapLbl);
+                }
+                const labelledBy = ('' + (__S.call(node,'getAttribute','aria-labelledby') || '')).trim();
+                if (labelledBy.length > 1024) return true;
+                if (labelledBy) {
+                    for (const lid of labelledBy.split(/\s+/)) {
+                        const refEl = __S.byId(__S.call(node, 'getRootNode'), lid);
+                        if (refEl) extractLabelText(refEl);
+                    }
+                }
+            } catch (_) { return true; }
 
-        const hints = [
-            __S.call(el,'getAttribute','name') || '',
-            __S.call(el,'getAttribute','id') || '',
-            __S.call(el,'getAttribute','aria-label') || '',
-            __S.call(el,'getAttribute','placeholder') || '',
-            __S.call(el,'getAttribute','data-testid') || '',
-            labelTexts.join(' ')
-        ].join(' ').toLowerCase();
-        if (/(?:pass(?:word|code|phrase)?|\bpwd\b|one[-_\s]?time(?:[-_\s]?code)?|\botp\b|totp|\b2fa\b|\bmfa\b|\bcvv\b|\bcvc\b|\bcsc\b|security[-_\s]?code|card[-_\s]?num(?:ber)?|cc[-_\s]?(?:num|exp|csc|cvc|cvv)|credit[-_\s]?card|expir(?:y|ation)|\bssn\b|social[-_\s]?security|\bpin\b|secret|api[-_\s]?key|access[-_\s]?token|auth[-_\s]?token)/i.test(hints)) {
-            if (seenSensitive && typeof seenSensitive.add === 'function')
-                seenSensitive.add(el);
-            return true;
+            const hints = [
+                __S.call(node,'getAttribute','name') || '',
+                __S.call(node,'getAttribute','id') || '',
+                __S.call(node,'getAttribute','aria-label') || '',
+                __S.call(node,'getAttribute','placeholder') || '',
+                __S.call(node,'getAttribute','data-testid') || '',
+                labelTexts.join(' ')
+            ].join(' ').toLowerCase();
+            if (/(?:pass(?:word|code|phrase)?|\bpwd\b|one[-_\s]?time(?:[-_\s]?code)?|\botp\b|totp|\b2fa\b|\bmfa\b|\bcvv\b|\bcvc\b|\bcsc\b|security[-_\s]?code|card[-_\s]?num(?:ber)?|cc[-_\s]?(?:num|exp|csc|cvc|cvv)|credit[-_\s]?card|expir(?:y|ation)|\bssn\b|social[-_\s]?security|\bpin\b|secret|api[-_\s]?key|access[-_\s]?token|auth[-_\s]?token)/i.test(hints)) {
+                return true;
+            }
+            return false;
         }
-        return false;
+
+        let p = el;
+        for (let depth = 0; depth <= 16; ++depth) {
+            if (seenSensitive.has(p) || isOwnSensitive(p)) {
+                seenSensitive.add(p);
+                seenSensitive.add(el);
+                return true;
+            }
+            if (!editable) return false;
+            p = __S.get(p,'parentElement');
+            if (!p || !__S.get(p,'isContentEditable')) return false;
+        }
+        // A deeper editable chain may still contain a sensitive ancestor.
+        return true;
     }
 
     let __hiddenFiltered = 0;

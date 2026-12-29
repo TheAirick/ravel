@@ -14,7 +14,7 @@ FIXTURE = """<!doctype html><meta charset=utf-8><title>Fixture&#xad;&#x61c;</tit
 <main><p>Visible prose</p><p style="background:#222;color:#eee">Dark mode</p><button id=save>Save now</button>
 <label for=pw>Password</label><input id=pw type=text value=SECRET_LABEL>
 <textarea autocomplete=one-time-code name=otp>SECRET_OTP</textarea>
-<div contenteditable=true aria-label="One Time Code">SECRET_CE</div>
+<div contenteditable=true aria-label="One Time Code">SECRET_CE<h2>SECRET_CHILD</h2></div>
 <input id=mask type=text style="-webkit-text-security:disc" value=SECRET_STYLE>
 <input autocomplete=cc-number value=SECRET_CARD>
 <input type=password id=mask2 value=SECRET_PW><button id=show >Show</button>
@@ -89,6 +89,7 @@ class Headless(unittest.TestCase):
                     self.assertIn("Dark mode", text)
                 else:
                     self.assertIn("[redacted]", text)
+                    self.assertFalse(any(item["tag"] == "h2" for item in data["elements"]))
 
     def test_non_html(self):
         for mode in ("read", "snapshot"):

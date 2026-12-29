@@ -3,6 +3,7 @@
 #include "automation/AutomationServer.h"
 #include "config/RavelConfig.h"
 #include "engine/ContentBlockerBridge.h"
+#include "engine/EmbeddedMetadata.h"
 #include "engine/RavelWebViewItem.h"
 #include "model/TabManager.h"
 #include "verify/LoopbackVerifyHttpServer.h"
@@ -35,6 +36,7 @@
 #include <algorithm>
 #include <atomic>
 #include <iostream>
+#include <memory>
 #include <sys/stat.h>
 #include <thread>
 
@@ -292,6 +294,29 @@ bool runVerifyAuthRead(VerifyContext& ctx)
                     auto* v = tabMgr->activeWebView();
                     return v != nullptr && !v->isLoading() && v->title() == QStringLiteral("Auth Session Ready");
                 }, 10000);
+                // Time only extraction in the renderer. A bad suffix used to backtrack over every space.
+                auto elapsed = std::make_shared<QString>();
+                if (cookieSeeded) {
+                    auto const script = QStringLiteral(R"JS((() => {
+                        %1
+                        const data = document.createElement('script');
+                        data.type = 'application/json';
+                        data.textContent = 'ytInitialPlayerResponse={captions:{playerCaptionsTracklistRenderer:{captionTracks:[{}]}}}'
+                            + ' '.repeat(30000) + '!';
+                        document.head.append(data);
+                        const start = performance.now();
+                        const result = %2;
+                        const ms = performance.now() - start;
+                        data.remove();
+                        return result.caption_tracks ? 'unexpected tracks' : String(ms);
+                    })())JS").arg(AuthReadPolicy::sharedTextVisibilityJs(), EmbeddedMetadata::buildExtractExpression(true));
+                    tabMgr->activeWebView()->evaluateJavaScriptIsolated(script, [elapsed](QString const& ms) { *elapsed = ms; });
+                    waitUntil([&]() { return !elapsed->isEmpty(); }, 2000);
+                }
+                bool measured = false;
+                double const elapsedMs = elapsed->toDouble(&measured);
+                reportStep(QStringLiteral("3.caption-invalid-tail"), measured && elapsedMs >= 0 && elapsedMs < 100,
+                    QStringLiteral("30000 spaces, elapsed ms=%1").arg(*elapsed));
                 // Switch back to default Space so we also prove background read never switches Space or steals focus
                 tabMgr->switchWorkspace(QStringLiteral("default"));
                 QCoreApplication::processEvents(QEventLoop::AllEvents, 40);

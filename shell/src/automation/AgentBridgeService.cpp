@@ -373,13 +373,18 @@ QString sharedCaptchaAndHostCheckJs()
             __S.get(el,'formAction'), __S.get(__S.get(el,'form') || el,'action')]);
     }
     function ravelSafeDestination(el) {
-        const control = __S.call(el,'closest','a[href],area[href],button,input,label') || el;
+        function safeLink(node) {
+            const link = __S.call(node,'closest','a[href],area[href]');
+            return !link || /^https?:/i.test(__S.get(link,'href'));
+        }
+        if (!safeLink(el)) return false;
+        const control = __S.call(el,'closest','button,input,label') || el;
         const target = __S.get(control,'control') || control;
+        if (target !== control && !safeLink(target)) return false;
         const form = __S.get(target,'form');
-        const href = __S.get(target,'href');
         const url = form && (__S.call(target,'hasAttribute','formaction')
             ? __S.get(target,'formAction') : __S.get(form,'action'));
-        return (!href || /^https?:/i.test(href)) && (!form || /^https?:/i.test(url));
+        return !form || /^https?:/i.test(url);
     }
     function deepElementFromPoint(x,y) {
         let hit = __S.call(document,'elementFromPoint',x,y);

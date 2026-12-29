@@ -778,10 +778,13 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         + '<img name="createTreeWalker"><img name="getElementById"><form name="createElement"></form>'
                         + '<label for="n">Password</label><input id="n" value="private-label">'
                         + '<textarea autocomplete="one-time-code">private-area</textarea>'
-                        + '<div id="edit" contenteditable="true" aria-label="Password">private-edit</div>'
+                        + '<div id="edit" contenteditable="true" aria-label="Password">private-edit<h2 id="child">private-child</h2></div>'
                         + '<input style="-webkit-text-security:disc" value="private-mask">'
                         + '<div id="host"></div><input id="normal">'
                         + '<a href="mailto:example@example.org" id="mail">Mail</a>'
+                        + '<a href="mailto:example@example.org"><button id="nested">Send</button></a>'
+                        + '<a href="mailto:example@example.org"><label id="wrapped" for="normal">Address</label></a>'
+                        + '<label id="outside" for="nested">Send mail</label>'
                         + '<details><summary>Open</summary><button>private-details</button></details>'
                         + '<input value="shown" placeholder="private-placeholder">'
                         + '<img width="1" height="1" alt="private-pixel">'
@@ -802,17 +805,23 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                 auto const bytes = QJsonDocument(secureSnap).toJson() + QJsonDocument(secureRead).toJson();
                 QString safeRef;
                 QString editRef;
+                QString childRef;
                 for (auto const& value : secureSnap.value(QStringLiteral("elements")).toArray()) {
                     auto const item = value.toObject();
                     if (item.value(QStringLiteral("name")) == QStringLiteral("Visible button"))
                         safeRef = item.value(QStringLiteral("ref")).toString();
                     if (item.value(QStringLiteral("tag")) == QStringLiteral("div") && item.value(QStringLiteral("redacted")).toBool())
                         editRef = item.value(QStringLiteral("ref")).toString();
+                    if (item.value(QStringLiteral("tag")) == QStringLiteral("h2") && item.value(QStringLiteral("redacted")).toBool())
+                        childRef = item.value(QStringLiteral("ref")).toString();
                 }
                 bool const clean = prepared && !safeRef.isEmpty() && !bytes.contains("private-")
                     && secureRead.value(QStringLiteral("markdown")).toString().contains(QStringLiteral("Visible button"));
                 bool const sensitiveKey = reasonIs(probe(QStringLiteral("key"), { { "key", "Enter" } }), "sensitive_field_blocked");
                 bool const blockedEdit = !editRef.isEmpty()
+                    && !childRef.isEmpty()
+                    && reasonIs(probe(QStringLiteral("fill"), { { "ref", childRef }, { "value", "x" } }), "sensitive_field_blocked")
+                    && reasonIs(probe(QStringLiteral("fill"), { { "selector", "#child" }, { "value", "x" } }), "element_not_found")
                     && reasonIs(probe(QStringLiteral("fill"), { { "ref", editRef }, { "value", "x" } }), "sensitive_field_blocked")
                     && reasonIs(probe(QStringLiteral("fill"), { { "selector", "#edit" }, { "value", "x" } }), "element_not_found")
                     && fixture(QStringLiteral("document.querySelector('#edit').focus()"))
@@ -820,7 +829,9 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                 bool const synthetic = fixture(QStringLiteral("const n=document.querySelector('#normal'); n.focus(); n.onkeydown=e=>document.title=(e.isTrusted || navigator.userActivation?.isActive)?'trusted':'synthetic'"))
                     && probe(QStringLiteral("key"), { { "key", "ArrowDown" } }).value(QStringLiteral("ok")).toBool()
                     && fixture(QStringLiteral("if(document.title!=='synthetic') throw Error()"));
-                bool const external = reasonIs(probe(QStringLiteral("click"), { { "selector", "#mail" } }), "external_protocol");
+                bool external = true;
+                for (auto const* selector : { "#mail", "#nested", "#wrapped", "#outside" })
+                    external &= reasonIs(probe(QStringLiteral("click"), { { "selector", selector } }), "external_protocol");
                 bool selectors = true;
                 for (auto const* action : { "click", "fill", "wait", "upload" }) {
                     for (auto const* pattern : { "input[value^=p]", "input[value^=z]", "form:has(input[value])",

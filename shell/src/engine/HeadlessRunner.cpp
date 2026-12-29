@@ -264,7 +264,8 @@ constexpr AK::StringView kSnapshotExtractScript = R"RAVEL_JS(
                 const resolved = ravelSanitizeHref(__S.get(node,'href'));
                 if (resolved) item.href = resolved;
             }
-            if (isSensitiveInput(node)) {
+            const sensitive = isSensitiveInput(node);
+            if (sensitive) {
                 item.value = '[redacted]';
             } else if (tag === 'input') {
                 const inputType = (__S.call(node,'getAttribute','type') || 'text').toLowerCase();
@@ -280,6 +281,7 @@ constexpr AK::StringView kSnapshotExtractScript = R"RAVEL_JS(
             }
             remaining -= JSON.stringify(item).length;
             if (remaining >= 0) elements.push(item);
+            if (sensitive) return;
         }
         for (let child = __S.get(node,'firstElementChild'); child && __remainingNodes > 0 && elements.length < 2000
             && remaining > 0 && Date.now() <= __deadline; child = __S.get(child,'nextElementSibling'))

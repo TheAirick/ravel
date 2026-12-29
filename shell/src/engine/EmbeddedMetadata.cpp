@@ -603,11 +603,25 @@ inline constexpr char kExtractFunctionTemplate[] = R"RAVEL_JS(
                 const source = __S.get(script,'textContent') || '';
                 budget -= source.length + 1;
                 if (budget < 0) break;
-                const assignment = /(?:^|\s)(?:window\.)?ytInitialPlayerResponse\s*=\s*(\{[\s\S]*\})\s*;?\s*$/.exec(source);
-                if (!assignment) continue;
+                const key = 'ytInitialPlayerResponse';
+                let start = -1;
+                for (let at = source.indexOf(key); at >= 0; at = source.indexOf(key, at + key.length)) {
+                    const prefix = source.endsWith('window.', at) ? at - 7 : at;
+                    if (prefix && !/\s/.test(source[prefix - 1])) continue;
+                    let i = at + key.length;
+                    while (/\s/.test(source[i])) ++i;
+                    if (source[i++] !== '=') continue;
+                    while (/\s/.test(source[i])) ++i;
+                    if (source[i] === '{') { start = i; break; }
+                }
+                if (start < 0) continue;
+                // Trim each tail once. A non-matching suffix must not cause backtracking.
+                let object = source.slice(start).trimEnd();
+                if (object.endsWith(';')) object = object.slice(0, -1).trimEnd();
+                if (!object.endsWith('}')) continue;
                 try {
                     // Some players omit quotes on identifier keys. Skip strings verbatim.
-                    const literal = assignment[1].replace(/"(?:[^"\\]|\\.)*"|([{,])\s*([a-zA-Z_$][\w$]*)\s*:/g,
+                    const literal = object.replace(/"(?:[^"\\]|\\.)*"|([{,])\s*([a-zA-Z_$][\w$]*)\s*:/g,
                         (token, delimiter, key) => key ? delimiter + JSON.stringify(key) + ':' : token);
                     tracks = JSON.parse(literal)?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
                     if (Array.isArray(tracks)) break;
