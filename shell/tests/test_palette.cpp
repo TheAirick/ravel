@@ -431,7 +431,7 @@ void testAutoDisableExternalLauncherLogic()
         QStringLiteral("auto resolves to walker"));
     expect(!provider.builtinPaletteActive(),
         QStringLiteral("auto->walker disables builtin when disable_builtin_when_external=true"));
-    expect(provider.activeLauncherCommand().contains(QStringLiteral("walker --dmenu")),
+    expect(provider.activeLauncherCommand() == QStringLiteral("ravel launchers connect -- walker"),
         QStringLiteral("activeLauncherCommand returns walker snippet"));
 
     cfg.setPaletteDisableBuiltinWhenExternal(false);
