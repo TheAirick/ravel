@@ -138,7 +138,7 @@ cat > "$T/mbin/ninja" <<'EOS'
 [ -z "${FAKE_NINJA_OK:-}" ] || { echo "diagnostic succeeded"; exit 0; }
 echo "/work/src/ravel/shell/src/One.cpp:156:20: error: cannot initialize a variable"
 [ "${FAKE_BROWSER:-}" != disk ] || { echo "error: No space left on device"; exit 1; }
-echo "/work/src/ravel/shell/src/Two.cpp:9:1: error: no such function"
+printf '/work/src/ravel/shell/src/Two.cpp:9:1: error: \033[31mno such\033[0m\r\007 function\n'
 exit 1
 EOS
 cat > "$T/mbin/cargo" <<'EOS'

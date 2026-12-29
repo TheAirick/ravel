@@ -14,6 +14,13 @@ LAYOUT = {
 }
 
 
+def terminal_text(raw):
+    text = raw.decode("utf-8", errors="replace")
+    text = re.sub(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]", "", text)
+    text = re.sub(r"(?:\x1b\]|\x9d)[^\x07\x1b\x9c\n]*(?:\x07|\x1b\\|\x9c)", "", text)
+    return re.sub(r"[\0-\x08\x0b-\x1f\x7f-\x9f]", "", text).encode("utf-8")
+
+
 def receive(kind, dest, stream):
     with tempfile.TemporaryFile() as tmp:
         shutil.copyfileobj(stream, tmp)
@@ -36,9 +43,8 @@ def receive(kind, dest, stream):
                 if target.parent.is_symlink():
                     raise ValueError("unsafe output directory")
                 with archive.extractfile(entry) as src, target.open("xb") as out:
-                    if path.name == "summary.md":
-                        data = re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", src.read())
-                        out.write(re.sub(rb"[\0-\x08\x0b-\x1f\x7f]", b"", data))
+                    if path.name in ("summary.md", "errors.txt"):
+                        out.write(terminal_text(src.read()))
                     else:
                         shutil.copyfileobj(src, out)
 

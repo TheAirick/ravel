@@ -165,6 +165,7 @@ main() {
   done
   if [ ! -L "$reply/errors.txt" ] && [ -s "$reply/errors.txt" ]; then
     echo "What the compilers said (all of it: $LOGS):"
+    # receive_artifacts.py strips terminal escape sequences and control bytes from errors.txt.
     sed 's/^/  /' "$reply/errors.txt"
   fi
   result "$code" "$words"
