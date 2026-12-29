@@ -1166,6 +1166,91 @@ fn pip_handoff_round_trip() {
 }
 
 #[test]
+fn pip_handoff_distinguishes_shutdown_reset_from_live_reset_and_crash() {
+    use std::io::BufRead;
+
+    // 1. Browser closes and unlinks its socket before reading a pending request -> shell_not_running.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shell-handoff.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let server_path = path.clone();
+        let server = thread::spawn(move || {
+            let (client, _) = listener.accept().unwrap();
+            drop(listener);
+            fs::remove_file(&server_path).unwrap();
+            drop(client);
+        });
+        let out = ProcessCommand::new(ravel_bin())
+            .args(["pip", "status", "--json", "--socket"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        server.join().unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
+            serde_json::json!({"ok":false,"error":"shell_not_running"})
+        );
+    }
+
+    // 2. Live browser drops the connection while still listening -> real IPC I/O error, never hidden.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shell-handoff.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = thread::spawn(move || {
+            let (client, _) = listener.accept().unwrap();
+            drop(client);
+            listener
+        });
+        let out = ProcessCommand::new(ravel_bin())
+            .args(["pip", "status", "--json", "--socket"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        let _listener = server.join().unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(value["ok"], false);
+        assert_eq!(value["status"], "error");
+        assert_eq!(value["reason"], "error");
+        assert!(
+            value["message"]
+                .as_str()
+                .is_some_and(|m| m.starts_with("IPC I/O error:")),
+            "unexpected message: {value}"
+        );
+    }
+
+    // 3. Browser reads the request and crashes without replying -> invalid_shell_reply, not shell_not_running.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shell-handoff.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = thread::spawn(move || {
+            let (client, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&client).read_line(&mut line).unwrap();
+            assert_eq!(line, "{\"action\":\"pip_status\"}\n");
+            drop(client);
+            drop(listener);
+        });
+        let out = ProcessCommand::new(ravel_bin())
+            .args(["pip", "status", "--json", "--socket"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        server.join().unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
+            serde_json::json!({"ok":false,"error":"invalid_shell_reply"})
+        );
+    }
+}
+
+#[test]
 fn report_draft_is_local_bounded_and_never_copies_raw_crashes() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("handoff");
