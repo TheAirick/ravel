@@ -51,6 +51,7 @@ modules:
       env:
         CARGO_HOME: /run/build/ravel-rust/cargo
         CARGO_NET_OFFLINE: 'true'
+        RUSTFLAGS: --remap-path-prefix=/run/build/ravel-rust=. -C link-arg=-Wl,-z,relro,-z,now
     build-commands:
       - cargo build --release --locked --offline -p raveld -p ravel-cli
       - install -Dm755 target/release/raveld /app/bin/raveld

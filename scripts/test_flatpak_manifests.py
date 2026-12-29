@@ -41,6 +41,10 @@ class Flatpak(unittest.TestCase):
         self.assertIn(json.loads((ROOT / "pins/content-blocker-lists.json").read_text())["rev"], MANIFEST)
         self.assertIn("--out /app/share/ravel/content-blocking", MANIFEST)
 
+    def test_rust_flags(self):
+        rust = MANIFEST.split("- name: ravel-rust")[1].split("build-commands:")[0]
+        self.assertIn("RUSTFLAGS: --remap-path-prefix=/run/build/ravel-rust=. -C link-arg=-Wl,-z,relro,-z,now", rust)
+
     def test_git_sources(self):
         sources = [s for p in MODULES.rglob("*.json") for s in objects(json.loads(p.read_text()))
                    if s.get("type") == "git"]
