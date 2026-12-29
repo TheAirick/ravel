@@ -15,7 +15,7 @@ import sys
 RULES = [
     ("externalprotocol|externalscheme", "external-scheme", "external-scheme"),
     ("tabmanager|tabmodel|tabrow|tabstrip|sidebar", "tabmodel", "tab-drag"),
-    ("splitview|splitlayout|splitpane", "tabmodel presentation", "split-view"),
+    ("split", "tabmodel presentation", "split-view"),
     ("miniravel|peek|linkrouting", "presentation", "peek mini-ravels link-routing"),
     ("popout|pictureinpicture|pipplacement", "presentation", "popouts"),
     ("wayland|presentation|webview|ravelwebapplication", "presentation", "peek popouts"),
@@ -24,6 +24,12 @@ RULES = [
     ("action|contextmenu", "actions", "context-actions"),
     ("credential|autofill", "credentials", "autofill"),
     ("lifecycle|discard|sleep", "lifecycle", "lifecycle"),
+    ("agentlogin|agentsession", "agent-session", "agent-logins"),
+    ("boost|vim", "boosts-vim", "context-actions"),
+    ("startpage", "presentation", "start-page"),
+    ("beforeunload", "presentation", "before-unload"),
+    ("contentblock", "engine-settings", "content-blocker"),
+    ("smartresume", "lifecycle", "resume"),
     ("sessioncookie", "session-cookies", "session-cookies"),
     ("essential", "essentials", "essentials"),
     ("import", "importer", "import"),
@@ -89,20 +95,35 @@ def plan(dest):
         changed.update(git("ls-files", "-zo", "--exclude-standard").split(b"\0"))
     paths = sorted(os.fsdecode(x) for x in changed if x)
     if a.auto is not None:
-        cmake = Path("shell/CMakeLists.txt")
-        contents = cmake.read_text() if a.worktree else git("show", sha + ":" + str(cmake)).decode()
+        def source(name):
+            return Path(name).read_text() if a.worktree else git("show", sha + ":" + name).decode()
+
+        contents = source("shell/CMakeLists.txt")
+        section = source("AGENTS.md").partition("## 4.")[2].partition("## 5.")[0]
+        gate_names = {g.replace("-", ""): g for g in re.findall(
+            r"^nix develop .*ravel-shell --verify-([a-z0-9-]+)$", section, re.M)}
         binaries = dict((f"shell/{path}", name) for name, path in re.findall(
             r"add_executable\((ravel-[\w-]+-tests)\s+(tests/\S+?\.cpp)", contents))
         for path in paths:
             if path.startswith("crates/") or path in ("Cargo.toml", "Cargo.lock"):
                 a.rust = True
+            if path in ("scripts/changelog.py", "scripts/test_changelog.py"):
+                a.changelog = True
             if not path.startswith("shell/"):
                 continue
             matched = path in binaries
             if matched:
                 tests.add(binaries[path])
+            # Match VerifyMiniRavelMove.cpp and ExternalSchemeVerify.cpp
+            # to their published gates without guessing private shell flags.
+            stem = Path(path).stem.lower()
+            direct = gate_names.get(stem.removeprefix("verify").removesuffix("verify"))
+            if direct:
+                gates.add(direct)
+                matched = True
+            normalized = re.sub("[^a-z0-9]", "", path.lower())
             for pattern, bins, checks in RULES:
-                if re.search(pattern, re.sub("[^a-z0-9]", "", path.lower())):
+                if re.search(pattern, normalized):
                     matched = True
                     tests.update(f"ravel-{name}-tests" for name in bins.split())
                     gates.update(checks.split())
@@ -160,32 +181,36 @@ def sync(stage, home, key, expected):
     # Only prune directories created and marked here. Never follow a key symlink.
     if home.is_symlink() or not re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}", key):
         raise ValueError("unsafe namespace")
+    current = inventory(stage)
+    actual = hashlib.sha256(manifest(current)).hexdigest()
+    print(f"remote SHA-256 {actual}")
+    if actual != expected:
+        raise ValueError("source manifest mismatch")
     slot = home / key
     if slot.is_symlink() or (slot.exists() and not (slot / ".managed").is_file()):
         raise ValueError("unmanaged workspace")
     slot.mkdir(parents=True, exist_ok=True)
     (slot / ".managed").touch()
-    others = [p for p in home.iterdir() if p != slot and not p.is_symlink() and (p / ".managed").is_file()]
+    others = [p for p in home.iterdir()
+              if p != slot and re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}", p.name)
+              and not p.is_symlink() and (p / ".managed").is_file()]
     for old in sorted(others, key=lambda p: (p / ".managed").stat().st_mtime_ns, reverse=True)[3:]:
         shutil.rmtree(old)
     src = slot / "src"
     if src.is_symlink() or (slot / "build").is_symlink():
         raise ValueError("unsafe cache")
     previous = inventory(src) if src.exists() else {}
-    # tar -m gives changed files a fresh builder timestamp. Retain only unchanged
-    # mtimes, including across rollbacks. Directory replacement drops all stale files.
-    current = inventory(stage)
+    # Timestamp changes *under the remote lock*: an older build may have
+    # finished after upload. Directory replacement drops all stale files.
     for name, entry in current.items():
         if previous.get(name) == entry:
             stamp = (src / name).lstat().st_mtime_ns
             os.utime(stage / name, ns=(stamp, stamp), follow_symlinks=False)
+        else:
+            os.utime(stage / name, None, follow_symlinks=False)
     if src.exists():
         shutil.rmtree(src)
     stage.rename(src)
-    actual = hashlib.sha256(manifest(inventory(src))).hexdigest()
-    print(f"remote SHA-256 {actual}")
-    if actual != expected:
-        raise ValueError("source manifest mismatch")
 
 
 if __name__ == "__main__":

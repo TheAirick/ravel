@@ -19,7 +19,6 @@ printf '\nLocal and remote SHA-256 match: %s\n\nTargets: %s\n\n' "$expected" "$t
 cd "$slot/src"
 if (( clean )); then rm -rf -- "$build"; fi
 export NIX_CONFIG='experimental-features = nix-command flakes'
-export CARGO_TARGET_DIR="$build/cargo"
 timeout -k 5 "$timeout" nix print-dev-env > "$run/dev-env" 2>"$logs/dev-env.log" || {
   echo 'Could not enter the dev shell.' >> "$summary"
   cat "$logs/dev-env.log" >&2
@@ -28,8 +27,9 @@ timeout -k 5 "$timeout" nix print-dev-env > "$run/dev-env" 2>"$logs/dev-env.log"
 set +u
 source "$run/dev-env"
 set -eu
-echo '| Step | Result | Seconds | QML warnings |' >> "$summary"
-echo '| --- | --- | ---: | ---: |' >> "$summary"
+export CARGO_TARGET_DIR="$build/cargo"
+echo '| Step | Result | Seconds | QML diagnostic lines | Gate warning count |' >> "$summary"
+echo '| --- | --- | ---: | ---: | ---: |' >> "$summary"
 
 compile() {
   local -a requested
@@ -42,7 +42,7 @@ compile() {
   mapfile -t objects < <(sed -nE 's/^.*Building CXX object ([^ ]+\.o)$/\1/p' "$run/plan")
   local i
   for ((i=0; i+80<${#objects[@]}; i+=80)); do
-    echo "Building object batch $i of ${#objects[@]}" >&2
+    echo "Building object batch $i of ${#objects[@]}" >&3
     timeout -k 5 "$timeout" ninja -C "$build" -j16 "${objects[@]:i:80}" || return
   done
   timeout -k 5 "$timeout" ninja -C "$build" -j16 "${requested[@]}"
@@ -50,10 +50,10 @@ compile() {
 
 isolated() (
   set -e
-  temp=$(mktemp -d)
+  temp=$(mktemp -d) || exit 70
   trap 'rm -rf -- "$temp"' EXIT
-  mkdir -m 700 "$temp"/{cwd,home,config,data,state,cache,run,tmp}
-  cd "$temp/cwd"
+  mkdir -m 700 "$temp"/{cwd,home,config,data,state,cache,run,tmp} || exit 70
+  cd "$temp/cwd" || exit 70
   # Keep mock sockets available to the C++ tests. Only the browser gets
   # integration kill switches.
   if [[ $1 == */ravel-shell ]]; then
@@ -68,20 +68,23 @@ isolated() (
 
 failed=0
 step() {
-  local name=$1 log=$logs/$1.log start=$SECONDS rc=0 result=PASS qml=-
+  local name=$1 log=$logs/$1.log start=$SECONDS rc=0 result=PASS qml=- reported=-
   shift
   echo "Running $name"
-  "$@" > "$log" 2>&1 || rc=$?
+  "$@" 3>&1 > "$log" 2>&1 || rc=$?
   if [[ $1 == isolated ]]; then
-    qml=$(grep -cE '\.qml:[0-9]+|QQml[A-Za-z]*|qt\.qml\.|ReferenceError|TypeError|Binding loop|Unable to assign' "$log" || :)
-    if grep -qE '^FAIL([^A-Za-z]|$)|^ravel-shell: verify-[a-z0-9-]+ \[.*\] FAIL' "$log"; then rc=1; fi
+    qml=$(grep -acE '\.qml:[0-9]+|QQml[A-Za-z]*|qt\.qml\.|ReferenceError|TypeError|Binding loop|Unable to assign' "$log" || :)
+    if [[ $name == verify-* ]]; then
+      reported=$(grep -aoE 'warnings=[0-9]+' "$log" | tail -1 | cut -d= -f2 || :)
+    fi
+    if grep -aqE '^FAIL([^A-Za-z]|$)|^ravel-shell: verify-[a-z0-9-]+ \[.*\] FAIL' "$log"; then rc=1; fi
   fi
   if ((rc)); then
     result="FAIL ($rc)"
     failed=1
     tail -25 "$log" >&2
   fi
-  echo "| $name | $result | $((SECONDS-start)) | $qml |" | tee -a "$summary"
+  echo "| $name | $result | $((SECONDS-start)) | $qml | ${reported:--} |" | tee -a "$summary"
 }
 
 step build compile
@@ -94,7 +97,7 @@ def modified(line):
     file = re.split(r":\d+:|: warning:", line, maxsplit=1)[0]
     return any(file == p or file.endswith("/" + p) for p in paths)
 with summary.open("a") as output:
-    print(f"| Compiler warnings | {sum(map(modified, warnings))} on changed files, {len(warnings)} total | | |", file=output)
+    print(f"| Compiler warnings | {sum(map(modified, warnings))} on changed files, {len(warnings)} total | | | |", file=output)
 PY
 if ((changelog)); then step changelog timeout -k 5 "$timeout" python3 scripts/changelog.py --check; fi
 if grep -q '^| build | PASS ' "$summary"; then

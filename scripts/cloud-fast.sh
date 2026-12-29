@@ -8,8 +8,13 @@ main() {
   cd "$root"
   source scripts/lib/cloud-vm.sh
   scratch=$(mktemp -d)
+  runner=
   cleanup() {
     trap '' HUP INT TERM
+    if [[ -n $runner ]]; then
+      kill "$runner" 2>/dev/null || true
+      wait "$runner" 2>/dev/null || true
+    fi
     cloud_vm_release
     rm -rf -- "$scratch"
   }
@@ -46,19 +51,28 @@ for name in sorted(set(sys.stdin.buffer.read().split(b"\0")) - {b""}):
 
   cloud_vm_config
   cloud_vm_configured || { echo 'No configured cloud VM' >&2; exit 69; }
+  unset RUNIC_CLOUD_KEEP
   cloud_vm_register "ravel-cloud-fast $key"
   cloud_vm_lock
   cloud_vm_start || exit 69
-  local -a remote=(cloud_nolock ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new
+  local -a remote=(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new
     -o ConnectTimeout=10 -o ConnectionAttempts=15 -o ServerAliveInterval=15 -i "$CLOUD_KEY" "$CLOUD_HOST")
   local run="ravel-fast/.run-${scratch##*/}" rc=0
   # Unique transport directory. Serialize sync, pruning and build on the VM too,
   # even if an earlier SSH client disappeared without its job exiting.
   tar -C "$scratch" -czf - stage cloud_fast.py cloud-fast-run.sh options expected changed |
-    "${remote[@]}" "set -e; umask 022; test ! -L ravel-fast; mkdir -p ravel-fast; mkdir $run; cd $run; tar -mxzf -"
+    cloud_nolock "${remote[@]}" "set -e; umask 022; test ! -L ravel-fast; mkdir -p ravel-fast; mkdir $run; cd $run; tar -mxzf -"
   echo "Synced in ${SECONDS}s including VM start. Checking remote inventory..."
-  "${remote[@]}" "cd $run && flock -w 180 -E 75 ../run.lock bash cloud-fast-run.sh" || rc=$?
-  "${remote[@]}" "cd $run && tar -czf - logs summary.md && cd .. && rm -rf -- ${run##*/}" |
+  # wait is interruptible even when the supervisor signals just this shell.
+  "${remote[@]}" "cd $run && flock -o -w 180 -E 75 ../run.lock bash cloud-fast-run.sh" 9>&- </dev/null &
+  runner=$!
+  wait "$runner" || rc=$?
+  runner=
+  if ((rc == 75)); then
+    echo 'Remote build lock busy. Deferred.' >&2
+    return 75
+  fi
+  cloud_nolock "${remote[@]}" "cd $run && tar -czf - logs summary.md && cd .. && rm -rf -- ${run##*/}" |
     tar -C "$out" -xzf -
   printf '\nElapsed including VM startup and transfer: %ss. Runner exit: %s.\n' "$SECONDS" "$rc" >> "$out/summary.md"
   cat "$out/summary.md"
