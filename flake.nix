@@ -1046,6 +1046,24 @@ EOF
             };
           });
 
+          buildInfoArgs =
+            pkgs.lib.optionals (ravelBuildVersion != "") [
+              "--set"
+              "RAVEL_BUILD_VERSION"
+              ravelBuildVersion
+            ]
+            ++ pkgs.lib.optionals (ravelBuildEpoch != "") [
+              "--set"
+              "RAVEL_BUILD_TIMESTAMP"
+              ravelBuildEpoch
+            ]
+            ++ pkgs.lib.optionals (ravelBuildRev != "") [
+              "--set"
+              "RAVEL_BUILD_REV"
+              ravelBuildRev
+            ];
+          buildInfoFlags = pkgs.lib.escapeShellArgs buildInfoArgs;
+
           ravel = pkgs.symlinkJoin {
             name = "ravel-${ravelVersion}";
             paths = [
@@ -1056,25 +1074,6 @@ EOF
             ];
             nativeBuildInputs = [ pkgs.makeBinaryWrapper ];
             postBuild =
-              let
-                buildInfoArgs =
-                  pkgs.lib.optionals (ravelBuildVersion != "") [
-                    "--set-default"
-                    "RAVEL_BUILD_VERSION"
-                    ravelBuildVersion
-                  ]
-                  ++ pkgs.lib.optionals (ravelBuildEpoch != "") [
-                    "--set-default"
-                    "RAVEL_BUILD_TIMESTAMP"
-                    ravelBuildEpoch
-                  ]
-                  ++ pkgs.lib.optionals (ravelBuildRev != "") [
-                    "--set-default"
-                    "RAVEL_BUILD_REV"
-                    ravelBuildRev
-                  ];
-                buildInfoFlags = pkgs.lib.escapeShellArgs buildInfoArgs;
-              in
               pkgs.lib.optionalString (buildInfoArgs != [ ]) ''
                 rm "$out/bin/ravel-shell"
                 # --inherit-argv0 + RAVEL_LAUNCH_WRAPPER: keep UpdateWatcher matching the profile
@@ -1142,8 +1141,10 @@ EOF
             postBuild = ''
               rm "$out/bin/ravel-shell"
               # --inherit-argv0: UpdateWatcher finds the profile link (and so updates) through argv[0].
-              makeWrapper "${ravel}/bin/ravel-shell" "$out/bin/ravel-shell" --inherit-argv0 \
+              # Wrap the shell directly so the normal wrapper cannot reset the restart path.
+              makeWrapper "${ravelShell}/bin/ravel-shell" "$out/bin/ravel-shell" --inherit-argv0 \
                 --set RAVEL_LAUNCH_WRAPPER "$out/bin/ravel-shell" \
+                ${buildInfoFlags} \
                 --set RAVEL_FALLBACK_GL_DRIVER_DIR "${pkgs.mesa}"
               if ! grep -qaF "${pkgs.mesa}" "$out/bin/ravel-shell" || ! grep -qaF "RAVEL_LAUNCH_WRAPPER" "$out/bin/ravel-shell" || ! grep -qaF "$out/bin/ravel-shell" "$out/bin/ravel-shell"; then
                 echo "error: the ravel-portable wrapper is missing Mesa or RAVEL_LAUNCH_WRAPPER=$out/bin/ravel-shell" >&2

@@ -5,6 +5,9 @@ Reads the package files only, no build: python3 scripts/test_licenses.py
 """
 
 import re
+import subprocess
+import sys
+import tomllib
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -34,11 +37,20 @@ class FontLicence(unittest.TestCase):
         info = ET.parse(ROOT / "packaging/flatpak/com.ravelbrowser.ravel.metainfo.xml")
         self.assertEqual(info.findtext("project_license"), "BSD-2-Clause AND OFL-1.1 AND ISC AND MIT AND (GPL-3.0-or-later OR CC-BY-SA-3.0)")
 
+    def test_crate_notice(self):
+        notice = subprocess.check_output([sys.executable, ROOT / "packaging/scripts/crate-notice.py",
+                                          ROOT / "Cargo.lock"], text=True)
+        packages = tomllib.loads(read("Cargo.lock"))["package"]
+        for package in packages:
+            if "source" in package:
+                self.assertIn(f"{package['name']} {package['version']}  https://crates.io/", notice)
+
     def test_arch(self):
         for package in ("ravel-browser", "ravel-browser-bin"):
             licences = re.search(r"^license=\((.*)\)$", read(f"packaging/aur/{package}/PKGBUILD"), re.M)
-            self.assertIn("'OFL-1.1'", licences[1], package)
-            self.assertIn("\tlicense = OFL-1.1\n", read(f"packaging/aur/{package}/.SRCINFO"), package)
+            for spdx in ("BSD-2-Clause", "OFL-1.1", "ISC", "MIT", "GPL-3.0-or-later", "CC-BY-SA-3.0"):
+                self.assertIn(f"'{spdx}'", licences[1], package)
+                self.assertIn(f"\tlicense = {spdx}\n", read(f"packaging/aur/{package}/.SRCINFO"), package)
 
 
 if __name__ == "__main__":

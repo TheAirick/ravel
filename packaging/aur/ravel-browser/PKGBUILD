@@ -273,7 +273,16 @@ package() {
   # RAV-71: offline content-blocking filter lists and their licenses.
   cp -r "$srcdir/content-blocking" "$pkgdir/usr/share/ravel/content-blocking"
   install -Dm644 shell/qml/licenses/lucide.txt "$pkgdir/usr/share/licenses/$pkgname/lucide.txt"
-  python packaging/scripts/crate-notice.py Cargo.lock > "$pkgdir/usr/share/licenses/$pkgname/Rust-crates.txt"
+  # This recipe also builds tagged releases predating the shared notice script.
+  python - > "$pkgdir/usr/share/licenses/$pkgname/Rust-crates.txt" <<'PYNOTICE'
+import tomllib
+from pathlib import Path
+print("Third-party Rust packages in Ravel's lockfile")
+for crate in tomllib.loads(Path("Cargo.lock").read_text())["package"]:
+    if "source" in crate:
+        name, version = crate["name"], crate["version"]
+        print(f"{name} {version}  https://crates.io/crates/{name}/{version}")
+PYNOTICE
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 "$srcdir/ladybird/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE.ladybird"
   # RAV-195: Inter, the interface font inside ravel-shell.
