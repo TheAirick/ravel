@@ -238,9 +238,11 @@ def _engine_bullets(body: str) -> tuple[list[str], list[str]]:
 
 
 # In a Markdown link, a backtick in the destination or title is literal.
-# Check links before masking code spans. Keep the supported
-# syntax small so ambiguous or multiline destinations fail closed.
-_LINK_START = re.compile(r"\]\s*\(|^ {0,3}\[[^\n]+?\]:", re.M)
+# Scan from each closing bracket. Matching a reference label from its opening
+# bracket can swallow an earlier inline link on the same line.
+_LINK_START = re.compile(r"\](?:\s*\(|:)")
+_REFERENCE_END = re.compile(r"$", re.M)
+_INLINE_END = re.compile(r"\)")
 _LINK_TARGET = re.compile(
     r"""[ \t]*https?://[^\s`<>()\\]+(?:[ \t]+(?:"[^"`\\\n]*"|'[^'`\\\n]*'|\([^`()\\\n]*\)))?[ \t]*""",
     re.I,
@@ -254,9 +256,8 @@ def markup_problems(text: str) -> list[str]:
     # Never let a code span starting in a malformed link hide later markup.
     for start in _LINK_START.finditer(text):
         target = _LINK_TARGET.match(text, start.end())
-        end = target.end() if target else start.end()
-        closed = text.startswith(")", end) if start[0].endswith("(") else end == len(text) or text[end] == "\n"
-        if not target or not closed:
+        closing = _REFERENCE_END if start[0] == "]:" else _INLINE_END
+        if not target or not closing.match(text, target.end()):
             problems.append("use only simple HTTP or HTTPS links without backticks")
             break
     plain = text if problems else _CODE_SPAN.sub("", text)

@@ -97,6 +97,11 @@ class ParseFragmentTests(RepoCase):
                 with self.assertRaises(changelog.FragmentError):
                     changelog.parse_fragment(self.add("RAV-1-test.md", fragment_text(detail=bad)))
 
+    def test_reference_label_cannot_consume_an_earlier_link(self):
+        for bad in ("[x](javascript:x)", "[x](https://example.com/`) <script>alert(1)</script> `"):
+            with self.subTest(bad=bad):
+                self.assertTrue(changelog.markup_problems(bad + " [y]: https://example.com"))
+
     def test_good_fragment(self):
         frag = changelog.parse_fragment(self.add("RAV-48-sleep-levels.md", fragment_text()))
         self.assertEqual(frag.kind, "new")
