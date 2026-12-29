@@ -281,7 +281,7 @@ Item {
 
     function hitTestDot(globalX, globalY) {
         var empty = { workspaceId: "", index: -1, isActive: false, name: "", accent: Theme.workspaceAccent, isSandboxed: false, isAutomation: false }
-        if (!switcher.tabManager || switcher.tabManager.nonAutomationWorkspaceCount() < 2)
+        if (!switcher.tabManager || switcher.count < 2)
             return empty
         var slop = Theme.spaceDotDropSlop
         var best = null

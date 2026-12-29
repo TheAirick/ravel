@@ -9,6 +9,7 @@ Item {
     id: gridRoot
 
     property var tabManager: null
+    property string tabFilter: ""
     property string openStackId: ""
     property bool pointerOverPopover: false
     property int dropTargetSlotIndex: -1
@@ -78,6 +79,7 @@ Item {
     readonly property int tileGap: Theme.tileGap
     readonly property int tileH: Theme.tileH
     readonly property int tileW: Math.max(24, Math.floor((width - (columns - 1) * tileGap) / columns))
+    function closeContextMenu() { tileContextMenu.close() }
     readonly property bool hasOpenMenu: tileContextMenu.visible
 
     signal openStackPopoverRequested(string stackId, Item anchorTile)
@@ -357,6 +359,8 @@ Item {
             required ringBR
             required ringBL
 
+            filterMatch: gridRoot.tabFilter.length > 0
+                && (title + " " + stackName + " " + url).toLowerCase().includes(gridRoot.tabFilter.toLowerCase())
             slotIndex: index
             heldClick: gridPress
             travelHiddenTabId: gridRoot.travelHiddenTabId

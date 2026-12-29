@@ -564,9 +564,18 @@ QVariantMap TabManager::validateMoveToWorkspace(
         res.insert(QStringLiteral("needsConfirm"), needsConfirm);
         res.insert(QStringLiteral("tabCount"), static_cast<int>(unit.tabIds.size()));
         res.insert(QStringLiteral("isGroup"), unit.isGroupMove);
+        if (needsConfirm) {
+            QVariantList members;
+            for (int id : unit.tabIds)
+                members.append(id);
+            res.insert(QStringLiteral("memberIds"), members);
+            res.insert(QStringLiteral("sourceWorkspaceId"), unit.sourceWorkspaceId);
+        }
         if (auto const* ws = workspaceById(dest)) {
             res.insert(QStringLiteral("destName"), ws->name);
             res.insert(QStringLiteral("destSandboxed"), isWorkspaceSandboxed(ws->id));
+            auto* cfg = effectiveConfig();
+            res.insert(QStringLiteral("destOwnLogins"), cfg && cfg->spaceKeepsLogins(ws->id));
         } else {
             res.insert(QStringLiteral("destName"), QString());
             res.insert(QStringLiteral("destSandboxed"), false);
@@ -592,12 +601,12 @@ QVariantMap TabManager::validateMoveToWorkspace(
     if (!destWs)
         return makeResult(false, QStringLiteral("invalid-destination"), false, fromJarStr, toJarStr);
 
-    if (isAutomationWorkspace(dest))
-        return makeResult(false, QStringLiteral("automation-destination"), false, fromJarStr, toJarStr);
+    if (isAutomationWorkspace(dest) && !isAutomationSpaceEffectivelyEnabled())
+        return makeResult(false, QStringLiteral("invalid-destination"), false, fromJarStr, toJarStr);
 
     for (int tid : unit.tabIds) {
         auto const* tab = tabById(tid);
-        if (tab && tab->agentActive && !tab->agentTakenOver)
+        if (tab && tab->agentActive && !tab->agentPaused && !tab->agentTakenOver)
             return makeResult(false, QStringLiteral("assistant-active"), false, fromJarStr, toJarStr);
     }
 
@@ -823,6 +832,16 @@ QVariantMap TabManager::applyWorkspaceMove(
         for (auto const& arch : m_archivedTabs) {
             if (unitGroupSet.contains(arch.groupId) && arch.workspaceId != dest)
                 undoSnap.archivedPrevWorkspace.insert(arch.archiveId, arch.workspaceId);
+        }
+    }
+
+    // Moving a paused tab takes it back without activating it. Revoke the old
+    // assistant's access before the tab can acquire its destination's logins.
+    if (dest != unit.sourceWorkspaceId) {
+        for (int tid : unit.tabIds) {
+            int const row = findIndexById(tid);
+            if (row >= 0 && m_tabs[row].agentPaused)
+                resetAgentState(row, AgentReset::Claim, {});
         }
     }
 
@@ -1264,7 +1283,7 @@ bool TabManager::openStackInSpace(QString const& stackId)
 QVariantList TabManager::moveDestinationsFor(QString const& kind, QString const& id) const
 {
     QVariantList result;
-    if (nonAutomationWorkspaceCount() < 2)
+    if (visibleWorkspaceCount() < 2)
         return result;
 
     MoveUnit const unit = collectMoveUnit(kind, id);
@@ -1275,7 +1294,7 @@ QVariantList TabManager::moveDestinationsFor(QString const& kind, QString const&
     QColor const defaultAccent = cfg ? cfg->accent() : QColor(QStringLiteral("#7AA2F7"));
 
     for (auto const& ws : m_workspaces) {
-        if (isAutomationWorkspace(ws.id))
+        if (isAutomationWorkspace(ws.id) && !isAutomationSpaceEffectivelyEnabled())
             continue;
         if (!unit.sourceEssential && ws.id == unit.sourceWorkspaceId)
             continue;
@@ -1329,7 +1348,8 @@ bool TabManager::undoLastWorkspaceMove()
             return false;
         }
         TabEntry const& cur = m_tabs.at(row);
-        if (cur.workspaceId != ut.postWorkspaceId
+        if ((cur.agentActive && !cur.agentPaused && !cur.agentTakenOver)
+            || cur.workspaceId != ut.postWorkspaceId
             || cur.isPinned != ut.postIsPinned
             || cur.groupId != ut.postGroupId
             || cur.stackId != ut.postStackId
@@ -1476,6 +1496,8 @@ bool TabManager::undoLastWorkspaceMove()
         if (!curTab)
             continue;
         SessionJar const currentJar = jarForTab(*curTab);
+        if (curTab->agentPaused && curTab->workspaceId != ut.workspaceId)
+            resetAgentState(findIndexById(ut.tabId), AgentReset::Claim, {});
         SessionJar const restoredJar = jarFor(ut.workspaceId, ut.isEssential);
         if (currentJar != restoredJar) {
             unloadForSessionBoundary(ut.tabId);
@@ -2025,37 +2047,33 @@ bool TabManager::switchWorkspace(QString const& id)
     emit workspacesChanged();
     emit startPageShortcutsChanged();
 
-    // RAV-67: Activate incoming workspace's lastActiveTabId or MRU tab ONLY if already awake
-    // and not in a collapsed folder; never wake a sleeping tab on Space switch.
-    int targetTabId = -1;
+    // RAV-490: returning to a Space is different from closing a tab. A folded
+    // folder only hides rows, and a frozen page is still loaded. activateTab()
+    // thaws it without reloading. Never choose a discarded page or another window's tab.
     QSet<int> const otherWindowTabs = activeTabIdsInOtherWindows(QStringLiteral("main"));
-    if (auto const* nextWs = workspaceById(id); nextWs && nextWs->lastActiveTabId >= 0) {
-        if (auto const* t = tabById(nextWs->lastActiveTabId);
-            t && !t->isEssential && !t->isDraftTab && t->workspaceId == id
-            && isTabAwake(*t) && !isTabInCollapsedFolder(*t) && !otherWindowTabs.contains(t->id)) {
-            targetTabId = t->id;
-        }
-    }
-    if (targetTabId < 0)
-        targetTabId = pickNextTabId(id, {}, -1, QStringLiteral("main"), /*allowEssentials=*/false);
-    if (targetTabId < 0 && isAutomationWorkspace(id)) {
-        // Live Peek into Automation Space: show the newest awake agent tab instead of a Start Page,
-        // while still never waking any sleeping tab.
-        qint64 bestStamp = 0;
-        for (auto const& t : m_tabs) {
-            if (t.isEssential || t.isDraftTab || t.leftForUser || t.workspaceId != id)
+    auto available = [&](TabEntry const& tab) {
+        return tab.workspaceId == id && !tab.isEssential && !tab.isDraftTab && !tab.leftForUser
+            && tab.isLoaded && !otherWindowTabs.contains(tab.id);
+    };
+    auto const* nextWs = workspaceById(id);
+    auto const* target = nextWs ? tabById(nextWs->lastActiveTabId) : nullptr;
+    if (!target || !available(*target)) {
+        // Prefer the most recently used page, including pins. A background
+        // page only wins if no visited page remains. Unvisited agent tabs
+        // are for the Automation Space unless explicitly selected above.
+        target = nullptr;
+        bool const automation = isAutomationWorkspace(id);
+        for (auto const& tab : m_tabs) {
+            if (!available(tab) || (tab.agentOpened && !tab.userVisited && !automation))
                 continue;
-            if (!isTabAwake(t) || isTabInCollapsedFolder(t) || otherWindowTabs.contains(t.id))
-                continue;
-            if (t.lastActivatedMs >= bestStamp) {
-                bestStamp = t.lastActivatedMs;
-                targetTabId = t.id;
-            }
+            if (!target || tab.lastUsedMs > target->lastUsedMs
+                || (tab.lastUsedMs == target->lastUsedMs && tab.lastActivatedMs > target->lastActivatedMs))
+                target = &tab;
         }
     }
 
-    if (targetTabId >= 0) {
-        activateTab(targetTabId);
+    if (target) {
+        activateTab(target->id);
     } else {
         deactivateActiveTabInternal();
         emit structureChanged();

@@ -109,7 +109,7 @@ Item {
         : (Window.window && Window.window.popoverBackdropSource ? Window.window.popoverBackdropSource : null)
     readonly property var miniRavels: Window.window && Window.window.miniRavels ? Window.window.miniRavels : null
     readonly property bool hasOpenOverlay: downloadsPopup._openIntent || workspaceEditorPopup._openIntent || miniRavelButton.list._openIntent
-    readonly property bool showOrganizerToggle: Boolean(tabManager && tabManager.workspaceCount >= 2 && tabManager.nonAutomationWorkspaceCount() >= 2)
+    readonly property bool showOrganizerToggle: Boolean(tabManager && tabManager.workspaceCount >= 1)
     // Always room for two buttons on each side (Mini Ravel's and Downloads'), so the dots never move.
     readonly property int sideSlotWidth: 2 * Theme.utilityBtn + 4
     readonly property bool stripHovered: bottomStripHover.hovered || dlMouse.containsMouse || miniRavelButton.hovered || addWsMouse.containsMouse || orgMouse.containsMouse || hoveredForTesting
@@ -252,11 +252,15 @@ Item {
     }
 
     function openCreateWorkspacePopover() {
+        openCreateWorkspacePopoverAt(newWorkspaceSlot)
+    }
+
+    function openCreateWorkspacePopoverAt(anchor) {
         workspaceEditorPopup.editingWorkspaceId = ""
         wsNameInput.text = ""
         wsIconInput.text = ""
         workspaceEditorPopup.selectedAccent = bottomStrip.accentSwatches[0]
-        openUpwardPopup(workspaceEditorPopup, newWorkspaceSlot, 236, 178)
+        openUpwardPopup(workspaceEditorPopup, anchor || newWorkspaceSlot, 236, 178)
         wsNameInput.forceActiveFocus()
     }
 
@@ -497,16 +501,11 @@ Item {
                     }
                 }
 
-                AnimatedSidebarIcon {
-                    id: organizeSpacesIcon
+                WonderIcon {
                     objectName: "organizeSpacesButtonIcon"
                     anchors.centerIn: parent
-                    opticalSize: 16
-                    dual: true
-                    dualActive: bottomStrip.organizerOpen
-                    side: RavelConfig.sidebarSide
-                    hovered: orgMouse.containsMouse
-                    pressed: orgMouse.pressed
+                    name: "layout-grid"
+                    opticalSize: Theme.favicon
                     color: bottomStrip.organizerOpen
                         ? Theme.workspaceAccent
                         : (orgMouse.containsMouse ? Theme.iconPrimary : Theme.iconSecondary)

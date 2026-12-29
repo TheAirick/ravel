@@ -14,6 +14,7 @@ GlassPopup {
     property string pendingWorkspaceId: ""
     property var pendingOptions: ({})
     property string destName: ""
+    property bool destOwnLogins: false
     property bool destSandboxed: false
     property bool isFolder: false
     property int tabCount: 1
@@ -45,6 +46,7 @@ GlassPopup {
         pendingOptions = opts
         destName = String(pre.destName || tabManager.workspaceNameForId(wsId) || wsId)
         destSandboxed = Boolean(pre.destSandboxed)
+        destOwnLogins = Boolean(pre.destOwnLogins)
         isFolder = (pendingKind === "group")
         tabCount = Math.max(1, Number(pre.tabCount || 1))
         folderTitle = String(opts._folderTitle || "")
@@ -153,6 +155,8 @@ GlassPopup {
     }
 
     readonly property string bodyText: {
+        if (destOwnLogins)
+            return qsTr("%1 has its own logins for assistants. Your personal logins stay behind.").arg(destName)
         if (destSandboxed) {
             if (isFolder) {
                 var fname = folderTitle.length > 0 ? folderTitle : qsTr("this folder")
@@ -218,7 +222,7 @@ GlassPopup {
                         }
 
                         Text {
-                            text: confirmCard.destSandboxed ? qsTr("Sandboxed") : qsTr("Shared")
+                            text: confirmCard.destOwnLogins ? qsTr("Own logins") : confirmCard.destSandboxed ? qsTr("Sandboxed") : qsTr("Shared")
                             textFormat: Text.PlainText
                             color: Theme.textSecondary
                             font.family: Theme.fontFamily

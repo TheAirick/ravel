@@ -5,6 +5,7 @@ import Ravel.Shell
 // Essential tile supporting plain Essentials and 3-state Stacked Essentials (S1/S2/S3, §2.5 & §3.1–§3.4).
 Item {
     id: tile
+    property bool filterMatch: false
 
     property int slotIndex: 0
     property string slotId: ""
@@ -175,7 +176,7 @@ Item {
         color: Theme.withA(Theme.workspaceAccent, 0.14)
         border.width: 2
         border.color: Theme.workspaceAccent
-        opacity: tile.dropTargetActive ? 1.0 : 0.0
+        opacity: tile.dropTargetActive || tile.filterMatch ? 1.0 : 0.0
         visible: opacity > 0.001
 
         Behavior on opacity {
@@ -225,15 +226,15 @@ Item {
 
     // §3.1 State machine on click, for what was pressed (HeldClick.take):
     // - Plain Essential -> activate tab
-    // - S2 (Inactive stack) -> activate MRU (S1)
-    // - S1 (Active stack) -> open StackPopover (S3)
+    // - S2 with a loaded member -> activate the displayed tab (S1)
+    // - Multi-icon stack or S1 (active stack) -> open StackPopover (S3)
     // - S3 (Open) -> close StackPopover
     function click(pressed) {
         if (pressed.stackId.length === 0)
             tile.activateRequested(pressed.tabId, "", false)
         else if (tile.stackId === pressed.stackId && tile.stackOpen)
             tile.closeStackRequested()
-        else if (tile.stackId === pressed.stackId && tile.isActive)
+        else if (tile.stackId === pressed.stackId && (tile.isActive || !tile.hasLoadedMember))
             tile.openStackRequested(tile.stackId, tile)
         else
             tile.activateRequested(pressed.tabId, pressed.stackId, true)

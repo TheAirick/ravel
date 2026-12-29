@@ -822,6 +822,18 @@ Window {
     }
 
     function handleEscapeAction() {
+        // Resolve the foreground board before anything hidden underneath it.
+        if (chromeHost && chromeHost.organizerOpen && !historyPopover.isOpen && !commandPalette.isOpen) {
+            if (chromeHost.sidebarDragActive)
+                chromeHost.cancelActiveSidebarDrag()
+            else if (chromeHost.organizerHasOpenOverlay)
+                chromeHost.closeOrganizerPopovers()
+            else if (chromeHost.sidebarSiteControlsOpen)
+                chromeHost.sidebarItem.dismissSiteControlsOnEscape()
+            else
+                chromeHost.closeOrganizer(false)
+            return
+        }
         if (webCanvas.pageDragActive) {
             webCanvas.cancelPageDrag()
             return
@@ -885,14 +897,6 @@ Window {
         }
         if (chromeHost.sidebarDragActive) {
             chromeHost.cancelActiveSidebarDrag()
-            return
-        }
-        if (chromeHost.organizerHasOpenOverlay) {
-            chromeHost.closeOrganizerPopovers()
-            return
-        }
-        if (chromeHost.organizerOpen) {
-            chromeHost.closeOrganizer(false)
             return
         }
         if (tabManager.activeReaderOn
@@ -1361,6 +1365,7 @@ Window {
                 mediaController: mediaController
                 pipVideoHost: pipWindow.videoHost
                 pipControlsVisible: pipWindow.controlsVisible
+                pipTransitioning: pipWindow.pipSurfaceTransitioning
                 pipCornerRadius: pipWindow.effectiveCornerRadius
                 pipTransitionExiting: pipWindow.pipTransitionExiting
                 pipTransitionTabId: pipWindow.transitionPipTabId
@@ -1703,6 +1708,7 @@ Window {
     ToastBanner {
         id: actionToast
         objectName: "actionToastBanner"
+        suppressVisual: Boolean(root.chromeHost && root.chromeHost.organizerConfirming)
         property string pendingPrimaryAction: ""
         property string pendingSecondaryAction: ""
         z: 206

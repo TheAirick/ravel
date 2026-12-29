@@ -84,6 +84,7 @@ public:
 
     void retireQtDmaBufImporter()
     {
+        hasLastDmaBufPresentation = false;
         if (roundedNode && !roundedNode->ownsTexture())
             roundedNode->setTexture(nullptr, false);
         if (!importer)
@@ -103,6 +104,7 @@ public:
 
     void clearRoundedNode()
     {
+        hasLastDmaBufPresentation = false;
         if (!roundedNode)
             return;
         if (!roundedNode->ownsTexture())
@@ -149,9 +151,57 @@ public:
     std::shared_ptr<RavelWebViewItem::RenderSideState> m_renderState;
     std::shared_ptr<DmaBufTextureImporter> importer;
     RoundedWebViewNode* roundedNode { nullptr };
+    QSizeF lastDmaBufContentSize;
+    QRectF lastDmaBufUvRect { 0.0, 0.0, 1.0, 1.0 };
+    bool hasLastDmaBufPresentation { false };
     QSGSimpleRectNode* softwareBgNode { nullptr };
     QSGSimpleTextureNode* softwareTexNode { nullptr };
 };
+
+bool RavelWebViewItem::installHeldDmaBufNodeForTesting(QSGNode* node, QSGTexture* texture, QSizeF contentSize)
+{
+    auto* rootNode = static_cast<RavelWebViewRootNode*>(node);
+    if (!rootNode || !texture)
+        return false;
+    rootNode->ensureImporter();
+    rootNode->clearSoftwareNodes();
+    if (!rootNode->roundedNode) {
+        rootNode->roundedNode = new RoundedWebViewNode();
+        rootNode->appendChildNode(rootNode->roundedNode);
+    }
+    rootNode->roundedNode->setTexture(texture, /*ownsTexture=*/false);
+    rootNode->roundedNode->setPresentation(
+        boundingRect(),
+        m_pipHosted ? boundingRect().size() : contentSize,
+        QRectF(0.0, 0.0, 1.0, 1.0),
+        effectiveBackgroundColor(),
+        static_cast<float>(m_cornerRadius),
+        /*forceOpaque=*/true);
+    rootNode->lastDmaBufContentSize = contentSize;
+    rootNode->lastDmaBufUvRect = QRectF(0.0, 0.0, 1.0, 1.0);
+    rootNode->hasLastDmaBufPresentation = true;
+    return true;
+}
+
+bool RavelWebViewItem::hasHeldDmaBufNodeForTesting(QSGNode* node, QSGTexture* expectedTexture, QSizeF* contentSizeOut) const
+{
+    auto const* rootNode = static_cast<RavelWebViewRootNode const*>(node);
+    if (!rootNode || !rootNode->roundedNode || !rootNode->roundedNode->texture())
+        return false;
+    if (expectedTexture && rootNode->roundedNode->texture() != expectedTexture)
+        return false;
+    if (contentSizeOut) {
+        auto const* mat = static_cast<RoundedWebViewMaterial const*>(rootNode->roundedNode->material());
+        *contentSizeOut = mat ? mat->contentSize() : QSizeF();
+    }
+    return true;
+}
+
+DmaBufTextureImporter* RavelWebViewItem::ensureImporterForTesting(QSGNode* node)
+{
+    auto* rootNode = static_cast<RavelWebViewRootNode*>(node);
+    return rootNode ? rootNode->ensureImporter().get() : nullptr;
+}
 
 u64 RavelWebViewItem::qtDmaBufImportCount() const
 {
@@ -1159,8 +1209,22 @@ QSGNode* RavelWebViewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
                     effectiveBackgroundColor(),
                     static_cast<float>(m_cornerRadius),
                     /*forceOpaque=*/true);
+                rootNode->lastDmaBufContentSize = naturalContentSize;
+                rootNode->lastDmaBufUvRect = uvRect;
+                rootNode->hasLastDmaBufPresentation = true;
                 return rootNode;
             }
+        }
+        if (rootNode->importer && rootNode->roundedNode && rootNode->roundedNode->texture()
+            && rootNode->hasLastDmaBufPresentation) {
+            QSizeF const heldContentSize = m_pipHosted ? boundingRect().size() : rootNode->lastDmaBufContentSize;
+            rootNode->roundedNode->setPresentation(
+                boundingRect(),
+                heldContentSize,
+                rootNode->lastDmaBufUvRect,
+                effectiveBackgroundColor(),
+                static_cast<float>(m_cornerRadius),
+                /*forceOpaque=*/true);
         }
         // The front buffer changed between GUI presentation and scene graph sync.
         // Re-read it on the GUI thread, without touching the old texture here.
@@ -1168,6 +1232,25 @@ QSGNode* RavelWebViewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
             if (m_renderState->alive.load(std::memory_order_acquire) && m_presentationMode == QStringLiteral("qt-dmabuf"))
                 presentCurrentFrame(false);
         }, Qt::QueuedConnection);
+        return rootNode;
+    }
+
+    // RAV-491: Keep the last bound qt-dmabuf texture alive while backing stores reallocate
+    // across viewport resizes (entering/exiting PiP, resizing PipWindow, external dock moves).
+    // DmaBufTextureImporter keeps m_active_texture pinned until the next frame binds or teardown,
+    // so preserving roundedNode avoids a 1-3 frame black flash with zero extra copies.
+    if (m_presentationMode == QStringLiteral("qt-dmabuf")
+        && m_hasFrame && win
+        && rootNode->importer && rootNode->roundedNode && rootNode->roundedNode->texture()
+        && rootNode->hasLastDmaBufPresentation) {
+        QSizeF const heldContentSize = m_pipHosted ? boundingRect().size() : rootNode->lastDmaBufContentSize;
+        rootNode->roundedNode->setPresentation(
+            boundingRect(),
+            heldContentSize,
+            rootNode->lastDmaBufUvRect,
+            effectiveBackgroundColor(),
+            static_cast<float>(m_cornerRadius),
+            /*forceOpaque=*/true);
         return rootNode;
     }
 
