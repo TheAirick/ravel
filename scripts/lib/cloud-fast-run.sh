@@ -83,7 +83,8 @@ step() {
   echo "Running $name"
   "$@" 3>&1 > "$log" 2>&1 || rc=$?
   if [[ $1 == isolated ]]; then
-    qml=$(grep -acE '^QML warning|\.qml:[0-9]+|QQml[A-Za-z]*|qt\.qml\.|ReferenceError|TypeError|Binding loop|Unable to assign' "$log" || :)
+    qml=$(grep -aE '^QML warning|\.qml:[0-9]+|QQml[A-Za-z]*|qt\.qml\.|ReferenceError|TypeError|Binding loop|Unable to assign' "$log" |
+      grep -avcE '^PASS([ :]|$)|^ravel-shell: verify-[a-z0-9-]+ \[.*\] PASS' || :)
     if [[ $name == verify-* ]]; then
       reported=$(grep -aoE 'warnings=[0-9]+' "$log" | tail -1 | cut -d= -f2 || :)
     fi

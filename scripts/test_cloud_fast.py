@@ -74,7 +74,8 @@ done
 echo "$PWD" >> "$VM/cwds"
 echo 'qrc:/Main.qml:23:1: Binding loop'
 echo 'qt.qml.context: warning'
-echo PASS
+echo 'PASS: zero TypeErrors'
+echo 'warnings=2'
 """)
         (self.vm / "test").chmod(0o755)
 
@@ -180,7 +181,7 @@ echo PASS
         summary = (self.out / "summary.md").read_text()
         self.assertIn(hashlib.sha256((self.out / "manifest-sha256.txt").read_bytes()).hexdigest(), summary)
         self.assertIn("1 on changed files, 2 total", summary)
-        self.assertRegex(summary, r"verify-peek \| PASS \| \d+ \| 2")
+        self.assertRegex(summary, r"verify-peek \| PASS \| \d+ \| 2 \| 2")
         self.assertIn("changelog | PASS", summary)
         self.assertEqual((self.vm / "cargo").read_text().splitlines(), [
             "fmt --all -- --check", "clippy --workspace --all-targets -- -D warnings", "test --workspace"])
