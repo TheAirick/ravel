@@ -7794,6 +7794,90 @@ void test_hover_overlay_and_qml_policy()
                                                                         "RAV-491: unchanged coordinates, mixed success/error batch, and missing verification client all reject early reveal and fall back cleanly");
                                                                 }
 
+                                                                // (h) 1x -> 2x scale-only change between paint and delayed Hyprland placement success:
+                                                                //     placement-driven reveal must recheck saved pixel size against 2x DPR, stay waiting
+                                                                //     at opacity 0, and clear wait immediately once an 840x472 frame arrives.
+                                                                {
+                                                                    auto& reg = Ravel::DisplayMetadataRegistry::instance();
+                                                                    Ravel::DisplayMetadataSnapshot scale1 {
+                                                                        .display_id = 501ULL,
+                                                                        .refresh_rate = 60.0,
+                                                                        .device_pixel_ratio = 1.0,
+                                                                        .high_dynamic_range_headroom = {},
+                                                                    };
+                                                                    Ravel::DisplayMetadataSnapshot scale2 = scale1;
+                                                                    scale2.device_pixel_ratio = 2.0;
+
+                                                                    Ravel::RavelConfig::instance()->loadFromTomlStrings(
+                                                                        QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"off\"\n"));
+                                                                    QCoreApplication::processEvents();
+                                                                    mediaCtrl->exitPip(false);
+                                                                    QCoreApplication::processEvents();
+                                                                    pipGeomStore->resetToDefaults();
+                                                                    reg.set_simulated_screen_for_window(pipWin, scale1);
+                                                                    int targetSeq = 0;
+                                                                    {
+                                                                        std::lock_guard<std::mutex> lock(dMtx);
+                                                                        batchMode = DelayBatchMode::Normal;
+                                                                        dropVerifyClients = false;
+                                                                        dClientX = 10; dClientY = 10; dClientW = 420; dClientH = 236;
+                                                                        dFloating = false; dPinned = false;
+                                                                        targetSeq = batchReceivedCount + 1;
+                                                                        allowedBatchRelease = batchReceivedCount;
+                                                                    }
+                                                                    Ravel::RavelConfig::instance()->loadFromTomlStrings(
+                                                                        QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"full\"\n"));
+                                                                    QCoreApplication::processEvents();
+                                                                    mediaCtrl->enterPip(vidTab);
+                                                                    bool const gotScaleBatch = wait_until([&]() {
+                                                                        std::lock_guard<std::mutex> lock(dMtx);
+                                                                        return batchReceivedCount >= targetSeq;
+                                                                    }, 600);
+                                                                    if (vidWebView) {
+                                                                        vidWebView->notifyScreenScaleChangedForTesting();
+                                                                        emit vidWebView->framePainted(420, 236);
+                                                                    }
+                                                                    QCoreApplication::processEvents();
+                                                                    bool const armed1xPendingPlacement = gotScaleBatch
+                                                                        && pipWin->property("_enterFrameReady").toBool()
+                                                                        && !hyprPlacement->placementApplied()
+                                                                        && pipWin->property("cardOpacity").toReal() <= 0.05;
+                                                                    // Switch scale 1x -> 2x BEFORE delayed placement succeeds (logical size stays 420x236).
+                                                                    reg.set_simulated_screen_for_window(pipWin, scale2);
+                                                                    if (vidWebView)
+                                                                        vidWebView->notifyScreenScaleChangedForTesting();
+                                                                    QCoreApplication::processEvents();
+                                                                    {
+                                                                        std::lock_guard<std::mutex> lock(dMtx);
+                                                                        allowedBatchRelease = targetSeq;
+                                                                    }
+                                                                    bool const placedAt2x = wait_until([&]() {
+                                                                        return hyprPlacement->placementApplied();
+                                                                    }, 600);
+                                                                    QElapsedTimer postPlaceWait;
+                                                                    postPlaceWait.start();
+                                                                    while (postPlaceWait.elapsed() < 30) {
+                                                                        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                                                                        QThread::msleep(5);
+                                                                    }
+                                                                    bool const rejectedStale1xOnPlace = placedAt2x
+                                                                        && pipWin->property("_waitingForEnterFrame").toBool()
+                                                                        && pipWin->property("cardOpacity").toReal() <= 0.05;
+                                                                    if (vidWebView)
+                                                                        emit vidWebView->framePainted(840, 472);
+                                                                    QCoreApplication::processEvents();
+                                                                    bool const clearedOn2xFrame = !pipWin->property("_waitingForEnterFrame").toBool();
+                                                                    bool const revealedAt2x = wait_until([&]() {
+                                                                        return pipWin->property("cardOpacity").toReal() >= 0.99;
+                                                                    }, 500, PollMode::Animation);
+                                                                    reg.clear_simulated_screen_for_window(pipWin);
+                                                                    if (vidWebView)
+                                                                        vidWebView->notifyScreenScaleChangedForTesting();
+                                                                    check(armed1xPendingPlacement && rejectedStale1xOnPlace
+                                                                            && clearedOn2xFrame && revealedAt2x,
+                                                                        "RAV-491: 1x->2x scale change between paint and delayed Hyprland placement holds wait until an 840x472 frame arrives");
+                                                                }
+
                                                                 Ravel::RavelConfig::instance()->loadFromTomlStrings(
                                                                     QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"off\"\n"));
                                                                 QCoreApplication::processEvents();
@@ -8046,6 +8130,105 @@ void test_hover_overlay_and_qml_policy()
                                                                         && midRevealReached && midRevealReset && midRevealStillWaiting
                                                                         && midRevealClearedImmediately && midRevealDone,
                                                                     "RAV-491: resize-after-fit invalidates saved fit and mid-reveal dock change stops old fade until target frame paints");
+
+                                                                // (g) 1x -> 2x scale-only change during quick re-entry AND 1-logical-unit resize
+                                                                //     at 2x (420 -> 421, requiring 842x472 physical px) both reject the stale frame
+                                                                //     at opacity 0 and clear wait immediately once the exact 2x pixel frame paints.
+                                                                {
+                                                                    auto& reg = Ravel::DisplayMetadataRegistry::instance();
+                                                                    Ravel::DisplayMetadataSnapshot scale1 {
+                                                                        .display_id = 502ULL,
+                                                                        .refresh_rate = 60.0,
+                                                                        .device_pixel_ratio = 1.0,
+                                                                        .high_dynamic_range_headroom = {},
+                                                                    };
+                                                                    Ravel::DisplayMetadataSnapshot scale2 = scale1;
+                                                                    scale2.device_pixel_ratio = 2.0;
+
+                                                                    Ravel::RavelConfig::instance()->loadFromTomlStrings(
+                                                                        QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"off\"\n"));
+                                                                    QCoreApplication::processEvents();
+                                                                    mediaCtrl->exitPip(false);
+                                                                    QCoreApplication::processEvents();
+                                                                    pipGeomStore->resetToDefaults();
+                                                                    reg.set_simulated_screen_for_window(pipWin, scale1);
+
+                                                                    Ravel::RavelConfig::instance()->loadFromTomlStrings(
+                                                                        QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"full\"\n"));
+                                                                    QCoreApplication::processEvents();
+                                                                    mediaCtrl->enterPip(vidTab);
+                                                                    QCoreApplication::processEvents();
+                                                                    if (vidWebView) {
+                                                                        vidWebView->notifyScreenScaleChangedForTesting();
+                                                                        emit vidWebView->framePainted(420, 236);
+                                                                    }
+                                                                    wait_until([&]() { return pipWin->property("cardOpacity").toReal() >= 0.99; }, 500, PollMode::Animation);
+
+                                                                    // Scale-only change 1x -> 2x (window stays 420x236), then exit + quick re-enter.
+                                                                    reg.set_simulated_screen_for_window(pipWin, scale2);
+                                                                    if (vidWebView)
+                                                                        vidWebView->notifyScreenScaleChangedForTesting();
+                                                                    QCoreApplication::processEvents();
+                                                                    mediaCtrl->exitPip(false);
+                                                                    QCoreApplication::processEvents();
+                                                                    mediaCtrl->enterPip(vidTab);
+                                                                    QCoreApplication::processEvents();
+                                                                    bool const scaleChangeWaits = pipWin->property("_waitingForEnterFrame").toBool()
+                                                                        && pipWin->property("cardOpacity").toReal() <= 0.05;
+                                                                    if (vidWebView)
+                                                                        emit vidWebView->framePainted(420, 236);
+                                                                    QElapsedTimer waitScaleFrame;
+                                                                    waitScaleFrame.start();
+                                                                    while (waitScaleFrame.elapsed() < 35) {
+                                                                        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                                                                        QThread::msleep(5);
+                                                                    }
+                                                                    bool const scaleStillWaitsOn1x = pipWin->property("_waitingForEnterFrame").toBool()
+                                                                        && pipWin->property("cardOpacity").toReal() <= 0.05;
+                                                                    if (vidWebView)
+                                                                        emit vidWebView->framePainted(840, 472);
+                                                                    QCoreApplication::processEvents();
+                                                                    bool const scaleClearedOn840 = !pipWin->property("_waitingForEnterFrame").toBool();
+                                                                    bool const scaleRevealed = wait_until([&]() {
+                                                                        return pipWin->property("cardOpacity").toReal() >= 0.99;
+                                                                    }, 500, PollMode::Animation);
+
+                                                                    // 1-logical-unit resize at 2x (420 -> 421 requires 842x472 physical px, +2px > 1px tolerance).
+                                                                    pipWin->setWidth(421);
+                                                                    QCoreApplication::processEvents();
+                                                                    bool const settled1UnitStayedOpaque = pipWin->property("cardOpacity").toReal() >= 0.99;
+                                                                    mediaCtrl->exitPip(false);
+                                                                    QCoreApplication::processEvents();
+                                                                    mediaCtrl->enterPip(vidTab);
+                                                                    QCoreApplication::processEvents();
+                                                                    bool const oneUnitWaits = pipWin->property("_waitingForEnterFrame").toBool()
+                                                                        && pipWin->property("cardOpacity").toReal() <= 0.05;
+                                                                    if (vidWebView)
+                                                                        emit vidWebView->framePainted(840, 472);
+                                                                    QElapsedTimer waitOneUnit;
+                                                                    waitOneUnit.start();
+                                                                    while (waitOneUnit.elapsed() < 35) {
+                                                                        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                                                                        QThread::msleep(5);
+                                                                    }
+                                                                    bool const oneUnitRejects840 = pipWin->property("_waitingForEnterFrame").toBool()
+                                                                        && pipWin->property("cardOpacity").toReal() <= 0.05;
+                                                                    if (vidWebView)
+                                                                        emit vidWebView->framePainted(842, 472);
+                                                                    QCoreApplication::processEvents();
+                                                                    bool const oneUnitClearedOn842 = !pipWin->property("_waitingForEnterFrame").toBool();
+                                                                    bool const oneUnitRevealed = wait_until([&]() {
+                                                                        return pipWin->property("cardOpacity").toReal() >= 0.99;
+                                                                    }, 500, PollMode::Animation);
+
+                                                                    reg.clear_simulated_screen_for_window(pipWin);
+                                                                    if (vidWebView)
+                                                                        vidWebView->notifyScreenScaleChangedForTesting();
+                                                                    check(scaleChangeWaits && scaleStillWaitsOn1x && scaleClearedOn840 && scaleRevealed
+                                                                            && settled1UnitStayedOpaque && oneUnitWaits && oneUnitRejects840
+                                                                            && oneUnitClearedOn842 && oneUnitRevealed,
+                                                                        "RAV-491: 1x->2x scale change on re-entry and 1-logical-unit resize at 2x reject stale pixel sizes and clear wait on exact 2x frame");
+                                                                }
 
                                                                 Ravel::RavelConfig::instance()->loadFromTomlStrings(
                                                                     QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"off\"\n"));

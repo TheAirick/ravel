@@ -47,8 +47,8 @@ Window {
     property bool _waitingForEnterFrame: false
     property bool _enterFrameReady: false
     property Item _fittedFrameView: null
-    property int _fittedFrameWidth: -1
-    property int _fittedFrameHeight: -1
+    property int _fittedFramePixelW: -1
+    property int _fittedFramePixelH: -1
     property var _activePipSessionGen: 0
     readonly property bool pipSurfaceTransitioning: _waitingForEnterFrame
         || enterTransitionAnim.running
@@ -184,26 +184,31 @@ Window {
                 break
             }
         }
-        _hostedWebView = found
+        if (_hostedWebView !== found) {
+            _hostedWebView = found
+            invalidateFittedFrame()
+        }
     }
 
     function invalidateFittedFrame() {
+        _enterFrameReady = false
         _fittedFrameView = null
-        _fittedFrameWidth = -1
-        _fittedFrameHeight = -1
+        _fittedFramePixelW = -1
+        _fittedFramePixelH = -1
     }
 
     function hasValidFittedFrame() {
         return _hostedWebView !== null
             && _fittedFrameView === _hostedWebView
-            && Math.abs(pipWin.width - _fittedFrameWidth) <= 1
-            && Math.abs(pipWin.height - _fittedFrameHeight) <= 1
+            && _fittedFramePixelW > 0
+            && _fittedFramePixelH > 0
+            && _hostedWebView.frameFitsView(_fittedFramePixelW, _fittedFramePixelH)
     }
 
-    function recordFittedFrame(view) {
+    function recordFittedFrame(view, pixelW, pixelH) {
         _fittedFrameView = view
-        _fittedFrameWidth = pipWin.width
-        _fittedFrameHeight = pipWin.height
+        _fittedFramePixelW = pixelW
+        _fittedFramePixelH = pixelH
     }
 
     function beginEnterWait() {
@@ -232,7 +237,10 @@ Window {
             return
         if (!pipWin._enterFrameReady || pipWin._waitingForPlacement)
             return
-        pipWin.recordFittedFrame(pipWin._hostedWebView)
+        if (!pipWin.hasValidFittedFrame()) {
+            pipWin.invalidateFittedFrame()
+            return
+        }
         pipWin.revealPipCard()
     }
 
@@ -438,18 +446,20 @@ Window {
     Connections {
         target: pipWin._hostedWebView
         ignoreUnknownSignals: true
-        // RAV-491: Reveal only after a frame matching PipWindow's viewport size arrives
+        // RAV-491: Reveal only after a frame matching PipWindow's viewport pixel size arrives
         // (ignoring stale full-tab frames still in flight from before reparent/CSS).
         function onFramePainted(frameWidth, frameHeight) {
             var view = pipWin._hostedWebView
             if (!view || !view.frameFitsView(frameWidth, frameHeight))
                 return
-            if (!pipWin._waitingForPlacement)
-                pipWin.recordFittedFrame(view)
+            pipWin.recordFittedFrame(view, frameWidth, frameHeight)
             if (pipWin._waitingForEnterFrame) {
                 pipWin._enterFrameReady = true
                 pipWin.tryRevealPipCard()
             }
+        }
+        function onPageViewUnloaded() {
+            pipWin.invalidateFittedFrame()
         }
     }
 
@@ -595,13 +605,16 @@ Window {
         }
     }
 
-    onWidthChanged: {
-        if (Math.abs(width - _fittedFrameWidth) > 1)
+    onScreenChanged: {
+        if (!hasValidFittedFrame())
             invalidateFittedFrame()
-        if (visible && _waitingForEnterFrame) {
-            _enterFrameReady = false
+    }
+
+    onWidthChanged: {
+        if (!hasValidFittedFrame())
+            invalidateFittedFrame()
+        if (visible && _waitingForEnterFrame)
             tryRevealPipCard()
-        }
         if (visible && _geometryInitialized) {
             if (hyprlandPlacement.hyprlandActive)
                 hyprlandPlacement.scheduleGeometryCapture()
@@ -610,12 +623,10 @@ Window {
     }
 
     onHeightChanged: {
-        if (Math.abs(height - _fittedFrameHeight) > 1)
+        if (!hasValidFittedFrame())
             invalidateFittedFrame()
-        if (visible && _waitingForEnterFrame) {
-            _enterFrameReady = false
+        if (visible && _waitingForEnterFrame)
             tryRevealPipCard()
-        }
         if (visible && _geometryInitialized) {
             if (hyprlandPlacement.hyprlandActive)
                 hyprlandPlacement.scheduleGeometryCapture()
