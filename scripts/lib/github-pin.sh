@@ -18,8 +18,8 @@ resolve_github_pin() {
   if [[ "$rev" =~ ^[0-9a-f]{40}$ ]]; then
     PIN_SHA=$rev
   else
-    PIN_SHA=$(git ls-remote "$url" "refs/heads/$rev" | cut -f1)
-    [ -n "$PIN_SHA" ] || { echo "$tag: could not resolve $rev on $url" >&2; return 3; }
+    PIN_SHA=$(git ls-remote -- "$url" "refs/heads/$rev" | cut -f1)
+    [[ $PIN_SHA =~ ^[0-9a-f]{40}$ ]] || { echo "$tag: could not resolve $rev on $url" >&2; return 3; }
   fi
 
   local pre
@@ -33,7 +33,7 @@ resolve_github_pin() {
     raw_date=$(gh api "repos/$slug/commits/$PIN_SHA" --jq .commit.committer.date 2>/dev/null || true)
   fi
   if [ -z "$raw_date" ]; then
-    raw_date=$(curl -fsSL "https://api.github.com/repos/$slug/commits/$PIN_SHA" \
+    raw_date=$(curl -fsSL -- "https://api.github.com/repos/$slug/commits/$PIN_SHA" \
       | python3 -c 'import json,sys; print(json.load(sys.stdin)["commit"]["committer"]["date"])' 2>/dev/null || true)
   fi
   [ -n "$raw_date" ] || { echo "$tag: could not read commit date of $PIN_SHA" >&2; return 3; }

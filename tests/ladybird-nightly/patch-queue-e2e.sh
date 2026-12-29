@@ -53,11 +53,54 @@ cat > "$T/bug-test.sh" <<EOF
 grep -q "\$2" "$T/src/\$1"
 EOF
 chmod +x "$T/bug-test.sh"
+export LBN_TEST_ROOT="$T"
+mkdir -p "$T/tests/ladybird-regressions/case-0"
+cat > "$T/tests/ladybird-regressions/case-0/run.sh" <<EOF
+#!/usr/bin/env bash
+$T/bug-test.sh Libraries/LibWeb/Layout.cpp 'return 600'
+EOF
+chmod +x "$T/tests/ladybird-regressions/case-0/run.sh"
+mkdir -p "$T/tests/ladybird-regressions/case-1"
+cat > "$T/tests/ladybird-regressions/case-1/run.sh" <<EOF
+#!/usr/bin/env bash
+$T/bug-test.sh Libraries/LibWeb/Parser.cpp 'return 512'
+EOF
+chmod +x "$T/tests/ladybird-regressions/case-1/run.sh"
+mkdir -p "$T/tests/ladybird-regressions/case-2"
+cat > "$T/tests/ladybird-regressions/case-2/run.sh" <<EOF
+#!/usr/bin/env bash
+$T/bug-test.sh Libraries/LibWeb/Fonts.cpp 'return 256'
+EOF
+chmod +x "$T/tests/ladybird-regressions/case-2/run.sh"
+mkdir -p "$T/tests/ladybird-regressions/case-3"
+cat > "$T/tests/ladybird-regressions/case-3/run.sh" <<EOF
+#!/usr/bin/env bash
+$T/bug-test.sh Libraries/LibWeb/Fonts.cpp 'return 64'
+EOF
+chmod +x "$T/tests/ladybird-regressions/case-3/run.sh"
+mkdir -p "$T/tests/ladybird-regressions/case-4"
+cat > "$T/tests/ladybird-regressions/case-4/run.sh" <<EOF
+#!/usr/bin/env bash
+exit 77
+EOF
+chmod +x "$T/tests/ladybird-regressions/case-4/run.sh"
+mkdir -p "$T/tests/ladybird-regressions/case-5"
+cat > "$T/tests/ladybird-regressions/case-5/run.sh" <<EOF
+#!/usr/bin/env bash
+[ "\$HOME" != "$HOME" ] && [ "\$QT_QPA_PLATFORM" = offscreen ] && [ -z "\${LBN_LEAK:-}" ] && [ -d "\$LADYBIRD_OUT" ]
+EOF
+chmod +x "$T/tests/ladybird-regressions/case-5/run.sh"
+mkdir -p "$T/tests/ladybird-regressions/case-6"
+cat > "$T/tests/ladybird-regressions/case-6/run.sh" <<EOF
+#!/usr/bin/env bash
+false
+EOF
+chmod +x "$T/tests/ladybird-regressions/case-6/run.sh"
 
 cat > "$T/patches/0001-applies.patch" <<EOF
 Why: Pages nested very deep crash the renderer (fake).
 Upstream: https://example.invalid/issues/1
-Test: $T/bug-test.sh Libraries/LibWeb/Layout.cpp 'return 600'
+Test: tests/ladybird-regressions/case-0/run.sh
 Drop-when: upstream limits layout depth itself.
 
 diff --git a/Libraries/LibWeb/Layout.cpp b/Libraries/LibWeb/Layout.cpp
@@ -73,7 +116,7 @@ EOF
 cat > "$T/patches/0002-fixed-upstream.patch" <<EOF
 Why: The parser nests elements without a limit (fake).
 Upstream: https://example.invalid/issues/2
-Test: $T/bug-test.sh Libraries/LibWeb/Parser.cpp 'return 512'
+Test: tests/ladybird-regressions/case-1/run.sh
 Drop-when: upstream caps parser nesting.
 
 diff --git a/Libraries/LibWeb/Parser.cpp b/Libraries/LibWeb/Parser.cpp
@@ -89,7 +132,7 @@ EOF
 cat > "$T/patches/0003-broken.patch" <<EOF
 Why: The font cache is too small for real sites (fake).
 Upstream: https://example.invalid/issues/3
-Test: $T/bug-test.sh Libraries/LibWeb/Fonts.cpp 'return 256'
+Test: tests/ladybird-regressions/case-2/run.sh
 Drop-when: upstream grows the font cache.
 
 diff --git a/Libraries/LibWeb/Fonts.cpp b/Libraries/LibWeb/Fonts.cpp
@@ -137,7 +180,7 @@ echo "$out" | sed 's/^/    /'
 # ---- 3. a conflicting patch whose bug upstream fixed another way is dropped, not a stop ---------
 cat > "$T/patches/0004-fixed-differently.patch" <<EOF
 Why: The font cache is too small (fake), fixed upstream in another way.
-Test: $T/bug-test.sh Libraries/LibWeb/Fonts.cpp 'return 64'
+Test: tests/ladybird-regressions/case-3/run.sh
 Drop-when: upstream grows the font cache.
 
 diff --git a/Libraries/LibWeb/Fonts.cpp b/Libraries/LibWeb/Fonts.cpp
@@ -159,7 +202,7 @@ echo "$out" | grep -q -E '^0004-fixed-differently\.patch +conflict +pass +drop '
 # ---- 4. patches apply in order: a later patch on top of an earlier one --------------------------
 cat > "$T/patches/0005-on-top-of-0001.patch" <<EOF
 Why: Builds on 0001 (fake).
-Test: $T/bug-test.sh Libraries/LibWeb/Layout.cpp 'return 600'
+Test: tests/ladybird-regressions/case-0/run.sh
 Drop-when: never (fake).
 
 diff --git a/Libraries/LibWeb/Layout.cpp b/Libraries/LibWeb/Layout.cpp
@@ -183,7 +226,7 @@ echo "$out" | grep -q -E '^0005-on-top-of-0001\.patch +applies ' && pass "patche
 rm -f "$T/patches/0005-on-top-of-0001.patch"
 cat > "$T/patches/0006-untestable.patch" <<EOF
 Why: Fake: its test can't run here.
-Test: exit 77
+Test: tests/ladybird-regressions/case-4/run.sh
 Drop-when: never (fake).
 
 diff --git a/Libraries/LibWeb/Fonts.cpp b/Libraries/LibWeb/Fonts.cpp
@@ -205,7 +248,7 @@ rm -f "$T/patches/0006-untestable.patch"
 # ---- 6. the test runs in a clean, offscreen environment --------------------------------------------
 cat > "$T/patches/0007-env.patch" <<EOF
 Why: Fake: its test checks its environment.
-Test: [ "\$HOME" != "$HOME" ] && [ "\$QT_QPA_PLATFORM" = offscreen ] && [ -z "\${LBN_LEAK:-}" ] && [ -d "\$LADYBIRD_OUT" ]
+Test: tests/ladybird-regressions/case-5/run.sh
 Drop-when: never (fake).
 
 diff --git a/Libraries/LibWeb/Fonts.cpp b/Libraries/LibWeb/Fonts.cpp
@@ -239,7 +282,7 @@ EOF
 rm -f "$T/patches/0001-applies.patch"
 cat > "$T/patches/0008-after-packaging.patch" <<EOF
 Why: Fake: only applies on top of the packaging patch.
-Test: false
+Test: tests/ladybird-regressions/case-6/run.sh
 Drop-when: never (fake).
 
 diff --git a/Libraries/LibWeb/Layout.cpp b/Libraries/LibWeb/Layout.cpp
@@ -272,6 +315,13 @@ for pair in pass:0 up-to-date:0 build-broke:10 tests-regressed:11 infra-error:12
   v=${pair%%:*} want=${pair##*:}
   [ "$(lbn_verdict_exit "$v")" = "$want" ] && pass "verdict $v exits $want" || fail "verdict $v should exit $want"
 done
+
+printf 'Test: touch %s/unexpected\n' "$T" > "$T/hostile.patch"
+if lbn_run_patch_test "$T/hostile.patch" "$T/rejected.log" || [ -e "$T/unexpected" ]; then
+  fail "patch headers cannot run shell commands"
+else
+  pass "patch headers cannot run shell commands"
+fi
 
 # ---- 10. the Ravel a cloud-test table is about (its smoke runs on that very build) ------------------
 h=chp3kv8kiw1wjnb7xmg0g0ifl0svlndh-ravel-0.1.0

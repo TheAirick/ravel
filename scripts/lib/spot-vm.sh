@@ -52,7 +52,7 @@ spot_vm_up() {
         --provisioning-model=SPOT --instance-termination-action=DELETE --max-run-duration="$duration" \
         --labels="$label=1" --image-family=debian-12 --image-project=debian-cloud \
         --boot-disk-size="${disk}GB" --boot-disk-type=pd-balanced \
-        --metadata="enable-oslogin=FALSE,ssh-keys=$user:$(cat "$SPOT_KEY.pub")" >/dev/null 2>"$SPOT_KEYDIR/create.err"; then
+        --metadata="enable-oslogin=FALSE,enable-guest-attributes=TRUE,ssh-keys=$user:$(cat "$SPOT_KEY.pub")" >/dev/null 2>"$SPOT_KEYDIR/create.err"; then
       SPOT_MACHINE=$machine
       # Only a VM that exists has run time (and a cost); a failed create has neither.
       SPOT_CREATED=$started
@@ -71,11 +71,18 @@ spot_vm_up() {
     --format='value(networkInterfaces[0].accessConfigs[0].natIP)')
   [ -n "$ip" ] || { echo "spot-vm: the VM has no external address" >&2; return 69; }
   SPOT_HOST="$user@$ip"
-  SPOT_SSH=(-o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile="$SPOT_KEYDIR/known_hosts"
+  SPOT_SSH=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$SPOT_KEYDIR/known_hosts"
             -o ConnectTimeout=10 -o ServerAliveInterval=30 -i "$SPOT_KEY")
   ok=0
   for _ in $(seq 1 40); do
-    if ssh "${SPOT_SSH[@]}" "$SPOT_HOST" true 2>/dev/null; then ok=1; break; fi
+    # Trust the authenticated Compute API, never an unauthenticated SSH probe.
+    local host_key
+    host_key=$(spot_g compute instances get-guest-attributes "$SPOT_NAME" --zone="$SPOT_ZONE" \
+      --query-path=hostkeys/ --filter="key=ssh-ed25519" --format="value(value)" 2>/dev/null) || host_key=""
+    if [[ $host_key =~ ^[A-Za-z0-9+/]+=*$ ]]; then
+      printf '%s ssh-ed25519 %s\n' "$ip" "$host_key" > "$SPOT_KEYDIR/known_hosts" || return 69
+    fi
+    if [ -s "$SPOT_KEYDIR/known_hosts" ] && ssh "${SPOT_SSH[@]}" "$SPOT_HOST" true 2>/dev/null; then ok=1; break; fi
     sleep 5
   done
   [ "$ok" = 1 ] || { echo "spot-vm: the VM never answered SSH" >&2; return 69; }
@@ -94,8 +101,10 @@ spot_vm_provision() {
       sudo systemctl start systemd-zram-setup@zram0.service || true
     fi
     sudo loginctl enable-linger "$USER"
-    curl -sSfL https://nixos.org/nix/install -o /tmp/nix-install
-    sh /tmp/nix-install --daemon --yes >/tmp/nix-install.log 2>&1
+    install_dir=$(mktemp -d)
+    curl -fsSL --proto "=https" -o "$install_dir/install" -- https://releases.nixos.org/nix/nix-2.28.5/install
+    echo "e5d03b6c1198685fb0b6101736a19c8c98ad4da9463cf314bd2a36e0de472138  $install_dir/install" | sha256sum -c -
+    sh "$install_dir/install" --daemon --yes >"$install_dir/log" 2>&1
     printf "trusted-users = root %s\nexperimental-features = nix-command flakes\nmax-jobs = auto\ncores = 0\n" "$USER" \
       | sudo tee -a /etc/nix/nix.conf >/dev/null
     sudo systemctl restart nix-daemon
@@ -111,7 +120,7 @@ spot_vm_provision() {
 
 # spot_copy_to PATH...: copy local store paths to the VM (nixpkgs parts substituted there).
 spot_copy_to() {
-  NIX_SSHOPTS="${SPOT_SSH[*]}" nix copy --no-check-sigs --substitute-on-destination \
+  NIX_SSHOPTS="${SPOT_SSH[*]}" nix copy --substitute-on-destination \
     --to "ssh-ng://$SPOT_HOST?ssh-key=$SPOT_KEY" "$@"
 }
 

@@ -383,9 +383,15 @@ expect "a Ravel without the check script passes as before" pass 0 yes
 # The queue gets a patch that no longer applies. Its test passes with FAKE/bug-gone, and says where it ran.
 cp "$SRC_ROOT/scripts/lib/ladybird-builder-checks.sh" "$R/scripts/lib/"
 cp "$T/bin/smoke" "$R/scripts/ladybird-smoke.sh" # sent to the builder from the checkout
+mkdir -p "$R/tests/ladybird-regressions/fake"
+cat > "$R/tests/ladybird-regressions/fake/run.sh" <<EOF
+#!/usr/bin/env bash
+echo "ravel=\$RAVEL_OUT home=\$HOME" >> $T/patch-tests.log; [ -x "\$RAVEL_OUT/bin/ravel-shell" ] && [ -d "\$LADYBIRD_OUT" ] || exit 77; [ -e $T/bug-gone ]
+EOF
+chmod +x "$R/tests/ladybird-regressions/fake/run.sh"
 cat > "$R/pins/ladybird-patches/0001-fake.patch" <<EOF
 Why: fake.
-Test: echo "ravel=\$RAVEL_OUT home=\$HOME" >> $T/patch-tests.log; [ -x "\$RAVEL_OUT/bin/ravel-shell" ] && [ -d "\$LADYBIRD_OUT" ] || exit 77; [ -e $T/bug-gone ]
+Test: tests/ladybird-regressions/fake/run.sh
 Drop-when: never.
 
 diff --git a/none.cpp b/none.cpp

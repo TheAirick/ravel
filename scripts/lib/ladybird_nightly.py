@@ -222,7 +222,12 @@ def cache_files(cmake_files: dict) -> list[dict]:
             prefix = "${LADYBIRD_CACHE_DIR}/"
             if not dest.startswith(prefix) or "${" in url or "${" in dest[len(prefix):]:
                 continue
-            out.append({"path": dest[len(prefix):], "url": url, "sha256": m.group(3)})
+            path = dest[len(prefix):]
+            if (not re.fullmatch(r"[a-zA-Z0-9_.+-]+(?:/[a-zA-Z0-9_.+-]+)*", path)
+                    or ".." in path.split("/") or not re.fullmatch(r"https://[\w.-]+/[\w./+-]+", url)
+                    or ".." in url.split("/")):
+                raise ValueError("unsafe cache path or download URL")
+            out.append({"path": path, "url": url, "sha256": m.group(3)})
     return out
 
 
@@ -244,6 +249,8 @@ def curl_pin(source: Path) -> dict | None:
     ver = str(json.loads(vcpkg_json.read_text(errors="replace")).get("version") or "").strip()
     if not ver:
         return None
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", ver):
+        raise ValueError("invalid curl version")
     default_url = f"https://curl.se/download/curl-{ver}.tar.xz"
     flatpak = source / "Meta" / "CMake" / "flatpak" / "org.ladybird.Ladybird.json"
     if flatpak.is_file():
@@ -257,7 +264,7 @@ def curl_pin(source: Path) -> dict | None:
                         continue
                     url = str(src.get("url") or "")
                     sha = str(src.get("sha256") or "")
-                    if f"curl-{ver}.tar.xz" in url and re.fullmatch(r"[0-9a-f]{64}", sha):
+                    if url == default_url and re.fullmatch(r"[0-9a-f]{64}", sha):
                         return {"version": ver, "url": url, "sha256": sha}
         except (ValueError, OSError):
             pass

@@ -76,7 +76,7 @@ main() {
     curl_sha=$(printf '%s' "$curl_pin_json" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("sha256",""))')
     if [ -z "$curl_sha" ]; then
       curl_url=$(printf '%s' "$curl_pin_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["url"])')
-      curl_sha=$(nix-prefetch-url --type sha256 "$curl_url" 2>/dev/null | tail -n1)
+      curl_sha=$(nix-prefetch-url --type sha256 -- "$curl_url" 2>/dev/null | tail -n1)
       if [ -n "$curl_sha" ]; then
         curl_sha=$(nix hash convert --hash-algo sha256 --to base16 "$curl_sha" 2>/dev/null || printf '%s' "$curl_sha")
       fi

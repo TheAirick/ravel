@@ -77,7 +77,6 @@ chmod 700 "$MATRIX_TMP"
 ZONE=us-west1-b
 HELPER=$(gce_vm_name helper)
 DISKS=()
-AGENT_PID=""
 cleanup() {
   local rc=$?
   trap '' INT TERM HUP
@@ -87,7 +86,6 @@ cleanup() {
   local left; left=$(gce_leftovers)
   if [ -n "$left" ]; then echo "bake: LEAK: still there after cleanup:" >&2; printf '%s\n' "$left" >&2; rc=4
   else echo "bake: leftovers check: nothing of $RUN_ID remains" >&2; gce_leftovers_note; fi
-  [ -n "$AGENT_PID" ] && kill "$AGENT_PID" 2>/dev/null
   rm -rf "$MATRIX_TMP"
   cloud_vm_release
   exit "$rc"
@@ -98,9 +96,6 @@ trap 'exit 143' TERM
 trap 'exit 129' HUP
 
 ssh-keygen -q -t ed25519 -N '' -C "ravel-matrix-$RUN_ID" -f "$MATRIX_TMP/id_ed25519" || return 70
-eval "$(ssh-agent -s -a "$MATRIX_TMP/agent.sock")" > /dev/null || return 70
-AGENT_PID=$SSH_AGENT_PID
-ssh-add -q "$MATRIX_TMP/id_ed25519" 2>/dev/null || return 70
 local VSSH_OPTS; mapfile -t VSSH_OPTS < <(vm_ssh_opts)
 
 # ---- NixOS: build the raw image on the cloud builder -----------------------------------------------
@@ -111,7 +106,7 @@ if [[ " ${WANT[*]} " == *" nixos "* ]]; then
   local want
   want=$(cd "$HERE/images" && nix eval --raw .#nixos-gce.outPath 2>/dev/null) || want=""
   if [ -n "$want" ] && cloud_nolock ssh -i "$CLOUD_KEY" -o IdentitiesOnly=yes -o BatchMode=yes \
-      -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 "$CLOUD_HOST" "nix path-info $want" >/dev/null 2>&1; then
+      -o StrictHostKeyChecking=yes -o ConnectTimeout=10 "$CLOUD_HOST" "nix path-info $want" >/dev/null 2>&1; then
     NIXOS_OUT=$want
     echo "bake: the NixOS image is already built on $CLOUD_VM" >&2
   else
@@ -141,8 +136,8 @@ gce compute instances create "$HELPER" --zone="$ZONE" --machine-type=e2-standard
   --image-project=ubuntu-os-cloud --image-family=ubuntu-2404-lts-amd64 --boot-disk-size=30GB \
   --no-service-account --no-scopes "${disk_args[@]}" >/dev/null || { echo "bake: helper create failed" >&2; return 70; }
 rm -f "$MATRIX_TMP/creating-$HELPER"
-local ip iip
-ip=$(gce_ip "$HELPER" "$ZONE"); iip=$(gce_ip "$HELPER" "$ZONE" internal)
+local ip
+ip=$(gce_ip "$HELPER" "$ZONE")
 vm_wait_ssh "ravel@$ip" 300 || { echo "bake: helper not reachable" >&2; return 70; }
 local VS=(ssh "${VSSH_OPTS[@]}" "ravel@$ip")
 "${VS[@]}" "sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 -qq update && sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 -qq install -y qemu-utils gdisk zstd >/dev/null" \
@@ -161,8 +156,8 @@ for img in "${WANT[@]}"; do
       features=VIRTIO_SCSI_MULTIQUEUE ;;
     nixos)
       echo "bake: copying the NixOS image from the builder" >&2
-      SSH_AUTH_SOCK="$MATRIX_TMP/agent.sock" cloud_nolock ssh -A -i "$CLOUD_KEY" -o IdentitiesOnly=yes -o BatchMode=yes "$CLOUD_HOST" \
-        "cat $NIXOS_OUT/*.raw | ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR ravel@$iip 'sudo dd of=$dev bs=4M conv=fsync status=none && sudo sgdisk -e $dev >/dev/null && sudo sync'" \
+      cloud_nolock ssh -a -i "$CLOUD_KEY" -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o BatchMode=yes "$CLOUD_HOST" \
+        "cat $NIXOS_OUT/*.raw" | "${VS[@]}" "sudo dd of=$dev bs=4M conv=fsync status=none && sudo sgdisk -e $dev >/dev/null && sudo sync" \
         || { echo "bake: NixOS image copy failed" >&2; return 70; }
       features=UEFI_COMPATIBLE,VIRTIO_SCSI_MULTIQUEUE,GVNIC ;;
   esac

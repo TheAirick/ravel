@@ -90,6 +90,10 @@ lbn_run_patch_test() {
     echo "patch has no Test: line" > "$log"
     return 2
   fi
+  if [[ ! $cmd =~ ^tests/ladybird-regressions/[a-zA-Z0-9_-]+/run[.]sh$ ]]; then
+    echo "invalid regression test path" > "$log"
+    return 77
+  fi
   echo "\$ $cmd" > "$log"
   sb=$(mktemp -d "${TMPDIR:-/tmp}/lbn-patch-test-XXXXXX") || return 77
   mkdir -p "$sb"/{home,config,data,state,cache,run,tmp}
@@ -98,7 +102,7 @@ lbn_run_patch_test() {
     XDG_DATA_HOME="$sb/data" XDG_STATE_HOME="$sb/state" XDG_CACHE_HOME="$sb/cache" \
     XDG_RUNTIME_DIR="$sb/run" TMPDIR="$sb/tmp" QT_QPA_PLATFORM=offscreen RAVEL_NO_SESSION=1 \
     RAVEL_OUT="${RAVEL_OUT:-}" LADYBIRD_OUT="${LADYBIRD_OUT:-}" \
-    timeout "${LBN_PATCH_TEST_TIMEOUT:-900}" bash -c "$cmd") >> "$log" 2>&1
+    timeout "${LBN_PATCH_TEST_TIMEOUT:-900}" "$cmd") >> "$log" 2>&1
   rc=$?
   rm -rf "$sb"
   return "$rc"
@@ -171,7 +175,7 @@ lbn_builder_open() {
   [ "${RAVEL_CLOUD_LOCK_HELD:-}" = 1 ] && (cloud_vm_lock) \
     || { echo "the builder's lock is not held" >&2; return 1; }
   cloud_vm_start || { echo "the builder did not start" >&2; return 1; }
-  LBN_BUILDER_SSH=(cloud_nolock ssh -i "$CLOUD_KEY" -o BatchMode=yes -o StrictHostKeyChecking=accept-new
+  LBN_BUILDER_SSH=(cloud_nolock ssh -i "$CLOUD_KEY" -o BatchMode=yes -o StrictHostKeyChecking=yes
     -o ConnectTimeout=10 -o ServerAliveInterval=30 "$CLOUD_HOST")
   for _ in $(seq 1 30); do
     "${LBN_BUILDER_SSH[@]}" true 2>/dev/null && { ok=1; break; }

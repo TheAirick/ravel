@@ -27,8 +27,7 @@
 #      NixOS and RunicOS install); the other distros test .#ravel-portable (which ships Mesa).
 #   2. Each row gets a Spot VM (labels ravel-matrix=1, ravel-matrix-run=<id>; --max-run-duration 2 h;
 #      deleted on termination), set up for its distro and desktops (scripts/matrix/remote/setup.sh).
-#   3. The builder copies the closure straight to the VM over the internal network (SSH agent
-#      forwarding of this run's throwaway key; nothing is stored on the builder but a GC root).
+#   3. Stream the closure between two local SSH clients, keeping credentials off the builder.
 #   4. scripts/matrix/remote/row.sh runs the same steps as scripts/cloud-test.sh
 #      (scripts/lib/test-steps.sh) plus the desktop checks, and its results and logs are fetched.
 #   5. The VM is deleted. On exit, Ctrl-C or TERM every VM of the run is deleted, then anything still
@@ -95,7 +94,6 @@ flock -n 8 || { echo "matrix: another matrix run or bake holds ~/.cache/ravel/ma
 RUN_ID=$(date +%m%d-%H%M)-$(od -An -N2 -tx1 /dev/urandom | tr -d ' \n')
 MATRIX_TMP=$(mktemp -d "${TMPDIR:-/tmp}/ravel-matrix-XXXXXX")
 chmod 700 "$MATRIX_TMP"
-AGENT_PID=""
 ROW_PIDS=()
 cleanup() {
   local rc=$?
@@ -133,7 +131,6 @@ cleanup() {
   if [ -n "${BUILDER:-}" ]; then
     cloud_nolock ssh "${BSSH_OPTS[@]}" "$BUILDER" "rm -f ravel-matrix/roots/$RUN_ID-*" 2>/dev/null
   fi
-  [ -n "$AGENT_PID" ] && kill "$AGENT_PID" 2>/dev/null
   rm -rf "$MATRIX_TMP"
   cloud_vm_release
   exit "$rc"
@@ -177,7 +174,7 @@ cloud_vm_configured || { echo "matrix: no cloud builder configured (scripts/lib/
 cloud_vm_register "ravel-matrix $RUN_ID"
 cloud_vm_start || { echo "matrix: the cloud builder $CLOUD_VM could not start" >&2; return 69; }
 BUILDER=$CLOUD_HOST
-BSSH_OPTS=(-i "$CLOUD_KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -o ServerAliveInterval=30)
+BSSH_OPTS=(-i "$CLOUD_KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -o ServerAliveInterval=30)
 BSSH=(cloud_nolock ssh "${BSSH_OPTS[@]}" "$BUILDER")
 for _ in $(seq 1 30); do "${BSSH[@]}" true 2>/dev/null && break; sleep 5; done
 if "${BSSH[@]}" "nix path-info $RAVEL $RAVEL_PORTABLE $TESTS" > /dev/null 2>&1; then
@@ -228,11 +225,8 @@ fi
   echo "ESTIMATE_USD=$EST"
 } > "$OUT/run.env"
 
-# ---- this run's throwaway SSH key, in an agent the builder can use to reach the VMs ----------------
+# ---- this run's throwaway SSH key, kept local ----------------
 ssh-keygen -q -t ed25519 -N '' -C "ravel-matrix-$RUN_ID" -f "$MATRIX_TMP/id_ed25519" || return 70
-eval "$(ssh-agent -s -a "$MATRIX_TMP/agent.sock")" > /dev/null || return 70
-AGENT_PID=$SSH_AGENT_PID
-ssh-add -q "$MATRIX_TMP/id_ed25519" 2>/dev/null || return 70
 mapfile -t VSSH_OPTS < <(vm_ssh_opts)
 
 # ---- rows ----------------------------------------------------------------------------------------
@@ -373,8 +367,8 @@ run_row() {
     return 0
   fi
   meta ZONE "$zone"; meta CREATED_AT "$created"
-  local ip iip
-  ip=$(gce_ip "$name" "$zone"); iip=$(gce_ip "$name" "$zone" internal)
+  local ip
+  ip=$(gce_ip "$name" "$zone")
   local host="$SSH_USER@$ip"
   say "VM $name up in $zone; waiting for SSH"
   if ! vm_wait_ssh "$host" 420; then
@@ -414,9 +408,9 @@ run_row() {
 
   say "copying the Ravel closure from the builder"
   s=$SECONDS
-  SSH_AUTH_SOCK="$MATRIX_TMP/agent.sock" cloud_nolock ssh -A "${BSSH_OPTS[@]}" "$BUILDER" \
-    "nix-store -qR $RAVEL_ROW $TESTS $GL_DRIVERS $FIXTURES | sed 's|^/||' | tar -C / -cf - -T - | ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR $SSH_USER@$iip 'sudo bash ravel-matrix/receive-closure.sh'" \
-    > "$rdir/ship.log" 2>&1
+  { cloud_nolock ssh -a "${BSSH_OPTS[@]}" "$BUILDER" \
+      "set -o pipefail; nix-store -qR $RAVEL_ROW $TESTS $GL_DRIVERS $FIXTURES | sed 's|^/||' | tar -C / -cf - -T -" |
+      "${VS[@]}" 'sudo bash ravel-matrix/receive-closure.sh'; } > "$rdir/ship.log" 2>&1
   rc=$?
   if [ $rc != 0 ] || ! "${VS[@]}" "test -x $RAVEL_ROW/bin/ravel-shell && test -x $TESTS/bin/ravel-shell"; then
     meta STATUS error; meta REASON "copying the closure failed: $(tail -n 2 "$rdir/ship.log" | tr '\n' ' ' | cut -c1-160)"
