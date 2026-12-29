@@ -107,7 +107,8 @@ struct Welcome {
     RavelConfig* config { nullptr };
     OnboardingManager* onboarding { OnboardingManager::instance() };
     BrowserImportService* import { BrowserImportService::instance() };
-    QString root, hookupLog;
+    QString root {};
+    QString hookupLog {};
     int failed { 0 }, passed { 0 };
 
     void check(bool ok, QString const& name, QString detail = {})
@@ -661,7 +662,7 @@ void Welcome::die(QString const& how)
 
 void Welcome::killed()
 {
-    for (QString const how : { QStringLiteral("not-now"), QStringLiteral("off"), QStringLiteral("not-now-later") }) {
+    for (QString const& how : { QStringLiteral("not-now"), QStringLiteral("off"), QStringLiteral("not-now-later") }) {
         QProcess child;
         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
         QString const folder = root + QStringLiteral("/killed-") + how;

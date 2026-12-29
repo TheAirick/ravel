@@ -239,7 +239,9 @@ mod tests {
 
     #[test]
     fn launcher_setup_uses_a_single_literal_argument() {
-        for id in ["walker", "vicinae", "fuzzel", "rofi", "wofi", "tofi", "anyrun"] {
+        for id in [
+            "walker", "vicinae", "fuzzel", "rofi", "wofi", "tofi", "anyrun",
+        ] {
             let command = format!("ravel launchers connect -- {id}");
             assert_eq!(launcher_command_snippet(id), Some(command.as_str()));
             assert_eq!(

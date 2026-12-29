@@ -785,7 +785,10 @@ EOF
                 present=no
               fi
               echo "shell isolation: $marker present=$present"
-              test "$present" = ${if tests then "yes" else "no"}
+              if [ "$present" != ${if tests then "yes" else "no"} ]; then
+                grep -Fm 10 -- "$needle" shell-symbols shell-strings shell-wide-strings | cut -c1-180 >&2 || true
+                exit 1
+              fi
             done
           '';
 
