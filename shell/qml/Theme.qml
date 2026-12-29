@@ -235,7 +235,7 @@ QtObject {
     readonly property int bottomStripH: pick(26, 28, 32)
     readonly property int spaceDotDropSlop: pick(4, 5, 6)
     readonly property int organizerWidth: pick(232, 248, 264)
-    readonly property int organizerMinCanvasWidth: 420
+    readonly property int organizerFilterWidth: pick(172, 196, 216)
     readonly property int favicon: 16
     readonly property int radiusControl: pick(8, 10, 12)
     // RAV-62: the sidebar media card. Its corners and the funnel's fillets both bind to this one token.

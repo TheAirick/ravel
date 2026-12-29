@@ -72,7 +72,9 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                         prevSoHandler(type, ctx, msg);
                 });
 
+                int soChecks = 0;
                 auto reportStep = [&](QString const& name, bool ok, QString const& detail) {
+                    ++soChecks;
                     reportVerifyStep("verify-space-organizer", name, ok, detail, soFailures);
                 };
                 auto waitMs = [](int ms) { verifyWaitMs(ms, 8, 16); };
@@ -354,15 +356,22 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                         .arg(actionToast->property("showing").toBool())
                         .arg(tabMgr->tabById(agentTabH)->workspaceId));
 
-                // ---- Commit 4 Checks I–T: Side-by-Side Space Organizer ----
+                // RAV-492. Include a real, visible Automation Space for the board tests.
+                config->setAutomationEnabled(true);
+                config->setAutomationSpaceEnabled(true);
+                auto sendSceneMouse = [&](QEvent::Type type, QPointF const& scenePt, Qt::MouseButton btn, Qt::MouseButtons btns) {
+                    QMouseEvent ev(type, scenePt, quickWin->mapToGlobal(scenePt), btn, btns, Qt::NoModifier);
+                    QCoreApplication::sendEvent(quickWin, &ev);
+                };
+
                 auto* chromeHost = rootWindow->findChild<QQuickItem*>(QStringLiteral("chromeHost"));
                 auto* webCanvas = rootWindow->findChild<QQuickItem*>(QStringLiteral("webCanvasFrame"));
                 if (chromeHost)
                     quickWin->resize(1280, 800);
                 waitMs(60);
 
-                // Check I: Closed baseline (no spaceOrganizerColumn, baseline SidebarListModel count & canvas geometry)
-                auto* colBeforeI = rootWindow->findChild<QQuickItem*>(QStringLiteral("spaceOrganizerColumn"));
+                // Check I: Closed baseline (no spaceOrganizerBoard, baseline SidebarListModel count & canvas geometry)
+                auto* colBeforeI = rootWindow->findChild<QQuickItem*>(QStringLiteral("spaceOrganizerBoard"));
                 int const baselineListModelCount = static_cast<int>(rootWindow->findChildren<Ravel::SidebarListModel*>().size());
                 double const baseCanvasX = chromeHost ? chromeHost->property("canvasTargetX").toDouble() : -1.0;
                 double const baseCanvasW = chromeHost ? chromeHost->property("canvasTargetWidth").toDouble() : -1.0;
@@ -372,26 +381,65 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                     QStringLiteral("col=%1 models=%2 canvasX=%3 canvasW=%4")
                         .arg(colBeforeI != nullptr).arg(baselineListModelCount).arg(baseCanvasX).arg(baseCanvasW));
 
-                // Check J: Palette action `organize-spaces` opens organizer; header shows default Space (Work), canvasTargetX grows by organizerWidth.
+                // Opening the board must not move the canvas by a single pixel.
                 QVariantMap const palExecJ = Ravel::PaletteProvider::instance()->execute(QStringLiteral("action:organize-spaces"));
-                bool const settledOpenJ = waitUntil([&]() {
-                    return chromeHost && chromeHost->property("organizerOpen").toBool()
-                        && !chromeHost->property("organizerAnimating").toBool()
-                        && !chromeHost->property("canvasAnimating").toBool();
-                }, 1500);
-                auto* orgCol = rootWindow->findChild<QQuickItem*>(QStringLiteral("spaceOrganizerColumn"));
-                auto* orgList = orgCol ? orgCol->findChild<QQuickItem*>(QStringLiteral("organizerSidebarList")) : nullptr;
-                double const openCanvasX = chromeHost ? chromeHost->property("canvasTargetX").toDouble() : -1.0;
-                bool const checkJ = palExecJ.value(QStringLiteral("ok")).toBool()
-                    && settledOpenJ && orgCol != nullptr && orgList != nullptr
-                    && orgCol->property("workspaceId").toString() == workWs
-                    && orgCol->property("spaceName").toString() == QStringLiteral("Work")
-                    && std::abs((openCanvasX - baseCanvasX) - 248.0) < 1.0;
-                reportStep(QStringLiteral("J.palette-opens-organizer-geometry"), checkJ,
-                    QStringLiteral("palOk=%1 settled=%2 ws='%3' dX=%4")
-                        .arg(palExecJ.value(QStringLiteral("ok")).toBool()).arg(settledOpenJ)
-                        .arg(orgCol ? orgCol->property("workspaceId").toString() : QString())
-                        .arg(openCanvasX - baseCanvasX));
+                waitMs(180);
+                auto* board = rootWindow->findChild<QQuickItem*>(QStringLiteral("spaceOrganizerBoard"));
+                auto cardFor = [&](QString const& ws) -> QQuickItem* {
+                    QVariant card;
+                    if (board)
+                        QMetaObject::invokeMethod(board, "cardFor", Q_RETURN_ARG(QVariant, card), Q_ARG(QVariant, ws));
+                    return qobject_cast<QQuickItem*>(card.value<QObject*>());
+                };
+                auto listFor = [&](QString const& ws) -> QQuickItem* {
+                    auto* card = cardFor(ws);
+                    return card ? card->findChild<QQuickItem*>(QStringLiteral("organizerList_") + ws) : nullptr;
+                };
+                auto* orgList = listFor(workWs);
+                auto fitsCanvas = [&]() {
+                    return webCanvas && board && board->mapRectToScene(board->boundingRect()) == webCanvas->mapRectToScene(webCanvas->boundingRect());
+                };
+                bool const checkJ = palExecJ.value(QStringLiteral("ok")).toBool() && fitsCanvas()
+                    && orgList && !cardFor(personalWs) && cardFor(researchWs) && cardFor(autoWs)
+                    && board->property("cardCount").toInt() == 3
+                    && std::abs(webCanvas->x() - baseCanvasX) < 0.5 && std::abs(webCanvas->width() - baseCanvasW) < 0.5
+                    && board->mapToScene({}).x() >= sidebar->mapToScene({ sidebar->width(), 0 }).x();
+                reportStep(QStringLiteral("J.palette-opens-board-over-canvas"), checkJ,
+                    QStringLiteral("board=%1 fits=%2 list=%3").arg(board != nullptr).arg(fitsCanvas()).arg(orgList != nullptr));
+                if (!board || !orgList) {
+                    qInstallMessageHandler(prevSoHandler);
+                    QCoreApplication::exit(1);
+                    return;
+                }
+                auto* filter = board->findChild<QQuickItem*>(QStringLiteral("organizerFilter"));
+                if (filter)
+                    filter->setProperty("text", QStringLiteral("GF1.example"));
+                waitMs(250);
+                QVariant match;
+                QMetaObject::invokeMethod(orgList, "rowItemForTab", Q_RETURN_ARG(QVariant, match), Q_ARG(QVariant, gf1));
+                auto* matchRow = match.value<QObject*>();
+                bool const found = matchRow && matchRow->property("filterMatch").toBool()
+                    && orgList->property("rowCount").toInt() == 2
+                    && sidebarList->property("tabFilter").toString() == QStringLiteral("GF1.example")
+                    && !tabMgr->groupById(gridFolder)->isExpanded;
+                if (filter)
+                    filter->setProperty("text", QString());
+                reportStep(QStringLiteral("J.filter-in-collapsed-folder"), found,
+                    QStringLiteral("match=%1").arg(matchRow != nullptr));
+
+                auto* track = board->findChild<QQuickItem*>(QStringLiteral("organizerTrack"));
+                bool panned = false;
+                if (track) {
+                    QPointF const start = track->mapToScene({ track->width() * 0.6, 5 });
+                    QPointF const end = start - QPointF(60, 0);
+                    sendSceneMouse(QEvent::MouseButtonPress, start, Qt::LeftButton, Qt::LeftButton);
+                    sendSceneMouse(QEvent::MouseMove, end, Qt::NoButton, Qt::LeftButton);
+                    panned = board->property("panning").toBool() && board->property("scrollOffset").toDouble() > 0;
+                    sendSceneMouse(QEvent::MouseButtonRelease, end, Qt::LeftButton, Qt::NoButton);
+                    track->setProperty("contentX", 0.0);
+                }
+                reportStep(QStringLiteral("J.pan-empty-board"), panned && !board->property("panning").toBool(),
+                    QStringLiteral("overflow=%1").arg(board->property("maxScroll").toDouble()));
 
                 // Check K: Organizer shows Work's rows including expanded grid folder with visible tiles.
                 tabMgr->setGroupExpanded(gridFolder, true);
@@ -497,7 +545,7 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                 if (mainAnchorN) {
                     QPointF const mainEdgeG = mainAnchorN->mapToGlobal(QPointF(mainAnchorN->width() * 0.5, mainAnchorN->height() * 0.85));
                     QMetaObject::invokeMethod(sidebar, "beginGroupDrag",
-                        Q_ARG(QVariant, QStringLiteral("organizer")), Q_ARG(QVariant, gridFolder),
+                        Q_ARG(QVariant, QStringLiteral("board:") + workWs), Q_ARG(QVariant, gridFolder),
                         Q_ARG(QVariant, true), Q_ARG(QVariant, QStringLiteral("GridPack")),
                         Q_ARG(QVariant, QColor(QStringLiteral("#7AA2F7"))), Q_ARG(QVariant, 3),
                         Q_ARG(QVariant, mainEdgeG.x()), Q_ARG(QVariant, mainEdgeG.y()));
@@ -548,50 +596,118 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                 reportStep(QStringLiteral("O.cross-space-stack-split-dwell-disabled"), checkO,
                     QStringLiteral("dwellKind='%1'").arg(dwellKindO));
 
-                // Check P: Organizer showing Research (sandboxed): drag over sets crossState=='confirm', warning border visible;
-                //          drop opens confirm card; cancel leaves no mutation.
-                if (chromeHost)
-                    chromeHost->setProperty("organizerWorkspaceId", researchWs);
-                waitMs(80);
-                auto* warnBorder = orgCol ? orgCol->findChild<QQuickItem*>(QStringLiteral("organizerWarningBorder")) : nullptr;
-                bool checkP = false;
-                QString crossStateP;
-                bool warnVisP = false;
-                if (orgList) {
-                    QPointF const orgCenterG = orgList->mapToGlobal(QPointF(orgList->width() * 0.5, orgList->height() * 0.5));
-                    startSidebarDrag(pPinO, QStringLiteral("Pin O"), orgCenterG, /*pinned=*/true);
-                    waitMs(180);
-                    QObject* dmObj = sidebar->property("dragModel").value<QObject*>();
-                    crossStateP = dmObj ? dmObj->property("crossState").toString() : QString();
-                    warnVisP = warnBorder && warnBorder->isVisible() && warnBorder->opacity() > 0.5;
-                    QMetaObject::invokeMethod(sidebar, "finishDrag",
-                        Q_ARG(QVariant, orgCenterG.x()), Q_ARG(QVariant, orgCenterG.y()));
+                auto* bar = board->findChild<QQuickItem*>(QStringLiteral("organizerConfirmBar"));
+                auto* cancel = board->findChild<QQuickItem*>(QStringLiteral("organizerCancel"));
+                auto* approve = board->findChild<QQuickItem*>(QStringLiteral("organizerApprove"));
+                auto dropOn = [&](int id, QString const& ws) {
+                    auto* list = listFor(ws);
+                    if (!list)
+                        return false;
+                    QPointF const g = list->mapToGlobal(list->boundingRect().center());
+                    startSidebarDrag(id, QStringLiteral("Move test"), g);
+                    auto* drag = sidebar->property("dragModel").value<QObject*>();
+                    bool const warning = drag && drag->property("crossState").toString() == QStringLiteral("confirm")
+                        && cardFor(ws)->property("warning").toBool();
+                    QMetaObject::invokeMethod(sidebar, "finishDrag", Q_ARG(QVariant, g.x()), Q_ARG(QVariant, g.y()));
                     waitMs(60);
-                    bool const cardOpenP = confirmCard->property("visible").toBool();
-                    QMetaObject::invokeMethod(confirmCard, "cancelMove");
-                    waitMs(40);
-                    checkP = (crossStateP == QStringLiteral("confirm")) && warnVisP && cardOpenP
-                        && tabMgr->tabById(pPinO)->workspaceId == personalWs;
-                }
-                reportStep(QStringLiteral("P.sandboxed-organizer-warning-confirm-cancel"), checkP,
-                    QStringLiteral("crossState='%1' warnVis=%2 ws='%3'")
-                        .arg(crossStateP).arg(warnVisP).arg(tabMgr->tabById(pPinO)->workspaceId));
-
-                // Check Q: Clicking organizer row switches to Work, activates tab, and swaps organizer to Personal.
-                if (chromeHost)
-                    chromeHost->setProperty("organizerWorkspaceId", workWs);
+                    return warning && bar && bar->isVisible() && tabMgr->workspaceIdForTab(id) == personalWs;
+                };
+                int const reversible = tabMgr->createTab(QStringLiteral("https://undo.example.com"), false);
+                dropOn(reversible, workWs);
+                bool const offered = tabMgr->workspaceIdForTab(reversible) == workWs
+                    && actionToast->property("showing").toBool()
+                    && actionToast->property("primaryActionLabel").toString() == QStringLiteral("Undo");
+                QMetaObject::invokeMethod(actionToast, "primaryActionClicked");
                 waitMs(60);
-                if (orgList) {
-                    QMetaObject::invokeMethod(orgList, "activateFromRow", Q_ARG(QVariant, pTabC));
-                }
+                reportStep(QStringLiteral("P.undo-board-move"), offered && tabMgr->workspaceIdForTab(reversible) == personalWs,
+                    QStringLiteral("offered=%1").arg(offered));
+
+                auto clickItem = [&](QQuickItem* item) {
+                    if (!item || !item->isVisible())
+                        return;
+                    QPointF const pt = item->mapToScene(item->boundingRect().center());
+                    sendSceneMouse(QEvent::MouseButtonPress, pt, Qt::LeftButton, Qt::LeftButton);
+                    sendSceneMouse(QEvent::MouseButtonRelease, pt, Qt::LeftButton, Qt::NoButton);
+                    waitMs(60);
+                };
+                auto checkBoundary = [&](QString const& ws, QString const& badge) {
+                    int const id = tabMgr->createTab(QStringLiteral("https://move.example.com"), false);
+                    waitMs(60);
+                    auto* card = cardFor(ws);
+                    auto* header = card ? card->findChild<QQuickItem*>(QStringLiteral("organizerHeader_") + ws) : nullptr;
+                    bool const labelled = header && header->property("badge").toString() == badge;
+                    bool const asked = dropOn(id, ws);
+                    clickItem(cancel);
+                    bool const cancelled = bar && !bar->isVisible() && tabMgr->workspaceIdForTab(id) == personalWs;
+                    bool const askedAgain = dropOn(id, ws);
+                    QMetaObject::invokeMethod(rootWindow, "handleEscapeAction");
+                    waitMs(40);
+                    bool const escaped = chromeHost->property("organizerOpen").toBool()
+                        && bar && !bar->isVisible() && tabMgr->workspaceIdForTab(id) == personalWs;
+                    tabMgr->setTabAgentActive(id, true);
+                    dropOn(id, ws);
+                    bool const blocked = bar && !bar->isVisible() && actionToast->property("showing").toBool()
+                        && tabMgr->workspaceIdForTab(id) == personalWs;
+                    tabMgr->setTabAgentActive(id, false);
+                    tabMgr->setTabAgentActive(agentTabH, true);
+                    bool const ready = dropOn(id, ws);
+                    clickItem(approve);
+                    tabMgr->setTabAgentActive(agentTabH, false);
+                    bool const moved = tabMgr->workspaceIdForTab(id) == ws && !tabMgr->tabById(id)->isLoaded
+                        && bar && !bar->isVisible();
+                    reportStep(QStringLiteral("P.boundary-") + ws, labelled && asked && cancelled && askedAgain && escaped && blocked && ready && moved,
+                        QStringLiteral("badge=%1 ask=%2 cancel=%3 escape=%4 blocked=%5 ready=%6 moved=%7")
+                            .arg(labelled).arg(asked).arg(cancelled).arg(escaped).arg(blocked).arg(ready).arg(moved));
+                };
+                checkBoundary(researchWs, QStringLiteral("Sandboxed"));
+                checkBoundary(autoWs, QStringLiteral("Own logins"));
+
+                auto dragHeader = [&](QString const& from, QString const& to) {
+                    auto headerFor = [&](QString const& ws) {
+                        auto* parent = ws == personalWs ? sidebar : cardFor(ws);
+                        return parent ? parent->findChild<QQuickItem*>(QStringLiteral("organizerHeader_") + ws) : nullptr;
+                    };
+                    auto* src = headerFor(from);
+                    auto* dst = headerFor(to);
+                    if (!src || !dst)
+                        return false;
+                    QPointF const a = src->mapToScene(src->boundingRect().center());
+                    QPointF const b = dst->mapToScene(dst->boundingRect().center());
+                    int const index = tabMgr->workspaceVisibleIndex(to);
+                    sendSceneMouse(QEvent::MouseButtonPress, a, Qt::LeftButton, Qt::LeftButton);
+                    sendSceneMouse(QEvent::MouseMove, b, Qt::NoButton, Qt::LeftButton);
+                    sendSceneMouse(QEvent::MouseButtonRelease, b, Qt::LeftButton, Qt::NoButton);
+                    waitMs(220);
+                    return tabMgr->workspaceVisibleIndex(from) == index && tabMgr->activeWorkspaceId() == personalWs
+                        && (dotCenterGlobal(from).x() < dotCenterGlobal(to).x()) == (index < tabMgr->workspaceVisibleIndex(to));
+                };
+                bool const reorderedCard = dragHeader(researchWs, workWs);
+                bool const reorderedLive = dragHeader(personalWs, workWs);
+                reportStep(QStringLiteral("P.drag-card-and-live-headers"), reorderedCard && reorderedLive,
+                    QStringLiteral("card=%1 live=%2").arg(reorderedCard).arg(reorderedLive));
+                tabMgr->moveWorkspace(personalWs, 0);
+                tabMgr->moveWorkspace(workWs, 1);
                 waitMs(80);
-                bool const checkQ = tabMgr->activeWorkspaceId() == workWs
-                    && tabMgr->activeTabId() == pTabC
-                    && chromeHost && chromeHost->property("organizerWorkspaceId").toString() == personalWs;
+                QMetaObject::invokeMethod(chromeHost, "setSidebarCollapsedTransient", Q_ARG(QVariant, true));
+                waitMs(100);
+                bool const allShown = fitsCanvas() && board->property("cardCount").toInt() == 4
+                    && cardFor(personalWs) && cardFor(workWs)
+                    && cardFor(personalWs)->mapToScene({}).x() < cardFor(workWs)->mapToScene({}).x();
+                QMetaObject::invokeMethod(chromeHost, "setSidebarCollapsedTransient", Q_ARG(QVariant, false));
+                waitMs(100);
+                reportStep(QStringLiteral("P.hidden-sidebar-first-card"), allShown && !cardFor(personalWs) && fitsCanvas(),
+                    QStringLiteral("all=%1").arg(allShown));
+
+                // Activating a card row transfers the active Space to the live sidebar.
+                orgList = listFor(workWs);
+                if (orgList)
+                    QMetaObject::invokeMethod(orgList, "activateFromRow", Q_ARG(QVariant, pTabC));
+                waitMs(80);
+                orgList = listFor(personalWs);
+                bool const checkQ = tabMgr->activeWorkspaceId() == workWs && tabMgr->activeTabId() == pTabC
+                    && orgList && !listFor(workWs);
                 reportStep(QStringLiteral("Q.click-organizer-row-swaps-spaces"), checkQ,
-                    QStringLiteral("activeWs='%1' activeTab=%2 orgWs='%3'")
-                        .arg(tabMgr->activeWorkspaceId()).arg(tabMgr->activeTabId())
-                        .arg(chromeHost ? chromeHost->property("organizerWorkspaceId").toString() : QString()));
+                    QStringLiteral("activeWs='%1' activeTab=%2").arg(tabMgr->activeWorkspaceId()).arg(tabMgr->activeTabId()));
 
                 // Check R: Essential tile -> organizer list demotes into organizer Space (Personal, NOT active Work).
                 int const essTabR = tabMgr->createTab(QStringLiteral("https://ess-r.example.com"), false);
@@ -610,31 +726,32 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                 reportStep(QStringLiteral("R.essential-tile-to-organizer-demote"), checkR,
                     QStringLiteral("isEss=%1 ws='%2'").arg(tabMgr->tabById(essTabR)->isEssential).arg(tabMgr->tabById(essTabR)->workspaceId));
 
-                // Check S: Esc closes organizer; after settle column==nullptr, SidebarListModel count==baseline, canvas x/width==baseline, organizerAnimating==false.
+                // Escape unmounts every card and restores the baseline model count.
                 tabMgr->switchWorkspace(personalWs);
                 waitMs(40);
                 QMetaObject::invokeMethod(rootWindow, "handleEscapeAction");
                 bool const settledCloseS = waitUntil([&]() {
                     return chromeHost && !chromeHost->property("organizerOpen").toBool()
-                        && !chromeHost->property("organizerAnimating").toBool()
                         && !chromeHost->property("canvasAnimating").toBool()
-                        && rootWindow->findChild<QQuickItem*>(QStringLiteral("spaceOrganizerColumn")) == nullptr;
+                        && rootWindow->findChild<QQuickItem*>(QStringLiteral("spaceOrganizerBoard")) == nullptr;
                 }, 1500);
                 waitMs(40);
                 int const afterCloseListModelCount = static_cast<int>(rootWindow->findChildren<Ravel::SidebarListModel*>().size());
                 double const closeCanvasX = chromeHost ? chromeHost->property("canvasTargetX").toDouble() : -1.0;
                 double const closeCanvasW = chromeHost ? chromeHost->property("canvasTargetWidth").toDouble() : -1.0;
                 bool const checkS = settledCloseS
-                    && rootWindow->findChild<QQuickItem*>(QStringLiteral("spaceOrganizerColumn")) == nullptr
+                    && rootWindow->findChild<QQuickItem*>(QStringLiteral("spaceOrganizerBoard")) == nullptr
                     && afterCloseListModelCount >= 1
                     && afterCloseListModelCount <= baselineListModelCount
                     && std::abs(closeCanvasX - baseCanvasX) < 0.5
                     && std::abs(closeCanvasW - baseCanvasW) < 0.5
-                    && !chromeHost->property("organizerAnimating").toBool();
+                    && !chromeHost->property("canvasAnimating").toBool();
                 reportStep(QStringLiteral("S.escape-closes-and-tears-down"), checkS,
                     QStringLiteral("settled=%1 models=%2/%3 dX=%4 dW=%5")
                         .arg(settledCloseS).arg(afterCloseListModelCount).arg(baselineListModelCount)
                         .arg(closeCanvasX - baseCanvasX).arg(closeCanvasW - baseCanvasW));
+
+                config->setAutomationEnabled(false);
 
                 // Check U (RAV-88): Switching from a scrolled Ardia-imported Space back to Personal
                 // after moving folders & tabs must render every row (never blank with "+ New Tab" at y=0).
@@ -837,10 +954,6 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                 }
 
                 // Check V (RAV-87): Drag last Space dot (researchWs) to first position (personalWs).
-                auto sendSceneMouse = [&](QEvent::Type type, QPointF const& scenePt, Qt::MouseButton btn, Qt::MouseButtons btns) {
-                    QMouseEvent ev(type, scenePt, quickWin->mapToGlobal(scenePt), btn, btns, Qt::NoModifier);
-                    QCoreApplication::sendEvent(quickWin, &ev);
-                };
                 auto sendKey = [&](QObject* target, int key) {
                     QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier);
                     QKeyEvent release(QEvent::KeyRelease, key, Qt::NoModifier);
@@ -1025,14 +1138,12 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                 QMetaObject::invokeMethod(rootWindow, "toggleOrganizer");
                 QCoreApplication::processEvents();
                 bool const rmOpenInstant = chromeHost->property("organizerOpen").toBool()
-                    && !chromeHost->property("organizerAnimating").toBool()
-                    && rootWindow->findChild<QQuickItem*>(QStringLiteral("spaceOrganizerColumn")) != nullptr;
-                QMetaObject::invokeMethod(rootWindow, "toggleOrganizer");
+                    && rootWindow->findChild<QQuickItem*>(QStringLiteral("spaceOrganizerBoard")) != nullptr;
+                clickItem(rootWindow->findChild<QQuickItem*>(QStringLiteral("organizerDone")));
                 QCoreApplication::processEvents();
                 QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
                 bool const rmCloseInstant = !chromeHost->property("organizerOpen").toBool()
-                    && !chromeHost->property("organizerAnimating").toBool()
-                    && rootWindow->findChild<QQuickItem*>(QStringLiteral("spaceOrganizerColumn")) == nullptr;
+                    && rootWindow->findChild<QQuickItem*>(QStringLiteral("spaceOrganizerBoard")) == nullptr;
 
                 qInstallMessageHandler(prevSoHandler);
                 int const totalWarnings = static_cast<int>(qmlWarnings.size()) + soQtWarnings + soBindingLoops;
@@ -1047,7 +1158,7 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                               << ", bindingLoops=" << soBindingLoops << ")\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-space-organizer OK (24/24 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-space-organizer OK (" << soChecks << "/" << soChecks << " checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
     });

@@ -24,13 +24,7 @@ Item {
     property bool sidebarPeeking: false
     property bool peekSurfaceVisible: false
     property int sidebarWidth: RavelConfig.sidebarWidth
-    // Side-by-side Space Organizer transient state (RAV-47 §4.1 — NEVER persisted)
     property bool organizerOpen: false
-    property string organizerWorkspaceId: ""
-    property bool organizerAnimating: false
-    property string _lastActiveWorkspaceId: ""
-    property bool _pendingNewSpaceForOrganizer: false
-    property var _knownWorkspaceIdsBeforeCreate: []
     property bool canvasAnimating: false
     property bool dockedAnimating: false
     property bool fullscreenAnimating: false
@@ -40,7 +34,7 @@ Item {
     property bool pinFromPeekAnimating: false
     property bool _transitionGuard: false
     property bool _searchBoxAutoOpenedForResting: false
-    // 0 = idle, 1 = dockedCollapse, 2 = dockedExpand, 3 = peekIn, 4 = peekOut, 5 = pinFromPeek, 6 = fullscreenTransition, 7 = organizerOpen, 8 = organizerClose
+    // 0 = idle, 1 = dockedCollapse, 2 = dockedExpand, 3 = peekIn, 4 = peekOut, 5 = pinFromPeek, 6 = fullscreenTransition
     property int lastSidebarTransition: 0
     property real lastWindowPointerX: -1
     property real lastWindowPointerY: -1
@@ -70,40 +64,31 @@ Item {
     readonly property int effectiveInset: (isZeroChrome || fullscreenChromeActive) ? 0 : Theme.canvasInset
     readonly property int effectiveRadius: (isZeroChrome || fullscreenChromeActive) ? 0 : Theme.canvasRadius
     readonly property int effectiveSidebarWidth: (isZeroChrome || htmlFullscreenChromeActive || sidebarCollapsed) ? 0 : sidebarWidth
-    readonly property int organizerLaneWidth: (organizerOpen && !isZeroChrome && !sidebarCollapsed && !htmlFullscreenChromeActive)
-        ? Theme.organizerWidth
-        : 0
-    readonly property int effectiveChromeLaneWidth: effectiveSidebarWidth + organizerLaneWidth
-    readonly property real liveOrganizerLane: organizerLoader.active
-        ? Math.max(0, isRightSidebar
-            ? (host.width - host.liveCanvasRight - host.sidebarWidth)
-            : (host.liveCanvasX - host.sidebarWidth))
-        : 0
-
     // Canvas slot geometry & presentation contract consumed by persistent WebCanvasFrame in Main.qml
     readonly property real canvasTargetX: (isZeroChrome || htmlFullscreenChromeActive)
         ? 0
         : (isRightSidebar
             ? effectiveInset
-            : (sidebarCollapsed ? effectiveInset : effectiveChromeLaneWidth))
+            : (sidebarCollapsed ? effectiveInset : effectiveSidebarWidth))
     readonly property real canvasTargetY: effectiveInset
     readonly property real canvasTargetWidth: (isZeroChrome || htmlFullscreenChromeActive)
         ? Math.max(2, host.width)
-        : Math.max(2, host.width - (sidebarCollapsed ? (2 * effectiveInset) : (effectiveChromeLaneWidth + effectiveInset)))
+        : Math.max(2, host.width - (sidebarCollapsed ? (2 * effectiveInset) : (effectiveSidebarWidth + effectiveInset)))
     readonly property real canvasTargetHeight: Math.max(2, host.height - 2 * effectiveInset)
     readonly property bool canvasRimVisible: !isZeroChrome && !fullscreenChromeActive
     readonly property real canvasRimOpacity: canvasRimVisible ? 1.0 : 0.0
+    readonly property bool organizerConfirming: organizerLoader.item !== null && organizerLoader.item.pending !== null
     readonly property bool organizerHasOpenOverlay: organizerLoader.item !== null && Boolean(organizerLoader.item.hasOpenOverlay)
-    readonly property bool canvasHasOpenOverlay: sidebarHasOpenOverlay || zeroChromeBarOpen || organizerHasOpenOverlay
+    readonly property bool canvasHasOpenOverlay: sidebarHasOpenOverlay || zeroChromeBarOpen || organizerOpen
     readonly property int canvasAnimDuration: lastSidebarTransition === 6
         ? Motion.fullscreenMs
-        : ((lastSidebarTransition === 1 || lastSidebarTransition === 8) ? Motion.sidebarCollapse : Motion.sidebarExpand)
+        : (lastSidebarTransition === 1 ? Motion.sidebarCollapse : Motion.sidebarExpand)
     // RAV-53 item 3: docked hide/show (1, 2) run on slideCurve, a strong ease-out with no tail.
     readonly property var canvasAnimCurve: lastSidebarTransition === 6
         ? Motion.emilEaseOut
         : ((lastSidebarTransition === 1 || lastSidebarTransition === 2)
             ? Motion.slideCurve
-            : (lastSidebarTransition === 8 ? Motion.easeInOutCurve : Motion.easeOutCurve))
+            : Motion.easeOutCurve)
     readonly property real liveCanvasX: host.webCanvas ? host.webCanvas.x : host.canvasTargetX
     readonly property real liveCanvasRight: host.webCanvas
         ? (host.webCanvas.x + host.webCanvas.width)
@@ -149,97 +134,25 @@ Item {
     Component.onCompleted: {
         fullscreenChromeActive = isAnyFullscreen
         htmlFullscreenChromeActive = isHtmlFullscreen
-        if (tabManager)
-            _lastActiveWorkspaceId = String(tabManager.activeWorkspaceId || "")
-    }
-
-    function pickDefaultOrganizerWorkspace(preferredId) {
-        if (!host.tabManager)
-            return ""
-        var activeId = String(host.tabManager.activeWorkspaceId || "")
-        if (preferredId && preferredId.length > 0 && preferredId !== activeId
-            && !host.tabManager.isAutomationWorkspace(preferredId)
-            && host.tabManager.workspaceNameForId(preferredId).length > 0) {
-            return preferredId
-        }
-        var activeIdx = host.tabManager.activeWorkspaceIndex
-        var count = host.tabManager.workspaceCount
-        if (count < 2)
-            return ""
-        var ordered = []
-        if (host.tabManager.activeTabId >= 0) {
-            var dests = host.tabManager.moveDestinationsFor("tab", String(host.tabManager.activeTabId))
-            for (var i = 0; i < dests.length; ++i) {
-                var wid = String(dests[i].workspaceId || "")
-                if (wid.length > 0 && wid !== activeId && !host.tabManager.isAutomationWorkspace(wid))
-                    ordered.push(wid)
-            }
-        }
-        if (ordered.length === 0)
-            return ""
-        var wrapIdx = (activeIdx >= 0 && activeIdx < ordered.length) ? activeIdx : 0
-        return ordered[wrapIdx] || ordered[0]
     }
 
     function openOrganizer() {
-        if (host.isZeroChrome || host.isAnyFullscreen || host.sidebarCollapsed)
+        if (host.isZeroChrome || host.isAnyFullscreen)
             return false
-        var avail = host.width - host.effectiveSidebarWidth - Theme.organizerWidth - host.effectiveInset
-        if (avail < Theme.organizerMinCanvasWidth) {
-            if (host.targetWindow && host.targetWindow.showActionToast)
-                host.targetWindow.showActionToast(qsTr("Make the window wider to organize Spaces side by side."), false)
-            return false
-        }
-        host.organizerWorkspaceId = host.pickDefaultOrganizerWorkspace(host.organizerWorkspaceId)
-        if (host.organizerOpen && !host.organizerAnimating)
-            return true
-        host._transitionGuard = true
-        if (Motion.scale === 0.0) {
-            host.lastSidebarTransition = 0
-            host.canvasAnimating = false
-            host.organizerAnimating = false
-            host.organizerOpen = true
-            host._transitionGuard = false
-            return true
-        }
-        host.lastSidebarTransition = 7
-        host.canvasAnimating = true
-        host.organizerAnimating = true
+        if (host.sidebarPeeking)
+            host.dismissSidebarPeek()
         host.organizerOpen = true
-        host._transitionGuard = false
-        Qt.callLater(host.settleAnimationsIfIdle)
         return true
     }
 
     function closeOrganizer(instant) {
-        if (!host.organizerOpen && !host.organizerAnimating)
+        if (!host.organizerOpen)
             return
-        if (organizerLoader.item && organizerLoader.item.closePopovers)
-            organizerLoader.item.closePopovers()
-        if (instant || Motion.scale === 0.0) {
-            host._transitionGuard = true
-            host.lastSidebarTransition = 0
-            host.canvasAnimating = false
-            host.organizerAnimating = false
-            host.organizerOpen = false
-            host._transitionGuard = false
-            return
-        }
-        var finalWidth = Math.max(2, host.width - (host.sidebarCollapsed ? (2 * host.effectiveInset) : (host.effectiveSidebarWidth + host.effectiveInset)))
-        var finalHeight = Math.max(2, host.height - 2 * host.effectiveInset)
-        var activeView = host.tabManager ? host.tabManager.activeWebView : null
-        if (host.webCanvas && host.webCanvas.syncSplitViewportsToCanvasSize)
-            host.webCanvas.syncSplitViewportsToCanvasSize(finalWidth, finalHeight)
-        else if (activeView)
-            activeView.syncViewportToSize(finalWidth, finalHeight)
-
-        host._transitionGuard = true
-        host.lastSidebarTransition = 8
-        host.canvasAnimating = true
-        host.organizerAnimating = true
+        host.closeOrganizerPopovers()
+        host.cancelActiveSidebarDrag()
         host.organizerOpen = false
-        host._transitionGuard = false
-        Qt.callLater(host.settleAnimationsIfIdle)
+        if (!instant && host.tabManager)
+            host.tabManager.focusActiveWebView()
     }
 
     function toggleOrganizer() {
@@ -252,63 +165,6 @@ Item {
     function closeOrganizerPopovers() {
         if (organizerLoader.item && organizerLoader.item.closePopovers)
             organizerLoader.item.closePopovers()
-    }
-
-    onSidebarCollapsedChanged: {
-        if (sidebarCollapsed && (organizerOpen || organizerAnimating))
-            closeOrganizer(true)
-    }
-
-    onWidthChanged: {
-        if (organizerOpen && !isZeroChrome && !sidebarCollapsed) {
-            var avail = host.width - host.effectiveSidebarWidth - Theme.organizerWidth - host.effectiveInset
-            if (avail < Theme.organizerMinCanvasWidth)
-                closeOrganizer(false)
-        }
-    }
-
-    Connections {
-        target: host.tabManager
-        function onActiveWorkspaceChanged() {
-            var nextWs = host.tabManager ? String(host.tabManager.activeWorkspaceId || "") : ""
-            var prevWs = host._lastActiveWorkspaceId
-            host._lastActiveWorkspaceId = nextWs
-            if (host.organizerOpen && nextWs.length > 0 && nextWs === host.organizerWorkspaceId) {
-                if (prevWs.length > 0 && prevWs !== nextWs
-                    && !host.tabManager.isAutomationWorkspace(prevWs)
-                    && host.tabManager.workspaceNameForId(prevWs).length > 0) {
-                    host.organizerWorkspaceId = prevWs
-                } else {
-                    host.organizerWorkspaceId = host.pickDefaultOrganizerWorkspace("")
-                }
-            }
-        }
-        function onWorkspacesChanged() {
-            if (!host.tabManager)
-                return
-            if (host._pendingNewSpaceForOrganizer) {
-                // Find the newly added workspace id and target it in the organizer.
-                var prevSet = host._knownWorkspaceIdsBeforeCreate || []
-                var dests = host.tabManager.activeTabId >= 0
-                    ? host.tabManager.moveDestinationsFor("tab", String(host.tabManager.activeTabId))
-                    : []
-                for (var i = 0; i < dests.length; ++i) {
-                    var wid = String(dests[i].workspaceId || "")
-                    if (wid.length > 0 && prevSet.indexOf(wid) < 0) {
-                        host._pendingNewSpaceForOrganizer = false
-                        host.organizerWorkspaceId = wid
-                        break
-                    }
-                }
-            }
-            if (host.organizerOpen && host.organizerWorkspaceId.length > 0
-                && host.tabManager.workspaceNameForId(host.organizerWorkspaceId).length === 0) {
-                var fallback = host.pickDefaultOrganizerWorkspace("")
-                host.organizerWorkspaceId = fallback
-                if (fallback.length === 0)
-                    host.closeOrganizer(false)
-            }
-        }
     }
 
     Timer {
@@ -334,8 +190,7 @@ Item {
             host.fullscreenChromeActive = nextAnyFs
             host.htmlFullscreenChromeActive = nextHtmlFs
             if (nextHtmlFs || nextAnyFs) {
-                host.organizerOpen = false
-                host.organizerAnimating = false
+                host.closeOrganizer(true)
             }
             if (nextHtmlFs) {
                 host.sidebarPeeking = false
@@ -370,8 +225,7 @@ Item {
         host.pinFromPeekAnimating = false
         host.fullscreenAnimating = true
         host.canvasAnimating = true
-        host.organizerOpen = false
-        host.organizerAnimating = false
+        host.closeOrganizer(true)
         host.dockedAnimating = !host.sidebarCollapsed || host.dockedAnimating
         host.fullscreenChromeActive = nextAnyFs
         host.htmlFullscreenChromeActive = nextHtmlFs
@@ -394,7 +248,6 @@ Item {
             host.fullscreenAnimating = false
             host.peekAnimating = false
             host.pinFromPeekAnimating = false
-            host.organizerAnimating = false
             host.canvasAnimating = false
             if (hidePeek)
                 host.peekSurfaceVisible = false
@@ -540,6 +393,8 @@ Item {
     }
 
     function openSidebarPeek(focusUrl) {
+        if (host.organizerOpen && !focusUrl)
+            return
         if (host.isHtmlFullscreen)
             return
         if (host.isZeroChrome) {
@@ -776,7 +631,7 @@ Item {
         sidebarPeekOpenTimer.stop()
         sidebarPeekCloseTimer.stop()
         if (isZeroChrome) {
-            if (host.organizerOpen || host.organizerAnimating)
+            if (host.organizerOpen)
                 host.closeOrganizer(true)
             if (host.sidebarItem && host.sidebarItem.closeTransientPopovers)
                 host.sidebarItem.closeTransientPopovers()
@@ -909,10 +764,29 @@ Item {
         }
     }
 
-    // Docked slide clip host: while docked or animating docked collapse/expand, strictly clips
-    // the sidebar to the canvas-excluded sidebar lane so sidebar chrome can NEVER spill over webCanvas.
-    // Unclipped full-window while floating in peek or pin-from-peek so FrostedBackdrop + SoftShadow
-    // composite cleanly above webCanvas (§1.5, §5.2).
+    // A sibling of the sidebar clip, tracking the live canvas through dock/undock.
+    // The board never changes the viewport or reserves a second chrome lane.
+    Loader {
+        id: organizerLoader
+        objectName: "organizerLoader"
+        z: 24
+        active: host.organizerOpen
+        x: host.liveCanvasX
+        y: host.webCanvas ? host.webCanvas.y : host.canvasTargetY
+        width: host.liveCanvasRight - x
+        height: host.webCanvas ? host.webCanvas.height : host.canvasTargetHeight
+        sourceComponent: SpaceOrganizerBoard {
+            tabManager: host.tabManager
+            sidebarItem: host.sidebarItem
+            sidebarHidden: host.sidebarCollapsed
+            canvas: host.webCanvas
+            onCloseRequested: host.closeOrganizer(false)
+            onToggleSidebarRequested: host.setSidebarCollapsedAnimated(!host.sidebarCollapsed)
+        }
+        onLoaded: item.forceActiveFocus()
+    }
+
+    // Clip only the docked sidebar during its transitions.
     Item {
         id: sidebarClipHost
         objectName: "sidebarClipHost"
@@ -927,93 +801,7 @@ Item {
             return Math.max(0, host.liveCanvasX)
         }
         height: host.height
-        clip: !sidebarContainer.isFloatingPeek && (host.dockedAnimating || host.fullscreenAnimating || host.sidebarCollapsed || host.organizerAnimating)
-
-        // Side-by-side Space Organizer column Loader (z 24, glides out from under main sidebar, zero idle overhead, RAV-47 §4.2–§4.3)
-        Loader {
-            id: organizerLoader
-            objectName: "organizerLoader"
-            z: 24
-            active: host.organizerOpen || host.organizerAnimating
-            visible: active
-            asynchronous: false
-            source: "SpaceOrganizerColumn.qml"
-            x: host.isRightSidebar ? 0 : (host.liveCanvasX - Theme.organizerWidth)
-            y: 0
-            width: Theme.organizerWidth
-            height: host.height
-
-            onLoaded: {
-                if (!item)
-                    return
-                item.objectName = "spaceOrganizerColumn"
-            }
-
-            Binding {
-                target: organizerLoader.item
-                property: "tabManager"
-                value: host.tabManager
-                when: organizerLoader.item !== null
-            }
-            Binding {
-                target: organizerLoader.item
-                property: "sidebarItem"
-                value: sidebarLoader.item
-                when: organizerLoader.item !== null
-            }
-            Binding {
-                target: organizerLoader.item
-                property: "workspaceId"
-                value: host.organizerWorkspaceId
-                when: organizerLoader.item !== null
-            }
-            Binding {
-                target: organizerLoader.item
-                property: "isRightSidebar"
-                value: host.isRightSidebar
-                when: organizerLoader.item !== null
-            }
-            Binding {
-                target: organizerLoader.item
-                property: "open"
-                value: host.organizerOpen
-                when: organizerLoader.item !== null
-            }
-
-            Connections {
-                target: organizerLoader.item
-                ignoreUnknownSignals: true
-
-                function onCloseRequested() {
-                    host.closeOrganizer(false)
-                }
-                function onWorkspaceSelected(wsId) {
-                    host.organizerWorkspaceId = wsId
-                }
-                function onNewSpaceRequested() {
-                    var known = []
-                    if (host.tabManager && host.tabManager.activeTabId >= 0) {
-                        var ds = host.tabManager.moveDestinationsFor("tab", String(host.tabManager.activeTabId))
-                        for (var i = 0; i < ds.length; ++i)
-                            known.push(String(ds[i].workspaceId || ""))
-                    }
-                    host._knownWorkspaceIdsBeforeCreate = known
-                    host._pendingNewSpaceForOrganizer = true
-                    if (sidebarLoader.item && sidebarLoader.item.openNewSpacePopover)
-                        sidebarLoader.item.openNewSpacePopover()
-                }
-                function onFocusWebViewRequested() {
-                    if (host.tabManager)
-                        host.tabManager.focusActiveWebView()
-                }
-                function onWorkspaceMissingDetected() {
-                    var nextWs = host.pickDefaultOrganizerWorkspace("")
-                    host.organizerWorkspaceId = nextWs
-                    if (nextWs.length === 0 && host.organizerOpen)
-                        host.closeOrganizer(false)
-                }
-            }
-        }
+        clip: !sidebarContainer.isFloatingPeek && (host.dockedAnimating || host.fullscreenAnimating || host.sidebarCollapsed)
 
         // Single Mac-Ardia sidebar container transitioning cleanly between docked mode and
         // floating frosted-glass hover-peek overlay card (§1.5, §5.2).
@@ -1076,10 +864,9 @@ Item {
                 }
                 // Docked steady state and docked collapse/expand stay locked 1:1 to webCanvas's
                 // live animated edge (zero desync, zero overlap over the page).
-                // Main sidebar stays stationary while the organizer lane opens/closes (RAV-47 §4.3).
                 if (host.isRightSidebar)
-                    return host.liveOrganizerLane
-                return host.liveCanvasX - width - host.liveOrganizerLane
+                    return 0
+                return host.liveCanvasX - width
             }
             opacity: {
                 if (host.fullscreenAnimating)
@@ -1435,7 +1222,7 @@ Item {
     Item {
         id: sidebarPeekHotZone
         objectName: "sidebarPeekHotZone"
-        visible: !host.isZeroChrome && !host.isHtmlFullscreen && host.sidebarCollapsed
+        visible: !host.organizerOpen && !host.isZeroChrome && !host.isHtmlFullscreen && host.sidebarCollapsed
         x: host.isRightSidebar ? (host.width - width) : 0
         y: 0
         width: Theme.sidebarPeekHotZoneWidth
@@ -1453,7 +1240,7 @@ Item {
             id: collapsedEdgePill
             objectName: "collapsedEdgePill"
             readonly property bool pillHovered: sidebarPeekHotZoneMouse.containsMouse && sidebarPeekHotZone.pointerInsideHotZone
-            visible: !host.isZeroChrome && !host.isHtmlFullscreen && host.sidebarCollapsed
+            visible: !host.organizerOpen && !host.isZeroChrome && !host.isHtmlFullscreen && host.sidebarCollapsed
                 && !host.sidebarPeeking && !host.peekSurfaceVisible && !host.dockedAnimating
             width: pillHovered ? 4 : 3
             height: pillHovered ? 56 : 44

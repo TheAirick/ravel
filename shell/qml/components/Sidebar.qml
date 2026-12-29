@@ -181,32 +181,52 @@ Item {
         sidebarList.openTabContextMenu(tid, false, "", 12, 12, rowItem || urlPill)
     }
 
-    function openNewSpacePopover() {
-        bottomStrip.openCreateWorkspacePopover()
+    function showBoardStack(id, name, anchor, rename) {
+        stackPopover.toggleOrOpenForStack(id, name || qsTr("Stack"), anchor, rename)
+    }
+
+    function closeBoardStack() {
+        stackPopover.close()
+    }
+
+    function editOrganizerSpace(space, anchor) {
+        bottomStrip.openEditWorkspacePopover(space.workspaceId, space.name, space.icon, space.accent, anchor)
+    }
+
+    function openNewSpacePopover(anchor) {
+        bottomStrip.openCreateWorkspacePopoverAt(anchor)
     }
 
     function moveReasonText(code) {
         if (code === "assistant-active")
             return qsTr("Pause the assistant on this tab before moving it.")
-        if (code === "automation-destination")
-            return qsTr("Tabs can't be moved into the Automation Space.")
+        if (code === "invalid-destination")
+            return qsTr("That Space is no longer available.")
         if (code === "same-space")
             return ""
         return qsTr("Can't move here")
     }
 
-    function requestMove(kind, id, wsId, anchorItem, options, onAccepted) {
+    function requestMove(kind, id, wsId, anchorItem, options, onAccepted, confirmed) {
         if (!sidebar.tabManager || !wsId || wsId.length === 0)
             return false
         var opts = options ? Object.assign({}, options) : {}
         var pre = sidebar.tabManager.checkMoveToWorkspace(kind, String(id), wsId)
+        if (organizerColumn)
+            organizerColumn.pending = null
         if (!pre.ok) {
             var reason = moveReasonText(String(pre.code || ""))
             if (reason.length > 0)
                 sidebar.toastRequested(reason, false)
             return false
         }
-        if (pre.needsConfirm) {
+        if (pre.needsConfirm && !confirmed && organizerColumn) {
+            organizerColumn.askMove(kind, String(id), wsId, opts, pre)
+            return false
+        }
+        if (confirmed)
+            opts.confirmBoundary = true
+        else if (pre.needsConfirm) {
             boundaryConfirm.openFor(kind, String(id), wsId, anchorItem || sidebar, opts)
             return false
         }
@@ -282,7 +302,7 @@ Item {
         id: dragState
         property bool active: false
         property string sourceKind: "" // "essential" | "row" | "popoverUnstack" | "group"
-        property string sourceListKey: "main" // "main" | "organizer" | "essentials" | "popover"
+        property string sourceListKey: "main" // "main" | "board:<id>" | "essentials" | "popover"
         property string sourceWorkspaceId: "" // "" for Essentials
         property int sourceSlotIndex: -1
         property int tabId: -1
@@ -302,7 +322,7 @@ Item {
         property real lastGlobalY: 0
 
         // Cross-Space & target list state (RAV-47)
-        property string targetListKey: "" // "" | "main" | "organizer" | "dot" | "essentials"
+        property string targetListKey: "" // "" | "main" | "board:<id>" | "dot" | "essentials"
         property string targetWorkspaceId: ""
         property string crossState: "" // "" | "accept" | "confirm" | "blocked"
         property string crossBlockedReason: ""
@@ -484,12 +504,15 @@ Item {
     }
 
     function listUnderPointer(gx, gy) {
-        var org = (sidebar.organizerColumn && sidebar.organizerColumn.visible) ? sidebar.organizerColumn.list : null
-        if (org && org.visible) {
-            var p = org.mapFromGlobal(gx, gy)
-            if (p.x >= 0 && p.y >= 0 && p.x <= org.width && p.y <= org.height)
-                return { list: org, key: "organizer", ws: String(sidebar.organizerColumn.workspaceId || "") }
+        if (sidebar.organizerColumn) {
+            let card = sidebar.organizerColumn.cardAt(gx, gy)
+            if (card)
+                return { list: card.list, key: card.list.listKey, ws: card.workspaceId }
+            if (sidebar.collapsed)
+                return null
         }
+        if (sidebar.organizerColumn && sidebar.contains(sidebar.mapFromGlobal(gx, gy)))
+            return { list: sidebarList, key: "main", ws: sidebar.tabManager.activeWorkspaceId }
         var m = sidebarList.mapFromGlobal(gx, gy)
         if (m.x >= 0 && m.y >= 0 && m.x <= sidebarList.width && m.y <= sidebarList.height)
             return { list: sidebarList, key: "main", ws: sidebar.tabManager ? String(sidebar.tabManager.activeWorkspaceId || "") : "" }
@@ -501,8 +524,8 @@ Item {
             return ""
         if (groupId && groupId.length > 0 && sidebar.tabManager)
             return String(sidebar.tabManager.groupWorkspaceId(groupId) || "")
-        if (listKey === "organizer" && sidebar.organizerColumn)
-            return String(sidebar.organizerColumn.workspaceId || "")
+        if (listKey.startsWith("board:"))
+            return listKey.slice("board:".length)
         return sidebar.tabManager ? String(sidebar.tabManager.activeWorkspaceId || "") : ""
     }
 
@@ -528,7 +551,8 @@ Item {
         dragState.fromTile = Boolean(fromTile)
         dragState.title = title
         dragState.faviconSource = fav
-        dragState.sourceWorkspaceId = _resolveSourceWorkspace(listKey, sourceKind, "")
+        dragState.sourceWorkspaceId = sourceKind === "popoverUnstack" && sidebar.tabManager
+            ? sidebar.tabManager.workspaceIdForTab(tabId) : _resolveSourceWorkspace(listKey, sourceKind, "")
         updateDragPosition(gx, gy)
     }
 
@@ -578,7 +602,7 @@ Item {
         if (!target || !target.ws || target.ws.length === 0)
             return false
         if (dragState.sourceKind === "essential")
-            return target.key === "organizer"
+            return target.key.startsWith("board:") || Boolean(organizerColumn)
         return dragState.sourceWorkspaceId.length > 0 && target.ws !== dragState.sourceWorkspaceId
     }
 
@@ -908,7 +932,7 @@ Item {
     function _aimAtPages(gx, gy, inSidebar) {
         if (!sidebar.canvasItem || dragState.isGroup)
             return ""
-        if (inSidebar || listUnderPointer(gx, gy)) {
+        if (sidebar.organizerOpen || inSidebar || listUnderPointer(gx, gy)) {
             sidebar.canvasItem.clearTabDrop()
             return ""
         }
@@ -921,11 +945,12 @@ Item {
         dragState.lastGlobalY = gy
 
         var pLocal = sidebar.mapFromGlobal(gx, gy)
-        dragGhost.pointerX = pLocal.x
-        dragGhost.pointerY = pLocal.y
+        var ghostPoint = dragGhost.parent.mapFromGlobal(gx, gy)
+        dragGhost.pointerX = ghostPoint.x
+        dragGhost.pointerY = ghostPoint.y
 
         // 0. Space dots hit-test (RAV-47 §3.3 — evaluated BEFORE Essentials; hover NEVER switches Space!)
-        var dotHit = bottomStrip.spaceSwitcherHit(gx, gy)
+        var dotHit = sidebar.collapsed && sidebar.organizerOpen ? {} : bottomStrip.spaceSwitcherHit(gx, gy)
         if (dotHit.workspaceId && dotHit.workspaceId.length > 0 && sidebar.tabManager) {
             var dotPre = sidebar.tabManager.checkMoveToWorkspace(dragState.dragKind(), dragState.dragEntityId(), dotHit.workspaceId)
             var dotState = !dotPre.ok ? "blocked" : (dotPre.needsConfirm ? "confirm" : "accept")
@@ -961,7 +986,7 @@ Item {
         }
 
         // 1. Check Essentials grid hit (accepts Essential, popoverUnstack, and any single Today/Pinned tab; rejects folders/stacks/splits)
-        if (essentialsGrid.visible) {
+        if (essentialsGrid.visible && !sidebar.organizerColumn) {
             var egLocal = essentialsGrid.mapFromGlobal(gx, gy)
             var eHit = essentialsGrid.hitTestLocal(egLocal.x, egLocal.y)
             if (eHit.inGrid) {
@@ -1066,7 +1091,7 @@ Item {
         }
 
         // 0. Drop on a Space dot (RAV-47 §3.3)
-        var dotHit = bottomStrip.spaceSwitcherHit(gx, gy)
+        var dotHit = sidebar.collapsed && sidebar.organizerOpen ? {} : bottomStrip.spaceSwitcherHit(gx, gy)
         if (dotHit.workspaceId && dotHit.workspaceId.length > 0) {
             var wsId = dotHit.workspaceId
             var dotItem = bottomStrip.spaceDotItemFor(wsId)
@@ -1103,7 +1128,7 @@ Item {
             var crossHit = target.list.hitTestLocal(crossLocal.x, crossLocal.y)
             var cKind = dragState.dragKind()
             var cEntityId = dragState.dragEntityId()
-            var cOpts = _buildCrossSpacePlacement(target, crossHit)
+            var cOpts = crossHit.kind === "none" ? {} : _buildCrossSpacePlacement(target, crossHit)
             if (dragState.isGroup)
                 cOpts._folderTitle = dragState.title
             if (dragState.sourceKind === "popoverUnstack")
@@ -1166,7 +1191,7 @@ Item {
                 }
                 sidebar.tabManager.stackTabs(dragState.dwellTargetTabId, dragState.tabId)
             } else if (dragState.dwellKind === "splitTab" && dragState.dwellTargetTabId >= 0) {
-                var activateSplit = !target || target.key !== "organizer"
+                var activateSplit = !target || target.key === "main"
                 sidebar.tabManager.splitTabs(dragState.dwellTargetTabId, dragState.tabId, dragState.dwellInsertLeft, activateSplit)
             } else if (dragState.dwellKind === "listSlot") {
                 if (!target || target.key === "main")
@@ -1209,7 +1234,7 @@ Item {
         }
 
         // 3. Drop inside Essentials grid: into the ghost slot (reorder, promote, or popover unstack)
-        if (essentialsGrid.visible) {
+        if (essentialsGrid.visible && !sidebar.organizerColumn) {
             var egLocal = essentialsGrid.mapFromGlobal(gx, gy)
             var eHit = essentialsGrid.hitTestLocal(egLocal.x, egLocal.y)
             if (eHit.inGrid) {
@@ -1428,12 +1453,23 @@ Item {
             onAutofillRequested: sidebar.autofillRequested()
         }
 
+        Loader {
+            Layout.fillWidth: true
+            active: Boolean(sidebar.organizerColumn && !sidebar.collapsed && sidebar.organizerColumn.current)
+            visible: active
+            sourceComponent: SpaceOrganizerHeader {
+                board: sidebar.organizerColumn
+                space: board ? board.current : null
+            }
+        }
+
         // Global 3-column Essentials grid (§2.5 & §3.1–§3.4); collapses cleanly to 0 height when empty.
         // RAV-76 / item 4: Essentials are global in Ravel (including across Sandboxed Spaces), so
         // they stay completely still during Space switches.
         EssentialsGrid {
             id: essentialsGrid
             objectName: "essentialsGrid"
+            tabFilter: sidebar.organizerColumn ? sidebar.organizerColumn.filterText : ""
             Layout.fillWidth: true
             tabManager: sidebar.tabManager
             openStackId: (stackPopover.visible && !stackPopover.dragOutActive) ? stackPopover.stackId : ""
@@ -1515,6 +1551,7 @@ Item {
                     travelGhost: travelGhost
                     dragModel: dragState
                     listKey: "main"
+                    tabFilter: sidebar.organizerColumn ? sidebar.organizerColumn.filterText : ""
                     openStackId: (stackPopover.visible && !stackPopover.dragOutActive) ? stackPopover.stackId : ""
 
                     onNewTabRequested: sidebar.newTabRequested()
@@ -1576,6 +1613,16 @@ Item {
                     onListScrolled: tabHoverCard.dismiss(true)
                     onRowRecycled: function(rowItem) { tabHoverCard.forgetRow(rowItem) }
                 }
+            }
+
+            Rectangle {
+                anchors.fill: parent
+                visible: sidebar.organizerOpen && dragState.active && dragState.targetListKey === "main"
+                    && dragState.crossState === "confirm"
+                radius: Theme.radiusControl
+                color: Theme.settingsWarningFill
+                border.width: Theme.borderWidth * 2
+                border.color: Theme.settingsWarningTone
             }
 
             // A page held by its handle is over the sidebar: letting go takes it out of the split (RAV-309).
@@ -1752,6 +1799,7 @@ Item {
     DragGhost {
         id: dragGhost
         objectName: "dragGhost"
+        parent: sidebar.collapsed && sidebar.organizerColumn ? sidebar.organizerColumn : sidebar
         active: dragState.active
         title: dragState.title
         faviconSource: dragState.faviconSource

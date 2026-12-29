@@ -435,6 +435,16 @@ SidebarRow const* SidebarListModel::rowAt(int index) const
     return &m_rows.at(index);
 }
 
+void SidebarListModel::setTabFilter(QString const& text)
+{
+    auto const filter = text.trimmed();
+    if (m_tabFilter == filter)
+        return;
+    m_tabFilter = filter;
+    emit tabFilterChanged();
+    markDirtyOrRebuild();
+}
+
 QVector<SidebarRow> SidebarListModel::buildRows() const
 {
     QVector<SidebarRow> rows;
@@ -819,6 +829,16 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
             if (tab.isEssential || tab.workspaceId != workspaceId || tab.isPinned != pinnedSection)
                 continue;
 
+            // Search is a temporary list, including the contents of collapsed
+            // folders and grids. Leave the saved expansion and layout alone.
+            if (!m_tabFilter.isEmpty()) {
+                auto const* stack = tab.stackId.isEmpty() ? nullptr : m_tabManager->stackById(tab.stackId);
+                if (!tab.awayInMiniRavel() && (tab.title.contains(m_tabFilter, Qt::CaseInsensitive)
+                    || (tab.url.isEmpty() ? tab.initialUrl : tab.url).contains(m_tabFilter, Qt::CaseInsensitive)
+                    || (stack && stack->name.contains(m_tabFilter, Qt::CaseInsensitive))))
+                    appendTabOrStack(tab, 0, false, emittedStacks);
+                continue;
+            }
             QString const topGroupId = resolveTopGroupId(tab.groupId);
             if (!topGroupId.isEmpty()) {
                 auto const* topGrp = groupMap.value(topGroupId, nullptr);
@@ -835,6 +855,8 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
                 appendTabOrStack(tab, 0, /*isPeek=*/false, emittedStacks);
         }
 
+        if (!m_tabFilter.isEmpty())
+            return;
         for (auto const& grp : allGroups) {
             if (grp.workspaceId != workspaceId
                 || grp.isPinned != pinnedSection
@@ -848,7 +870,7 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
     };
 
     // 1. Pinned section (hidden when pinnedCollapsed is true; explicit mode always shows Pinned)
-    if (explicitMode || !m_tabManager->pinnedCollapsed())
+    if (explicitMode || !m_tabFilter.isEmpty() || !m_tabManager->pinnedCollapsed())
         emitSection(/*pinnedSection=*/true);
 
     // 2. Divider row (ALWAYS present as drop zone & hover control bar)

@@ -13,6 +13,7 @@ Item {
     property var tabManager: null
     property string workspaceId: ""
     property bool organizerMode: false
+    property alias tabFilter: listModel.tabFilter
     property bool deferWorkspaceChanges: false
     property bool arrivingProxyActive: false
     property color _frozenLeavingAccent: "transparent"
@@ -2433,6 +2434,7 @@ Item {
                     roleValue: "tab"
                     TabRow {
                         id: tabDelegate
+                        filterMatch: sidebarList.tabFilter.length > 0
                         required property int index
                         required rowKey
                         required tabId

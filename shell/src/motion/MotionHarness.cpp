@@ -4033,10 +4033,9 @@ void checkPressCases(Ctx& ctx)
         frames(60);
         if (host) {
             invoke(host, "openOrganizer");
-            host->setProperty("organizerWorkspaceId", ws);
         }
         frames(60);
-        QQuickItem* orgList = ctx.root->findChild<QQuickItem*>(QStringLiteral("organizerSidebarList"));
+        QQuickItem* orgList = findInTree(ctx.item(QStringLiteral("spaceOrganizerBoard")), QStringLiteral("organizerList_") + ws);
         QQuickItem* orgRow = nullptr;
         if (orgList) {
             QVariant v;

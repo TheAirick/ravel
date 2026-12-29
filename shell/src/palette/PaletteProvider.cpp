@@ -36,7 +36,7 @@ constexpr ActionSpec kAllowedActions[] = {
     { "site-controls", "Site Controls", "Open tools and per-site settings for this page", "" },
     { "reader-mode", "Reader Mode", "Read this page in a clean, distraction-free view", "Ctrl+Alt+R" },
     { "new-space", "New Space", "Create a fresh Space for tabs", "" },
-    { "organize-spaces", "Organize Spaces", "Show a second Space beside your sidebar to move tabs and folders", "Ctrl+Shift+O" },
+    { "organize-spaces", "Organize Spaces", "Find tabs and move them between Spaces", "Ctrl+Shift+O" },
     { "move-tab-to-space", "Move tab to Space…", "Move the current tab to another Space", "" },
     { "open-archive", "Open Archive", "Browse and restore archived tabs", "" },
     { "pause-idle-tabs", "Sleep Hidden Tabs Now", "Put hidden tabs to sleep, each by its own level", "" },

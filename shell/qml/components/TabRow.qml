@@ -9,6 +9,7 @@ Item {
     property int tabId: -1
     property string rowKey: ""
     property string title: ""
+    property bool filterMatch: false
     property string url: ""
     property string faviconSource: ""
     property int depth: 0
@@ -519,7 +520,8 @@ Item {
         width: tabRow.pillWidth
         height: parent.height
         radius: Theme.radiusRow
-        color: tabRow.pressVisual ? Theme.fillPressed : "transparent"
+        color: tabRow.pressVisual ? Theme.fillPressed
+            : (tabRow.filterMatch ? Theme.withA(Theme.workspaceAccent, 0.16) : "transparent")
         enabled: false
     }
 

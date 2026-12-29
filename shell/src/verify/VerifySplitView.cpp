@@ -2012,9 +2012,8 @@ void SplitViewVerify::sidebarMap(int a, int b, int c, int d)
     qreal const twoLines = row(a)->height();
     tabs->moveSplitGroupToWorkspace(splitOf(a), elsewhere);
     QMetaObject::invokeMethod(chromeHost(), "openOrganizer");
-    chromeHost()->setProperty("organizerWorkspaceId", elsewhere);
     pump(900);
-    auto* const organizer = win->findChild<QQuickItem*>(QStringLiteral("organizerSidebarList"));
+    auto* const organizer = findInTree(win->contentItem(), QStringLiteral("organizerList_") + elsewhere);
     QQuickItem* const there = organizer ? itemFrom(organizer, "rowItemForTab", a) : nullptr;
     bool const same = there && there->isVisible() && std::abs(there->height() - twoLines) < 1
         && findInTree(there, QStringLiteral("splitMiniTab_%1").arg(c));

@@ -80,6 +80,7 @@ class SidebarListModel : public QAbstractListModel {
     Q_PROPERTY(int count READ rowCount NOTIFY countChanged)
     Q_PROPERTY(QString scopeGroupId READ scopeGroupId WRITE setScopeGroupId NOTIFY scopeChanged)
     Q_PROPERTY(bool scopePeekOnly READ scopePeekOnly WRITE setScopePeekOnly NOTIFY scopeChanged)
+    Q_PROPERTY(QString tabFilter READ tabFilter WRITE setTabFilter NOTIFY tabFilterChanged)
     Q_PROPERTY(QString workspaceId READ workspaceId WRITE setWorkspaceId NOTIFY workspaceIdChanged)
     Q_PROPERTY(QString effectiveWorkspaceId READ effectiveWorkspaceId NOTIFY workspaceIdChanged)
     Q_PROPERTY(bool workspaceMissing READ workspaceMissing NOTIFY workspaceIdChanged)
@@ -154,6 +155,8 @@ public:
     bool scopePeekOnly() const { return m_scopePeekOnly; }
     void setScopePeekOnly(bool peekOnly);
 
+    QString tabFilter() const { return m_tabFilter; }
+    void setTabFilter(QString const&);
     QString workspaceId() const { return m_workspaceId; }
     void setWorkspaceId(QString const& workspaceId);
     QString effectiveWorkspaceId() const;
@@ -183,6 +186,7 @@ signals:
     void configChanged();
     void countChanged();
     void scopeChanged();
+    void tabFilterChanged();
     void workspaceIdChanged();
     void activeChanged();
     void deferWorkspaceChangesChanged();
@@ -208,6 +212,7 @@ private:
     qint64 m_archiveClockOverrideMs { -1 };
     QString m_scopeGroupId;
     bool m_scopePeekOnly { false };
+    QString m_tabFilter;
     QString m_workspaceId;
     QString m_lastBuiltWorkspaceId;
     bool m_workspaceMissing { false };
