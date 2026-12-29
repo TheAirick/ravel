@@ -289,6 +289,25 @@ void apply_standalone_qt_env_fallbacks()
 
 int main(int argc, char* argv[])
 {
+    // Separate desktop targets before any pre-parser or Qt (which also
+    // consumes its own options) sees argv. Never reparse these as switches.
+    QStringList targets;
+    for (int i = 1; i < argc; ++i) {
+        if (std::string_view(argv[i]) != "--")
+            continue;
+        for (int j = i + 1; j < argc; ++j) {
+            QString const target = QString::fromLocal8Bit(argv[j]).trimmed();
+            if (target.startsWith(QLatin1Char('-'))) {
+                std::cerr << "ravel-shell: expected an address after --\n";
+                return 2;
+            }
+            targets.append(target);
+        }
+        argc = i;
+        argv[argc] = nullptr;
+        break;
+    }
+
     // Never terminate the browser process on SIGPIPE when an external action or IPC peer closes early.
     ::signal(SIGPIPE, SIG_IGN);
     // RAV-224: before anything looks for a config, data, state or cache folder.
@@ -1173,8 +1192,10 @@ int main(int argc, char* argv[])
             return 1;
         case Outcome::StartHere:
             instanceLockFd = outcome.lockFd;
-            if (instanceLockFd < 0)
-                std::cerr << "ravel-shell: warning: single-instance lock unavailable (" << outcome.error.toStdString() << ")\n";
+            if (instanceLockFd < 0) {
+                std::cerr << "ravel-shell: cannot lock this profile (" << outcome.error.toStdString() << ")\n";
+                return 1;
+            }
             break;
         }
     }

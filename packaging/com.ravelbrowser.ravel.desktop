@@ -4,7 +4,7 @@ Type=Application
 Name=Ravel
 GenericName=Web Browser
 Comment=A web browser composed for Linux
-Exec=ravel-shell %u
+Exec=ravel-shell -- %u
 Icon=ravel
 Terminal=false
 Categories=Network;WebBrowser;
@@ -15,4 +15,4 @@ Actions=new-peek;
 
 [Desktop Action new-peek]
 Name=New Mini Ravel Window
-Exec=ravel-shell --peek
+Exec=ravel-shell --peek -- %u
