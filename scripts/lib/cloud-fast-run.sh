@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# Remote body. All input except the source tree comes from the invoking checkout.
+set -euo pipefail
+run=$PWD
+source "$run/options"
+slot=$HOME/ravel-fast/$key
+build=$slot/build
+logs=$run/logs
+summary=$run/summary.md
+mkdir "$logs"
+echo "# Focused checks for $sha (worktree=$worktree, base=$base)" > "$summary"
+expected=$(<expected)
+python3 cloud_fast.py sync stage "$key" "$expected" > "$logs/sync.log" 2>&1 || {
+  cat "$logs/sync.log" >&2
+  echo 'Source verification failed. No build ran.' >> "$summary"
+  exit 70
+}
+printf '\nLocal and remote SHA-256 match: %s\n\nTargets: %s\n\n' "$expected" "$targets" >> "$summary"
+cd "$slot/src"
+if (( clean )); then rm -rf -- "$build"; fi
+export NIX_CONFIG='experimental-features = nix-command flakes'
+export CARGO_TARGET_DIR="$build/cargo"
+timeout -k 5 "$timeout" nix print-dev-env > "$run/dev-env" 2>"$logs/dev-env.log" || {
+  echo 'Could not enter the dev shell.' >> "$summary"
+  cat "$logs/dev-env.log" >&2
+  exit 1
+}
+set +u
+source "$run/dev-env"
+set -eu
+echo '| Step | Result | Seconds | QML warnings |' >> "$summary"
+echo '| --- | --- | ---: | ---: |' >> "$summary"
+
+compile() {
+  local -a requested
+  read -ra requested <<< "$targets"
+  timeout -k 5 "$timeout" cmake -S shell -B "$build" -G Ninja || return
+  # A cold shell has hundreds of objects. Give each bounded batch its own
+  # watchdog and still ask Ninja for the complete requested targets at the end.
+  timeout -k 5 "$timeout" ninja -C "$build" -n "${requested[@]}" > "$run/plan" || return
+  local -a objects
+  mapfile -t objects < <(sed -nE 's/^.*Building CXX object ([^ ]+\.o)$/\1/p' "$run/plan")
+  local i
+  for ((i=0; i+80<${#objects[@]}; i+=80)); do
+    echo "Building object batch $i of ${#objects[@]}" >&2
+    timeout -k 5 "$timeout" ninja -C "$build" -j16 "${objects[@]:i:80}" || return
+  done
+  timeout -k 5 "$timeout" ninja -C "$build" -j16 "${requested[@]}"
+}
+
+isolated() (
+  set -e
+  temp=$(mktemp -d)
+  trap 'rm -rf -- "$temp"' EXIT
+  mkdir -m 700 "$temp"/{cwd,home,config,data,state,cache,run,tmp}
+  cd "$temp/cwd"
+  # Keep mock sockets available to the C++ tests. Only the browser gets
+  # integration kill switches.
+  if [[ $1 == */ravel-shell ]]; then
+    export RAVEL_DISABLE_MPRIS=1 RAVEL_DISABLE_HYPRLAND_PIP_IPC=1
+  fi
+  env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u XAUTHORITY \
+    HOME="$temp/home" XDG_CONFIG_HOME="$temp/config" XDG_DATA_HOME="$temp/data" \
+    XDG_STATE_HOME="$temp/state" XDG_CACHE_HOME="$temp/cache" XDG_RUNTIME_DIR="$temp/run" \
+    TMPDIR="$temp/tmp" QT_QPA_PLATFORM=offscreen DBUS_SESSION_BUS_ADDRESS=disabled: \
+    timeout -k 5 "$timeout" "$@"
+)
+
+failed=0
+step() {
+  local name=$1 log=$logs/$1.log start=$SECONDS rc=0 result=PASS qml=-
+  shift
+  echo "Running $name"
+  "$@" > "$log" 2>&1 || rc=$?
+  if [[ $1 == isolated ]]; then
+    qml=$(grep -cE '\.qml:[0-9]+|QQml[A-Za-z]*|qt\.qml\.|ReferenceError|TypeError|Binding loop|Unable to assign' "$log" || :)
+    if grep -qE '^FAIL([^A-Za-z]|$)|^ravel-shell: verify-[a-z0-9-]+ \[.*\] FAIL' "$log"; then rc=1; fi
+  fi
+  if ((rc)); then
+    result="FAIL ($rc)"
+    failed=1
+    tail -25 "$log" >&2
+  fi
+  echo "| $name | $result | $((SECONDS-start)) | $qml |" | tee -a "$summary"
+}
+
+step build compile
+python3 - "$run/changed" "$logs/build.log" "$summary" <<'PY'
+import json, pathlib, re, sys
+changed, log, summary = map(pathlib.Path, sys.argv[1:])
+paths = set(json.loads(changed.read_text()))
+warnings = [line for line in log.read_text(errors="replace").splitlines() if "warning:" in line]
+def modified(line):
+    file = re.split(r":\d+:|: warning:", line, maxsplit=1)[0]
+    return any(file == p or file.endswith("/" + p) for p in paths)
+with summary.open("a") as output:
+    print(f"| Compiler warnings | {sum(map(modified, warnings))} on changed files, {len(warnings)} total | | |", file=output)
+PY
+if ((changelog)); then step changelog timeout -k 5 "$timeout" python3 scripts/changelog.py --check; fi
+if grep -q '^| build | PASS ' "$summary"; then
+  for test in $tests; do step "$test" isolated "$build/$test"; done
+  for gate in $gates; do step "verify-$gate" isolated "$build/ravel-shell" "--verify-$gate"; done
+fi
+if ((rust)); then
+  step fmt timeout -k 5 "$timeout" cargo fmt --all -- --check
+  step clippy timeout -k 5 "$timeout" cargo clippy --workspace --all-targets -- -D warnings
+  step cargo-test timeout -k 5 "$timeout" cargo test --workspace
+fi
+((failed == 0)) || exit 1
+printf '\nAll selected steps passed.\n' >> "$summary"
