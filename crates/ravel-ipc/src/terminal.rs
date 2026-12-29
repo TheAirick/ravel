@@ -58,6 +58,10 @@ fn sanitize_terminal_text(input: &str, keep_newlines_and_tabs: bool) -> String {
             // Strip all remaining C0, DEL, C1 control characters and zero-width/bidi/tag characters.
             '\u{0000}'..='\u{001F}'
             | '\u{007F}'..='\u{009F}'
+            | '\u{00AD}'
+            | '\u{061C}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{E0100}'..='\u{E01EF}'
             | '\u{200B}'..='\u{200F}'
             | '\u{202A}'..='\u{202E}'
             | '\u{2060}'..='\u{2064}'
