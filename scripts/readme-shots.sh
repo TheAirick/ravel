@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # RAV-139: README and GitHub images from the real browser, made the same way every release.
 #
-#   scripts/readme-shots.sh                       # capture + compose into /tmp/ravel-readme-shots
+#   scripts/readme-shots.sh                       # capture + compose in a new private folder
 #   scripts/readme-shots.sh --out DIR             # somewhere else
 #   scripts/readme-shots.sh --only hero,palette   # just some shots (names: hero hero-alt palette
 #                                                 #   settings reader organizer start split player mini)
@@ -29,7 +29,7 @@ usage() {
 }
 
 main() {
-    local out="/tmp/ravel-readme-shots" only="" offline=0 compose_only=0 publish=0 shell_bin=""
+    local out="" only="" offline=0 compose_only=0 publish=0 shell_bin=""
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --out) out="$2"; shift 2 ;;
@@ -42,7 +42,10 @@ main() {
             *) echo "readme-shots: unknown option $1" >&2; usage >&2; exit 2 ;;
         esac
     done
+    [[ -n $out ]] || out=$(mktemp -d "${TMPDIR:-/tmp}/ravel-readme-shots.XXXXXX")
+    [[ ! -L $out ]] || exit 2
     mkdir -p "$out"
+    [[ -O $out && ! -L $out/raw && ! -L $out/composed ]] || exit 2
     out="$(cd "$out" && pwd)"
 
     # Everything below needs the dev shell (Qt, the Ladybird SDK, fonts).

@@ -88,7 +88,7 @@ main() {
 
   # ---- the machine -------------------------------------------------------------------------------------
   local KEY=${HOST_KEY:-$CLOUD_KEY}
-  local SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10
+  local SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10
     -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
   [ -f "$KEY" ] && SSH_OPTS+=(-i "$KEY")
   [ -n "$HOST_KEY" ] && SSH_OPTS+=(-o UserKnownHostsFile="$(dirname "$HOST_KEY")/known_hosts")
@@ -150,7 +150,7 @@ main() {
   # Only accept one complete record from this exact runner. A partial tar can already
   # contain result.txt, and even a complete archive cannot override an SSH failure.
   if ! { [ "$rc" = 0 ] && mkdir "$T/reply" &&
-         tar -C "$T/reply" -xf "$T/out.tar" out 2>/dev/null &&
+         python3 "$ROOT/scripts/lib/receive_artifacts.py" arch "$T/reply" < "$T/out.tar" 2>/dev/null &&
          [ -f "$reply/result.txt" ] && [ ! -L "$reply/result.txt" ] &&
          IFS=$'\t' read -r code id words < "$reply/result.txt" &&
          [[ $code =~ ^(0|10|12)$ && $id == "${RUN##*/}" && $words =~ [^[:space:]] && $words != *$'\t'* ]] &&
@@ -160,10 +160,10 @@ main() {
     return 12
   fi
   for file in errors.txt progress.log versions.txt packages.log engine.log shell.log rust.log; do
-    [ -f "$reply/$file" ] || continue
-    cp "$reply/$file" "$LOGS/$file" || { result 12 "could not save $file"; return 12; }
+    [ -f "$reply/$file" ] && [ ! -L "$reply/$file" ] || continue
+    cp -P --remove-destination "$reply/$file" "$LOGS/$file" || { result 12 "could not save $file"; return 12; }
   done
-  if [ -s "$reply/errors.txt" ]; then
+  if [ ! -L "$reply/errors.txt" ] && [ -s "$reply/errors.txt" ]; then
     echo "What the compilers said (all of it: $LOGS):"
     sed 's/^/  /' "$reply/errors.txt"
   fi
@@ -351,8 +351,25 @@ check() {
   # shellcheck disable=SC2016 # the PKGBUILD's own text
   case "$shell_steps" in *'cmake -S shell'*'cmake --build "$srcdir/build-shell"'*) ;; *) shell_steps="" ;; esac
   case "$rust_steps" in *'cargo build '*) ;; *) rust_steps="" ;; esac
-  packages=$(bash -c '. "$1" && printf "%s\n" "${depends[@]}" "${makedepends[@]}"' _ "$PKGBUILD" | sort -u)
-  if [ -z "$shell_steps" ] || [ -z "$rust_steps" ] || [ -z "$test_steps" ] || [ -z "$packages" ]; then
+  local package_list
+  package_list=$(python3 - "$PKGBUILD" <<'PYDEPS'
+import re, shlex, sys
+from pathlib import Path
+text = Path(sys.argv[1]).read_text()
+packages = set()
+for key in ("depends", "makedepends"):
+    arrays = re.findall(r"^" + key + r"=\(([^()]*)\)[ \t]*$", text, re.M)
+    if len(arrays) != 1:
+        sys.exit("expected one literal dependency list")
+    names = shlex.split(arrays[0], comments=True)
+    if not names or any(not re.fullmatch(r"[a-z0-9@._+][a-z0-9@._+-]*", name) for name in names):
+        sys.exit("invalid dependency")
+    packages.update(names)
+print("\n".join(sorted(packages)))
+PYDEPS
+  ) || machine "invalid package list"
+  mapfile -t packages <<< "$package_list"
+  if [ -z "$shell_steps" ] || [ -z "$rust_steps" ] || [ -z "$test_steps" ] || [ -z "$package_list" ]; then
     machine "scripts/arch-early-check.sh no longer finds the build commands in packaging/aur/ravel-browser/PKGBUILD"
   fi
 
@@ -380,8 +397,7 @@ check() {
   init_arch_pacman "$ROOTFS" || machine "the container's package manager could not be set up"
 
   log "installing today's Arch packages"
-  # shellcheck disable=SC2086 # one package per word
-  if ! twice packages.log sudo chroot "$ROOTFS" pacman -Syu --noconfirm --needed base-devel git sudo python $packages; then
+  if ! twice packages.log sudo chroot "$ROOTFS" pacman -Syu --noconfirm --needed -- base-devel git sudo python "${packages[@]}"; then
     if grep -q 'target not found' "$OUT/packages.log"; then
       sed -n 's/^error: //p' "$OUT/packages.log" | grep 'target not found' | sort -u > "$OUT/errors.txt"
       broken "Arch no longer has a package that Ravel's PKGBUILD asks for"

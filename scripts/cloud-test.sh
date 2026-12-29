@@ -110,7 +110,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
-SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -o ServerAliveInterval=30)
+SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -o ServerAliveInterval=30)
 [ -f "$KEY" ] && SSH_OPTS+=(-i "$KEY")
 # A throwaway host's key goes next to its SSH key, not into ~/.ssh/known_hosts.
 [ -n "$HOST_KEY" ] && SSH_OPTS+=(-o UserKnownHostsFile="$(dirname "$HOST_KEY")/known_hosts")
@@ -332,10 +332,15 @@ fi
 # release-notes check), run in the commit's dev shell, also picked up without editing this script.
 mapfile -t PY_CHECKS < <(sed -n -E 's/^nix develop --command (python3 scripts\/[A-Za-z0-9_.\/-]+\.py( --[a-z0-9-]+)*) *$/\1/p' \
   "$LOGS/agents-section-4.md" | awk '!seen[$0]++')
+run_python_check() {
+  local logfile=$1
+  shift
+  nix develop --command "$@" > "$logfile" 2>&1
+}
 for c in "${PY_CHECKS[@]}"; do
   n=$(printf '%s' "$c" | sed -E 's/^python3 scripts\///; s/[^A-Za-z0-9_.-]+/-/g')
-  # shellcheck disable=SC2086 # $c is "python3 scripts/x.py --flags", split into words on purpose
-  step "$c" "$LOGS/py-$n.log" bash -c 'nix develop --command '"$c"' > "$1" 2>&1' _ "$LOGS/py-$n.log"
+  read -ra py_cmd <<< "$c"
+  step "$c" "$LOGS/py-$n.log" run_python_check "$LOGS/py-$n.log" "${py_cmd[@]}"
 done
 
 # The rules' tests (timing retries, and the stale-cargo race with a real cargo from the commit's dev
@@ -478,10 +483,13 @@ if ! [[ "$rc" =~ ^[0-9]{1,3}$ ]] || [ "$rc" -gt 255 ]; then
 fi
 
 if [ "$COPY_BACK" = 1 ]; then
-  RAVEL_OUT=$(sed -n 's/^RAVEL_OUT=//p' "$REPORT" | tail -n1)
-  if [ -n "$RAVEL_OUT" ]; then
+  if [ "$rc" = 0 ]; then
+    RAVEL_OUT=$("${SSH[@]}" "readlink -f $RUN_DIR/result") || exit 70
+    [[ $RAVEL_OUT =~ ^/nix/store/[0-9a-z]{32}-ravel-[0-9][0-9a-zA-Z.+-]*$ ]] &&
+      [ "$(grep -c '^RAVEL_OUT=' "$REPORT")" = 1 ] && grep -Fxq "RAVEL_OUT=$RAVEL_OUT" "$REPORT" &&
+      grep -Fq '[cloud-test] 0 step(s) failed,' "$REPORT" || exit 70
     echo "cloud-test: copying $RAVEL_OUT back" >&2
-    if NIX_SSHOPTS="${SSH_OPTS[*]}" cloud_nolock nix copy --no-check-sigs --from "ssh-ng://$HOST?ssh-key=$KEY" "$RAVEL_OUT" >&2; then
+    if NIX_SSHOPTS="${SSH_OPTS[*]}" cloud_nolock nix copy --from "ssh-ng://$HOST?ssh-key=$KEY" "$RAVEL_OUT" >&2; then
       mkdir -p "$HOME/.cache/ravel/gc-roots"
       nix-store --realise --add-root "$HOME/.cache/ravel/gc-roots/cloud-test-last" --indirect "$RAVEL_OUT" > /dev/null \
         && echo "cloud-test: rooted at ~/.cache/ravel/gc-roots/cloud-test-last" >&2
@@ -495,7 +503,7 @@ if [ -n "$OUT" ]; then
 fi
 if [ "$INSTALL_LOCAL" = 1 ] && [ "$rc" = 0 ]; then
   # Use this run's actual result link and require the finished table. Never
-  # reuse cloud-test-last or the permissive --copy-back path for installation.
+  # reuse cloud-test-last or the --copy-back path for installation.
   pkg=$("${SSH[@]}" "readlink -f $RUN_DIR/result") || exit 70
   [[ $pkg =~ ^/nix/store/[0-9a-z]{32}-ravel-0\.1\.0$ ]] &&
     [ "$(grep -c '^RAVEL_OUT=' "$REPORT")" = 1 ] && grep -Fxq "RAVEL_OUT=$pkg" "$REPORT" &&

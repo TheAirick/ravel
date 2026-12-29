@@ -47,7 +47,7 @@ def git(*args):
 
 def plan(dest):
     p = argparse.ArgumentParser(prog="scripts/cloud-fast.sh", allow_abbrev=False,
-                                description="Build HEAD incrementally and run focused checks on the shared VM.")
+                                description="Build a reviewed revision incrementally and run focused checks on the shared VM.")
     p.add_argument("--key", help="persistent workspace name (default sanitized branch)")
     for flag in ("targets", "tests", "gates"):
         p.add_argument("--" + flag, metavar="CSV", default=None,
@@ -55,7 +55,9 @@ def plan(dest):
                              "tests": "C++ binaries such as ravel-tabmodel-tests",
                              "gates": "verify suffixes such as peek,popouts"}[flag])
     p.add_argument("--auto", nargs="?", const="main", metavar="BASE", help="add checks from BASE..HEAD (default main)")
-    p.add_argument("--worktree", action="store_true", help="include local edits and non-ignored new files")
+    source = p.add_mutually_exclusive_group()
+    source.add_argument("--rev", default="HEAD", help="commit to build with this checkout's runner")
+    source.add_argument("--worktree", action="store_true", help="include local edits and non-ignored new files")
     p.add_argument("--dry-run", action="store_true", help="print the plan without contacting the VM")
     p.add_argument("--rust", action="store_true", help="run fmt, clippy and workspace tests")
     p.add_argument("--changelog", action="store_true", help="check release notes even without changes/")
@@ -65,9 +67,14 @@ def plan(dest):
     a = p.parse_args(sys.argv[3:])
     if not 1 <= a.timeout <= 86400:
         p.error("timeout must be 1..86400 seconds")
-    sha = git("rev-parse", "HEAD").decode().strip()
+    try:
+        sha = git("rev-parse", "--verify", "--end-of-options", a.rev + "^{commit}").decode().strip()
+    except subprocess.CalledProcessError:
+        p.error("unknown revision")
     branch = git("branch", "--show-current").decode().strip()
     key = re.sub("[^a-zA-Z0-9_-]+", "-", branch).strip("-_")[:80] or "detached-" + sha[:12]
+    if a.rev != "HEAD":
+        key = "review-" + sha[:12]
     if a.key is not None:
         key = a.key
     if not re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}", key):

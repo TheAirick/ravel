@@ -13,7 +13,7 @@
 #   resolution for `config cloud-builder.env`), else runic-cloud-build's own defaults; RUNIC_GCLOUD
 #   (the gcloud binary); RUNIC_CLOUD_ACTIVE (the active directory, else resolved via RUNIC_PATHS_BIN,
 #   `runic-paths`, `runic_paths.py`, or the matching RunicOS XDG cache layout before falling back to
-#   `${TMPDIR:-/tmp}/runic-cloud-active`), RUNIC_CLOUD_KEEP=1 (never stop the VM);
+#   `${XDG_CACHE_HOME:-$HOME/.cache}/ravel/cloud-active`), RUNIC_CLOUD_KEEP=1 (never stop the VM);
 #   RAVEL_CLOUD_LOCK (default ~/.cache/ravel/cloud-build.lock).
 #
 # Limitation (RAV-343 / active directory parity): Ravel scripts export RUNIC_CLOUD_ACTIVE to child
@@ -164,7 +164,7 @@ cloud_vm_config() {
   CLOUD_KEY=${RUNIC_CLOUD_KEY:-$HOME/.ssh/runic_builder}
   CLOUD_LOCK=${RAVEL_CLOUD_LOCK:-$HOME/.cache/ravel/cloud-build.lock}
   # Resolve the active directory exactly as runic-cloud-build does, and hand it the result.
-  CLOUD_ACT=${RUNIC_CLOUD_ACTIVE:-$(_cloud_runic_path cache cloud/active "$rcb" 2>/dev/null || printf '%s' "${TMPDIR:-/tmp}/runic-cloud-active")}
+  CLOUD_ACT=${RUNIC_CLOUD_ACTIVE:-$(_cloud_runic_path cache cloud/active "$rcb" 2>/dev/null || printf '%s' "${XDG_CACHE_HOME:-$HOME/.cache}/ravel/cloud-active")}
   export RUNIC_CLOUD_ACTIVE=$CLOUD_ACT
   if [ -n "${RUNIC_GCLOUD:-}" ] && [ -x "$RUNIC_GCLOUD" ]; then
     GCLOUD=$RUNIC_GCLOUD
@@ -222,9 +222,10 @@ cloud_vm_configured() {
 
 # cloud_vm_register LABEL: count this process ($$) as a user of the VM.
 cloud_vm_register() {
-  mkdir -p "$CLOUD_ACT"
+  mkdir -p -m 700 -- "$CLOUD_ACT" && [ ! -L "$CLOUD_ACT" ] && [ -O "$CLOUD_ACT" ] &&
+    chmod 700 -- "$CLOUD_ACT" || _cloud_no_lock "unsafe active directory"
+  (set -C; echo "$1 $(date +%s)" > "$CLOUD_ACT/$$") || _cloud_no_lock "cannot register this process"
   CLOUD_ME="$CLOUD_ACT/$$"
-  echo "$1 $(date +%s)" > "$CLOUD_ME"
 }
 
 # cloud_vm_release: stop counting this process; the last user out stops the VM.

@@ -143,14 +143,33 @@ fetch_cached() {
     return 0
   fi
   local tmp="${dest}.part.$$"
-  curl -fsSL "$url" -o "$tmp" || { rm -f "$tmp"; return 1; }
+  curl -fsSL --proto '=https' -o "$tmp" -- "$url" || { rm -f "$tmp"; return 1; }
   mv -f "$tmp" "$dest"
 }
 
+# The builder provisions trusted distribution keyrings outside the checkout.
+# Always recheck cached bytes before using them, including after mirror rotation.
+verify_bootstrap() {
+  local file=$1 sums=$2 expected
+  expected=$(awk -v f="${file##*/}" '
+    $2 == f || $2 == "*" f { print $1 }
+    $1 == "SHA256" && $2 == "(" f ")" && $3 == "=" { print $4 }
+  ' "$sums") || return 1
+  [[ $expected =~ ^[0-9a-f]{64}$ ]] || return 1
+  printf '%s  %s\n' "$expected" "$file" | sha256sum --check --status -
+}
+
 ensure_arch_bootstrap() {
-  fetch_cached \
-    "https://geo.mirror.pkgbuild.com/iso/latest/archlinux-bootstrap-x86_64.tar.zst" \
-    "$CACHE/archlinux-bootstrap-x86_64.tar.zst"
+  local base=https://geo.mirror.pkgbuild.com/iso/latest name=archlinux-bootstrap-x86_64.tar.zst
+  local keyring=${RAVEL_ARCH_KEYRING:-/usr/share/pacman/keyrings/archlinux.gpg}
+  curl -fsSL --proto '=https' -o "$RUN/sha256sums.txt" -- "$base/sha256sums.txt" || return 1
+  curl -fsSL --proto '=https' -o "$RUN/$name.sig" -- "$base/$name.sig" || return 1
+  if [ -f "$CACHE/$name" ] && ! verify_bootstrap "$CACHE/$name" "$RUN/sha256sums.txt"; then
+    rm -f -- "$CACHE/$name" || return 1
+  fi
+  fetch_cached "$base/$name" "$CACHE/$name" &&
+    verify_bootstrap "$CACHE/$name" "$RUN/sha256sums.txt" &&
+    gpgv --keyring "$keyring" "$RUN/$name.sig" "$CACHE/$name"
 }
 
 mount_arch_rootfs() {

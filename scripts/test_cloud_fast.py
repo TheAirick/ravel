@@ -33,7 +33,7 @@ class CloudFast(unittest.TestCase):
         for key in ("RAVEL_CLOUD_LOCK_HELD", "RUNIC_CLOUD_KEEP", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
             self.env.pop(key, None)
         self.git("init", "-q", "-b", "main")
-        for path in (SCRIPT, REMOTE, "AGENTS.md", "scripts/lib/cloud_fast.py", "scripts/lib/cloud-vm.sh", "shell/CMakeLists.txt"):
+        for path in (SCRIPT, REMOTE, "AGENTS.md", "scripts/lib/cloud_fast.py", "scripts/lib/receive_artifacts.py", "scripts/lib/cloud-vm.sh", "shell/CMakeLists.txt"):
             (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / path, self.repo / path)
         self.write("scripts/changelog.py", "print('checked')")
@@ -117,13 +117,19 @@ echo 'warnings=2'
         self.assertEqual((plan["key"], plan["targets"], plan["timeout"]), ("a-feature-1", "ravel-shell", "180"))
 
     def test_bad_arguments_never_contact_cloud(self):
-        for flags in (["--tests"], ["--bogus"], ["--key", ".."], ["--key", "a/b"], ["--key", ""],
+        for flags in (["--rev", "missing"], ["--rev", "main", "--worktree"], ["--tests"], ["--bogus"], ["--key", ".."], ["--key", "a/b"], ["--key", ""],
                       ["--key", ".run-X"], ["--tests", "ravel-shell"], ["--targets", "-C"],
                       ["--gates", "a,,b"], ["--timeout", "0"], ["--timeout", "1.5"],
                       ["--auto", "missing"], ["--targets", "x;id"], ["--gates", "x$(id)"]):
             with self.subTest(flags=flags):
                 self.invoke(*flags, code=2)
         self.assertFalse((self.vm / "events").exists())
+
+    def test_review_revision(self):
+        self.write("on-branch")
+        self.commit()
+        self.invoke("--rev", "main", "--out", self.out)
+        self.assertNotIn("on-branch", (self.out / "manifest-sha256.txt").read_text())
 
     def test_auto(self):
         self.write("shell/src/verify/VerifyZoom.cpp")

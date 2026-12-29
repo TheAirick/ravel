@@ -28,7 +28,7 @@ mkdir -p "$T/bin" "$T/mbin" "$T/engine"
 R=$T/ravel
 mkdir -p "$R/scripts/lib" "$R/packaging/aur/ravel-browser" "$R/shell"
 cp "$SRC_ROOT/scripts/arch-early-check.sh" "$R/scripts/"
-cp "$SRC_ROOT"/scripts/lib/{arch-container.sh,cloud-vm.sh} "$R/scripts/lib/"
+cp "$SRC_ROOT"/scripts/lib/{arch-container.sh,cloud-vm.sh,receive_artifacts.py} "$R/scripts/lib/"
 cp "$SRC_ROOT/packaging/aur/ravel-browser/PKGBUILD" "$R/packaging/aur/ravel-browser/"
 echo x > "$R/shell/x.cpp"
 git init -q -b main "$R" && git -C "$R" add -A && git -C "$R" commit -q -m one
@@ -111,7 +111,15 @@ printf '#!/bin/sh\necho "$2"\n' > "$T/mbin/nix-store"
 # shellcheck disable=SC2016 # the fakes' own variables
 printf '#!/bin/sh\ngrep -qxF "none $2 fake" "$ARCH_MOUNTS_FILE"\n' > "$T/mbin/mountpoint"
 printf '#!/bin/sh\necho Avail\necho "${FAKE_DISK:-50}G"\n' > "$T/mbin/df"
-printf '#!/bin/sh\n[ -z "$FAKE_NO_DOWNLOAD" ] || exit 22\necho system > "$4"\n' > "$T/mbin/curl"
+cat > "$T/mbin/curl" <<'EOS'
+#!/usr/bin/env bash
+[ -z "$FAKE_NO_DOWNLOAD" ] || exit 22
+case "${!#}" in
+  */sha256sums.txt) echo "$(echo system | sha256sum | cut -d' ' -f1)  archlinux-bootstrap-x86_64.tar.zst" > "$5" ;;
+  *) echo system > "$5" ;;
+esac
+EOS
+printf '#!/bin/sh\n[ -z "$FAKE_BAD_SIGNATURE" ]\n' > "$T/mbin/gpgv"
 cat > "$T/mbin/cmake" <<'EOS'
 #!/usr/bin/env bash
 echo "cmake $* | $CXXFLAGS" >> "$M/cmake.log"
@@ -247,6 +255,8 @@ expect both "a compile error counts, even when a download fails too" 10 broken "
 start down FAKE_PACMAN=down --
 start flaky FAKE_PACMAN=flaky --
 start offline FAKE_RUST=offline --
+start badsig FAKE_BAD_SIGNATURE=1 --
+expect badsig "a bad bootstrap signature stops setup" 12 not-checked "could not be downloaded"
 start nosystem FAKE_NO_DOWNLOAD=1 --
 start disk FAKE_BROWSER=disk --
 start small FAKE_DISK=3 --

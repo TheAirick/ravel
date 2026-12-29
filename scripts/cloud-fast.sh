@@ -55,7 +55,7 @@ for name in sorted(set(sys.stdin.buffer.read().split(b"\0")) - {b""}):
   cloud_vm_register "ravel-cloud-fast $key"
   cloud_vm_lock
   cloud_vm_start || exit 69
-  local -a remote=(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new
+  local -a remote=(ssh -o BatchMode=yes -o StrictHostKeyChecking=yes
     -o ConnectTimeout=10 -o ConnectionAttempts=15 -o ServerAliveInterval=15 -i "$CLOUD_KEY" "$CLOUD_HOST")
   local run="ravel-fast/.run-${scratch##*/}" rc=0
   # Unique transport directory. Serialize sync, pruning and build on the VM too,
@@ -72,8 +72,8 @@ for name in sorted(set(sys.stdin.buffer.read().split(b"\0")) - {b""}):
     echo 'Remote build lock busy. Deferred.' >&2
     return 75
   fi
-  cloud_nolock "${remote[@]}" "cd $run && tar -czf - logs summary.md && cd .. && rm -rf -- ${run##*/}" |
-    tar -C "$out" -xzf -
+  cloud_nolock "${remote[@]}" "cd $run && tar -cf - logs summary.md && cd .. && rm -rf -- ${run##*/}" |
+    python3 scripts/lib/receive_artifacts.py fast "$out"
   printf '\nElapsed including VM startup and transfer: %ss. Runner exit: %s.\n' "$SECONDS" "$rc" >> "$out/summary.md"
   cat "$out/summary.md"
   echo "Evidence: $out"
