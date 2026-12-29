@@ -1926,9 +1926,10 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
                 .arg(armCancelPre).arg(armCancelledNow).arg(armStayedCancelled).arg(hoverRecovered));
         pumpMs(40);
 
-        // 9e. Floating (collapsed peek) sidebar: assert peek actually opened, test BOTH real Ctrl+T
-        // with an actual tab row under the pointer (positive arming precondition, immediate typing,
-        // card + floating sidebar stay dismissed past dwell) AND clicking "+ New Tab" in floating sidebar.
+        // 9e. Floating (collapsed peek) sidebar: assert peek actually opened, test real Ctrl+T
+        // with an actual tab row under the pointer in BOTH arming AND already-open hover-card states
+        // (checking immediate typing, both surfaces staying dismissed past 420ms dwell, and openCount
+        // not bumping), plus clicking "+ New Tab" in floating sidebar.
         config->setSidebarCollapsed(true);
         pumpMs(260);
         bool const peekOpenedCtrlT = openFloatingPeek();
@@ -1953,6 +1954,7 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
                     && tabHoverCard->property("stateName").toString() == QStringLiteral("arming")
                     && !tabHoverCard->property("visible").toBool();
             }, 300);
+            int const armOpenCountBefore = tabHoverCard->property("openCount").toInt();
             sendCtrlT();
             floatCtrlTDraft = (tabs->startPageState() == QStringLiteral("draft"));
             floatCtrlTFocus = spSearchInput && spSearchInput->hasActiveFocus();
@@ -1965,13 +1967,64 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
             pumpMs(500);
             floatCtrlTStayed = !rootObj->property("sidebarPeeking").toBool()
                 && !tabHoverCard->property("visible").toBool()
-                && tabHoverCard->property("stateName").toString() == QStringLiteral("idle");
+                && tabHoverCard->property("stateName").toString() == QStringLiteral("idle")
+                && tabHoverCard->property("openCount").toInt() == armOpenCountBefore;
         }
         if (spSearchInput)
             spSearchInput->setProperty("text", QString());
         tabs->cancelDraft();
         if (tabHoverCard)
             QMetaObject::invokeMethod(tabHoverCard, "dismiss", Q_ARG(bool, true));
+        pumpUntil([&]() { return !chromeHost || !chromeHost->property("peekAnimating").toBool(); }, 600);
+        pumpMs(40);
+
+        // Reopen floating sidebar, move onto a real row, wait for positive peeking + visible + open card,
+        // then send Ctrl+T without another pointer move and check openCount stays unchanged past dwell.
+        bool const peekOpenedOpen = openFloatingPeek();
+        bool floatOpenPre = false;
+        bool floatOpenDraft = false;
+        bool floatOpenFocus = false;
+        bool floatOpenDismissed = false;
+        QString floatOpenFirst, floatOpenTyped;
+        bool floatOpenStayed = false;
+        bool floatOpenCountStable = false;
+        peekRow1 = rowForTab(tab1);
+        peekNeutral = findVisibleItem(content, QStringLiteral("newTabRowInline"));
+        if (peekOpenedOpen && peekRow1 && tabHoverCard) {
+            QMetaObject::invokeMethod(tabHoverCard, "dismiss", Q_ARG(bool, true));
+            if (peekNeutral) {
+                sendMouse(QEvent::MouseMove, sceneRectOf(peekNeutral).center());
+                pumpMs(25);
+            }
+            QPointF const floatOpenRowPt = sceneRectOf(peekRow1).center();
+            sendMouse(QEvent::MouseMove, floatOpenRowPt);
+            floatOpenPre = pumpUntil([&]() {
+                return rootObj->property("sidebarPeeking").toBool()
+                    && tabHoverCard->property("visible").toBool()
+                    && tabHoverCard->property("stateName").toString() == QStringLiteral("open");
+            }, 900);
+            int const openCountBefore = tabHoverCard->property("openCount").toInt();
+            sendCtrlT();
+            floatOpenDraft = (tabs->startPageState() == QStringLiteral("draft"));
+            floatOpenFocus = spSearchInput && spSearchInput->hasActiveFocus();
+            floatOpenDismissed = !rootObj->property("sidebarPeeking").toBool()
+                && !tabHoverCard->property("visible").toBool();
+            typeCharImmediate(u'v');
+            floatOpenFirst = spSearchInput ? spSearchInput->property("text").toString() : QString();
+            typeWord(QStringLiteral("isible"));
+            floatOpenTyped = spSearchInput ? spSearchInput->property("text").toString() : QString();
+            pumpMs(500);
+            floatOpenStayed = !rootObj->property("sidebarPeeking").toBool()
+                && !tabHoverCard->property("visible").toBool()
+                && tabHoverCard->property("stateName").toString() == QStringLiteral("idle");
+            floatOpenCountStable = (tabHoverCard->property("openCount").toInt() == openCountBefore);
+        }
+        if (spSearchInput)
+            spSearchInput->setProperty("text", QString());
+        tabs->cancelDraft();
+        if (tabHoverCard)
+            QMetaObject::invokeMethod(tabHoverCard, "dismiss", Q_ARG(bool, true));
+        pumpUntil([&]() { return !chromeHost || !chromeHost->property("peekAnimating").toBool(); }, 600);
         pumpMs(40);
 
         bool const peekOpenedClick = openFloatingPeek();
@@ -1987,12 +2040,17 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
         bool const ok9e = peekOpenedCtrlT && peekRow1 != nullptr
             && floatArmPre && floatCtrlTDraft && floatCtrlTFocus && floatCtrlTDismissed
             && floatCtrlTFirst == QStringLiteral("f") && floatCtrlTTyped == QStringLiteral("float") && floatCtrlTStayed
+            && peekOpenedOpen && floatOpenPre && floatOpenDraft && floatOpenFocus && floatOpenDismissed
+            && floatOpenFirst == QStringLiteral("v") && floatOpenTyped == QStringLiteral("visible")
+            && floatOpenStayed && floatOpenCountStable
             && peekOpenedClick && peekNewTab != nullptr && !peekingAfterClick && focusClick
             && firstClick == QStringLiteral("p") && typedClick == QStringLiteral("peek");
         c.step(QStringLiteral("9e.floating-ctrl-t-hover-and-click-new-tab"), ok9e,
-            QStringLiteral("ctrlT=(opened=%1 pre=%2 draft=%3 focus=%4 dism=%5 first='%6' typed='%7' stayed=%8) click=(opened=%9 btn=%10 peekAfter=%11 focus=%12 first='%13' typed='%14')")
+            QStringLiteral("arm=(opened=%1 pre=%2 draft=%3 focus=%4 dism=%5 first='%6' typed='%7' stayed=%8) open=(opened=%9 pre=%10 draft=%11 focus=%12 dism=%13 first='%14' typed='%15' stayed=%16 cntOk=%17) click=(opened=%18 btn=%19 peekAfter=%20 focus=%21 first='%22' typed='%23')")
                 .arg(peekOpenedCtrlT).arg(floatArmPre).arg(floatCtrlTDraft).arg(floatCtrlTFocus)
                 .arg(floatCtrlTDismissed).arg(floatCtrlTFirst, floatCtrlTTyped).arg(floatCtrlTStayed)
+                .arg(peekOpenedOpen).arg(floatOpenPre).arg(floatOpenDraft).arg(floatOpenFocus)
+                .arg(floatOpenDismissed).arg(floatOpenFirst, floatOpenTyped).arg(floatOpenStayed).arg(floatOpenCountStable)
                 .arg(peekOpenedClick).arg(peekNewTab != nullptr).arg(peekingAfterClick)
                 .arg(focusClick).arg(firstClick, typedClick));
         if (spSearchInput)
@@ -2171,6 +2229,172 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
                 .arg(addKeptFocus9j).arg(addTyped9j, spText9j, focusDesc()));
         if (addPopup)
             QMetaObject::invokeMethod(addPopup, "close");
+        pumpMs(40);
+
+        // 9k. RAV-489 + RAV-492 integration: explicit New Tab (Ctrl+T, live sidebar button, and repeated
+        // draft request) with Space Organizer Board open must close the board, reveal and focus the
+        // visible Start Page search bar for immediate typing, and never execute a pending boundary move.
+        QString const orgPrivWs = tabs->createWorkspace(QStringLiteral("Org Private"));
+        config->setSpaceLoginsMode(orgPrivWs, QStringLiteral("sandboxed"));
+        int const orgTab = tabs->createTab(dataUrl(QStringLiteral("Organizer Tab")), true);
+        pumpUntil([&]() { return tabs->activeTabId() == orgTab && tabs->webViewForTab(orgTab) != nullptr; }, 1200);
+        pumpMs(60);
+
+        auto openBoardWithFilter = [&](QQuickItem** outBoard, QQuickItem** outFilter) -> bool {
+            if (chromeHost)
+                QMetaObject::invokeMethod(chromeHost, "openOrganizer");
+            bool const ok = pumpUntil([&]() {
+                QQuickItem* b = findVisibleItem(content, QStringLiteral("spaceOrganizerBoard"));
+                QQuickItem* f = b ? findVisibleItem(b, QStringLiteral("organizerFilter")) : nullptr;
+                if (outBoard)
+                    *outBoard = b;
+                if (outFilter)
+                    *outFilter = f;
+                return chromeHost && chromeHost->property("organizerOpen").toBool() && b && f;
+            }, 800);
+            pumpMs(30);
+            return ok;
+        };
+        auto armPendingMove = [&](QQuickItem* board) -> bool {
+            if (!board)
+                return false;
+            QVariantMap const pre = tabs->checkMoveToWorkspace(QStringLiteral("tab"), QString::number(orgTab), orgPrivWs);
+            if (!pre.value(QStringLiteral("needsConfirm")).toBool())
+                return false;
+            QMetaObject::invokeMethod(board, "askMove",
+                Q_ARG(QVariant, QStringLiteral("tab")),
+                Q_ARG(QVariant, QString::number(orgTab)),
+                Q_ARG(QVariant, orgPrivWs),
+                Q_ARG(QVariant, QVariantMap {}),
+                Q_ARG(QVariant, pre));
+            return pumpUntil([&]() { return !board->property("pending").isNull(); }, 400);
+        };
+
+        // 9k-1: Real Ctrl+T with board open, pending move armed, and organizerFilter focused.
+        QQuickItem* board1 = nullptr;
+        QQuickItem* filter1 = nullptr;
+        bool const board1Open = openBoardWithFilter(&board1, &filter1);
+        bool const pending1Armed = armPendingMove(board1);
+        if (filter1)
+            filter1->forceActiveFocus();
+        bool const filter1Focused = pumpUntil([&]() { return filter1 && filter1->hasActiveFocus(); }, 400);
+        sendCtrlT();
+        bool const ctrlTClosedBoard = chromeHost && !chromeHost->property("organizerOpen").toBool()
+            && findVisibleItem(content, QStringLiteral("spaceOrganizerBoard")) == nullptr;
+        bool const ctrlTVisibleFocus = tabs->startPageState() == QStringLiteral("draft")
+            && spRoot && spRoot->isVisible()
+            && spSearchInput && spSearchInput->isVisible() && spSearchInput->hasActiveFocus();
+        typeCharImmediate(u'b');
+        QString const ctrlTFirst = spSearchInput ? spSearchInput->property("text").toString() : QString();
+        typeWord(QStringLiteral("oard"));
+        QString const ctrlTTyped = spSearchInput ? spSearchInput->property("text").toString() : QString();
+        bool const noMove1 = tabs->tabById(orgTab) && tabs->tabById(orgTab)->workspaceId == QStringLiteral("default");
+        if (spSearchInput)
+            spSearchInput->setProperty("text", QString());
+        tabs->cancelDraft();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        pumpMs(40);
+
+        // 9k-2: Live docked sidebar "+ New Tab" click with board open, pending move armed, and filter focused.
+        QQuickItem* board2 = nullptr;
+        QQuickItem* filter2 = nullptr;
+        bool const board2Open = openBoardWithFilter(&board2, &filter2);
+        bool const pending2Armed = armPendingMove(board2);
+        if (filter2)
+            filter2->forceActiveFocus();
+        bool const filter2Focused = pumpUntil([&]() { return filter2 && filter2->hasActiveFocus(); }, 400);
+        auto* sidebarNewTabBtn = findVisibleItem(content, QStringLiteral("newTabRowInline"));
+        if (sidebarNewTabBtn)
+            clickItem(sidebarNewTabBtn);
+        bool const btnClosedBoard = chromeHost && !chromeHost->property("organizerOpen").toBool()
+            && findVisibleItem(content, QStringLiteral("spaceOrganizerBoard")) == nullptr;
+        bool const btnVisibleFocus = tabs->startPageState() == QStringLiteral("draft")
+            && spRoot && spRoot->isVisible()
+            && spSearchInput && spSearchInput->isVisible() && spSearchInput->hasActiveFocus();
+        typeCharImmediate(u's');
+        QString const btnFirst = spSearchInput ? spSearchInput->property("text").toString() : QString();
+        typeWord(QStringLiteral("ide"));
+        QString const btnTyped = spSearchInput ? spSearchInput->property("text").toString() : QString();
+        bool const noMove2 = tabs->tabById(orgTab) && tabs->tabById(orgTab)->workspaceId == QStringLiteral("default");
+
+        // 9k-3: Repeated draft path (onDraftFocusRequested) while already in draft with board reopened.
+        if (spSearchInput)
+            spSearchInput->setProperty("text", QString());
+        QQuickItem* board3 = nullptr;
+        QQuickItem* filter3 = nullptr;
+        bool const board3Open = openBoardWithFilter(&board3, &filter3);
+        if (filter3)
+            filter3->forceActiveFocus();
+        bool const filter3Focused = pumpUntil([&]() { return filter3 && filter3->hasActiveFocus(); }, 400);
+        tabs->beginDraft(); // already draft -> emits draftFocusRequested
+        bool const repClosedBoard = chromeHost && !chromeHost->property("organizerOpen").toBool()
+            && findVisibleItem(content, QStringLiteral("spaceOrganizerBoard")) == nullptr;
+        bool const repVisibleFocus = spRoot && spRoot->isVisible()
+            && spSearchInput && spSearchInput->isVisible() && spSearchInput->hasActiveFocus();
+        typeCharImmediate(u'r');
+        QString const repFirst = spSearchInput ? spSearchInput->property("text").toString() : QString();
+        typeWord(QStringLiteral("ep"));
+        QString const repTyped = spSearchInput ? spSearchInput->property("text").toString() : QString();
+
+        bool const ok9k = board1Open && pending1Armed && filter1Focused && ctrlTClosedBoard && ctrlTVisibleFocus
+            && ctrlTFirst == QStringLiteral("b") && ctrlTTyped == QStringLiteral("board") && noMove1
+            && board2Open && pending2Armed && filter2Focused && sidebarNewTabBtn != nullptr && btnClosedBoard
+            && btnVisibleFocus && btnFirst == QStringLiteral("s") && btnTyped == QStringLiteral("side") && noMove2
+            && board3Open && filter3Focused && repClosedBoard && repVisibleFocus
+            && repFirst == QStringLiteral("r") && repTyped == QStringLiteral("rep");
+        c.step(QStringLiteral("9k.organizer-new-tab-reveals-start-page"), ok9k,
+            QStringLiteral("ctrlT=(open=%1 pend=%2 filt=%3 closed=%4 visFoc=%5 '%6'/'%7' noMove=%8) btn=(open=%9 pend=%10 filt=%11 btn=%12 closed=%13 visFoc=%14 '%15'/'%16' noMove=%17) rep=(open=%18 filt=%19 closed=%20 visFoc=%21 '%22'/'%23')")
+                .arg(board1Open).arg(pending1Armed).arg(filter1Focused).arg(ctrlTClosedBoard).arg(ctrlTVisibleFocus)
+                .arg(ctrlTFirst, ctrlTTyped).arg(noMove1)
+                .arg(board2Open).arg(pending2Armed).arg(filter2Focused).arg(sidebarNewTabBtn != nullptr)
+                .arg(btnClosedBoard).arg(btnVisibleFocus).arg(btnFirst, btnTyped).arg(noMove2)
+                .arg(board3Open).arg(filter3Focused).arg(repClosedBoard).arg(repVisibleFocus)
+                .arg(repFirst, repTyped));
+
+        if (spSearchInput)
+            spSearchInput->setProperty("text", QString());
+        tabs->cancelDraft();
+        tabs->closeTab(orgTab);
+        tabs->deleteWorkspace(orgPrivWs);
+        tabs->clearClosedTabsForTesting();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        pumpUntil([&]() { return tabs->activeTabId() == -1 && tabs->startPageState() == QStringLiteral("resting"); }, 600);
+        pumpMs(40);
+
+        // 9l. RAV-489 + RAV-492 integration: delayed Command Palette dismissal while Space Organizer Board
+        // owns focus (with resting Start Page underneath and full motion) must NOT dismiss the board
+        // or steal typing from organizerFilter into the hidden Start Page search bar.
+        if (spSearchInput)
+            spSearchInput->setProperty("text", QString());
+        QQuickItem* board9l = nullptr;
+        QQuickItem* filter9l = nullptr;
+        bool const boardOpen9l = openBoardWithFilter(&board9l, &filter9l);
+        QMetaObject::invokeMethod(rootObj, "openCommandPalette");
+        bool const palOpen9l = pumpUntil([&]() {
+            return palette && palette->property("isOpen").toBool() && palette->property("visible").toBool();
+        }, 600);
+        QMetaObject::invokeMethod(palette, "closePalette");
+        if (filter9l)
+            filter9l->forceActiveFocus();
+        bool const palExit9l = pumpUntil([&]() {
+            return palette && !palette->property("visible").toBool();
+        }, 800);
+        pumpMs(60); // let any Qt.callLater from palette onClosed settle
+        typeWord(QStringLiteral("filt"));
+        bool const boardStayedOpen9l = chromeHost && chromeHost->property("organizerOpen").toBool()
+            && findVisibleItem(content, QStringLiteral("spaceOrganizerBoard")) != nullptr;
+        bool const filterKeptFocus9l = filter9l && filter9l->hasActiveFocus();
+        QString const filterText9l = filter9l ? filter9l->property("text").toString() : QString();
+        QString const spText9l = spSearchInput ? spSearchInput->property("text").toString() : QStringLiteral("<null>");
+        c.step(QStringLiteral("9l.organizer-palette-dismiss-keeps-board-focus"),
+            boardOpen9l && palOpen9l && palExit9l && boardStayedOpen9l && filterKeptFocus9l
+                && filterText9l == QStringLiteral("filt") && spText9l.isEmpty(),
+            QStringLiteral("boardOpen=%1 palOpen=%2 palExit=%3 stayedOpen=%4 filtFocus=%5 filtText='%6' spText='%7' af=%8")
+                .arg(boardOpen9l).arg(palOpen9l).arg(palExit9l).arg(boardStayedOpen9l)
+                .arg(filterKeptFocus9l).arg(filterText9l, spText9l, focusDesc()));
+        if (chromeHost)
+            QMetaObject::invokeMethod(chromeHost, "closeOrganizer", Q_ARG(QVariant, true));
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         pumpMs(40);
 
         // Restore state

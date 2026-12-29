@@ -543,6 +543,8 @@ Item {
     function openNewTabAndFocusUrl() {
         if (!host.tabManager)
             return
+        if (host.organizerOpen)
+            host.closeOrganizer(true)
         if (host.sidebarItem && host.sidebarItem.closeTransientPopovers)
             host.sidebarItem.closeTransientPopovers()
         if (host.sidebarPeeking)
@@ -1364,6 +1366,8 @@ Item {
         target: host.tabManager
         ignoreUnknownSignals: true
         function onDraftFocusRequested() {
+            if (host.organizerOpen)
+                host.closeOrganizer(true)
             if (host.sidebarItem && host.sidebarItem.closeTransientPopovers)
                 host.sidebarItem.closeTransientPopovers()
             if (host.sidebarPeeking)
