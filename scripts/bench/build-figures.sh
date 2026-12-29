@@ -213,7 +213,7 @@ stop_keeper() {
 
 # One open SSH session keeps the builder's user services alive (they end soon after the last logout).
 connect() {
-  local opts=(-i "$CLOUD_KEY" -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 -o ServerAliveInterval=30) ok=0
+  local opts=(-a -i "$CLOUD_KEY" -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 -o ServerAliveInterval=30) ok=0
   SSH=(cloud_nolock ssh "${opts[@]}" "$HOST")
   for _ in $(seq 1 30); do
     "${SSH[@]}" true 2>/dev/null && { ok=1; break; }

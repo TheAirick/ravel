@@ -16,8 +16,8 @@
 #    from cache.nixos.org there). Nothing is built on the test VM or on this machine.
 # 2. Creates one throwaway Spot VM (Ubuntu 24.04; label ravel-launchers=1 and
 #    ravel-launchers-run=<id>; --max-run-duration 2 h; deleted when it stops; an SSH key made for
-#    this run only, in a temporary directory). The builder copies the Ravel and launcher closures to
-#    it over the internal network.
+#    this run only, in a temporary directory). Two local SSH clients stream the Ravel and launcher
+#    closures from the builder to the VM without forwarding credentials.
 # 3. On the VM: one Docker image per distro (Arch, Fedora, Ubuntu) with that distro's real launcher
 #    packages, and the nixpkgs launchers on the VM itself; scripts/launchers/remote/drive.py runs a
 #    headless Ravel with 500 fixture tabs, a Sandboxed Space, a private window and a hostile title,
@@ -61,7 +61,11 @@ while [ $# -gt 0 ]; do
 done
 RUN_ID=$(date +%Y%m%d-%H%M%S)
 OUT=${OUT:-$HOME/.cache/ravel/launcher-runs/$RUN_ID}
-mkdir -p "$OUT"
+mkdir -p "$OUT" || return 70
+if [ -e "$OUT/out" ] || [ -L "$OUT/out" ]; then
+  echo "launchers: use a fresh results directory" >&2
+  return 2
+fi
 # Worst case: the VM lives its whole --max-run-duration, plus a 50 GB disk for that long.
 CAP=$(awk -v p="$USD_PER_HOUR" -v h="$HOURS" 'BEGIN { printf "%.3f", p * h + 50 * 0.10 / 730 * h }')
 if awk -v c="$CAP" -v m="$MAX_USD" 'BEGIN { exit !(c > m) }'; then
@@ -77,11 +81,9 @@ ZONE=${RAVEL_LAUNCHERS_ZONE:-$CLOUD_ZONE}
 cloud_vm_configured || { echo "launchers: no cloud builder configured (scripts/lib/cloud-vm.sh)" >&2; return 69; }
 G() { cloud_nolock "$GCLOUD" "$@" --project="$PROJECT" --quiet; }
 
-TMP=$(mktemp -d)
-chmod 700 "$TMP"
+TMP=$(mktemp -d) || return 70
 NAME="ravel-launchers-$RUN_ID"
 CREATED=""
-AGENT_PID=""
 cleanup() {
   local rc=$?
   trap - EXIT INT TERM HUP
@@ -96,7 +98,6 @@ cleanup() {
     printf 'VM_MINUTES=%s\nVM_USD=%s\nMACHINE=%s\n' "$minutes" "$usd" "$MACHINE" >> "$OUT/run.env"
     [ -f "$OUT/report.md" ] && printf '\nSpot VM: %s for %s min, about $%s.\n' "$MACHINE" "$minutes" "$usd" >> "$OUT/report.md"
   fi
-  [ -n "$AGENT_PID" ] && kill "$AGENT_PID" 2>/dev/null
   rm -rf "$TMP" "$OUT/hold.env"
   local left
   left=$(G compute instances list --filter="labels.ravel-launchers-run=$RUN_ID" --format='value(name)' 2>/dev/null)
@@ -128,9 +129,14 @@ NIXPKGS_REV=$(sed -n 's|.*nixpkgs.url = "github:NixOS/nixpkgs/\([0-9a-f]*\)".*|\
   echo "NIXPKGS_REV=$NIXPKGS_REV"; echo "STARTED=$(date -u +%Y-%m-%dT%H:%MZ)"; } > "$OUT/run.env"
 cloud_vm_register "ravel-launchers $RUN_ID"
 cloud_vm_start || { echo "launchers: the cloud builder could not start" >&2; return 69; }
-BOPTS=(-i "$CLOUD_KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -o ServerAliveInterval=30)
-BSSH() { cloud_nolock ssh "${BOPTS[@]}" "$CLOUD_HOST" "$@"; }
-for _ in $(seq 1 30); do BSSH true 2>/dev/null && break; sleep 5; done
+BOPTS=(-i "$CLOUD_KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -o ServerAliveInterval=30)
+BSSH() { cloud_nolock ssh -a "${BOPTS[@]}" "$CLOUD_HOST" "$@"; }
+wait_for_builder() {
+  for _ in $(seq 1 30); do BSSH true 2>/dev/null && return 0; sleep 5; done
+  echo "launchers: could not verify and connect to the cloud builder" >&2
+  return 69
+}
+wait_for_builder || return 69
 # Both builds in one cloud-build.sh call, so the run queues for the shared lock once. Extra
 # installables go to `nix build`, evaluated here; the launcher env is the flake in scripts/launchers/nix.
 if ! BSSH "nix path-info $RAVEL $ENVP" >/dev/null 2>&1; then
@@ -139,7 +145,7 @@ if ! BSSH "nix path-info $RAVEL $ENVP" >/dev/null 2>&1; then
     || { tail -n 30 "$OUT/build.log" >&2; echo "launchers: the build failed" >&2; return 70; }
 fi
 cloud_vm_start || return 69
-for _ in $(seq 1 30); do BSSH true 2>/dev/null && break; sleep 5; done
+wait_for_builder || return 69
 if ! grep -qx "$RAVEL" "$OUT/build.out" 2>/dev/null && ! BSSH "nix path-info $RAVEL" >/dev/null 2>&1; then
   echo "launchers: the build made a different .#ravel than $RAVEL: the checkout changed while this" \
     "run waited for the lock. Leave it alone during a run, then run again." >&2; return 70
@@ -149,9 +155,6 @@ BSSH "mkdir -p ravel-launchers/roots && for p in $RAVEL $ENVP; do nix-store --ad
 
 # ---- 2. the throwaway Spot VM --------------------------------------------------------------------
 ssh-keygen -q -t ed25519 -N '' -C "ravel-launchers-$RUN_ID" -f "$TMP/id" || return 70
-eval "$(ssh-agent -s -a "$TMP/agent.sock")" >/dev/null || return 70
-AGENT_PID=$SSH_AGENT_PID
-ssh-add -q "$TMP/id" 2>/dev/null || return 70
 echo "launchers: creating $NAME ($MACHINE Spot, max ${HOURS}h, deleted when it stops) in $ZONE" >&2
 # The project's CPU quota is shared with the cloud builder and other workers' VMs: while it is
 # full, wait for room (up to --quota-wait minutes) instead of failing.
@@ -163,7 +166,7 @@ while :; do
     --labels="ravel-launchers=1,ravel-launchers-run=$RUN_ID" \
     --image-family=ubuntu-2404-lts-amd64 --image-project=ubuntu-os-cloud \
     --boot-disk-size=50GB --boot-disk-type=pd-balanced --no-service-account --no-scopes \
-    --metadata="ssh-keys=ravel:$(cat "$TMP/id.pub"),block-project-ssh-keys=TRUE,enable-oslogin=FALSE" \
+    --metadata="ssh-keys=ravel:$(cat "$TMP/id.pub"),block-project-ssh-keys=TRUE,enable-oslogin=FALSE,enable-guest-attributes=TRUE" \
     > "$OUT/create.log" 2>&1; then
     CREATED=$started  # only now is there a VM to delete and to pay for
     break
@@ -185,13 +188,25 @@ while :; do
   return 69
 done
 IP=$(G compute instances describe "$NAME" --zone="$ZONE" --format='value(networkInterfaces[0].accessConfigs[0].natIP)')
-IIP=$(G compute instances describe "$NAME" --zone="$ZONE" --format='value(networkInterfaces[0].networkIP)')
-VOPTS=(-i "$TMP/id" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o "UserKnownHostsFile=$TMP/known_hosts"
+[[ $IP =~ ^[0-9]+([.][0-9]+){3}$ ]] || { echo "launchers: missing VM address" >&2; return 69; }
+VOPTS=(-F /dev/null -i "$TMP/id" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes
+  -o "UserKnownHostsFile=$TMP/known_hosts" -o GlobalKnownHostsFile=none -o HostKeyAlgorithms=ssh-ed25519
   -o ConnectTimeout=10 -o ServerAliveInterval=30 -o LogLevel=ERROR)
-VSSH() { ssh "${VOPTS[@]}" "ravel@$IP" "$@"; }
+VSSH() { ssh -a "${VOPTS[@]}" "ravel@$IP" "$@"; }
 ok=0
-for _ in $(seq 1 60); do VSSH true 2>/dev/null && { ok=1; break; }; sleep 5; done
-[ "$ok" = 1 ] || { echo "launchers: the VM never answered SSH" >&2; return 69; }
+for _ in $(seq 1 60); do
+  # Pin the key from the authenticated Compute API before the first connection.
+  if [ ! -s "$TMP/known_hosts" ]; then
+    host_key=$(G compute instances get-guest-attributes "$NAME" --zone="$ZONE" \
+      --query-path=hostkeys/ --filter="key=ssh-ed25519" --format="value(value)" 2>/dev/null) || host_key=""
+    if [[ $host_key =~ ^[A-Za-z0-9+/]+=*$ ]]; then
+      printf '%s ssh-ed25519 %s\n' "$IP" "$host_key" > "$TMP/known_hosts" || return 69
+    fi
+  fi
+  if [ -s "$TMP/known_hosts" ] && VSSH true 2>/dev/null; then ok=1; break; fi
+  sleep 5
+done
+[ "$ok" = 1 ] || { echo "launchers: could not verify and connect to the VM" >&2; return 69; }
 
 tar -C "$ROOT" -cf - scripts/launchers/remote scripts/matrix/remote/receive-closure.sh | VSSH "mkdir -p rav60 && tar -C rav60 -xf -" \
   || { echo "launchers: copying the harness failed" >&2; return 70; }
@@ -200,9 +215,10 @@ echo "launchers: building the distro images on the VM ($DISTROS) and copying the
 VSSH "sudo bash rav60/scripts/launchers/remote/setup.sh ravel '$DISTROS'" > "$OUT/setup.log" 2>&1 &
 SETUP_PID=$!
 # Only reads the builder's store (nothing is built), so like the matrix it doesn't queue for the lock.
-SSH_AUTH_SOCK="$TMP/agent.sock" cloud_nolock ssh -A "${BOPTS[@]}" "$CLOUD_HOST" \
-  "nix-store -qR $RAVEL $ENVP | sed 's|^/||' | tar -C / -cf - -T - | ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR ravel@$IIP 'sudo bash rav60/scripts/matrix/remote/receive-closure.sh'" \
-  > "$OUT/ship.log" 2>&1 || { tail -n 5 "$OUT/ship.log" >&2; echo "launchers: copying the closures failed" >&2; return 70; }
+{
+  BSSH "set -o pipefail; nix-store -qR $RAVEL $ENVP | sed 's|^/||' | tar -C / -cf - -T -" |
+    VSSH "sudo bash rav60/scripts/matrix/remote/receive-closure.sh"
+} > "$OUT/ship.log" 2>&1 || { tail -n 5 "$OUT/ship.log" >&2; echo "launchers: copying the closures failed" >&2; return 70; }
 wait "$SETUP_PID" || { tail -n 30 "$OUT/setup.log" >&2; echo "launchers: VM setup failed" >&2; return 70; }
 
 # ---- 3. drive the launchers -------------------------------------------------------------------------
@@ -228,13 +244,14 @@ while :; do
   [ $(( $(date +%s) - CREATED )) -gt $(( HOURS * 3600 - 300 )) ] && { echo "launchers: out of VM time" >&2; break; }
 done
 wait "$DRIVE_PID" 2>/dev/null
-VSSH "tar -C /srv/rav60 -cf - out drive.log drive.rc" | tar -C "$OUT" -xf - \
-  || echo "launchers: fetching the results failed" >&2
+VSSH "tar -C /srv/rav60 -cf - out drive.log drive.rc" |
+  python3 -I "$ROOT/scripts/lib/receive_artifacts.py" launchers "$OUT" \
+  || { echo "launchers: fetching the results failed" >&2; return 70; }
 echo "FINISHED=$(date -u +%Y-%m-%dT%H:%MZ)" >> "$OUT/run.env"
 
 if [ "$HOLD" -gt 0 ] 2>/dev/null; then
-  printf 'IP=%s\nKEY=%s\nSSH="ssh -i %s -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null ravel@%s"\n' \
-    "$IP" "$TMP/id" "$TMP/id" "$IP" > "$OUT/hold.env"
+  printf -v hold_ssh '%q ' ssh -a "${VOPTS[@]}" "ravel@$IP"
+  printf 'IP=%q\nKEY=%q\nSSH=%q\n' "$IP" "$TMP/id" "$hold_ssh" > "$OUT/hold.env"
   echo "launchers: holding the VM for $HOLD min (see $OUT/hold.env)" >&2
   # In the background, so Ctrl-C / TERM clean up at once instead of after the sleep.
   sleep $(( HOLD * 60 )) & wait $!

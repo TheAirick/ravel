@@ -72,7 +72,7 @@ esac
 . "$ROOT/scripts/lib/cloud-vm.sh"
 cloud_vm_config
 cloud_vm_configured || { echo "cloud-soak: no cloud VM configured (see scripts/lib/cloud-vm.sh)" >&2; return 69; }
-SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 -o ServerAliveInterval=30)
+SSH_OPTS=(-a -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 -o ServerAliveInterval=30)
 [ -f "$CLOUD_KEY" ] && SSH_OPTS+=(-i "$CLOUD_KEY")
 KEEPER=""
 WORKTREE=""

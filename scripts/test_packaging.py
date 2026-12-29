@@ -121,7 +121,8 @@ class Packaging(unittest.TestCase):
         self.assertEqual({p.name: p.read_bytes() for p in self.d.iterdir()}, files)
 
     def test_archives(self):
-        for kind, good in (("fast", "summary.md"), ("arch", "out/result.txt"), ("release", "SHA256SUMS")):
+        for kind, good in (("fast", "summary.md"), ("arch", "out/result.txt"), ("release", "SHA256SUMS"),
+                           ("launchers", "out/rows/arch/packages.json")):
             for attack, name in ((tarfile.SYMTYPE, good), (tarfile.LNKTYPE, good), (tarfile.CHRTYPE, good),
                                  (tarfile.REGTYPE, "../escape"), (tarfile.REGTYPE, "/absolute")):
                 data = io.BytesIO()
@@ -134,6 +135,81 @@ class Packaging(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     receive(kind, self.d, data)
                 self.assertFalse(list(self.d.iterdir()))
+
+    def test_launcher_results(self):
+        source = self.d / "source"
+        dest = self.d / "reply"
+        dest.mkdir()
+        files = ["drive.log", "drive.rc", "out/results.tsv", "out/ravel-shell.log"]
+        for row in ("arch", "ubuntu", "fedora", "nixpkgs"):
+            files += [f"out/rows/{row}/packages.json", f"out/rows/{row}/sway.log"]
+        files += ["out/rows/arch/rofi-script-tab-1." + ext for ext in ("shown", "t_list", "t0", "rc")]
+        for name in files:
+            (source / name).parent.mkdir(parents=True, exist_ok=True)
+            (source / name).write_text(name)
+        data = io.BytesIO()
+        with tarfile.open(fileobj=data, mode="w") as archive:
+            for item in source.iterdir():
+                archive.add(item, arcname=item.name)
+        data.seek(0)
+        receive("launchers", dest, data)
+        for name in files:
+            self.assertEqual((dest / name).read_text(), name)
+        shutil.rmtree(dest / "out")
+        (dest / "out").symlink_to(self.d)
+        nested = io.BytesIO()
+        with tarfile.open(fileobj=nested, mode="w") as archive:
+            archive.addfile(tarfile.TarInfo("out/rows/arch/packages.json"))
+        nested.seek(0)
+        with self.assertRaises(ValueError):
+            receive("launchers", dest, nested)
+        self.assertFalse((self.d / "rows").exists())
+
+    def test_launcher_ssh(self):
+        script = (ROOT / "scripts/launchers/run.sh").read_text()
+        self.assertNotRegex(script, r"ssh-agent|ssh-add|SSH_AUTH_SOCK|ssh -A")
+        self.assertIn("enable-guest-attributes=TRUE", script)
+        for name in ("launchers/run", "bench/build-figures", "soak/cloud-soak"):
+            source = (ROOT / f"scripts/{name}.sh").read_text()
+            self.assertIn("StrictHostKeyChecking=yes", source)
+            self.assertNotRegex(source, r"StrictHostKeyChecking=(?!yes)")
+        # Exercise the actual connection and copy commands without a VM or network.
+        stub = r"""
+set -o pipefail
+TMP=$PWD OUT=$PWD NAME=vm ZONE=test CLOUD_KEY=key CLOUD_HOST=builder RAVEL=ravel ENVP=env
+cloud_nolock() { "$@"; }
+G() {
+    case "$3" in
+        describe) echo 192.0.2.1 ;;
+        get-guest-attributes) echo "$KEY_DATA" ;;
+    esac
+}
+sleep() { :; }
+ssh() {
+    echo "$*" >> calls
+    [[ $1 = -a && $* = *StrictHostKeyChecking=yes* ]] || return 1
+    if [[ $* = *" builder "* ]]; then
+        printf closure
+        return "$SEND_RC"
+    fi
+    [[ $* = *"UserKnownHostsFile=$TMP/known_hosts"* && $* = *" ravel@192.0.2.1 "* ]] || return 1
+    [[ $(cat known_hosts) = "192.0.2.1 ssh-ed25519 $KEY_DATA" ]] || return 1
+    if [[ ${!#} != true ]]; then cat > received; fi
+}
+connect_and_copy() {
+"""
+        command = (stub + section(script, "BOPTS=(", "wait_for_builder()")
+                   + section(script, "IP=$(G compute", 'tar -C "$ROOT"')
+                   + section(script, "# Only reads the builder", 'wait "$SETUP_PID"')
+                   + "}\nconnect_and_copy")
+        self.env.update(KEY_DATA="invalid key", SEND_RC="0")
+        self.shell(command, False)
+        self.assertFalse((self.d / "calls").exists())
+        self.env["KEY_DATA"] = self.shell("ssh-keygen -q -t ed25519 -N '' -f host; cut -d' ' -f2 host.pub").strip()
+        self.shell(command)
+        self.assertEqual((self.d / "received").read_bytes(), b"closure")
+        self.env["SEND_RC"] = "1"
+        self.shell(command, False)
 
     def test_dependency_and_version_rejection(self):
         src = (ROOT / "scripts/arch-early-check.sh").read_text()

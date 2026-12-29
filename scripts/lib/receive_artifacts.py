@@ -7,9 +7,18 @@ import tempfile
 from pathlib import Path
 
 # Only these directories may occur. No member may choose an arbitrary output path.
+ROW = r"out/rows/(?:arch|fedora|ubuntu|nixpkgs)"
+DIRECTORIES = {
+    "arch": "out",
+    "fast": "logs",
+    "release": r"[.]",
+    "launchers": rf"(?:out|out/rows|{ROW})",
+}
 LAYOUT = {
     "arch": r"out/(?:result[.]txt|errors[.]txt|versions[.]txt|[a-z-]+[.]log)",
     "fast": r"(?:summary[.]md|logs/[A-Za-z0-9._+-]+)",
+    "launchers": (r"(?:drive[.](?:log|rc)|out/(?:results[.]tsv|ravel-shell[.]log)|"
+                  rf"{ROW}/(?:packages[.]json|[A-Za-z0-9_-]+[.](?:log|rc|t0|t_list|shown(?:[.][0-9]+)?)))"),
     "release": r"(?:SHA256SUMS|build-report[.]txt|ravel-browser-bin[.](?:PKGBUILD|SRCINFO)|ravel-[a-zA-Z0-9._-]+[.]tar[.]zst(?:[.]sha256)?)",
 }
 
@@ -31,7 +40,7 @@ def receive(kind, dest, stream):
                 path = Path(entry.name)
                 if ".." in path.parts or path.is_absolute():
                     raise ValueError("unsafe archive path")
-                if entry.isdir() and str(path) == {"arch": "out", "fast": "logs", "release": "."}[kind]:
+                if entry.isdir() and re.fullmatch(DIRECTORIES[kind], str(path)):
                     continue
                 if (not entry.isfile() or not re.fullmatch(LAYOUT[kind], str(path))
                         or path in files):
@@ -39,9 +48,12 @@ def receive(kind, dest, stream):
                 files[path] = entry
             for path, entry in files.items():
                 target = dest / path
-                target.parent.mkdir(exist_ok=True)
-                if target.parent.is_symlink():
-                    raise ValueError("unsafe output directory")
+                parent = dest
+                for part in path.parent.parts:
+                    parent /= part
+                    parent.mkdir(exist_ok=True)
+                    if parent.is_symlink():
+                        raise ValueError("unsafe output directory")
                 with archive.extractfile(entry) as src, target.open("xb") as out:
                     if path.name in ("summary.md", "errors.txt"):
                         out.write(terminal_text(src.read()))
