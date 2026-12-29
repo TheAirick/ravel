@@ -36,6 +36,8 @@ struct DownloadItem {
     bool untouched { true };
     // A private download that went on after its last Sandboxed tab closed (see syncDetachedDownloads).
     bool detached { false };
+    // True for executables, scripts, desktop entries, active web files, or ELF/#! magic bytes (L4-113).
+    bool isDangerous { false };
 
     QVariantMap toVariantMap() const;
 };
@@ -89,6 +91,7 @@ public:
         QString const& rawFilename,
         QSet<QString> const* reservedPaths = nullptr);
     static bool isPathInsideDirectory(QString const& filePath, QString const& directory);
+    static bool isDangerousDownloadFile(QString const& filePath);
 
     // Resolves and reserves a unique in-flight destination path until the download settles.
     QString resolveDestinationForFilename(QString const& rawFilename);

@@ -15,7 +15,7 @@ rewrite = "{scheme}://old.reddit.com{path}{query}{fragment}"
 name = "Books"
 host = "*"
 download = [".EPUB", "application/epub+zip"]
-download_to = "~/Books"
+download_to = "~/Documents/Books"
 
 [[rule]]
 name = "Loaded hook"

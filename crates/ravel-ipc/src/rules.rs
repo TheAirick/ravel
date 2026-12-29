@@ -342,13 +342,58 @@ fn scheme_end(t: &str) -> Option<usize> {
     }
 }
 
+fn strip_ascii_tab_or_newline(s: &str) -> String {
+    s.chars()
+        .filter(|&c| c != '\t' && c != '\r' && c != '\n')
+        .collect()
+}
+
+fn is_special_scheme(scheme: &str) -> bool {
+    matches!(scheme, "http" | "https" | "ws" | "wss" | "ftp")
+}
+
+fn normalize_numeric_port(port: &str) -> String {
+    if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+        return port.to_owned();
+    }
+    let trimmed = port.trim_start_matches('0');
+    if trimmed.is_empty() {
+        "0".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 fn normalize_url_impl(url: &str, pattern: bool) -> (String, String) {
-    let t = url.trim();
+    let owned;
+    let t = if pattern {
+        url.trim()
+    } else {
+        owned = strip_ascii_tab_or_newline(url);
+        owned.trim()
+    };
     let Some(j) = scheme_end(t) else {
         return (t.to_owned(), String::new());
     };
     let scheme = t[..j].to_ascii_lowercase();
-    let rest = &t[j + 1..];
+    let rest_raw = &t[j + 1..];
+    // WHATWG special-scheme backslash normalization (DIFF-01 / RULES-04):
+    // convert backslashes before '?' or '#' into '/' so `https://evil.com\@bank.com/`
+    // normalizes to `https://evil.com/@bank.com/`, matching Ladybird's URL::Parser.
+    let rest_owned;
+    let rest = if is_special_scheme(&scheme)
+        && rest_raw.len() >= 2
+        && matches!(rest_raw.as_bytes()[0], b'/' | b'\\')
+        && matches!(rest_raw.as_bytes()[1], b'/' | b'\\')
+    {
+        let end_idx = rest_raw.find(['?', '#']).unwrap_or(rest_raw.len());
+        let mut norm = rest_raw[..end_idx].replace('\\', "/");
+        norm.push_str(&rest_raw[end_idx..]);
+        rest_owned = norm;
+        rest_owned.as_str()
+    } else {
+        rest_raw
+    };
     let Some(after_slashes) = rest.strip_prefix("//") else {
         return (format!("{scheme}:{}", strip_fragment(rest)), String::new());
     };
@@ -360,7 +405,7 @@ fn normalize_url_impl(url: &str, pattern: bool) -> (String, String) {
     if let Some(at) = authority.rfind('@') {
         authority = &authority[at + 1..];
     }
-    let (mut host, port) = if authority.starts_with('[') {
+    let (mut host, raw_port) = if authority.starts_with('[') {
         match authority.find(']') {
             None => (authority.to_owned(), String::new()),
             Some(close) => {
@@ -379,9 +424,10 @@ fn normalize_url_impl(url: &str, pattern: bool) -> (String, String) {
         }
     };
     host = host.to_ascii_lowercase();
-    if host.ends_with('.') {
+    while host.ends_with('.') {
         host.pop();
     }
+    let port = normalize_numeric_port(&raw_port);
     let default_port = port.is_empty()
         || ((scheme == "http" || scheme == "ws") && port == "80")
         || ((scheme == "https" || scheme == "wss") && port == "443");
@@ -404,8 +450,7 @@ pub fn normalize_url(url: &str) -> (String, String) {
     normalize_url_impl(url, false)
 }
 
-/// `*` matches any run of characters (including `/`); nothing else is special.
-pub fn glob_match(pattern: &str, text: &str) -> bool {
+fn raw_glob_match(pattern: &str, text: &str) -> bool {
     let p: Vec<char> = pattern.chars().collect();
     let t: Vec<char> = text.chars().collect();
     let (mut pi, mut ti) = (0usize, 0usize);
@@ -433,6 +478,67 @@ pub fn glob_match(pattern: &str, text: &str) -> bool {
     pi == p.len()
 }
 
+fn split_url_for_glob(s: &str, sep_idx: usize) -> (&str, &str, &str) {
+    let scheme = &s[..sep_idx];
+    let after = &s[sep_idx + 3..];
+    let auth_end = after.find(['/', '?', '#']).unwrap_or(after.len());
+    (scheme, &after[..auth_end], &after[auth_end..])
+}
+
+/// Host-boundary-aware URL glob matcher (PREFIX-03): `*` in the authority segment never crosses
+/// `/`, `?`, `#`, or `@`, and a trailing host `*` (e.g. `https://bank.com*`) never matches a
+/// suffix-extended domain like `https://bank.com.evil.com/`.
+pub fn glob_match(pattern: &str, text: &str) -> bool {
+    let Some(p_sep) = pattern.find("://") else {
+        return raw_glob_match(pattern, text);
+    };
+    let Some(t_sep) = text.find("://") else {
+        return false;
+    };
+    let (p_scheme, p_auth, p_tail) = split_url_for_glob(pattern, p_sep);
+    let (t_scheme, t_auth, t_tail) = split_url_for_glob(text, t_sep);
+
+    if !raw_glob_match(p_scheme, t_scheme) {
+        return false;
+    }
+    if t_auth.is_empty() {
+        return false;
+    }
+    if t_auth.contains('@') && !p_auth.contains('@') {
+        return false;
+    }
+    if p_auth == "*" {
+        return if p_tail.is_empty() {
+            true
+        } else {
+            raw_glob_match(p_tail, t_tail)
+        };
+    }
+    if let Some(prefix) = p_auth.strip_suffix('*') {
+        if prefix.is_empty() {
+            return if p_tail.is_empty() {
+                true
+            } else {
+                raw_glob_match(p_tail, t_tail)
+            };
+        }
+        let host_ok = t_auth == prefix
+            || (t_auth.starts_with(prefix) && t_auth.as_bytes().get(prefix.len()) == Some(&b':'));
+        if !host_ok {
+            return false;
+        }
+        return if p_tail.is_empty() {
+            true
+        } else {
+            raw_glob_match(p_tail, t_tail)
+        };
+    }
+    if !raw_glob_match(p_auth, t_auth) {
+        return false;
+    }
+    raw_glob_match(p_tail, t_tail)
+}
+
 fn strip_star(host: &str) -> &str {
     host.strip_prefix("*.").unwrap_or(host)
 }
@@ -440,7 +546,7 @@ fn strip_star(host: &str) -> &str {
 /// `slack.com` and `*.slack.com` both match `slack.com` and every subdomain; `*` matches any host.
 pub fn host_matches(pattern: &str, host: &str) -> bool {
     let mut h = host.to_ascii_lowercase();
-    if h.ends_with('.') {
+    while h.ends_with('.') {
         h.pop();
     }
     if h.is_empty() {
@@ -629,10 +735,17 @@ fn rewrite_problem(v: &Value) -> Option<String> {
 }
 
 fn download_to_valid(t: &str) -> bool {
-    if t.is_empty() || has_control(t, false) {
+    if t.is_empty() || has_control(t, false) || t.contains('\\') {
         return false;
     }
-    if !(t == "~" || t.starts_with("~/") || t.starts_with('/')) {
+    // PREFIX-06 / RULES-04: Confine `download_to` strictly to ~/Downloads or ~/Documents
+    // (or non-hidden subdirectories within them). Never allow arbitrary absolute paths
+    // (/etc/cron.d, /tmp), bare ~, ~/bin, or dot-prefixed segments (.., .config, .ssh).
+    let in_allowed_root = t == "~/Downloads"
+        || t.starts_with("~/Downloads/")
+        || t == "~/Documents"
+        || t.starts_with("~/Documents/");
+    if !in_allowed_root {
         return false;
     }
     !t.split('/').any(|comp| comp.starts_with('.'))
@@ -2392,5 +2505,64 @@ mod tests {
             names,
             vec!["rules.toml", "rules.d/10-a.toml", "rules.d/20-b.toml"]
         );
+    }
+
+    #[test]
+    fn fix04_glob_boundary_backslash_and_download_to_confinement() {
+        // DIFF-01: WHATWG special-scheme backslash normalization & leading-zero default port
+        let (norm, host) = normalize_url("https://evil.com\\@bank.com/");
+        assert_eq!(norm, "https://evil.com/@bank.com/");
+        assert_eq!(host, "evil.com");
+        let (norm2, host2) = normalize_url("ht\ttps://bank.com...:0443/app");
+        assert_eq!(norm2, "https://bank.com/app");
+        assert_eq!(host2, "bank.com");
+
+        // PREFIX-03: Host-vs-path glob boundaries
+        assert!(glob_match(
+            "https://*.bank.test/*",
+            "https://sub.bank.test/app"
+        ));
+        assert!(!glob_match(
+            "https://*.bank.test/*",
+            "https://evil.test/.bank.test/"
+        ));
+        assert!(!glob_match(
+            "https://*.bank.test/*",
+            "https://evil.test/?bank.test/"
+        ));
+        assert!(!glob_match(
+            "https://*.bank.test/*",
+            "https://bank.test.evil.test/"
+        ));
+        assert!(!glob_match(
+            "https://*.bank.test/*",
+            "https://bank.test@evil.test/"
+        ));
+        assert!(!glob_match(
+            "https://bank.test*",
+            "https://bank.test.evil.test/"
+        ));
+        assert!(glob_match("https://bank.test*", "https://bank.test/login"));
+
+        // PREFIX-06: download_to strictly confined to ~/Downloads and ~/Documents
+        let toml = "\
+[[rule]]\nhost = \"a.example\"\ndownload_to = \"/etc/cron.d\"\n\
+[[rule]]\nhost = \"b.example\"\ndownload_to = \"/tmp\"\n\
+[[rule]]\nhost = \"c.example\"\ndownload_to = \"~/bin\"\n\
+[[rule]]\nhost = \"d.example\"\ndownload_to = \"~\"\n\
+[[rule]]\nhost = \"e.example\"\ndownload_to = \"~/Downloads/../.ssh\"\n\
+[[rule]]\nhost = \"f.example\"\ndownload_to = \"~/Downloads/Invoices\"\n\
+[[rule]]\nhost = \"g.example\"\ndownload_to = \"~/Documents/Papers\"\n";
+        let res = parse_file(toml.as_bytes(), "dl.toml");
+        assert!(res.ok);
+        assert_eq!(res.rules.len(), 7);
+        for (i, rule) in res.rules.iter().enumerate().take(5) {
+            assert!(
+                rule.download_to.is_empty(),
+                "rule {i} must reject unsafe download_to"
+            );
+        }
+        assert_eq!(res.rules[5].download_to, "~/Downloads/Invoices");
+        assert_eq!(res.rules[6].download_to, "~/Documents/Papers");
     }
 }

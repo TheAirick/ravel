@@ -292,11 +292,45 @@ QString stripFragment(QString const& s)
     return hash >= 0 ? s.left(hash) : s;
 }
 
+QString stripAsciiTabOrNewline(QString const& s)
+{
+    QString out;
+    out.reserve(s.size());
+    for (QChar const ch : s) {
+        if (ch != QLatin1Char('\t') && ch != QLatin1Char('\r') && ch != QLatin1Char('\n'))
+            out.append(ch);
+    }
+    return out;
+}
+
+bool isSpecialScheme(QString const& scheme)
+{
+    return scheme == QLatin1String("http")
+        || scheme == QLatin1String("https")
+        || scheme == QLatin1String("ws")
+        || scheme == QLatin1String("wss")
+        || scheme == QLatin1String("ftp");
+}
+
+QString normalizeNumericPort(QString const& port)
+{
+    if (port.isEmpty())
+        return {};
+    for (QChar const c : port) {
+        if (!isAsciiDigit(c.unicode()))
+            return port;
+    }
+    qsizetype i = 0;
+    while (i + 1 < port.size() && port.at(i) == QLatin1Char('0'))
+        ++i;
+    return port.mid(i);
+}
+
 QString normalizeUrlImpl(QString const& url, bool pattern, QString* hostOut)
 {
     if (hostOut)
         hostOut->clear();
-    QString const t = url.trimmed();
+    QString const t = (pattern ? url : stripAsciiTabOrNewline(url)).trimmed();
     if (t.isEmpty() || !isAsciiAlpha(t.at(0).unicode()))
         return t;
     qsizetype j = 1;
@@ -310,7 +344,25 @@ QString normalizeUrlImpl(QString const& url, bool pattern, QString* hostOut)
     if (j >= t.size() || t.at(j) != QLatin1Char(':'))
         return t;
     QString const scheme = asciiLower(t.left(j));
-    QString const rest = t.mid(j + 1);
+    QString rest = t.mid(j + 1);
+    // WHATWG special-scheme backslash normalization (DIFF-01 / RULES-04):
+    // convert backslashes before '?' or '#' into '/' so `https://evil.com\@bank.com/`
+    // normalizes to `https://evil.com/@bank.com/`, matching Ladybird's URL::Parser.
+    if (isSpecialScheme(scheme) && rest.size() >= 2
+        && (rest.at(0) == QLatin1Char('/') || rest.at(0) == QLatin1Char('\\'))
+        && (rest.at(1) == QLatin1Char('/') || rest.at(1) == QLatin1Char('\\'))) {
+        qsizetype endIdx = rest.size();
+        for (qsizetype k = 0; k < rest.size(); ++k) {
+            if (rest.at(k) == QLatin1Char('?') || rest.at(k) == QLatin1Char('#')) {
+                endIdx = k;
+                break;
+            }
+        }
+        for (qsizetype k = 0; k < endIdx; ++k) {
+            if (rest.at(k) == QLatin1Char('\\'))
+                rest[k] = QLatin1Char('/');
+        }
+    }
     if (!rest.startsWith(QStringLiteral("//")))
         return scheme + QLatin1Char(':') + stripFragment(rest);
 
@@ -347,8 +399,9 @@ QString normalizeUrlImpl(QString const& url, bool pattern, QString* hostOut)
         port = colon >= 0 ? authority.mid(colon + 1) : QString();
     }
     host = asciiLower(host);
-    if (host.endsWith(QLatin1Char('.')))
+    while (host.endsWith(QLatin1Char('.')))
         host.chop(1);
+    port = normalizeNumericPort(port);
 
     bool const defaultPort = port.isEmpty()
         || ((scheme == QLatin1String("http") || scheme == QLatin1String("ws")) && port == QLatin1String("80"))
@@ -539,9 +592,16 @@ QString rewriteProblem(Value const& v)
 
 bool downloadToValid(QString const& t)
 {
-    if (t.isEmpty() || hasControl(t))
+    if (t.isEmpty() || hasControl(t) || t.contains(QLatin1Char('\\')))
         return false;
-    if (!(t == QLatin1String("~") || t.startsWith(QStringLiteral("~/")) || t.startsWith(QLatin1Char('/'))))
+    // PREFIX-06 / RULES-04: Confine `download_to` strictly to ~/Downloads or ~/Documents
+    // (or non-hidden subdirectories within them). Never allow arbitrary absolute paths
+    // (/etc/cron.d, /tmp), bare ~, ~/bin, or dot-prefixed segments (.., .config, .ssh).
+    bool const inAllowedRoot = (t == QLatin1String("~/Downloads")
+        || t.startsWith(QStringLiteral("~/Downloads/"))
+        || t == QLatin1String("~/Documents")
+        || t.startsWith(QStringLiteral("~/Documents/")));
+    if (!inAllowedRoot)
         return false;
     for (QString const& comp : t.split(QLatin1Char('/'))) {
         if (comp.startsWith(QLatin1Char('.')))
@@ -1657,7 +1717,9 @@ QString normalizeUrl(QString const& url, QString* hostOut)
     return normalizeUrlImpl(url, /*pattern=*/false, hostOut);
 }
 
-bool globMatch(QString const& pattern, QString const& text)
+namespace {
+
+bool rawGlobMatch(QString const& pattern, QString const& text)
 {
     qsizetype p = 0;
     qsizetype t = 0;
@@ -1684,10 +1746,72 @@ bool globMatch(QString const& pattern, QString const& text)
     return p == pn;
 }
 
+void splitUrlForGlob(QString const& s, qsizetype sepIdx, QString& scheme, QString& authority, QString& tail)
+{
+    scheme = s.left(sepIdx);
+    qsizetype const authStart = sepIdx + 3;
+    qsizetype authEnd = s.size();
+    for (qsizetype k = authStart; k < s.size(); ++k) {
+        QChar const c = s.at(k);
+        if (c == QLatin1Char('/') || c == QLatin1Char('?') || c == QLatin1Char('#')) {
+            authEnd = k;
+            break;
+        }
+    }
+    authority = s.mid(authStart, authEnd - authStart);
+    tail = s.mid(authEnd);
+}
+
+}
+
+bool globMatch(QString const& pattern, QString const& text)
+{
+    // PREFIX-03: Enforce URL authority/host boundaries so `*` in a host pattern can NEVER
+    // cross '/', '?', '#', or '@', and a trailing host `*` (e.g. `https://bank.com*`) can
+    // never match a suffix-extended domain like `https://bank.com.evil.com/`.
+    qsizetype const pSep = pattern.indexOf(QStringLiteral("://"));
+    if (pSep < 0)
+        return rawGlobMatch(pattern, text);
+    qsizetype const tSep = text.indexOf(QStringLiteral("://"));
+    if (tSep < 0)
+        return false;
+
+    QString pScheme, pAuth, pTail;
+    QString tScheme, tAuth, tTail;
+    splitUrlForGlob(pattern, pSep, pScheme, pAuth, pTail);
+    splitUrlForGlob(text, tSep, tScheme, tAuth, tTail);
+
+    if (!rawGlobMatch(pScheme, tScheme))
+        return false;
+    if (tAuth.isEmpty())
+        return false;
+    if (tAuth.contains(QLatin1Char('@')) && !pAuth.contains(QLatin1Char('@')))
+        return false;
+
+    if (pAuth == QLatin1String("*")) {
+        return pTail.isEmpty() ? true : rawGlobMatch(pTail, tTail);
+    }
+    if (pAuth.endsWith(QLatin1Char('*'))) {
+        QString const prefix = pAuth.left(pAuth.size() - 1);
+        if (prefix.isEmpty())
+            return pTail.isEmpty() ? true : rawGlobMatch(pTail, tTail);
+        // Reject suffix-extended hostnames like `bank.com.evil.com` for `https://bank.com*`.
+        bool const hostOk = (tAuth == prefix)
+            || (tAuth.startsWith(prefix) && tAuth.size() > prefix.size() && tAuth.at(prefix.size()) == QLatin1Char(':'));
+        if (!hostOk)
+            return false;
+        return pTail.isEmpty() ? true : rawGlobMatch(pTail, tTail);
+    }
+
+    if (!rawGlobMatch(pAuth, tAuth))
+        return false;
+    return rawGlobMatch(pTail, tTail);
+}
+
 bool hostMatches(QString const& pattern, QString const& host)
 {
     QString h = asciiLower(host);
-    if (h.endsWith(QLatin1Char('.')))
+    while (h.endsWith(QLatin1Char('.')))
         h.chop(1);
     if (h.isEmpty())
         return false;

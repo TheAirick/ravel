@@ -53,7 +53,7 @@
     },
     {
       "actions": {
-        "download_to": "~/Books"
+        "download_to": "~/Documents/Books"
       },
       "file": "later-actions.toml",
       "index": 3,
