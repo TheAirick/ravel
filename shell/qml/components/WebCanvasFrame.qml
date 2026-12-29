@@ -651,13 +651,85 @@ Item {
                     || askingView.externalAppPromptPending
                     || askingView.beforeUnloadPending || askedDownloads > 0))
 
+                // RAV-491: Hold the PiP placeholder cover briefly after tabWebView returns
+                // from PipWindow until the restored full-tab frame has painted (bounded timeout),
+                // then cross-fade it away so the tab never flashes black or a corner-sized frame.
+                property bool pipReturning: false
+                property real pipReturnCoverOpacity: 0.0
+                property bool _awaitingPipReturnReveal: false
+
+                function cancelPipReturnCover() {
+                    pipReturnWaitTimer.stop()
+                    pipReturnFadeAnim.stop()
+                    _awaitingPipReturnReveal = false
+                    pipReturning = false
+                    pipReturnCoverOpacity = 0.0
+                }
+
+                function beginPipReturnCover() {
+                    pipReturnWaitTimer.stop()
+                    pipReturnFadeAnim.stop()
+                    _awaitingPipReturnReveal = false
+                    if (!Motion.fadesAllowed || !tabSlot || !tabSlot.paneVisible || !tabSlot.isLoaded || tabSlot.internalPage !== "") {
+                        pipReturning = false
+                        pipReturnCoverOpacity = 0.0
+                        return
+                    }
+                    pipPlaceholderEverShown = true
+                    pipReturning = true
+                    pipReturnCoverOpacity = 1.0
+                    pipReturnWaitTimer.restart()
+                }
+
+                function revealReturnedPipTab() {
+                    pipReturnWaitTimer.stop()
+                    _awaitingPipReturnReveal = false
+                    if (!pipReturning)
+                        return
+                    pipReturning = false
+                    if (!Motion.fadesAllowed || Motion.pipReturnFade <= 0) {
+                        pipReturnFadeAnim.stop()
+                        pipReturnCoverOpacity = 0.0
+                        return
+                    }
+                    pipReturnFadeAnim.restart()
+                }
+
+                Timer {
+                    id: pipReturnWaitTimer
+                    objectName: "pipReturnWaitTimer_" + (paneBody.tabSlot ? paneBody.tabSlot.tabId : -1)
+                    interval: Motion.pipReturnFrameWait
+                    repeat: false
+                    onTriggered: paneBody.revealReturnedPipTab()
+                }
+
+                NumberAnimation {
+                    id: pipReturnFadeAnim
+                    objectName: "pipReturnFadeAnimation_" + (paneBody.tabSlot ? paneBody.tabSlot.tabId : -1)
+                    target: paneBody
+                    property: "pipReturnCoverOpacity"
+                    to: 0.0
+                    duration: Motion.pipReturnFade
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.easeOutCurve
+                }
+
                 onShowAgentChromeChanged: {
                     if (showAgentChrome)
                         agentChromeEverShown = true
                 }
                 onIsInPipChanged: {
-                    if (isInPip)
+                    if (isInPip) {
                         pipPlaceholderEverShown = true
+                        cancelPipReturnCover()
+                    } else if (Motion.fadesAllowed && tabSlot && tabSlot.isLoaded && tabSlot.internalPage === "") {
+                        if (tabSlot.paneVisible)
+                            beginPipReturnCover()
+                        else
+                            _awaitingPipReturnReveal = true
+                    } else {
+                        cancelPipReturnCover()
+                    }
                 }
                 onBorrowedByChanged: syncViewHost()
 
@@ -696,6 +768,12 @@ Item {
                     function onPaneVisibleChanged() {
                         if (paneBody.tabSlot && paneBody.tabSlot.paneVisible && paneBody.tabSlot.internalPage.length > 0)
                             paneBody.internalEverShown = true
+                        if (!paneBody.tabSlot || !paneBody.tabSlot.paneVisible) {
+                            if (paneBody.pipReturning || paneBody.pipReturnCoverOpacity > 0.0)
+                                paneBody.cancelPipReturnCover()
+                        } else if (paneBody._awaitingPipReturnReveal && !paneBody.isInPip) {
+                            paneBody.beginPipReturnCover()
+                        }
                     }
                 }
 
@@ -802,6 +880,8 @@ Item {
                                         || paneBody.showAgentChrome
                                         || paneBody.readerOn
                                         || paneBody.readerOverlayActive
+                                        || paneBody.pipReturning
+                                        || paneBody.pipReturnCoverOpacity > 0.005
                                         || tabWebView.crashed
                                         || tabWebView.unresponsive))
                                 && tabWebView.usesWaylandSubsurface
@@ -846,8 +926,18 @@ Item {
                             // RAV-56: a crashed page can't keep playing in Picture-in-Picture; bring
                             // it back to its tab, where the crash card offers Reload.
                             onCrashedChanged: {
-                                if (tabWebView.crashed && paneBody.isInPip && canvasFrame.mediaController)
-                                    canvasFrame.mediaController.exitPip(false)
+                                if (tabWebView.crashed) {
+                                    paneBody.cancelPipReturnCover()
+                                    if (paneBody.isInPip && canvasFrame.mediaController)
+                                        canvasFrame.mediaController.exitPip(false)
+                                }
+                            }
+
+                            onFramePainted: function(frameWidth, frameHeight) {
+                                if (!paneBody.isInPip && (paneBody.pipReturning || paneBody._awaitingPipReturnReveal)
+                                        && tabWebView.frameFitsView(frameWidth, frameHeight)) {
+                                    paneBody.revealReturnedPipTab()
+                                }
                             }
 
                             onHasFrameChanged: {
@@ -1065,19 +1155,24 @@ Item {
                     }
                 }
 
-                // Sleek glass placeholder when this tab's live video is currently playing in floating PiP (RAV-30)
+                // Sleek glass placeholder when this tab's live video is currently playing in floating PiP (RAV-30, RAV-491)
                 Loader {
                     id: pipSourcePlaceholderLoader
                     anchors.fill: parent
                     z: 4
                     active: paneBody.pipPlaceholderEverShown
-                        || Boolean(paneBody.tabSlot && paneBody.tabSlot.paneVisible && paneBody.tabSlot.isLoaded && paneBody.isInPip && paneBody.tabSlot.internalPage === "")
+                        || Boolean(paneBody.tabSlot && paneBody.tabSlot.paneVisible && paneBody.tabSlot.isLoaded && (paneBody.isInPip || paneBody.pipReturning || paneBody.pipReturnCoverOpacity > 0.005) && paneBody.tabSlot.internalPage === "")
                     sourceComponent: Component {
                         Rectangle {
                             id: pipSourcePlaceholder
                             objectName: "pipSourcePlaceholder_" + (paneBody.tabSlot ? paneBody.tabSlot.tabId : -1)
                             anchors.fill: parent
-                            visible: Boolean(paneBody.tabSlot && paneBody.tabSlot.paneVisible && paneBody.tabSlot.isLoaded && paneBody.isInPip && paneBody.tabSlot.internalPage === "")
+                            visible: Boolean(paneBody.tabSlot
+                                && paneBody.tabSlot.paneVisible
+                                && paneBody.tabSlot.isLoaded
+                                && paneBody.tabSlot.internalPage === ""
+                                && (paneBody.isInPip || paneBody.pipReturning || paneBody.pipReturnCoverOpacity > 0.005))
+                            opacity: paneBody.isInPip ? 1.0 : paneBody.pipReturnCoverOpacity
                             radius: canvasFrame.cornerRadius
                             color: Theme.canvasBackdrop
 
@@ -1164,6 +1259,7 @@ Item {
                                     MouseArea {
                                         id: returnFromPipMouse
                                         anchors.fill: parent
+                                        enabled: paneBody.isInPip
                                         hoverEnabled: true
                                         cursorShape: Qt.PointingHandCursor
                                         onClicked: {

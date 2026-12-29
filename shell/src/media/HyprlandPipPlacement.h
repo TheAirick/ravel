@@ -46,6 +46,7 @@ class HyprlandPipPlacement : public QObject {
     Q_PROPERTY(int maxWidth READ maxWidth NOTIFY screenBoundsChanged)
     Q_PROPERTY(int maxHeight READ maxHeight NOTIFY screenBoundsChanged)
     Q_PROPERTY(bool placementApplied READ placementApplied NOTIFY placementAppliedChanged)
+    Q_PROPERTY(QRect placedRect READ placedRect NOTIFY placementAppliedChanged)
 
 public:
     static constexpr char const* kDefaultPipTitle = "Picture-in-Picture \u2014 Ravel";
@@ -151,6 +152,7 @@ public:
     int maxWidth() const { return maxSizeForScreen(currentScreenSize()).width(); }
     int maxHeight() const { return maxSizeForScreen(currentScreenSize()).height(); }
     bool placementApplied() const { return m_placementApplied; }
+    QRect placedRect() const { return m_placedRect; }
 
     Q_INVOKABLE void onPipShown(
         int desiredWidth,

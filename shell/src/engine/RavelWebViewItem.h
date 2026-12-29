@@ -821,6 +821,8 @@ private:
     void retireDmaBufStores(u64 pageId, ReadonlySpan<i32> ids, bool all);
     void releaseBackingStoreEntry(PendingBackingStoreRelease const& entry);
     void flushUnheldBackingStoreReleases();
+    bool installHeldDmaBufNodeForTesting(QSGNode* rootNode, QSGTexture* texture, QSizeF contentSize);
+    bool hasHeldDmaBufNodeForTesting(QSGNode* rootNode, QSGTexture* expectedTexture = nullptr, QSizeF* contentSizeOut = nullptr) const;
 
     struct RetiredBackingStore {
         u64 page_id { 0 };

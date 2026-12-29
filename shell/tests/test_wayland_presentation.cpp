@@ -1116,6 +1116,48 @@ struct DmaBufPresentationTest {
         tracker.remove_in_flight_stores(done.span());
         check(wait_until([&] { return waiting.is_empty(); }) && !timer.isActive(),
             "fallback drains a lost completion and stops with no idle wakeups");
+
+        // RAV-491: Reallocating backing stores on resize (e.g. entering/exiting PiP or resizing
+        // PipWindow) clears m_pendingQtDmaBufFrame via retireDmaBufStores(); updatePaintNode()
+        // must keep the last bound texture alive rather than dropping roundedNode to black.
+        {
+            class FakeDmaBufTexture final : public QSGTexture {
+            public:
+                qint64 comparisonKey() const override { return reinterpret_cast<qint64>(this); }
+                QSize textureSize() const override { return { 420, 236 }; }
+                bool hasAlphaChannel() const override { return false; }
+                bool hasMipmaps() const override { return false; }
+            };
+
+            FakeDmaBufTexture fakeTex;
+            view.setSize(QSizeF(420, 236));
+            view.m_presentationMode = QStringLiteral("qt-dmabuf");
+            view.m_hasFrame = true;
+            view.m_pipHosted = true;
+
+            QSGNode* rootNode = view.updatePaintNode(nullptr, nullptr);
+            bool const installed = view.installHeldDmaBufNodeForTesting(rootNode, &fakeTex, QSizeF(420, 236));
+            deferPending();
+            view.retireDmaBufStores(7, {}, true);
+            view.setSize(QSizeF(560, 315));
+            rootNode = view.updatePaintNode(rootNode, nullptr);
+            QSizeF heldSize;
+            bool const preservedAcrossResize = installed
+                && !view.m_pendingQtDmaBufFrame.valid
+                && view.hasHeldDmaBufNodeForTesting(rootNode, &fakeTex, &heldSize)
+                && std::abs(heldSize.width() - 560.0) < 0.5
+                && std::abs(heldSize.height() - 315.0) < 0.5;
+            check(preservedAcrossResize,
+                "RAV-491: qt-dmabuf preserves last bound texture across retireDmaBufStores() resize without flashing black");
+
+            view.m_presentationMode = QStringLiteral("none");
+            rootNode = view.updatePaintNode(rootNode, nullptr);
+            check(!view.hasHeldDmaBufNodeForTesting(rootNode),
+                "RAV-491: leaving qt-dmabuf still retires and clears the held rounded texture cleanly");
+            delete rootNode;
+            view.m_pipHosted = false;
+            view.m_hasFrame = false;
+        }
     }
 };
 
@@ -7103,6 +7145,127 @@ void test_hover_overlay_and_qml_policy()
                                                             && vidWebView != nullptr && !vidWebView->pipHosted();
                                                         check(startedHiddenScaled && enteredSmoothly && exitingKeepsHost && exitedCleanly,
                                                             "RAV-30: smooth PiP enter (0->1 opacity, 0.94->1.0 scale) and exit (130ms out + deferred CSS restore before unmap/restore) work cleanly under full motion");
+
+                                                        // RAV-491: Seamless PiP enter & return-to-tab transitions
+                                                        // (1) Enter waits for a frame matching PipWindow's viewport size, ignoring stale
+                                                        //     full-tab frames still in flight from before reparent/CSS.
+                                                        {
+                                                            auto const emitFrameForSize = [&](int logicalW, int logicalH) {
+                                                                if (!vidWebView)
+                                                                    return;
+                                                                double const dpr = (vidWebView->window() && vidWebView->window()->effectiveDevicePixelRatio() > 0.0)
+                                                                    ? vidWebView->window()->effectiveDevicePixelRatio()
+                                                                    : 1.0;
+                                                                emit vidWebView->framePainted(
+                                                                    static_cast<int>(std::lround(logicalW * dpr)),
+                                                                    static_cast<int>(std::lround(logicalH * dpr)));
+                                                            };
+                                                            tabMgr->activateTab(vidTab);
+                                                            QCoreApplication::processEvents();
+                                                            mediaCtrl->enterPip(vidTab);
+                                                            QCoreApplication::processEvents();
+                                                            bool const waitingInitially = pipWin->isVisible()
+                                                                && pipWin->property("_waitingForEnterFrame").toBool()
+                                                                && pipWin->property("cardOpacity").toReal() <= 0.05;
+                                                            emitFrameForSize(qRound(webCanvas->width()), qRound(webCanvas->height()));
+                                                            QCoreApplication::processEvents();
+                                                            bool const ignoredStaleTabFrame = pipWin->property("_waitingForEnterFrame").toBool()
+                                                                && pipWin->property("cardOpacity").toReal() <= 0.05;
+                                                            emitFrameForSize(pipWin->width(), pipWin->height());
+                                                            QCoreApplication::processEvents();
+                                                            bool const triggeredOnFitFrame = !pipWin->property("_waitingForEnterFrame").toBool();
+                                                            bool const revealedFit = wait_until([&]() {
+                                                                return pipWin->property("cardOpacity").toReal() >= 0.99
+                                                                    && pipWin->property("cardScale").toReal() >= 0.999;
+                                                            }, 500, PollMode::Animation);
+                                                            check(waitingInitially && ignoredStaleTabFrame && triggeredOnFitFrame && revealedFit,
+                                                                "RAV-491: PiP enter ignores stale full-tab frames and reveals immediately once a PiP-sized frame paints");
+
+                                                            // (2) Return to tab restores CSS before reparent, holds the return cover across
+                                                            //     stale PiP-sized frames, and cross-fades cleanly once the full-tab frame paints.
+                                                            auto* pipPlaceholder = findVisualItem(
+                                                                webCanvas,
+                                                                QStringLiteral("pipSourcePlaceholder_%1").arg(vidTab));
+                                                            QVariant bodyVar;
+                                                            QMetaObject::invokeMethod(webCanvas, "pageBodyForTab",
+                                                                Q_RETURN_ARG(QVariant, bodyVar), Q_ARG(QVariant, vidTab));
+                                                            auto* vidPaneBody = qobject_cast<QQuickItem*>(bodyVar.value<QObject*>());
+
+                                                            mediaCtrl->exitPip(false);
+                                                            QCoreApplication::processEvents();
+                                                            bool const pipFadedOut = wait_until([&]() {
+                                                                return !pipWin->isVisible() && vidWebView && !vidWebView->pipHosted();
+                                                            }, 500, PollMode::Animation);
+                                                            bool const coverHeldAfterReparent = pipFadedOut
+                                                                && !mediaCtrl->hasPendingPipCssRestoreForTesting()
+                                                                && vidPaneBody != nullptr
+                                                                && vidPaneBody->property("pipReturning").toBool()
+                                                                && pipPlaceholder != nullptr && pipPlaceholder->isVisible();
+                                                            emitFrameForSize(pipWin->width(), pipWin->height());
+                                                            QCoreApplication::processEvents();
+                                                            bool const ignoredStalePipFrame = vidPaneBody != nullptr
+                                                                && vidPaneBody->property("pipReturning").toBool()
+                                                                && pipPlaceholder != nullptr && pipPlaceholder->isVisible();
+                                                            if (vidWebView)
+                                                                emitFrameForSize(qRound(vidWebView->width()), qRound(vidWebView->height()));
+                                                            QCoreApplication::processEvents();
+                                                            bool const releasedOnFullFrame = vidPaneBody != nullptr
+                                                                && !vidPaneBody->property("pipReturning").toBool();
+                                                            bool const coverFadedAway = wait_until([&]() {
+                                                                return !pipPlaceholder || !pipPlaceholder->isVisible();
+                                                            }, 500, PollMode::Animation);
+                                                            check(coverHeldAfterReparent && ignoredStalePipFrame && releasedOnFullFrame && coverFadedAway,
+                                                                "RAV-491: PiP exit restores CSS before reparent, holds cover across stale PiP frames, and cross-fades cleanly on full-tab frame");
+
+                                                            // (3) Returning from another tab via animated "Back to Tab" completes cleanly
+                                                            //     with bounded fallback timeouts even when no new frame arrives.
+                                                            tabMgr->activateTab(docTab);
+                                                            QCoreApplication::processEvents();
+                                                            mediaCtrl->enterPip(vidTab);
+                                                            bool const fallbackEntered = wait_until([&]() {
+                                                                return pipWin->isVisible()
+                                                                    && pipWin->property("cardOpacity").toReal() >= 0.99;
+                                                            }, 600, PollMode::Animation);
+                                                            QMetaObject::invokeMethod(pipWin, "requestAnimatedExit", Q_ARG(QVariant, QStringLiteral("return")));
+                                                            bool const returnedAndCleared = wait_until([&]() {
+                                                                return !pipWin->isVisible()
+                                                                    && !mediaCtrl->pipActive()
+                                                                    && tabMgr->activeTabId() == vidTab
+                                                                    && vidPaneBody != nullptr
+                                                                    && !vidPaneBody->property("pipReturning").toBool()
+                                                                    && (!pipPlaceholder || !pipPlaceholder->isVisible());
+                                                            }, 900, PollMode::Animation);
+                                                            check(fallbackEntered && returnedAndCleared,
+                                                                "RAV-491: Back-to-Tab animated return completes cleanly via bounded fallback timers with zero hangs");
+
+                                                            // (4) Reduced Motion also waits for a fitting frame and uses opacity fade only
+                                                            //     (cardScale stays 1.0 throughout enter and exit).
+                                                            Ravel::RavelConfig::instance()->loadFromTomlStrings(
+                                                                QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"reduced\"\n"));
+                                                            QCoreApplication::processEvents();
+                                                            mediaCtrl->enterPip(vidTab);
+                                                            QCoreApplication::processEvents();
+                                                            bool const reducedWaitsNoScale = pipWin->isVisible()
+                                                                && pipWin->property("_waitingForEnterFrame").toBool()
+                                                                && pipWin->property("cardOpacity").toReal() <= 0.05
+                                                                && std::abs(pipWin->property("cardScale").toReal() - 1.0) < 0.001;
+                                                            emitFrameForSize(pipWin->width(), pipWin->height());
+                                                            bool const reducedEntered = wait_until([&]() {
+                                                                return pipWin->property("cardOpacity").toReal() >= 0.99
+                                                                    && std::abs(pipWin->property("cardScale").toReal() - 1.0) < 0.001;
+                                                            }, 500, PollMode::Animation);
+                                                            mediaCtrl->exitPip(false);
+                                                            bool const reducedExited = wait_until([&]() {
+                                                                return !pipWin->isVisible()
+                                                                    && (!pipPlaceholder || !pipPlaceholder->isVisible())
+                                                                    && std::abs(pipWin->property("cardScale").toReal() - 1.0) < 0.001;
+                                                            }, 800, PollMode::Animation);
+                                                            check(reducedWaitsNoScale && reducedEntered && reducedExited,
+                                                                "RAV-491: reduced motion waits for fitting PiP frame and fades smoothly without scaling");
+
+                                                            tabMgr->activateTab(docTab);
+                                                            QCoreApplication::processEvents();
+                                                        }
 
                                                         Ravel::RavelConfig::instance()->loadFromTomlStrings(
                                                             QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"off\"\n"));
