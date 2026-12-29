@@ -3912,10 +3912,9 @@ bool MediaController::enterPipInternal(int tabId, bool openedByAuto, PipOptions 
     if (m_pipActive && m_pipTabId == targetTabId) {
         if (!openedByAuto) {
             m_pipOpenedByAuto = false;
-            if (m_pipOptions != options) {
-                m_pipOptions = options;
-                emit pipStateChanged();
-            }
+            m_pipOptions = options;
+            ++m_pipSessionGeneration;
+            emit pipStateChanged();
         }
         return true;
     }
@@ -3957,6 +3956,7 @@ bool MediaController::enterPipInternal(int tabId, bool openedByAuto, PipOptions 
     m_pipOptions = options;
     m_pipActive = true;
     m_pipOpenedByAuto = openedByAuto;
+    ++m_pipSessionGeneration;
     auto& pipSt = m_tabStates[targetTabId];
     pipSt.tabId = targetTabId;
     if (tab->isEssential && pipSt.startedWorkspaceId.isEmpty()) {

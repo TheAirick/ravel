@@ -45,6 +45,22 @@ Window {
     property real cardOpacity: 1.0
     property real cardScale: 1.0
     property bool _waitingForEnterFrame: false
+    property bool _enterFrameReady: false
+    property Item _fittedFrameView: null
+    property int _fittedFramePixelW: -1
+    property int _fittedFramePixelH: -1
+    property var _activePipSessionGen: 0
+    readonly property bool pipSurfaceTransitioning: _waitingForEnterFrame
+        || enterTransitionAnim.running
+        || pipTransitionExiting
+        || exitTransitionAnim.running
+        || cardOpacity < 0.995
+    readonly property bool _waitingForPlacement: hyprlandPlacement.hyprlandActive
+        && (!externallyDocked || externalRect.width > 0)
+        && (!hyprlandPlacement.placementApplied
+            || (hyprlandPlacement.placedRect.width > 0
+                && (Math.abs(pipWin.width - hyprlandPlacement.placedRect.width) > 2
+                    || Math.abs(pipWin.height - hyprlandPlacement.placedRect.height) > 2)))
     property string _pendingExitAction: ""
     property Item _hostedWebView: null
     // Keep the shown window's policy through the exit fade. The controller
@@ -161,12 +177,71 @@ Window {
         var found = null
         var kids = pipVideoHost.children
         for (var i = 0; i < kids.length; ++i) {
-            if (kids[i] && kids[i].framePainted !== undefined) {
-                found = kids[i]
+            var child = kids[i]
+            if (child && child.framePainted !== undefined
+                    && (pipWin.transitionPipTabId < 0 || child.tabId === pipWin.transitionPipTabId)) {
+                found = child
                 break
             }
         }
-        _hostedWebView = found
+        if (_hostedWebView !== found) {
+            _hostedWebView = found
+            invalidateFittedFrame()
+        }
+    }
+
+    function invalidateFittedFrame() {
+        _enterFrameReady = false
+        _fittedFrameView = null
+        _fittedFramePixelW = -1
+        _fittedFramePixelH = -1
+    }
+
+    function hasValidFittedFrame() {
+        return _hostedWebView !== null
+            && _fittedFrameView === _hostedWebView
+            && _fittedFramePixelW > 0
+            && _fittedFramePixelH > 0
+            && _hostedWebView.frameFitsView(_fittedFramePixelW, _fittedFramePixelH)
+    }
+
+    function recordFittedFrame(view, pixelW, pixelH) {
+        _fittedFrameView = view
+        _fittedFramePixelW = pixelW
+        _fittedFramePixelH = pixelH
+    }
+
+    function beginEnterWait() {
+        enterTransitionAnim.stop()
+        exitTransitionAnim.stop()
+        pipTransitionExiting = false
+        _pendingExitAction = ""
+        invalidateFittedFrame()
+        if (!Motion.fadesAllowed) {
+            enterFallbackTimer.stop()
+            _waitingForEnterFrame = false
+            _enterFrameReady = true
+            cardOpacity = 1.0
+            cardScale = 1.0
+            return
+        }
+        _waitingForEnterFrame = true
+        _enterFrameReady = false
+        cardOpacity = 0.0
+        cardScale = Motion.reducedMotion ? 1.0 : Motion.pipScale
+        enterFallbackTimer.restart()
+    }
+
+    function tryRevealPipCard() {
+        if (!pipWin._waitingForEnterFrame || !pipWin.visible || pipTransitionExiting)
+            return
+        if (!pipWin._enterFrameReady || pipWin._waitingForPlacement)
+            return
+        if (!pipWin.hasValidFittedFrame()) {
+            pipWin.invalidateFittedFrame()
+            return
+        }
+        pipWin.revealPipCard()
     }
 
     function revealPipCard() {
@@ -174,7 +249,8 @@ Window {
         if (!pipWin.visible || pipTransitionExiting)
             return
         _waitingForEnterFrame = false
-        if (Motion.reducedMotion) {
+        _enterFrameReady = false
+        if (!Motion.fadesAllowed) {
             enterTransitionAnim.stop()
             cardOpacity = 1.0
             cardScale = 1.0
@@ -193,6 +269,8 @@ Window {
         enterTransitionAnim.stop()
         exitTransitionAnim.stop()
         _waitingForEnterFrame = false
+        _enterFrameReady = false
+        invalidateFittedFrame()
         var pendingAction = _pendingExitAction
         _pendingExitAction = ""
         geometrySaveDebounce.stop()
@@ -201,15 +279,17 @@ Window {
         hoverHideTimer.stop()
         pipHovered = false
         scrubDragging = false
+        // RAV-491: Send CSS teardown BEFORE reparenting tabWebView back to MainWindow so
+        // WebContent removes PiP fullscreen styles prior to laying out the full-tab viewport.
+        if (pipWin.mediaController && pipWin.mediaController.finishPipExitCssRestore)
+            pipWin.mediaController.finishPipExitCssRestore()
         pipTransitionExiting = false
         transitionPipTabId = -1
         _geometryInitialized = false
         cardOpacity = 0.0
-        cardScale = 0.94
+        cardScale = Motion.reducedMotion ? 1.0 : Motion.pipScale
         pipWin.visible = false
         hyprlandPlacement.onPipHidden()
-        if (pipWin.mediaController && pipWin.mediaController.finishPipExitCssRestore)
-            pipWin.mediaController.finishPipExitCssRestore()
         if (pendingAction === "return" && pipWin.mediaController)
             pipWin.mediaController.returnToPipTab()
         else if (pendingAction === "dismiss" && pipWin.mediaController)
@@ -220,12 +300,13 @@ Window {
         enterFallbackTimer.stop()
         enterTransitionAnim.stop()
         _waitingForEnterFrame = false
+        _enterFrameReady = false
         geometrySaveDebounce.stop()
         persistCurrentGeometry(true)
         hoverHideTimer.stop()
         pipHovered = false
         scrubDragging = false
-        if (Motion.reducedMotion || mainWindowClosing || !pipWin.visible) {
+        if (!Motion.fadesAllowed || mainWindowClosing || !pipWin.visible) {
             finishExitTransitionImmediately()
             return
         }
@@ -234,7 +315,7 @@ Window {
     }
 
     function requestAnimatedExit(action) {
-        if (!pipWin.visible || Motion.reducedMotion || mainWindowClosing) {
+        if (!pipWin.visible || !Motion.fadesAllowed || mainWindowClosing) {
             _pendingExitAction = ""
             if (action === "return" && pipWin.mediaController)
                 pipWin.mediaController.returnToPipTab()
@@ -261,11 +342,23 @@ Window {
     function syncPipVisibility() {
         var wantVisible = (mediaController !== null && mediaController.pipActive)
         if (wantVisible) {
-            transitionPipTabId = mediaController.pipTabId
+            var prevTabId = transitionPipTabId
+            var nextTabId = mediaController.pipTabId
+            var sessionGen = mediaController.pipSessionGeneration
             var rect = mediaController.pipExternalRect
             var reposition = externallyDocked !== mediaController.pipExternallyDocked
                 || externalRect.x !== rect.x || externalRect.y !== rect.y
                 || externalRect.width !== rect.width || externalRect.height !== rect.height
+            var tabChanged = (prevTabId !== nextTabId)
+            var sameSessionUpdate = (sessionGen === _activePipSessionGen) && !tabChanged && !reposition
+
+            // RAV-491: A routine media probe / playback update emits pipStateChanged for the
+            // same session; never let it cancel an in-progress user Back-to-Tab or Close exit.
+            if (pipTransitionExiting && _pendingExitAction.length > 0 && sameSessionUpdate)
+                return
+
+            transitionPipTabId = nextTabId
+            _activePipSessionGen = sessionGen
             if (reposition || !pipWin.visible) {
                 geometrySaveDebounce.stop()
                 _geometryInitialized = false
@@ -273,35 +366,39 @@ Window {
                 externallyDocked = mediaController.pipExternallyDocked
                 externalRect = rect
                 applyInitialGeometry()
-                if (pipWin.visible)
+                if (pipWin.visible) {
+                    invalidateFittedFrame()
                     startPlacement()
+                }
             }
             noFocus = mediaController.pipNoFocus
             if (pipTransitionExiting) {
-                exitTransitionAnim.stop()
-                _pendingExitAction = ""
-                pipTransitionExiting = false
-                revealPipCard()
+                var canReverseFade = !tabChanged && !reposition && hasValidFittedFrame() && !pipWin._waitingForPlacement
+                if (canReverseFade) {
+                    exitTransitionAnim.stop()
+                    _pendingExitAction = ""
+                    pipTransitionExiting = false
+                    revealPipCard()
+                } else {
+                    beginEnterWait()
+                    syncHostedWebViewRef()
+                }
                 return
             }
             if (!pipWin.visible) {
-                _pendingExitAction = ""
-                if (Motion.reducedMotion) {
-                    _waitingForEnterFrame = false
-                    cardOpacity = 1.0
-                    cardScale = 1.0
-                } else {
-                    _waitingForEnterFrame = true
-                    cardOpacity = 0.0
-                    cardScale = 0.94
-                    enterFallbackTimer.restart()
-                }
+                beginEnterWait()
                 pipWin.visible = true
                 startPlacement()
                 syncHostedWebViewRef()
+            } else if (tabChanged) {
+                beginEnterWait()
+                syncHostedWebViewRef()
+            } else if (reposition && (_waitingForEnterFrame || enterTransitionAnim.running || cardOpacity < 0.995)) {
+                beginEnterWait()
+                syncHostedWebViewRef()
             }
         } else if (pipWin.visible) {
-            if (Motion.reducedMotion || mainWindowClosing) {
+            if (!Motion.fadesAllowed || mainWindowClosing) {
                 finishExitTransitionImmediately()
                 return
             }
@@ -313,6 +410,7 @@ Window {
             pipTransitionExiting = false
             transitionPipTabId = -1
             _pendingExitAction = ""
+            invalidateFittedFrame()
         }
     }
 
@@ -323,14 +421,18 @@ Window {
         objectName: "hyprlandPipPlacement"
         targetWindow: pipWin
         geometryStore: pipWin.geometryStore
+        onPlacementAppliedChanged: {
+            if (placementApplied && pipWin._waitingForEnterFrame)
+                pipWin.tryRevealPipCard()
+        }
     }
 
-    // Keep PiP video CSS applied during the 130ms exit fade so the card fades out cleanly
-    // instead of flashing the normal webpage layout mid-fade (RAV-30).
+    // Keep PiP video CSS applied during the exit fade so the card fades out cleanly
+    // instead of flashing the normal webpage layout mid-fade (RAV-30, RAV-491).
     Binding {
         target: pipWin.mediaController
         property: "deferPipCssRestore"
-        value: pipWin.visible && !Motion.reducedMotion && !pipWin.mainWindowClosing
+        value: pipWin.visible && Motion.fadesAllowed && !pipWin.mainWindowClosing
         when: pipWin.mediaController !== null
     }
 
@@ -343,16 +445,28 @@ Window {
 
     Connections {
         target: pipWin._hostedWebView
-        function onFramePainted() {
-            if (pipWin._waitingForEnterFrame)
-                pipWin.revealPipCard()
+        ignoreUnknownSignals: true
+        // RAV-491: Reveal only after a frame matching PipWindow's viewport pixel size arrives
+        // (ignoring stale full-tab frames still in flight from before reparent/CSS).
+        function onFramePainted(frameWidth, frameHeight) {
+            var view = pipWin._hostedWebView
+            if (!view || !view.frameFitsView(frameWidth, frameHeight))
+                return
+            pipWin.recordFittedFrame(view, frameWidth, frameHeight)
+            if (pipWin._waitingForEnterFrame) {
+                pipWin._enterFrameReady = true
+                pipWin.tryRevealPipCard()
+            }
+        }
+        function onPageViewUnloaded() {
+            pipWin.invalidateFittedFrame()
         }
     }
 
     Timer {
         id: enterFallbackTimer
         objectName: "pipEnterFallbackTimer"
-        interval: 80
+        interval: Motion.pipEnterFrameWait
         repeat: false
         onTriggered: {
             if (pipWin._waitingForEnterFrame)
@@ -367,15 +481,17 @@ Window {
             target: pipWin
             property: "cardOpacity"
             to: 1.0
-            duration: Motion.ms(180)
-            easing.type: Easing.OutCubic
+            duration: Motion.pipEnterFade
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: Motion.easeOutCurve
         }
         NumberAnimation {
             target: pipWin
             property: "cardScale"
             to: 1.0
-            duration: Motion.ms(180)
-            easing.type: Easing.OutCubic
+            duration: Motion.pipEnter
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: Motion.easeOutCurve
         }
     }
 
@@ -386,15 +502,17 @@ Window {
             target: pipWin
             property: "cardOpacity"
             to: 0.0
-            duration: Motion.ms(130)
-            easing.type: Easing.OutCubic
+            duration: Motion.pipExitFade
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: Motion.leaveCurve
         }
         NumberAnimation {
             target: pipWin
             property: "cardScale"
-            to: 0.94
-            duration: Motion.ms(130)
-            easing.type: Easing.OutCubic
+            to: Motion.reducedMotion ? 1.0 : Motion.pipScale
+            duration: Motion.pipExit
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: Motion.leaveCurve
         }
         onFinished: {
             if (pipWin.pipTransitionExiting)
@@ -452,6 +570,10 @@ Window {
 
     onVisibleChanged: {
         if (!visible) {
+            enterFallbackTimer.stop()
+            _waitingForEnterFrame = false
+            _enterFrameReady = false
+            invalidateFittedFrame()
             geometrySaveDebounce.stop()
             if (_geometryInitialized) {
                 persistCurrentGeometry(true)
@@ -483,7 +605,16 @@ Window {
         }
     }
 
+    onScreenChanged: {
+        if (!hasValidFittedFrame())
+            invalidateFittedFrame()
+    }
+
     onWidthChanged: {
+        if (!hasValidFittedFrame())
+            invalidateFittedFrame()
+        if (visible && _waitingForEnterFrame)
+            tryRevealPipCard()
         if (visible && _geometryInitialized) {
             if (hyprlandPlacement.hyprlandActive)
                 hyprlandPlacement.scheduleGeometryCapture()
@@ -492,6 +623,10 @@ Window {
     }
 
     onHeightChanged: {
+        if (!hasValidFittedFrame())
+            invalidateFittedFrame()
+        if (visible && _waitingForEnterFrame)
+            tryRevealPipCard()
         if (visible && _geometryInitialized) {
             if (hyprlandPlacement.hyprlandActive)
                 hyprlandPlacement.scheduleGeometryCapture()

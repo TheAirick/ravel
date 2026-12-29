@@ -247,6 +247,16 @@ QtObject {
     readonly property real pageSettleOpacity: 0.6                   // never from 0: no blank pane
     readonly property int pageFrameWait: 80                         // longest wait for the page's first frame at its new size
 
+    // RAV-491: Picture-in-Picture enter & return-to-tab transitions (zero black flash on reparent/resize).
+    readonly property int pipEnter: ms(180)
+    readonly property int pipEnterFade: fade(180)
+    readonly property int pipExit: ms(130)
+    readonly property int pipExitFade: fade(130)
+    readonly property real pipScale: 0.94
+    readonly property int pipEnterFrameWait: 160                    // NOT scaled: bounded wait for PiP-sized frame + placement
+    readonly property int pipReturnFrameWait: 180                   // NOT scaled: bounded wait for restored full-tab frame
+    readonly property int pipReturnFade: fade(120)                  // smooth cross-fade off the return cover once frame is ready
+
     // RAV-62 sidebar media player: the funnel, the stack and the strip's media dot (design §6).
     readonly property int mediaFunnelMouth: quick              // emilEaseOut grow, easeInOutCurve close
     readonly property int mediaFunnelNeckDelay: rowFadeDelay

@@ -46,6 +46,7 @@ class HyprlandPipPlacement : public QObject {
     Q_PROPERTY(int maxWidth READ maxWidth NOTIFY screenBoundsChanged)
     Q_PROPERTY(int maxHeight READ maxHeight NOTIFY screenBoundsChanged)
     Q_PROPERTY(bool placementApplied READ placementApplied NOTIFY placementAppliedChanged)
+    Q_PROPERTY(QRect placedRect READ placedRect NOTIFY placementAppliedChanged)
 
 public:
     static constexpr char const* kDefaultPipTitle = "Picture-in-Picture \u2014 Ravel";
@@ -133,6 +134,11 @@ public:
         QPoint const& targetPos,
         QSize const& targetSize);
     static bool responseRequiresLuaDispatch(QByteArray const& response);
+    static bool isPlacementCommandAccepted(QByteArray const& response, bool isLuaEval);
+    static bool clientMatchesTarget(
+        HyprClient const& client,
+        QString const& expectedAddress,
+        QRect const& expectedRect);
 
     // Local Unix-domain socket IPC helper with strict non-blocking connect/read/write timeout.
     static QByteArray sendIpcCommand(
@@ -151,6 +157,7 @@ public:
     int maxWidth() const { return maxSizeForScreen(currentScreenSize()).width(); }
     int maxHeight() const { return maxSizeForScreen(currentScreenSize()).height(); }
     bool placementApplied() const { return m_placementApplied; }
+    QRect placedRect() const { return m_placedRect; }
 
     Q_INVOKABLE void onPipShown(
         int desiredWidth,
@@ -169,7 +176,7 @@ public:
     Q_INVOKABLE void setSocketPathOverrideForTesting(QString const& socketPath);
     Q_INVOKABLE void setSimulateWaylandForTesting(bool simulated);
     Q_INVOKABLE void setExpectedPidForTesting(qint64 pid);
-    bool pollActiveForTesting() const { return m_pollTimer.isActive() || m_pollQueryInFlight; }
+    bool pollActiveForTesting() const { return m_pollTimer.isActive() || m_pollQueryInFlight || m_placementDispatchInFlight; }
 
 signals:
     void targetWindowChanged();
@@ -183,11 +190,13 @@ private:
     QString expectedWindowTitle() const;
     qint64 expectedPid() const;
     QSize currentScreenSize() const;
+    void invalidateCurrentShow();
     void pollOnce();
     void handlePollResponse(
         quint64 generation,
         QByteArray const& clientsJson,
         QByteArray const& monitorsJson);
+    void handlePlacementApplied(quint64 generation, bool ok, QRect const& appliedRect);
     void captureGeometryAsync();
     void applyCapturedClient(HyprClient const& client, bool saveImmediately);
 
@@ -200,9 +209,11 @@ private:
     qint64 m_expectedPidOverride { -1 };
 
     std::shared_ptr<std::atomic<bool>> m_alive { std::make_shared<std::atomic<bool>>(true) };
+    std::shared_ptr<std::atomic<bool>> m_showToken;
     quint64 m_showGeneration { 0 };
     bool m_cancelledByUserInteraction { false };
     bool m_pollQueryInFlight { false };
+    bool m_placementDispatchInFlight { false };
     bool m_captureInFlight { false };
     int m_pollElapsedMs { 0 };
 

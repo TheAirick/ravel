@@ -64,10 +64,20 @@ HyprlandPipPlacement::HyprlandPipPlacement(QObject* parent)
 
 HyprlandPipPlacement::~HyprlandPipPlacement()
 {
+    invalidateCurrentShow();
     if (m_alive)
         m_alive->store(false, std::memory_order_release);
     m_pollTimer.stop();
     m_captureDebounceTimer.stop();
+}
+
+void HyprlandPipPlacement::invalidateCurrentShow()
+{
+    if (m_showToken) {
+        m_showToken->store(false, std::memory_order_release);
+        m_showToken.reset();
+    }
+    ++m_showGeneration;
 }
 
 bool HyprlandPipPlacement::isDisabledByEnvironment()
@@ -386,6 +396,52 @@ bool HyprlandPipPlacement::responseRequiresLuaDispatch(QByteArray const& respons
         || response.startsWith("error:");
 }
 
+bool HyprlandPipPlacement::isPlacementCommandAccepted(QByteArray const& response, bool isLuaEval)
+{
+    QByteArray const trimmed = response.trimmed();
+    if (trimmed.isEmpty() || responseRequiresLuaDispatch(trimmed))
+        return false;
+
+    QList<QByteArray> const lines = trimmed.split('\n');
+    bool sawLine = false;
+    for (QByteArray const& rawLine : lines) {
+        QByteArray const line = rawLine.trimmed().toLower();
+        if (line.isEmpty())
+            continue;
+        sawLine = true;
+        if (!isLuaEval) {
+            if (line != "ok")
+                return false;
+        } else {
+            if (line.startsWith("error")
+                || line.contains("error:")
+                || line.contains("invalid")
+                || line.contains("unknown")
+                || line.contains("failed")) {
+                return false;
+            }
+        }
+    }
+    return sawLine;
+}
+
+bool HyprlandPipPlacement::clientMatchesTarget(
+    HyprClient const& client,
+    QString const& expectedAddress,
+    QRect const& expectedRect)
+{
+    if (!expectedAddress.isEmpty() && client.address != expectedAddress)
+        return false;
+    if (!client.mapped || client.hidden || !client.floating || !client.pinned)
+        return false;
+    constexpr int kPositionTolerancePx = 4;
+    constexpr int kSizeTolerancePx = 2;
+    return std::abs(client.x - expectedRect.x()) <= kPositionTolerancePx
+        && std::abs(client.y - expectedRect.y()) <= kPositionTolerancePx
+        && std::abs(client.width - expectedRect.width()) <= kSizeTolerancePx
+        && std::abs(client.height - expectedRect.height()) <= kSizeTolerancePx;
+}
+
 QByteArray HyprlandPipPlacement::sendIpcCommand(
     QString const& socketPath,
     QByteArray const& command,
@@ -577,11 +633,13 @@ void HyprlandPipPlacement::onPipShown(
     QRect const& externalRect)
 {
     m_externallyDocked = externallyDocked;
-    ++m_showGeneration;
+    invalidateCurrentShow();
+    m_showToken = std::make_shared<std::atomic<bool>>(true);
     m_pollTimer.stop();
     m_captureDebounceTimer.stop();
     m_cancelledByUserInteraction = false;
     m_pollQueryInFlight = false;
+    m_placementDispatchInFlight = false;
     m_pollElapsedMs = 0;
 
     bool const prevApplied = m_placementApplied;
@@ -607,11 +665,12 @@ void HyprlandPipPlacement::onPipShown(
 
 void HyprlandPipPlacement::onPipHidden()
 {
-    ++m_showGeneration;
+    invalidateCurrentShow();
     m_pollTimer.stop();
     m_captureDebounceTimer.stop();
     m_cancelledByUserInteraction = true;
     m_pollQueryInFlight = false;
+    m_placementDispatchInFlight = false;
     bool const hadState = m_placementApplied;
     m_placementApplied = false;
     m_placedRect = QRect();
@@ -623,9 +682,10 @@ void HyprlandPipPlacement::notifyUserInteractionStarted()
 {
     if (!m_cancelledByUserInteraction) {
         m_cancelledByUserInteraction = true;
-        ++m_showGeneration;
+        invalidateCurrentShow();
         m_pollTimer.stop();
         m_pollQueryInFlight = false;
+        m_placementDispatchInFlight = false;
     }
 }
 
@@ -648,14 +708,18 @@ void HyprlandPipPlacement::pollOnce()
     m_pollQueryInFlight = true;
     quint64 const generation = m_showGeneration;
     auto alive = m_alive;
+    auto showToken = m_showToken;
     QPointer<HyprlandPipPlacement> safeSelf(this);
 
-    QThreadPool::globalInstance()->start(QRunnable::create([sock, generation, alive, safeSelf]() {
-        if (!alive || !alive->load(std::memory_order_acquire))
+    QThreadPool::globalInstance()->start(QRunnable::create([sock, generation, alive, showToken, safeSelf]() {
+        if (!alive || !alive->load(std::memory_order_acquire)
+            || !showToken || !showToken->load(std::memory_order_acquire))
             return;
         QByteArray const clientsJson = sendIpcCommand(sock, QByteArrayLiteral("j/clients"), kSocketTimeoutMs);
+        if (!alive->load(std::memory_order_acquire) || !showToken->load(std::memory_order_acquire))
+            return;
         QByteArray const monitorsJson = sendIpcCommand(sock, QByteArrayLiteral("j/monitors"), kSocketTimeoutMs);
-        if (!alive->load(std::memory_order_acquire))
+        if (!alive->load(std::memory_order_acquire) || !showToken->load(std::memory_order_acquire))
             return;
         if (auto* app = QCoreApplication::instance()) {
             QMetaObject::invokeMethod(
@@ -711,27 +775,91 @@ void HyprlandPipPlacement::handlePollResponse(
     if (sock.isEmpty())
         return;
 
-    m_placedRect = QRect(targetPos, targetSize);
-    m_placementApplied = true;
-    emit placementAppliedChanged();
-
+    m_placementDispatchInFlight = true;
+    QRect const expectedRect(targetPos, targetSize);
+    QString const targetAddress = clientOpt->address;
+    qint64 const pid = expectedPid();
+    QString const title = expectedWindowTitle();
     bool const isOverrideSocket = !m_socketPathOverride.isEmpty();
     auto alive = m_alive;
-    QThreadPool::globalInstance()->start(QRunnable::create([sock, batchCmd, luaCmd, isOverrideSocket, alive]() {
-        if (!alive || !alive->load(std::memory_order_acquire))
-            return;
-        static std::atomic<bool> s_preferLuaDispatch { false };
-        if (!isOverrideSocket && s_preferLuaDispatch.load(std::memory_order_acquire)) {
-            sendIpcCommand(sock, luaCmd, kSocketTimeoutMs);
-            return;
-        }
-        QByteArray const resp = sendIpcCommand(sock, batchCmd, kSocketTimeoutMs);
-        if (responseRequiresLuaDispatch(resp)) {
-            if (!isOverrideSocket)
-                s_preferLuaDispatch.store(true, std::memory_order_release);
-            sendIpcCommand(sock, luaCmd, kSocketTimeoutMs);
-        }
-    }));
+    auto showToken = m_showToken;
+    QPointer<HyprlandPipPlacement> safeSelf(this);
+
+    QThreadPool::globalInstance()->start(QRunnable::create(
+        [sock, batchCmd, luaCmd, isOverrideSocket, alive, showToken, safeSelf, generation, expectedRect, targetAddress, pid, title]() {
+            auto stillActive = [&]() {
+                return alive && alive->load(std::memory_order_acquire)
+                    && showToken && showToken->load(std::memory_order_acquire);
+            };
+            if (!stillActive())
+                return;
+
+            static std::atomic<bool> s_preferLuaDispatch { false };
+            bool usedLua = false;
+            QByteArray resp;
+            if (!isOverrideSocket && s_preferLuaDispatch.load(std::memory_order_acquire)) {
+                usedLua = true;
+                resp = sendIpcCommand(sock, luaCmd, kSocketTimeoutMs);
+            } else {
+                resp = sendIpcCommand(sock, batchCmd, kSocketTimeoutMs);
+                if (!stillActive())
+                    return;
+                if (responseRequiresLuaDispatch(resp)) {
+                    if (!isOverrideSocket)
+                        s_preferLuaDispatch.store(true, std::memory_order_release);
+                    usedLua = true;
+                    resp = sendIpcCommand(sock, luaCmd, kSocketTimeoutMs);
+                }
+            }
+            if (!stillActive())
+                return;
+
+            bool verifiedOk = false;
+            QRect appliedRect;
+            if (isPlacementCommandAccepted(resp, usedLua)) {
+                constexpr int kMaxVerifyAttempts = 3;
+                constexpr int kVerifyRetryDelayMs = 15;
+                for (int attempt = 0; attempt < kMaxVerifyAttempts && stillActive(); ++attempt) {
+                    if (attempt > 0)
+                        ::poll(nullptr, 0, kVerifyRetryDelayMs);
+                    if (!stillActive())
+                        return;
+                    QByteArray const verifyJson = sendIpcCommand(sock, QByteArrayLiteral("j/clients"), kSocketTimeoutMs);
+                    if (!stillActive())
+                        return;
+                    auto const verified = findPipClientInJson(verifyJson, pid, title);
+                    if (verified.has_value() && clientMatchesTarget(*verified, targetAddress, expectedRect)) {
+                        appliedRect = QRect(verified->x, verified->y, verified->width, verified->height);
+                        verifiedOk = true;
+                        break;
+                    }
+                }
+            }
+            if (!stillActive())
+                return;
+
+            if (auto* app = QCoreApplication::instance()) {
+                QMetaObject::invokeMethod(
+                    app,
+                    [safeSelf, generation, verifiedOk, appliedRect]() {
+                        if (safeSelf)
+                            safeSelf->handlePlacementApplied(generation, verifiedOk, appliedRect);
+                    },
+                    Qt::QueuedConnection);
+            }
+        }));
+}
+
+void HyprlandPipPlacement::handlePlacementApplied(quint64 generation, bool ok, QRect const& appliedRect)
+{
+    if (generation != m_showGeneration)
+        return;
+    m_placementDispatchInFlight = false;
+    if (!ok || m_cancelledByUserInteraction || !m_targetWindow || !m_targetWindow->isVisible())
+        return;
+    m_placedRect = appliedRect;
+    m_placementApplied = true;
+    emit placementAppliedChanged();
 }
 
 void HyprlandPipPlacement::captureGeometryAsync()
