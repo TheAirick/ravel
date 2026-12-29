@@ -267,6 +267,8 @@ public:
     // FIX-04 (ROUTE-01): Returns true for local paths (/..., ~/..., ./...), schemeless
     // user:pass@host credentials, or non-web scheme:// URIs that must NEVER leak to a search engine.
     Q_INVOKABLE static bool isSensitiveNonSearchInput(QString const& raw);
+    // Single source of truth for QML/JS (StartSuggestions.js) mirroring classifyTypedText().
+    Q_INVOKABLE static QVariantMap classifyTypedInput(QString const& raw);
 
     // RAV-223: the one rule for what typed text means, used by the address bar, the command palette,
     // the address box, the start page and Mini Ravel. Enter goes to an Address and searches for the

@@ -109,6 +109,38 @@ public:
         m_external_url_request_policy.allow_next_request();
     }
 
+    // FIX-04 (L4-01 / L4-51): Identify the exact RavelPageView synchronously resolving an
+    // external URL request in ViewImplementation::handle_external_url(). Returns std::nullopt
+    // (failing closed) when ownership is unavailable or ambiguous across multiple views.
+    struct PendingExternalUrlRequester {
+        QPointer<RavelWebViewItem> view;
+        QString initiatorOrigin;
+    };
+    static std::optional<PendingExternalUrlRequester> findResolvingExternalUrlRequester()
+    {
+        RavelPageView* matched = nullptr;
+        for (RavelPageView* pv : live_views()) {
+            if (!pv || !pv->m_external_url_confirmation_pending)
+                continue;
+            if (pv->m_owner && pv->m_owner->externalAppPromptPending())
+                continue;
+            if (matched)
+                return std::nullopt;
+            matched = pv;
+        }
+        if (!matched || !matched->m_owner)
+            return std::nullopt;
+        QString origin;
+        if (matched->has_traversable()) {
+            auto const serialized = matched->traversable().active_document().origin().serialize();
+            auto const sv = serialized.bytes_as_string_view();
+            origin = QString::fromUtf8(sv.characters_without_null_termination(), static_cast<qsizetype>(sv.length()));
+        }
+        if (origin.isEmpty())
+            origin = matched->m_owner->url();
+        return PendingExternalUrlRequester { matched->m_owner, origin };
+    }
+
     // Whether a load of the host failed before, or is getting no answer right now.
     bool failed_before(URL::URL const& url) const
     {

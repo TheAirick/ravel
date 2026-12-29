@@ -110,6 +110,25 @@ inline bool is_blocked_about_webui_url(QString const& rawUrl, bool hasCertificat
     return true;
 }
 
+// UI-03: Returns true when a web page (non-file origin) attempts a page-initiated
+// navigation to a local `file:` URL, internal `ravel:` URL, `resource:` URL, or
+// disallowed `about:` WebUI URL. Trusted user-typed address-bar navigations to
+// `file://` and `ravel://settings` do not go through this page-initiated gate.
+inline bool is_blocked_page_initiated_url(QString const& targetUrl, QString const& sourceUrl = QString())
+{
+    if (is_blocked_about_webui_url(targetUrl, /*hasCertificateWarning=*/false))
+        return true;
+    QString const cleaned = strip_ascii_tab_or_newline(targetUrl.trimmed()).trimmed();
+    if (cleaned.startsWith(QStringLiteral("ravel:"), Qt::CaseInsensitive))
+        return true;
+    if (cleaned.startsWith(QStringLiteral("file:"), Qt::CaseInsensitive)) {
+        QString const src = strip_ascii_tab_or_newline(sourceUrl.trimmed()).trimmed();
+        if (!src.startsWith(QStringLiteral("file:"), Qt::CaseInsensitive))
+            return true;
+    }
+    return false;
+}
+
 // WHATWG special-scheme backslash normalization: strips embedded tab/CR/LF first, then
 // converts backslashes in the authority/path portion (before '?' or '#') of http/https/
 // ws/wss/ftp URLs to '/' so `https://evil.com\@bank.com/` and `ht\ttps://evil.com\@bank.com/`
@@ -158,9 +177,87 @@ inline QString normalize_special_scheme_url(QString const& raw)
     return normalized;
 }
 
+// WHATWG IPv4 number parser (pure QtCore, matching Ladybird URL::Parser) so octal, hex,
+// and shorthand IPv4 forms (0177.0.0.1, 0x7f000001, 127.1, 2130706433) canonicalize to
+// dotted-quad `a.b.c.d` consistently across DownloadGate, SiteControls, and CredentialMatcher.
+inline QString canonicalize_whatwg_ipv4_host(QString const& host)
+{
+    if (host.isEmpty() || host.contains(QLatin1Char(':')))
+        return host;
+    QStringList parts = host.split(QLatin1Char('.'));
+    if (!parts.isEmpty() && parts.last().isEmpty()) {
+        if (parts.size() > 1)
+            parts.removeLast();
+        else
+            return host;
+    }
+    if (parts.isEmpty() || parts.size() > 4)
+        return host;
+
+    auto parsePart = [](QString const& part, quint64& out) -> bool {
+        if (part.isEmpty())
+            return false;
+        int base = 10;
+        qsizetype start = 0;
+        if (part.size() >= 2 && part.at(0) == QLatin1Char('0')
+            && (part.at(1) == QLatin1Char('x') || part.at(1) == QLatin1Char('X'))) {
+            base = 16;
+            start = 2;
+        } else if (part.size() >= 2 && part.at(0) == QLatin1Char('0')) {
+            base = 8;
+            start = 1;
+        }
+        if (start == part.size()) {
+            out = 0;
+            return base == 16;
+        }
+        quint64 val = 0;
+        for (qsizetype i = start; i < part.size(); ++i) {
+            ushort const u = part.at(i).unicode();
+            int digit = -1;
+            if (u >= '0' && u <= '9')
+                digit = u - '0';
+            else if (base == 16 && u >= 'a' && u <= 'f')
+                digit = 10 + (u - 'a');
+            else if (base == 16 && u >= 'A' && u <= 'F')
+                digit = 10 + (u - 'A');
+            if (digit < 0 || digit >= base)
+                return false;
+            if (val > 0xFFFFFFFFULL)
+                return false;
+            val = val * static_cast<quint64>(base) + static_cast<quint64>(digit);
+        }
+        out = val;
+        return true;
+    };
+
+    quint64 nums[4] = {};
+    for (qsizetype i = 0; i < parts.size(); ++i) {
+        if (!parsePart(parts.at(i), nums[i]))
+            return host;
+    }
+    for (qsizetype i = 0; i + 1 < parts.size(); ++i) {
+        if (nums[i] > 255)
+            return host;
+    }
+    quint64 const lastLimit = 1ULL << (8 * (5 - parts.size()));
+    if (nums[parts.size() - 1] >= lastLimit)
+        return host;
+
+    quint64 ipv4 = nums[parts.size() - 1];
+    for (qsizetype i = 0; i + 1 < parts.size(); ++i)
+        ipv4 += nums[i] << (8 * (3 - i));
+
+    return QStringLiteral("%1.%2.%3.%4")
+        .arg((ipv4 >> 24) & 0xFF)
+        .arg((ipv4 >> 16) & 0xFF)
+        .arg((ipv4 >> 8) & 0xFF)
+        .arg(ipv4 & 0xFF);
+}
+
 // Canonical WHATWG origin key (`scheme://ascii-host[:non-default-port]`) for http/https
 // URLs (unwrapping `blob:http(s)://...` only when the inner scheme is http or https).
-// Preserves scheme, `www.`, and non-default ports so distinct origins never collide.
+// Preserves scheme, `www.`, IPv6 brackets, and non-default ports; rejects port 0.
 inline QString canonical_origin_key(QString const& rawUrl)
 {
     QString candidate = strip_ascii_tab_or_newline(rawUrl.trimmed()).trimmed();
@@ -187,6 +284,7 @@ inline QString canonical_origin_key(QString const& rawUrl)
         host.chop(1);
     if (host.isEmpty())
         return {};
+    host = canonicalize_whatwg_ipv4_host(host);
     int const port = parsed.port(-1);
     if (port != -1 && (port < 1 || port > 65535))
         return {};
@@ -254,8 +352,9 @@ inline QString display_host_for_url(QString const& rawUrl)
 // RAV-40 §2.2 + FIX-04 (L4-03 / L4-81 / L4-111): Two-tone URL pill display parts.
 // Returns { host, path, kind, secure, showMore }
 // kind: "web" | "insecure" | "file" | "internal" | "data" | "blob" | "unknown" | "blank"
-// `secure` is true ONLY for verified https:// web URLs (plus blank/internal browser pages),
-// NEVER for data:, blob:, resource:, file:, ftp:, http:, or unknown schemes.
+// `secure` is true ONLY when the URL itself uses the https:// web scheme; blank and internal
+// pages have their own separate presentation and never claim transport security.
+// Live UI security badges MUST combine this with verified activeWebView.connectionSecure (UI-06).
 inline QVariantMap url_display_parts(QString const& rawUrl)
 {
     QVariantMap out;
@@ -265,7 +364,7 @@ inline QVariantMap url_display_parts(QString const& rawUrl)
         out.insert(QStringLiteral("host"), QString());
         out.insert(QStringLiteral("path"), QString());
         out.insert(QStringLiteral("kind"), QStringLiteral("blank"));
-        out.insert(QStringLiteral("secure"), true);
+        out.insert(QStringLiteral("secure"), false);
         out.insert(QStringLiteral("showMore"), false);
         return out;
     }
@@ -278,7 +377,7 @@ inline QVariantMap url_display_parts(QString const& rawUrl)
         QString const pageTitle = settings_page_title(route.page);
         out.insert(QStringLiteral("path"), pageTitle.isEmpty() ? QString() : (QStringLiteral(" / ") + pageTitle));
         out.insert(QStringLiteral("kind"), QStringLiteral("internal"));
-        out.insert(QStringLiteral("secure"), true);
+        out.insert(QStringLiteral("secure"), false);
         out.insert(QStringLiteral("showMore"), !host.isEmpty());
         return out;
     }

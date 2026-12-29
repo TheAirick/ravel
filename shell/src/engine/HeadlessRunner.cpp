@@ -6,6 +6,7 @@
 #include "ContentBlockerBridge.h"
 #include "RavelWebApplication.h"
 #include "config/RavelConfig.h"
+#include "model/UrlDisplayParts.h"
 #include "StringUtils.h"
 
 #include <AK/JsonArray.h>
@@ -398,6 +399,11 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
     auto parsed_url = parse_user_url(rawUrl);
     if (!parsed_url.has_value()) {
         print_error_json("Invalid URL"sv);
+        return 1;
+    }
+    if (is_blocked_about_webui_url(rawUrl, /*hasCertificateWarning=*/false)
+        || is_blocked_about_webui_url(qstring_from_ak_string(parsed_url->serialize()), /*hasCertificateWarning=*/false)) {
+        print_error_json("Blocked internal URL"sv);
         return 1;
     }
 

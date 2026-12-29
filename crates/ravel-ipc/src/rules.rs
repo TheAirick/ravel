@@ -12,8 +12,10 @@
 
 use serde_json::{json, Map, Value as Json};
 use std::collections::HashMap;
+use std::ffi::CString;
 use std::fs;
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 pub const MAX_FILE_BYTES: usize = 256 * 1024;
@@ -485,9 +487,54 @@ fn split_url_for_glob(s: &str, sep_idx: usize) -> (&str, &str, &str) {
     (scheme, &after[..auth_end], &after[auth_end..])
 }
 
-/// Host-boundary-aware URL glob matcher (PREFIX-03): `*` in the authority segment never crosses
-/// `/`, `?`, `#`, or `@`, and a trailing host `*` (e.g. `https://bank.com*`) never matches a
-/// suffix-extended domain like `https://bank.com.evil.com/`.
+fn split_authority_host_port(auth: &str) -> (&str, &str) {
+    if auth.starts_with('[') {
+        match auth.find(']') {
+            None => (auth, ""),
+            Some(close) => {
+                let host = &auth[..=close];
+                let after = &auth[close + 1..];
+                let port = after.strip_prefix(':').unwrap_or("");
+                (host, port)
+            }
+        }
+    } else {
+        match auth.find(':') {
+            Some(colon) => (&auth[..colon], &auth[colon + 1..]),
+            None => (auth, ""),
+        }
+    }
+}
+
+fn match_host_glob(p_host: &str, t_host: &str) -> bool {
+    if t_host.is_empty() {
+        return false;
+    }
+    if p_host == "*" {
+        return true;
+    }
+    if let Some(prefix) = p_host.strip_suffix('*') {
+        if prefix.is_empty() {
+            return true;
+        }
+        if prefix.ends_with('.') {
+            let Some(last_dot) = t_host.rfind('.') else {
+                return false;
+            };
+            if last_dot + 1 >= t_host.len() {
+                return false;
+            }
+            return raw_glob_match(prefix, &t_host[..=last_dot]);
+        }
+        return raw_glob_match(prefix, t_host);
+    }
+    raw_glob_match(p_host, t_host)
+}
+
+/// Structured (scheme, host, port, tail) URL glob matcher (PREFIX-03): host and port are parsed
+/// and matched independently so `*` in a host pattern never crosses `/`, `?`, `#`, `:`, or `@`,
+/// and a trailing host `*` (e.g. `https://bank.test*`) never matches a suffix-extended domain
+/// like `https://bank.test.evil.test/`.
 pub fn glob_match(pattern: &str, text: &str) -> bool {
     let Some(p_sep) = pattern.find("://") else {
         return raw_glob_match(pattern, text);
@@ -507,36 +554,78 @@ pub fn glob_match(pattern: &str, text: &str) -> bool {
     if t_auth.contains('@') && !p_auth.contains('@') {
         return false;
     }
-    if p_auth == "*" {
-        return if p_tail.is_empty() {
-            true
-        } else {
-            raw_glob_match(p_tail, t_tail)
-        };
-    }
-    if let Some(prefix) = p_auth.strip_suffix('*') {
-        if prefix.is_empty() {
-            return if p_tail.is_empty() {
-                true
-            } else {
-                raw_glob_match(p_tail, t_tail)
-            };
-        }
-        let host_ok = t_auth == prefix
-            || (t_auth.starts_with(prefix) && t_auth.as_bytes().get(prefix.len()) == Some(&b':'));
-        if !host_ok {
-            return false;
-        }
-        return if p_tail.is_empty() {
-            true
-        } else {
-            raw_glob_match(p_tail, t_tail)
-        };
-    }
-    if !raw_glob_match(p_auth, t_auth) {
+
+    let (p_host, p_port) = split_authority_host_port(p_auth);
+    let (t_host, t_port) = split_authority_host_port(t_auth);
+
+    if !match_host_glob(p_host, t_host) {
         return false;
     }
+
+    let terminal_host_wild = p_port.is_empty() && p_tail.is_empty() && p_host.ends_with('*');
+    if terminal_host_wild {
+        return true;
+    }
+
+    if p_port.is_empty() {
+        if !t_port.is_empty() {
+            return false;
+        }
+    } else if !raw_glob_match(p_port, t_port) {
+        return false;
+    }
+
+    if p_tail.is_empty() && p_port.ends_with('*') {
+        return true;
+    }
     raw_glob_match(p_tail, t_tail)
+}
+
+/// PREFIX-06: Lexical + `O_NOFOLLOW` existing-directory component check beneath `home_dir`.
+/// Rejects symlinks or non-directories along any existing prefix of `~/Downloads` or
+/// `~/Documents`. Missing trailing directories (`ENOENT`) are allowed while `download_to`
+/// remains a dormant later action; any eventual write must re-enforce `O_NOFOLLOW` at open time.
+pub fn download_to_directory_safe(download_to: &str, home_dir: &Path) -> bool {
+    let t = download_to.trim();
+    if !download_to_valid(t) || home_dir.as_os_str().is_empty() {
+        return false;
+    }
+    let rel = &t[2..]; // strip leading "~/"
+    let Ok(home_c) = CString::new(home_dir.as_os_str().as_bytes()) else {
+        return false;
+    };
+    let mut cur_fd = unsafe {
+        libc::open(
+            home_c.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    if cur_fd < 0 {
+        let err = io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        return err == libc::ENOENT;
+    }
+    for comp in rel.split('/').filter(|s| !s.is_empty()) {
+        let Ok(comp_c) = CString::new(comp.as_bytes()) else {
+            unsafe { libc::close(cur_fd) };
+            return false;
+        };
+        let next_fd = unsafe {
+            libc::openat(
+                cur_fd,
+                comp_c.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if next_fd < 0 {
+            let err = io::Error::last_os_error().raw_os_error().unwrap_or(0);
+            unsafe { libc::close(cur_fd) };
+            return err == libc::ENOENT;
+        }
+        unsafe { libc::close(cur_fd) };
+        cur_fd = next_fd;
+    }
+    unsafe { libc::close(cur_fd) };
+    true
 }
 
 fn strip_star(host: &str) -> &str {
@@ -2544,6 +2633,61 @@ mod tests {
         ));
         assert!(glob_match("https://bank.test*", "https://bank.test/login"));
 
+        // Structured host+port wildcard positive & negative fixtures (mirroring C++ `test_rules.cpp`):
+        assert!(glob_match(
+            "https://*.bank.test:8443/*",
+            "https://sub.bank.test:8443/app"
+        ));
+        assert!(!glob_match(
+            "https://*.bank.test:8443/*",
+            "https://sub.bank.test:9443/app"
+        ));
+        assert!(!glob_match(
+            "https://*.bank.test:8443/*",
+            "https://sub.bank.test/app"
+        ));
+        assert!(!glob_match(
+            "https://*.bank.test:8443/*",
+            "https://bank.test.evil.test:8443/app"
+        ));
+        assert!(glob_match(
+            "https://*.bank.test:*/*",
+            "https://sub.bank.test:8443/app"
+        ));
+        assert!(glob_match(
+            "https://*.bank.test:*/*",
+            "https://sub.bank.test/app"
+        ));
+        assert!(!glob_match(
+            "https://*.bank.test:*/*",
+            "https://evil.test/.bank.test:8443/app"
+        ));
+        assert!(glob_match(
+            "https://bank.test:80*/*",
+            "https://bank.test:8080/app"
+        ));
+        assert!(!glob_match(
+            "https://bank.test:80*/*",
+            "https://bank.test:9080/app"
+        ));
+        assert!(!glob_match(
+            "https://bank.test:80*/*",
+            "https://bank.test/app"
+        ));
+        assert!(glob_match("https://[::1]:8443/*", "https://[::1]:8443/api"));
+        assert!(!glob_match(
+            "https://[::1]:8443/*",
+            "https://[::1]:9443/api"
+        ));
+        assert!(glob_match(
+            "https://www.youtube.com/watch*",
+            "https://www.youtube.com/watch?v=123"
+        ));
+        assert!(!glob_match(
+            "https://www.youtube.com/watch*",
+            "https://www.youtube.com:8443/watch?v=123"
+        ));
+
         // PREFIX-06: download_to strictly confined to ~/Downloads and ~/Documents
         let toml = "\
 [[rule]]\nhost = \"a.example\"\ndownload_to = \"/etc/cron.d\"\n\
@@ -2564,5 +2708,41 @@ mod tests {
         }
         assert_eq!(res.rules[5].download_to, "~/Downloads/Invoices");
         assert_eq!(res.rules[6].download_to, "~/Documents/Papers");
+
+        // PREFIX-06 O_NOFOLLOW existing-directory component checks (disposable root & nested symlinks)
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let fake_home = tmp.path().join("home");
+        let outside = tmp.path().join("outside");
+        fs::create_dir_all(fake_home.join("Downloads/Invoices")).expect("mkdir downloads");
+        fs::create_dir_all(&outside).expect("mkdir outside");
+        assert!(download_to_directory_safe(
+            "~/Downloads/Invoices",
+            &fake_home
+        ));
+        assert!(download_to_directory_safe(
+            "~/Downloads/FutureSub",
+            &fake_home
+        ));
+        std::os::unix::fs::symlink(&outside, fake_home.join("Downloads/Escape"))
+            .expect("nested symlink");
+        assert!(!download_to_directory_safe(
+            "~/Downloads/Escape",
+            &fake_home
+        ));
+        assert!(!download_to_directory_safe(
+            "~/Downloads/Escape/Sub",
+            &fake_home
+        ));
+        std::os::unix::fs::symlink(&outside, fake_home.join("Documents")).expect("root symlink");
+        assert!(!download_to_directory_safe("~/Documents", &fake_home));
+        assert!(!download_to_directory_safe(
+            "~/Documents/Papers",
+            &fake_home
+        ));
+        fs::write(fake_home.join("Downloads/NotADir"), b"x").expect("write file");
+        assert!(!download_to_directory_safe(
+            "~/Downloads/NotADir/Sub",
+            &fake_home
+        ));
     }
 }

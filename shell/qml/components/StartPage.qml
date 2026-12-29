@@ -1008,33 +1008,62 @@ Item {
                             font.hintingPreference: Font.PreferNoHinting
                             clip: true
                             maximumLength: 4096
-                            property int _prevEditLen: 0
+                            property string _lastSafeText: ""
+
+                            function _isSingleCharDelta(prev, next) {
+                                if (Math.abs(prev.length - next.length) > 1)
+                                    return false
+                                var p = 0
+                                while (p < prev.length && p < next.length && prev.charCodeAt(p) === next.charCodeAt(p))
+                                    p++
+                                var s = 0
+                                while (s < (prev.length - p) && s < (next.length - p)
+                                       && prev.charCodeAt(prev.length - 1 - s) === next.charCodeAt(next.length - 1 - s))
+                                    s++
+                                return (p + s) >= Math.min(prev.length, next.length)
+                            }
+
+                            function pasteSanitized() {
+                                if (!startPage.tabManager || !startPage.tabManager.prepareClipboardPaste)
+                                    return false
+                                var res = startPage.tabManager.prepareClipboardPaste()
+                                if (res.blocked)
+                                    return true
+                                var clean = String(res.clean || "")
+                                if (clean.length === 0)
+                                    return true
+                                if (selectionStart !== selectionEnd)
+                                    remove(selectionStart, selectionEnd)
+                                insert(cursorPosition, clean)
+                                _lastSafeText = text
+                                return true
+                            }
 
                             onTextEdited: {
-                                if (text.length - _prevEditLen > 2) {
+                                if (!_isSingleCharDelta(_lastSafeText, text)) {
                                     var clean = RavelConfig.sanitizePastedAddress(text)
+                                    if (clean.length === 0 && text.trim().length > 0) {
+                                        text = _lastSafeText
+                                        cursorPosition = text.length
+                                        return
+                                    }
                                     if (clean !== text) {
                                         var pos = Math.min(cursorPosition, clean.length)
                                         text = clean
                                         cursorPosition = pos
                                     }
                                 }
-                                _prevEditLen = text.length
+                                _lastSafeText = text
                             }
 
                             Keys.onPressed: function(event) {
-                                if (event.matches(StandardKey.Paste) && startPage.tabManager && startPage.tabManager.sanitizedClipboardAddress) {
-                                    var clean = startPage.tabManager.sanitizedClipboardAddress()
-                                    if (selectionStart !== selectionEnd)
-                                        remove(selectionStart, selectionEnd)
-                                    if (clean.length > 0)
-                                        insert(cursorPosition, clean)
-                                    _prevEditLen = text.length
+                                if (event.matches(StandardKey.Paste) && pasteSanitized())
                                     event.accepted = true
-                                }
                             }
 
                             onTextChanged: {
+                                if (!activeFocus)
+                                    _lastSafeText = text
                                 startPage.searchQuery = text
                                 if (text.length > 0 && !startPage.compact
                                     && startPage.effectiveStartPageState === "resting") {

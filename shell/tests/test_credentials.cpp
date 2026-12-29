@@ -6,6 +6,7 @@
 #include "credentials/CredentialMatcher.h"
 #include "credentials/CredentialTypes.h"
 #include "credentials/SecretServiceClient.h"
+#include "model/UrlDisplayParts.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -251,6 +252,39 @@ void testOriginAndTransportBoundaries()
     auto const hexLoopback = CredentialMatcher::parseEligibleOrigin(QStringLiteral("http://0x7f000001:3000/login"));
     expect(hexLoopback.eligible && hexLoopback.host == QStringLiteral("127.0.0.1"),
         QStringLiteral("DIFF-07: hex IPv4 loopback canonicalizes via WHATWG parser to 127.0.0.1"));
+
+    // RAV-497 (UI-03 / UI-06): Unified origin representation across CredentialMatcher and
+    // UrlDisplayParts::canonical_origin_key(): reject port 0, keep IPv6 brackets, and agree
+    // across default ports, custom ports, numeric IPv4, IPv6, uppercase, trailing dots, and IDNs.
+    for (QString const& zeroPortUrl : {
+             QStringLiteral("https://example.com:0/login"),
+             QStringLiteral("http://127.0.0.1:0/login"),
+             QStringLiteral("http://[::1]:0/login"),
+         }) {
+        auto const parsedZero = CredentialMatcher::parseEligibleOrigin(zeroPortUrl);
+        expect(!parsedZero.eligible && parsedZero.origin.isEmpty()
+                && Ravel::canonical_origin_key(zeroPortUrl).isEmpty(),
+            QStringLiteral("UI-03: explicit port 0 rejected consistently across CredentialMatcher and canonical_origin_key: ") + zeroPortUrl);
+    }
+    for (auto const& [rawUrl, expectedOrigin] : QVector<QPair<QString, QString>> {
+             { QStringLiteral("https://example.com:443/login"), QStringLiteral("https://example.com") },
+             { QStringLiteral("https://EXAMPLE.COM/login"), QStringLiteral("https://example.com") },
+             { QStringLiteral("https://example.com./login"), QStringLiteral("https://example.com") },
+             { QStringLiteral("https://example.com:8443/login"), QStringLiteral("https://example.com:8443") },
+             { QStringLiteral("http://0177.0.0.1:8080/login"), QStringLiteral("http://127.0.0.1:8080") },
+             { QStringLiteral("http://0x7f000001:3000/login"), QStringLiteral("http://127.0.0.1:3000") },
+             { QStringLiteral("http://127.1:8080/login"), QStringLiteral("http://127.0.0.1:8080") },
+             { QStringLiteral("http://[::1]:8080/login"), QStringLiteral("http://[::1]:8080") },
+             { QStringLiteral("https://[::1]/login"), QStringLiteral("https://[::1]") },
+             { QStringLiteral("https://[2001:db8::1]:443/login"), QStringLiteral("https://[2001:db8::1]") },
+             { QStringLiteral("https://b\u00FCcher.example/login"), QStringLiteral("https://xn--bcher-kva.example") },
+         }) {
+        auto const cm = CredentialMatcher::parseEligibleOrigin(rawUrl);
+        QString const ck = Ravel::canonical_origin_key(rawUrl);
+        expect(cm.eligible && cm.origin == expectedOrigin && ck == expectedOrigin,
+            QStringLiteral("UI-03: origin parity for '%1' (CredentialMatcher='%2', canonical_origin_key='%3', expected='%4')")
+                .arg(rawUrl, cm.origin, ck, expectedOrigin));
+    }
 }
 
 void testFailClosedHostMatching()
@@ -277,6 +311,10 @@ void testFailClosedHostMatching()
     for (auto const& pair : QVector<QPair<QString, QString>> {
              { QStringLiteral("evil.co.at"), QStringLiteral("bank.co.at") },
              { QStringLiteral("evil.com.es"), QStringLiteral("bank.com.es") },
+             { QStringLiteral("evil.co.uk"), QStringLiteral("bank.co.uk") },
+             { QStringLiteral("evil.com.au"), QStringLiteral("bank.com.au") },
+             { QStringLiteral("evil.vercel.app"), QStringLiteral("victim.vercel.app") },
+             { QStringLiteral("evil.github.io"), QStringLiteral("victim.github.io") },
              { QStringLiteral("attacker.blogspot.com"), QStringLiteral("victim.blogspot.com") },
              { QStringLiteral("evil.ngrok.io"), QStringLiteral("victim.ngrok.io") },
              { QStringLiteral("evil.azurestaticapps.net"), QStringLiteral("victim.azurestaticapps.net") },

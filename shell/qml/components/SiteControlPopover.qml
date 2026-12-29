@@ -18,7 +18,7 @@ GlassPopup {
     // AOT-safe merged site snapshot refreshed via Connections + refresh().
     property var site: ({
         url: "",
-        parts: { host: "", path: "", kind: "blank", secure: true, showMore: false },
+        parts: { host: "", path: "", kind: "blank", secure: false, showMore: false },
         boost: { eligible: false, host: "", exists: false, domain: "", hasCss: false, hasJs: false, enabled: false, fileLabel: "" },
         fallbackHost: "",
         fallbackBrowser: "",
@@ -55,8 +55,8 @@ GlassPopup {
     readonly property string urlKind: String(siteControls.site.parts ? siteControls.site.parts.kind : "blank")
     readonly property bool isVerifiedSecure: siteControls.urlKind === "web"
         && Boolean(siteControls.site.parts && siteControls.site.parts.secure)
-        && (!siteControls.tabManager || !siteControls.tabManager.activeWebView
-            || Boolean(siteControls.tabManager.activeWebView.connectionSecure))
+        && Boolean(siteControls.tabManager && siteControls.tabManager.activeWebView
+            && siteControls.tabManager.activeWebView.connectionSecure)
     readonly property bool isNotSecureStatus: siteControls.urlKind !== "file"
         && siteControls.urlKind !== "internal"
         && !siteControls.isVerifiedSecure
@@ -1374,6 +1374,7 @@ GlassPopup {
                         spacing: 5
 
                         WonderIcon {
+                            objectName: "siteControlsStatusIcon"
                             anchors.verticalCenter: parent.verticalCenter
                             opticalSize: 14
                             name: {

@@ -2,6 +2,7 @@
 
 #include "config/HostEnvironment.h"
 #include "config/SafeFileRead.h"
+#include "engine/RavelPageView.h"
 #include "engine/RavelWebApplication.h"
 #include "engine/RavelWebViewItem.h"
 #include "engine/StringUtils.h"
@@ -40,9 +41,21 @@ QHash<WebView::ExternalURLHandler const*, ExternalProtocolHandler::DesktopHandle
 
 class RavelExternalURLHandler final : public WebView::ExternalURLHandler {
 public:
-    RavelExternalURLHandler(ExternalProtocolHandler::DesktopHandlerInfo info, bool is_ladybird)
+    RavelExternalURLHandler(
+        ExternalProtocolHandler::DesktopHandlerInfo info,
+        bool is_ladybird,
+        QPointer<RavelWebViewItem> requesterView = {},
+        QString initiatorOrigin = {},
+        quint64 requesterNavGen = 0,
+        QString requesterSpaceId = {},
+        bool requesterIsPrivate = false)
         : WebView::ExternalURLHandler(ak_string_from_qstring(info.appName), is_ladybird)
         , m_info(std::move(info))
+        , m_requesterView(std::move(requesterView))
+        , m_initiatorOrigin(std::move(initiatorOrigin))
+        , m_requesterNavGen(requesterNavGen)
+        , m_requesterSpaceId(std::move(requesterSpaceId))
+        , m_requesterIsPrivate(requesterIsPrivate)
     {
         boundHandlerRegistry().insert(this, m_info);
     }
@@ -56,43 +69,24 @@ public:
     {
         QString const serialized = qstring_from_ak_string(url.serialize());
         // FIX-04 (L4-01 / L4-51): Upstream Ladybird uses ExternalURLAction::Launch for mailto:,
-        // bypassing on_request_external_url_confirmation. Intercept mailto: here and ALWAYS require
-        // an explicit user confirmation prompt on a visible, non-crashed foreground view.
+        // bypassing on_request_external_url_confirmation. Carry the exact initiating view and
+        // origin resolved at request time; fail closed if ownership was lost or changed.
         if (ExternalProtocolHandler::extractScheme(serialized) == QStringLiteral("mailto")) {
-            RavelWebViewItem* targetView = nullptr;
-            if (QObject* tm = ExternalProtocolHandler::instance()->tabManager()) {
-                if (auto* active = qobject_cast<RavelWebViewItem*>(tm->property("activeWebView").value<QObject*>());
-                    active && active->isVisible() && !active->crashed()) {
-                    targetView = active;
-                }
-            }
-            if (!targetView) {
-                for (RavelWebViewItem* v : RavelWebViewRegistry::instance()->views()) {
-                    if (!v || !v->isVisible() || v->crashed())
-                        continue;
-                    if (v->hasActiveFocus() || !targetView)
-                        targetView = v;
-                }
-            }
-            if (!targetView) {
-                if (callback)
-                    callback(false);
+            auto cbPtr = std::make_shared<LaunchCallback>(move(callback));
+            auto finish = [cbPtr](bool ok) {
+                if (cbPtr && *cbPtr)
+                    (*cbPtr)(ok);
+            };
+            RavelWebViewItem* requester = m_requesterView.data();
+            if (!requester
+                || requester->navigationGeneration() != m_requesterNavGen
+                || requester->workspaceId().trimmed() != m_requesterSpaceId
+                || requester->isPageViewPrivate() != m_requesterIsPrivate) {
+                finish(false);
                 return;
             }
-            auto cbPtr = std::make_shared<LaunchCallback>(move(callback));
-            auto infoCopy = m_info;
-            targetView->requestExternalAppConfirmation(
-                serialized,
-                targetView->url(),
-                infoCopy.appName,
-                infoCopy.handlerId,
-                [infoCopy = std::move(infoCopy), serialized, cbPtr = std::move(cbPtr)](bool allowed) mutable {
-                    bool ok = false;
-                    if (allowed)
-                        ok = ExternalProtocolHandler::instance()->launchBoundHandler(infoCopy, serialized);
-                    if (cbPtr && *cbPtr)
-                        (*cbPtr)(ok);
-                });
+            ExternalProtocolHandler::instance()->requestMailtoLaunch(
+                m_info, serialized, requester, m_initiatorOrigin, std::move(finish));
             return;
         }
         bool const ok = ExternalProtocolHandler::instance()->launchBoundHandler(m_info, serialized);
@@ -102,6 +96,11 @@ public:
 
 private:
     ExternalProtocolHandler::DesktopHandlerInfo m_info;
+    QPointer<RavelWebViewItem> m_requesterView;
+    QString m_initiatorOrigin;
+    quint64 m_requesterNavGen { 0 };
+    QString m_requesterSpaceId;
+    bool m_requesterIsPrivate { false };
 };
 
 QSet<QString> const& deniedSchemes()
@@ -1007,8 +1006,86 @@ void ExternalProtocolHandler::attachToWebApplication()
                 callback(nullptr);
                 return;
             }
-            callback(adopt_ref(*new RavelExternalURLHandler(info, /*is_ladybird=*/false)));
+            QPointer<RavelWebViewItem> requesterView;
+            QString initiatorOrigin;
+            quint64 requesterNavGen = 0;
+            QString requesterSpaceId;
+            bool requesterIsPrivate = false;
+            if (ExternalProtocolHandler::extractScheme(serialized) == QStringLiteral("mailto")) {
+                if (auto req = RavelPageView::findResolvingExternalUrlRequester(); req.has_value() && req->view) {
+                    requesterView = req->view;
+                    initiatorOrigin = req->initiatorOrigin;
+                    requesterNavGen = req->view->navigationGeneration();
+                    requesterSpaceId = req->view->workspaceId().trimmed();
+                    requesterIsPrivate = req->view->isPageViewPrivate();
+                }
+            }
+            callback(adopt_ref(*new RavelExternalURLHandler(
+                info,
+                /*is_ladybird=*/false,
+                requesterView,
+                initiatorOrigin,
+                requesterNavGen,
+                requesterSpaceId,
+                requesterIsPrivate)));
         });
+}
+
+bool ExternalProtocolHandler::requestMailtoLaunch(
+    DesktopHandlerInfo const& boundHandler,
+    QString const& rawUrl,
+    RavelWebViewItem* requesterView,
+    QString const& initiatorOrigin,
+    std::function<void(bool)> callback) const
+{
+    auto finish = [&callback](bool ok) {
+        if (callback)
+            callback(ok);
+    };
+    if (extractScheme(rawUrl) != QStringLiteral("mailto")
+        || !isAllowedExternalUrl(rawUrl)
+        || !boundHandler.found
+        || boundHandler.refusedLoopback
+        || boundHandler.refusedShell
+        || boundHandler.refusedMissingBinary
+        || !requesterView
+        || !requesterView->isEligibleForegroundPromptSurface()) {
+        finish(false);
+        return false;
+    }
+
+    // Copy stable prompt metadata BEFORE moving boundHandler into the reply lambda (never pass
+    // references to members of an object moved in the same full-expression).
+    QString const appName = boundHandler.appName;
+    QString const handlerId = boundHandler.handlerId;
+    DesktopHandlerInfo infoCopy = boundHandler;
+    QPointer<RavelWebViewItem> safeRequester(requesterView);
+    quint64 const snapNavGen = requesterView->navigationGeneration();
+    QString const snapSpace = requesterView->workspaceId().trimmed();
+    bool const snapPrivate = requesterView->isPageViewPrivate();
+    QString const urlCopy = rawUrl;
+    auto cbHolder = std::make_shared<std::function<void(bool)>>(std::move(callback));
+
+    requesterView->requestExternalAppConfirmation(
+        urlCopy,
+        initiatorOrigin,
+        appName,
+        handlerId,
+        [safeRequester, snapNavGen, snapSpace, snapPrivate,
+            infoCopy = std::move(infoCopy), urlCopy, cbHolder = std::move(cbHolder)](bool allowed) mutable {
+            bool ok = false;
+            if (allowed
+                && safeRequester
+                && safeRequester->isEligibleForegroundPromptSurface()
+                && safeRequester->navigationGeneration() == snapNavGen
+                && safeRequester->workspaceId().trimmed() == snapSpace
+                && safeRequester->isPageViewPrivate() == snapPrivate) {
+                ok = ExternalProtocolHandler::instance()->launchBoundHandler(infoCopy, urlCopy);
+            }
+            if (cbHolder && *cbHolder)
+                (*cbHolder)(ok);
+        });
+    return true;
 }
 
 void ExternalProtocolHandler::detachFromWebApplication()

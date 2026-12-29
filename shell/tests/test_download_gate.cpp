@@ -10,6 +10,7 @@
 #include "model/DownloadGate.h"
 #include "model/DownloadGuard.h"
 #include "model/SitePrefsStore.h"
+#include "model/UrlDisplayParts.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -99,6 +100,23 @@ void test_site_keys()
         "siteKeyForUrl: backslash authority resolves to evil.com (DIFF-03)");
     check(DownloadGate::siteKeyForUrl(QStringLiteral("about:blank")).isEmpty(),
         "siteKeyForUrl: about:blank has no site");
+    // RAV-497 (UI-03): Cross-caller origin parity with UrlDisplayParts::canonical_origin_key()
+    for (QString const& u : {
+             QStringLiteral("https://example.com:443/p"),
+             QStringLiteral("http://example.com:80/p"),
+             QStringLiteral("https://EXAMPLE.COM./p"),
+             QStringLiteral("https://example.com:8443/p"),
+             QStringLiteral("http://0177.0.0.1:8080/p"),
+             QStringLiteral("http://0x7f000001:3000/p"),
+             QStringLiteral("http://127.1:8080/p"),
+             QStringLiteral("https://[::1]:8443/p"),
+             QStringLiteral("https://[2001:db8::1]/p"),
+             QStringLiteral("https://b\u00FCcher.example/p"),
+             QStringLiteral("https://example.com:0/p"),
+         }) {
+        check(DownloadGate::siteKeyForUrl(u) == Ravel::canonical_origin_key(u),
+            "siteKeyForUrl: matches canonical_origin_key across ports, IPv4, IPv6, IDN, and port-0");
+    }
     check(Ravel::autoDownloadPermissionFromString(QStringLiteral(" Allow ")) == AutoDownloadPermission::Allow
             && Ravel::autoDownloadPermissionFromString(QStringLiteral("block")) == AutoDownloadPermission::Block
             && Ravel::autoDownloadPermissionFromString(QStringLiteral("nonsense")) == AutoDownloadPermission::Ask,

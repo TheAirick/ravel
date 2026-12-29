@@ -1061,12 +1061,14 @@ pub struct UrlValidationError {
     pub reason: String,
 }
 
-/// Validates and normalizes a URL accepted by Ravel CLI and `raveld`.
+/// Validates and normalizes a URL for trusted local/offscreen automation (`raveld` / CLI).
 ///
-/// Accepts `http://`, `https://`, `data:`, `file://`, `about:`, as well as bare
-/// hostnames such as `example.com` or `localhost:8080`. Rejects empty input,
-/// control characters, whitespace-only or malformed URLs, and unsupported schemes
-/// such as `javascript:`.
+/// This trusted local entry point allows `http://`, `https://`, `data:`, `file://`,
+/// `about:blank`, `about:srcdoc`, and bare hostnames (`example.com`, `localhost:8080`).
+/// Control and BiDi formatting characters are rejected on the **raw** input before trimming.
+///
+/// For visible windows and untrusted/external web entry points (which must never open
+/// `file://`, `data:`, or `about:`), call [`validate_visible_url`] instead.
 fn has_disallowed_url_control_or_bidi(s: &str) -> bool {
     s.chars().any(|c| {
         let u = c as u32;
@@ -1079,18 +1081,18 @@ fn has_disallowed_url_control_or_bidi(s: &str) -> bool {
 }
 
 pub fn validate_url(raw: &str) -> Result<String, UrlValidationError> {
+    if has_disallowed_url_control_or_bidi(raw) {
+        return Err(UrlValidationError {
+            url: raw.to_owned(),
+            reason: "URL must not contain control or bidi formatting characters".to_owned(),
+        });
+    }
+
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(UrlValidationError {
             url: raw.to_owned(),
             reason: "expected a non-empty URL".to_owned(),
-        });
-    }
-
-    if has_disallowed_url_control_or_bidi(trimmed) {
-        return Err(UrlValidationError {
-            url: raw.to_owned(),
-            reason: "URL must not contain control or bidi formatting characters".to_owned(),
         });
     }
 
@@ -1743,10 +1745,38 @@ mod tests {
         assert!(validate_url("about:welcome").is_err());
         assert_eq!(validate_url("about:blank").unwrap(), "about:blank");
         assert_eq!(validate_url("about:srcdoc").unwrap(), "about:srcdoc");
-        // Control chars and BiDi overrides rejected outright
+        // Control chars and BiDi overrides rejected on RAW input BEFORE trimming
         assert!(validate_url("https://example.com/\x1b[31m").is_err());
         assert!(validate_url("https://example.com/\u{202E}fdp").is_err());
         assert!(validate_url("https://example.com/\u{061C}x").is_err());
         assert!(validate_url("https://example.com/\u{0085}x").is_err());
+        assert!(validate_url("\nhttps://example.com").is_err());
+        assert!(validate_url("https://example.com\r").is_err());
+        assert!(validate_url("\thttps://example.com").is_err());
+        assert!(validate_url("\u{202E}https://example.com").is_err());
+        // Surrounding ASCII spaces remain tolerated by validate_url
+        assert_eq!(
+            validate_url("  https://example.com/ok  ").unwrap(),
+            "https://example.com/ok"
+        );
+        // Clear separation: validate_url allows trusted local/offscreen file:/data:/about:blank,
+        // while validate_visible_url restricts visible windows strictly to http(s)://.
+        assert_eq!(
+            validate_url("file:///tmp/test.html").unwrap(),
+            "file:///tmp/test.html"
+        );
+        assert_eq!(
+            validate_url("data:text/plain,hello").unwrap(),
+            "data:text/plain,hello"
+        );
+        assert!(validate_visible_url("file:///tmp/test.html").is_err());
+        assert!(validate_visible_url("data:text/plain,hello").is_err());
+        assert!(validate_visible_url("about:blank").is_err());
+        assert!(validate_visible_url("about:srcdoc").is_err());
+        assert!(validate_visible_url("\nhttps://example.com").is_err());
+        assert_eq!(
+            validate_visible_url("https://example.com/ok").unwrap(),
+            "https://example.com/ok"
+        );
     }
 }

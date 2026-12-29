@@ -359,11 +359,14 @@ ParsedAutofillOrigin CredentialMatcher::parseEligibleOrigin(QString const& rawUr
 
     bool const isHttps = (scheme == QStringLiteral("https"));
     bool const isLocalDevHttp = (scheme == QStringLiteral("http"))
-        && (host == QStringLiteral("localhost") || host == QStringLiteral("127.0.0.1"));
+        && (host == QStringLiteral("localhost") || host == QStringLiteral("127.0.0.1") || host == QStringLiteral("::1"));
     if (!isHttps && !isLocalDevHttp)
         return result;
 
     int port = parsed->port().has_value() ? static_cast<int>(*parsed->port()) : -1;
+    // UI-03: Reject explicit port 0 consistently with UrlDisplayParts::canonical_origin_key().
+    if (port == 0)
+        return result;
     if (isHttps && port == 443)
         port = -1;
     else if (!isHttps && port == 80)
@@ -373,10 +376,13 @@ ParsedAutofillOrigin CredentialMatcher::parseEligibleOrigin(QString const& rawUr
     result.scheme = scheme;
     result.host = host;
     result.port = port;
+    QString const serializedHost = (host.contains(QLatin1Char(':')) && !host.startsWith(QLatin1Char('[')))
+        ? (QLatin1Char('[') + host + QLatin1Char(']'))
+        : host;
     if (port > 0)
-        result.origin = QStringLiteral("%1://%2:%3").arg(scheme, host).arg(port);
+        result.origin = QStringLiteral("%1://%2:%3").arg(scheme, serializedHost).arg(port);
     else
-        result.origin = QStringLiteral("%1://%2").arg(scheme, host);
+        result.origin = QStringLiteral("%1://%2").arg(scheme, serializedHost);
     return result;
 }
 

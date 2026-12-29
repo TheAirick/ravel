@@ -73,7 +73,7 @@ fn parse_http_url(raw: &str, kind: HttpUrlKind) -> Result<(String, String), Stri
         ));
     }
     if kind == Search {
-        if trimmed.len() > 1024 {
+        if trimmed.chars().count() > 1024 {
             return Err("search.custom_url must be at most 1024 characters".to_owned());
         }
         let placeholders = trimmed.matches("%s").count();
@@ -5067,6 +5067,28 @@ upload_folders = ["~/Pictures/", " ~/Work//Assets/ ", "/home/chi/uploads/", "~/P
         let over = RavelConfig::from_toml_str(&format!(
             "[search]\nengine = \"custom\"\ncustom_url = \"{long_url}\"\n"
         ));
-        assert!(over.is_err(), "custom_url > 1024 chars must be rejected");
+        assert!(
+            over.is_err(),
+            "custom_url > 1024 scalar values must be rejected"
+        );
+
+        // Shared Unicode scalar value boundary tests (1023, 1024, 1025) matching C++:
+        // BMP multibyte (`é`, U+00E9, 2 UTF-8 bytes) and supplementary (`😀`, U+1F600, 4 UTF-8 bytes).
+        let prefix = "https://search.example/"; // 23 scalars
+        let suffix = "?q=%s"; // 5 scalars (28 total)
+        for (label, ch) in [("BMP-e-acute", "é"), ("supplementary-emoji", "😀")] {
+            for (len, expect_ok) in [(1023usize, true), (1024usize, true), (1025usize, false)] {
+                let candidate = format!("{prefix}{}{suffix}", ch.repeat(len - 28));
+                assert_eq!(candidate.chars().count(), len);
+                let parsed = RavelConfig::from_toml_str(&format!(
+                    "[search]\nengine = \"custom\"\ncustom_url = \"{candidate}\"\n"
+                ));
+                assert_eq!(
+                    parsed.is_ok(),
+                    expect_ok,
+                    "{label} length {len} scalar values expected ok={expect_ok}"
+                );
+            }
+        }
     }
 }

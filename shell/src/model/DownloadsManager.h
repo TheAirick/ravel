@@ -84,6 +84,12 @@ public:
     Q_INVOKABLE bool cancelDownload(QString const& id);
     Q_INVOKABLE void clearCompleted();
 
+    enum class FileSafety {
+        Safe,
+        Dangerous,
+        Inconclusive,
+    };
+
     // Pure security & path helpers (thoroughly unit-tested).
     static QString sanitizeFilename(QString const& rawName);
     static QString resolveUniqueDestinationPath(
@@ -91,6 +97,11 @@ public:
         QString const& rawFilename,
         QSet<QString> const* reservedPaths = nullptr);
     static bool isPathInsideDirectory(QString const& filePath, QString const& directory);
+    // Pure filename/extension check (never opens files relative to CWD; safe during in-progress updates).
+    static bool isDangerousFilename(QString const& filenameOrPath);
+    // Full non-blocking O_NOFOLLOW inspection distinguishing Safe, Dangerous, and Inconclusive (I/O/non-regular errors).
+    static FileSafety classifyDownloadFile(QString const& filePath);
+    // Fail-closed helper: true for both Dangerous and Inconclusive files.
     static bool isDangerousDownloadFile(QString const& filePath);
 
     // Resolves and reserves a unique in-flight destination path until the download settles.

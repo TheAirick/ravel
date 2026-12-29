@@ -339,6 +339,10 @@ bool RavelWebViewItem::handPageOver(RavelWebViewItem& from, std::function<void()
     if (safeFrom)
         DownloadGuard::instance()->movePage(safeFrom, receiver);
     // A page still loading reports loadFinished here once it is done.
+    if (receiver && receiver->m_pageView) {
+        receiver->m_pendingNavigationUnverified = !receiver->m_pageView->has_committed_document || receiver->m_pageView->is_loading();
+        receiver->updateConnectionSecure();
+    }
     if (receiver && receiver->m_pageView && receiver->m_pageView->has_committed_document && !receiver->m_pageView->is_loading())
         emit receiver->pageAdopted(receiver->m_url);
     return taken;
@@ -635,7 +639,7 @@ void RavelWebViewItem::ensurePageView()
         resetHiddenCursor();
         resetFindState();
         setLoadProgress(0.0);
-        updateConnectionSecure();
+        invalidateConnectionSecure();
         emit navigationStarted();
     };
 
@@ -673,6 +677,7 @@ void RavelWebViewItem::ensurePageView()
             return;
         if (m_pageView)
             m_pageView->has_committed_document = true;
+        m_pendingNavigationUnverified = false;
         if (!applyUrlChange(serialized)) {
             clearFaviconIfCrossSite(m_url, serialized);
             updateConnectionSecure();
@@ -719,6 +724,7 @@ void RavelWebViewItem::ensurePageView()
         }
         safeCommitThis->m_hasRecentCtrlWheel = false;
         safeCommitThis->m_pageView->has_committed_document = true;
+        safeCommitThis->m_pendingNavigationUnverified = false;
         safeCommitThis->m_zoomCameWithPage = false;
         safeCommitThis->updateConnectionSecure();
         if (!committed.isEmpty())

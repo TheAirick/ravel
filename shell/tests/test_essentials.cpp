@@ -23,6 +23,8 @@
 
 #include <cmath>
 #include <iostream>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace {
 
@@ -704,6 +706,16 @@ void test_downloads_manager()
             { QStringLiteral("extensionless_script"), QByteArrayLiteral("#!/usr/bin/env bash\necho pwn\n") },
             { QStringLiteral("disguised.txt"), QByteArray("\x7f""ELF\x02\x01\x01\x00", 8) },
             { QStringLiteral("desktop_no_ext"), QByteArrayLiteral("  [Desktop Entry]\nType=Application\n") },
+            // Explicit MZ PE fixture + extensionless active HTML/SVG payloads + mixed-case & compound names
+            { QStringLiteral("pe_no_ext"), QByteArray("MZ\x90\x00\x03\x00\x00\x00", 8) },
+            { QStringLiteral("html_no_ext"), QByteArrayLiteral("<!DOCTYPE html><html><body><script>alert(1)</script></body></html>") },
+            { QStringLiteral("script_no_ext"), QByteArrayLiteral("  <script>alert(1)</script>") },
+            { QStringLiteral("svg_no_ext"), QByteArrayLiteral("<svg xmlns=\"http://www.w3.org/2000/svg\" onload=\"alert(1)\"/>") },
+            { QStringLiteral("xml_svg_no_ext"), QByteArrayLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>") },
+            { QStringLiteral("Payload.DeSkToP"), QByteArrayLiteral("plain") },
+            { QStringLiteral("Script.SH"), QByteArrayLiteral("plain") },
+            { QStringLiteral("invoice.pdf.desktop"), QByteArrayLiteral("plain") },
+            { QStringLiteral("archive.tar.sh"), QByteArrayLiteral("plain") },
         };
         for (int i = 0; i < cases.size(); ++i) {
             QString const path = QDir(dlDir).filePath(cases.at(i).filename);
@@ -711,8 +723,9 @@ void test_downloads_manager()
             check(f.open(QIODevice::WriteOnly), "DownloadsManager: created L4-113 dangerous fixture");
             f.write(cases.at(i).content);
             f.close();
-            check(Ravel::DownloadsManager::isDangerousDownloadFile(path),
-                "DownloadsManager: isDangerousDownloadFile detects dangerous extension or magic bytes");
+            check(Ravel::DownloadsManager::classifyDownloadFile(path) == Ravel::DownloadsManager::FileSafety::Dangerous
+                    && Ravel::DownloadsManager::isDangerousDownloadFile(path),
+                "DownloadsManager: classifyDownloadFile detects dangerous extension or magic bytes");
             QString const dId = mgr.upsertDownloadForTesting(
                 QStringLiteral("dl-danger-%1").arg(i),
                 cases.at(i).filename,
@@ -731,6 +744,86 @@ void test_downloads_manager()
             check(!opened && !launchedFileDirectly,
                 "DownloadsManager (L4-113): openDownload refuses 1-click launch of dangerous file and never passes file to openUrl");
         }
+        // Safe controls: PDF, PNG, ZIP, plain text, AND genuinely empty regular file (0 bytes)
+        QVector<DangerCase> const safeControls = {
+            { QStringLiteral("safe_doc.pdf"), QByteArrayLiteral("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n") },
+            { QStringLiteral("safe_img.png"), QByteArray("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR", 16) },
+            { QStringLiteral("safe_arc.zip"), QByteArray("PK\x03\x04\x14\x00\x00\x00", 8) },
+            { QStringLiteral("safe_notes.txt"), QByteArrayLiteral("Hello plain text document.\n") },
+            { QStringLiteral("empty_regular.txt"), QByteArray() },
+        };
+        for (int i = 0; i < safeControls.size(); ++i) {
+            QString const path = QDir(dlDir).filePath(safeControls.at(i).filename);
+            QFile f(path);
+            check(f.open(QIODevice::WriteOnly), "DownloadsManager: created safe control fixture");
+            if (!safeControls.at(i).content.isEmpty())
+                f.write(safeControls.at(i).content);
+            f.close();
+            check(Ravel::DownloadsManager::classifyDownloadFile(path) == Ravel::DownloadsManager::FileSafety::Safe
+                    && !Ravel::DownloadsManager::isDangerousDownloadFile(path),
+                "DownloadsManager (UI-05): safe regular file (including empty file) classified Safe");
+            QString const sId = mgr.upsertDownloadForTesting(
+                QStringLiteral("dl-safe-%1").arg(i),
+                safeControls.at(i).filename,
+                QStringLiteral("https://example.com/") + safeControls.at(i).filename,
+                path,
+                safeControls.at(i).content.size(),
+                safeControls.at(i).content.size(),
+                QStringLiteral("completed"));
+            check(mgr.openDownload(sId), "DownloadsManager (UI-05): safe control file opens cleanly");
+        }
+        // Inconclusive / fail-closed controls: missing file, unreadable file (I/O error), directory, and FIFO!
+        QString const missingPath = QDir(dlDir).filePath(QStringLiteral("does-not-exist.txt"));
+        check(Ravel::DownloadsManager::classifyDownloadFile(missingPath) == Ravel::DownloadsManager::FileSafety::Inconclusive
+                && Ravel::DownloadsManager::isDangerousDownloadFile(missingPath),
+            "DownloadsManager (UI-05): missing file is Inconclusive (distinct from empty file) and fails closed");
+        QString const subDirPath = QDir(dlDir).filePath(QStringLiteral("not-a-regular-file"));
+        QDir().mkpath(subDirPath);
+        check(Ravel::DownloadsManager::classifyDownloadFile(subDirPath) == Ravel::DownloadsManager::FileSafety::Inconclusive
+                && Ravel::DownloadsManager::isDangerousDownloadFile(subDirPath),
+            "DownloadsManager (UI-05): directory is Inconclusive and fails closed");
+        QString const fifoPath = QDir(dlDir).filePath(QStringLiteral("pipe.txt"));
+        if (::mkfifo(QFile::encodeName(fifoPath).constData(), 0600) == 0) {
+            check(Ravel::DownloadsManager::classifyDownloadFile(fifoPath) == Ravel::DownloadsManager::FileSafety::Inconclusive
+                    && Ravel::DownloadsManager::isDangerousDownloadFile(fifoPath),
+                "DownloadsManager (UI-05): FIFO is Inconclusive without blocking and fails closed");
+            QString const fifoId = mgr.upsertDownloadForTesting(
+                QStringLiteral("dl-fifo"),
+                QStringLiteral("pipe.txt"),
+                QStringLiteral("https://evil.example/pipe.txt"),
+                fifoPath,
+                1,
+                1,
+                QStringLiteral("completed"));
+            check(!mgr.openDownload(fifoId), "DownloadsManager (UI-05): openDownload refuses FIFO");
+        }
+        if (::geteuid() != 0) {
+            QString const unreadablePath = QDir(dlDir).filePath(QStringLiteral("unreadable.txt"));
+            {
+                QFile uf(unreadablePath);
+                check(uf.open(QIODevice::WriteOnly), "DownloadsManager: created unreadable fixture");
+                uf.write("secret");
+            }
+            ::chmod(QFile::encodeName(unreadablePath).constData(), 0000);
+            check(Ravel::DownloadsManager::classifyDownloadFile(unreadablePath) == Ravel::DownloadsManager::FileSafety::Inconclusive
+                    && Ravel::DownloadsManager::isDangerousDownloadFile(unreadablePath),
+                "DownloadsManager (UI-05): unreadable file (EACCES) is Inconclusive and fails closed");
+            QString const unId = mgr.upsertDownloadForTesting(
+                QStringLiteral("dl-unreadable"),
+                QStringLiteral("unreadable.txt"),
+                QStringLiteral("https://evil.example/unreadable.txt"),
+                unreadablePath,
+                6,
+                6,
+                QStringLiteral("completed"));
+            check(!mgr.openDownload(unId), "DownloadsManager (UI-05): openDownload refuses unreadable file");
+            ::chmod(QFile::encodeName(unreadablePath).constData(), 0600);
+        }
+        // Name-only classifier used during in-progress updates never inspects CWD
+        check(!Ravel::DownloadsManager::isDangerousFilename(QStringLiteral("notes.txt"))
+                && Ravel::DownloadsManager::isDangerousFilename(QStringLiteral("Script.SH"))
+                && Ravel::DownloadsManager::isDangerousFilename(QStringLiteral("invoice.pdf.desktop")),
+            "DownloadsManager (UI-05): name-only classifier handles in-progress names without CWD file I/O");
         check(!Ravel::DownloadsManager::isDangerousDownloadFile(p0),
             "DownloadsManager (L4-113): benign report.pdf is not flagged dangerous");
         bool sawDangerousTrue = false;

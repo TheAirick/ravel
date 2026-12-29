@@ -257,9 +257,9 @@ void decideStagingNewTabView(quint64 id)
     if (!inspected.has_value())
         return;
 
-    // FIX-04 (L4-02 / DIFF-02 / PREFIX-04): Block disallowed about:* WebUI and resource://
-    // navigations inside StagingNewTabView before any promotion or Mini Ravel routing.
-    if (is_blocked_about_webui_url(inspected->targetUrl, /*hasCertificateWarning=*/false)) {
+    // FIX-04 (L4-02 / DIFF-02 / PREFIX-04 / UI-03): Block disallowed about:* WebUI, resource://,
+    // ravel://, and cross-scheme file:// navigations inside StagingNewTabView before any promotion.
+    if (is_blocked_page_initiated_url(inspected->targetUrl, entry.sourceUrl)) {
         entry.decided = true;
         if (entry.fallbackTimer)
             entry.fallbackTimer->stop();
@@ -272,7 +272,7 @@ void decideStagingNewTabView(quint64 id)
     // the destination twice, and ordinary same-site links (e.g. sign-in/SSO 302s) promote cleanly.
     QString const unwrapped = RavelConfig::unwrapCrossSiteRedirectWrapper(entry.sourceUrl, inspected->targetUrl);
     QString const effectiveUrl = unwrapped.isEmpty() ? inspected->targetUrl : unwrapped;
-    if (is_blocked_about_webui_url(effectiveUrl, /*hasCertificateWarning=*/false)) {
+    if (is_blocked_page_initiated_url(effectiveUrl, entry.sourceUrl)) {
         entry.decided = true;
         if (entry.fallbackTimer)
             entry.fallbackTimer->stop();
@@ -395,7 +395,7 @@ String RavelWebViewItem::createStagingPageViewForNewTab(
             // WebUI/resource scheme or which never left about:blank without an opener.
             if (entry.view && entry.view->has_traversable()) {
                 QString const curUrl = qstring_from_ak_string(entry.view->url().serialize());
-                if (is_blocked_about_webui_url(curUrl, /*hasCertificateWarning=*/false)) {
+                if (is_blocked_page_initiated_url(curUrl, entry.sourceUrl)) {
                     scheduleDropStagingView(id);
                     return;
                 }

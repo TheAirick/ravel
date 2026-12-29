@@ -174,7 +174,11 @@ public:
     QString url() const { return m_url; }
     bool connectionSecure() const { return m_connectionSecure; }
     bool hasTlsOrLoadError() const { return m_hasTlsOrLoadError; }
+    void invalidateConnectionSecure();
     void updateConnectionSecure();
+#ifdef RAVEL_UNIT_TESTS
+    void setConnectionStateForTesting(QString const& url, bool hasCommittedHttps, bool hasErrorOrCertWarning);
+#endif
     QString title() const { return m_title; }
     // A new page is titled with its address until it gives a name of its own, if it ever does (RAV-250).
     bool titleIsPageAddress() const { return m_titleIsPageAddress; }
@@ -448,6 +452,7 @@ public:
     QString externalAppPromptScheme() const { return m_externalAppPromptScheme; }
     bool externalAppPromptCanAlwaysAllow() const { return m_externalAppPromptCanAlwaysAllow; }
     Q_INVOKABLE void answerExternalAppPrompt(bool allow, bool alwaysAllow = false);
+    bool isEligibleForegroundPromptSurface() const;
 #ifdef RAVEL_UNIT_TESTS
     void requestExternalAppConfirmationForTesting(
         QString const& targetUrl,
@@ -1008,6 +1013,7 @@ private:
     bool m_crashed { false };
     bool m_connectionSecure { false };
     bool m_hasTlsOrLoadError { false };
+    bool m_pendingNavigationUnverified { true };
     bool m_crashedForMemory { false };
     QString m_crashedUrl;
     QString m_crashDetails;

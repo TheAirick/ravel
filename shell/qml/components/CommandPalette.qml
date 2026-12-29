@@ -924,21 +924,57 @@ Popup {
                             clip: true
                             focus: true
                             maximumLength: 4096
-                            property int _prevEditLen: 0
+                            property string _lastSafeText: ""
+
+                            function _isSingleCharDelta(prev, next) {
+                                if (Math.abs(prev.length - next.length) > 1)
+                                    return false
+                                var p = 0
+                                while (p < prev.length && p < next.length && prev.charCodeAt(p) === next.charCodeAt(p))
+                                    p++
+                                var s = 0
+                                while (s < (prev.length - p) && s < (next.length - p)
+                                       && prev.charCodeAt(prev.length - 1 - s) === next.charCodeAt(next.length - 1 - s))
+                                    s++
+                                return (p + s) >= Math.min(prev.length, next.length)
+                            }
+
+                            function pasteSanitized() {
+                                if (!palettePopup.tabManager || !palettePopup.tabManager.prepareClipboardPaste)
+                                    return false
+                                var res = palettePopup.tabManager.prepareClipboardPaste()
+                                if (res.blocked)
+                                    return true
+                                var clean = String(res.clean || "")
+                                if (clean.length === 0)
+                                    return true
+                                if (selectionStart !== selectionEnd)
+                                    remove(selectionStart, selectionEnd)
+                                insert(cursorPosition, clean)
+                                _lastSafeText = text
+                                return true
+                            }
 
                             onTextEdited: {
-                                if (text.length - _prevEditLen > 2) {
+                                if (!_isSingleCharDelta(_lastSafeText, text)) {
                                     var clean = RavelConfig.sanitizePastedAddress(text)
+                                    if (clean.length === 0 && text.trim().length > 0) {
+                                        text = _lastSafeText
+                                        cursorPosition = text.length
+                                        return
+                                    }
                                     if (clean !== text) {
                                         var pos = Math.min(cursorPosition, clean.length)
                                         text = clean
                                         cursorPosition = pos
                                     }
                                 }
-                                _prevEditLen = text.length
+                                _lastSafeText = text
                             }
 
                             onTextChanged: {
+                                if (palettePopup._applyingPrefill || !activeFocus)
+                                    _lastSafeText = text
                                 if (!palettePopup._applyingPrefill)
                                     palettePopup._userEditedSinceOpen = true
                                 if (palettePopup.query !== text) {
@@ -989,13 +1025,7 @@ Popup {
                                 event.accepted = true
                             }
                             Keys.onPressed: function(event) {
-                                if (event.matches(StandardKey.Paste) && palettePopup.tabManager && palettePopup.tabManager.sanitizedClipboardAddress) {
-                                    var clean = palettePopup.tabManager.sanitizedClipboardAddress()
-                                    if (selectionStart !== selectionEnd)
-                                        remove(selectionStart, selectionEnd)
-                                    if (clean.length > 0)
-                                        insert(cursorPosition, clean)
-                                    _prevEditLen = text.length
+                                if (event.matches(StandardKey.Paste) && pasteSanitized()) {
                                     event.accepted = true
                                 } else if (event.key === Qt.Key_Backspace && searchInput.text.length === 0 && palettePopup.activeScope !== "all") {
                                     palettePopup.clearScope()

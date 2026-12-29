@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cmath>
 #include <cstring>
 #include <fcntl.h>
@@ -309,9 +310,9 @@ QString DownloadsManager::sanitizeFilename(QString const& rawName)
     return sanitize_download_filename(rawName, kMaxSanitizedFilenameUtf8Bytes);
 }
 
-bool DownloadsManager::isDangerousDownloadFile(QString const& filePath)
+bool DownloadsManager::isDangerousFilename(QString const& filenameOrPath)
 {
-    QString const trimmed = filePath.trimmed();
+    QString const trimmed = filenameOrPath.trimmed();
     if (trimmed.isEmpty())
         return false;
 
@@ -372,32 +373,50 @@ bool DownloadsManager::isDangerousDownloadFile(QString const& filePath)
         if (kDangerousExtensions.contains(ext))
             return true;
     }
+    return false;
+}
 
-    // Magic-byte inspection (L4-113): open non-blocking without following symlinks so FIFOs
-    // or symlinks can never block or escape, and check ELF, shebang (#!), Desktop Entry, and MZ.
+DownloadsManager::FileSafety DownloadsManager::classifyDownloadFile(QString const& filePath)
+{
+    QString const trimmed = filePath.trimmed();
+    if (trimmed.isEmpty())
+        return FileSafety::Inconclusive;
+
+    if (isDangerousFilename(trimmed))
+        return FileSafety::Dangerous;
+
+    // Magic-byte & active-content inspection (L4-113 / UI-05 / UI-13):
+    // open non-blocking without following symlinks so FIFOs/symlinks can never hang or escape.
+    // Any open/stat/read error or non-regular file returns Inconclusive (fail closed), distinct
+    // from a genuinely empty regular file (n == 0 -> Safe).
     QByteArray const encoded = QFile::encodeName(trimmed);
     int const fd = ::open(encoded.constData(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0)
-        return false;
+        return FileSafety::Inconclusive;
     struct stat st {};
     if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
         ::close(fd);
-        return false;
+        return FileSafety::Inconclusive;
     }
-    std::array<char, 64> buf {};
-    ssize_t const n = ::read(fd, buf.data(), buf.size());
+    std::array<char, 256> buf {};
+    ssize_t n = 0;
+    do {
+        n = ::read(fd, buf.data(), buf.size());
+    } while (n < 0 && errno == EINTR);
     ::close(fd);
-    if (n <= 0)
-        return false;
+    if (n < 0)
+        return FileSafety::Inconclusive;
+    if (n == 0)
+        return FileSafety::Safe;
 
     if (n >= 4 && buf[0] == 0x7f && buf[1] == 'E' && buf[2] == 'L' && buf[3] == 'F')
-        return true;
+        return FileSafety::Dangerous;
     if (n >= 2 && buf[0] == '#' && buf[1] == '!')
-        return true;
+        return FileSafety::Dangerous;
     if (n >= 2 && buf[0] == 'M' && buf[1] == 'Z')
-        return true;
+        return FileSafety::Dangerous;
 
-    // Check for "[Desktop Entry]" after optional UTF-8 BOM and ASCII whitespace.
+    // Skip optional UTF-8 BOM and leading ASCII whitespace before text-header sniffing.
     size_t pos = 0;
     size_t const len = static_cast<size_t>(n);
     if (len >= 3
@@ -408,12 +427,36 @@ bool DownloadsManager::isDangerousDownloadFile(QString const& filePath)
     }
     while (pos < len && (buf[pos] == ' ' || buf[pos] == '\t' || buf[pos] == '\r' || buf[pos] == '\n'))
         ++pos;
+
     constexpr char const kDesktopHeader[] = "[Desktop Entry]";
     constexpr size_t kDesktopHeaderLen = sizeof(kDesktopHeader) - 1;
     if (len - pos >= kDesktopHeaderLen && std::memcmp(buf.data() + pos, kDesktopHeader, kDesktopHeaderLen) == 0)
-        return true;
+        return FileSafety::Dangerous;
 
-    return false;
+    // Sniff active HTML / SVG / XHTML payloads (including extensionless or disguised files).
+    if (pos < len && buf[pos] == '<') {
+        QByteArray const lowerHead = QByteArray(buf.data() + pos, static_cast<qsizetype>(len - pos)).toLower();
+        if (lowerHead.startsWith("<!doctype html")
+            || lowerHead.startsWith("<html")
+            || lowerHead.startsWith("<script")
+            || lowerHead.startsWith("<svg")
+            || lowerHead.startsWith("<!doctype svg")
+            || (lowerHead.startsWith("<?xml")
+                && (lowerHead.contains("<svg")
+                    || lowerHead.contains("<html")
+                    || lowerHead.contains("<!doctype html")
+                    || lowerHead.contains("<!doctype svg")
+                    || lowerHead.contains("<script")))) {
+            return FileSafety::Dangerous;
+        }
+    }
+
+    return FileSafety::Safe;
+}
+
+bool DownloadsManager::isDangerousDownloadFile(QString const& filePath)
+{
+    return classifyDownloadFile(filePath) != FileSafety::Safe;
 }
 
 bool DownloadsManager::isPathInsideDirectory(QString const& filePath, QString const& directory)
@@ -601,8 +644,8 @@ void DownloadsManager::syncFromNativeDownload(
         item.state = state;
         item.error = error;
         item.isDangerous = (state == QStringLiteral("completed"))
-            ? isDangerousDownloadFile(destinationPath)
-            : isDangerousDownloadFile(item.filename);
+            ? (classifyDownloadFile(destinationPath) != FileSafety::Safe)
+            : isDangerousFilename(item.filename);
         if (startedAtMs > 0)
             item.startedAtMs = startedAtMs;
 
@@ -628,8 +671,8 @@ void DownloadsManager::syncFromNativeDownload(
     next.startedAtMs = startedAtMs > 0 ? startedAtMs : QDateTime::currentMSecsSinceEpoch();
     next.untouched = true;
     next.isDangerous = (state == QStringLiteral("completed"))
-        ? isDangerousDownloadFile(destinationPath)
-        : isDangerousDownloadFile(next.filename);
+        ? (classifyDownloadFile(destinationPath) != FileSafety::Safe)
+        : isDangerousFilename(next.filename);
     m_items.prepend(std::move(next));
     emitDownloadsChangedImmediate();
 }
@@ -709,11 +752,10 @@ bool DownloadsManager::openDownload(QString const& id)
     QString const canonical = fi.canonicalFilePath();
     if (!isPathInsideDirectory(canonical, downloadsDirectory()))
         return false;
-    // L4-113: Never 1-click launch dangerous downloads (desktop entries, scripts,
-    // executables, active web content, or ELF/#! magic bytes) via xdg-open.
-    // Reveal the containing folder safely instead and return false so callers know
-    // direct execution was refused.
-    if (isDangerousDownloadFile(canonical)) {
+    // L4-113 / UI-05 / UI-13: Only a positively classified Safe regular file may open
+    // directly via HostEnvironment::openUrl(). Dangerous or inconclusive files fall back to
+    // revealing the containing folder safely and return false.
+    if (classifyDownloadFile(canonical) != FileSafety::Safe) {
         revealDownload(id);
         return false;
     }
@@ -831,8 +873,8 @@ QString DownloadsManager::upsertDownloadForTesting(
         item.state = state;
         item.error = error;
         item.isDangerous = (state == QStringLiteral("completed"))
-            ? isDangerousDownloadFile(destinationPath)
-            : isDangerousDownloadFile(filename);
+            ? (classifyDownloadFile(destinationPath) != FileSafety::Safe)
+            : isDangerousFilename(filename);
         emitDownloadsChangedImmediate();
         return effectiveId;
     }
@@ -851,8 +893,8 @@ QString DownloadsManager::upsertDownloadForTesting(
     next.startedAtMs = QDateTime::currentMSecsSinceEpoch();
     next.untouched = true;
     next.isDangerous = (state == QStringLiteral("completed"))
-        ? isDangerousDownloadFile(destinationPath)
-        : isDangerousDownloadFile(filename);
+        ? (classifyDownloadFile(destinationPath) != FileSafety::Safe)
+        : isDangerousFilename(filename);
     m_items.prepend(std::move(next));
     emitDownloadsChangedImmediate();
     return effectiveId;

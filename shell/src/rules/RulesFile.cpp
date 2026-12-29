@@ -1,13 +1,17 @@
 #include "rules/RulesFile.h"
 
+#include <QFile>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonValue>
 #include <QStringDecoder>
 
 #include <algorithm>
+#include <cerrno>
+#include <fcntl.h>
 #include <limits>
 #include <string>
+#include <unistd.h>
 
 // Keep this file and crates/ravel-ipc/src/rules.rs in step: same order of checks, same messages.
 
@@ -1762,13 +1766,63 @@ void splitUrlForGlob(QString const& s, qsizetype sepIdx, QString& scheme, QStrin
     tail = s.mid(authEnd);
 }
 
+void splitAuthorityHostPort(QString const& auth, QString& host, QString& port)
+{
+    host.clear();
+    port.clear();
+    if (auth.startsWith(QLatin1Char('['))) {
+        qsizetype const close = auth.indexOf(QLatin1Char(']'));
+        if (close < 0) {
+            host = auth;
+            return;
+        }
+        host = auth.left(close + 1);
+        QString const after = auth.mid(close + 1);
+        if (after.startsWith(QLatin1Char(':')))
+            port = after.mid(1);
+        return;
+    }
+    qsizetype const colon = auth.indexOf(QLatin1Char(':'));
+    if (colon >= 0) {
+        host = auth.left(colon);
+        port = auth.mid(colon + 1);
+    } else {
+        host = auth;
+    }
+}
+
+bool matchHostGlob(QString const& pHost, QString const& tHost)
+{
+    if (tHost.isEmpty())
+        return false;
+    if (pHost == QLatin1String("*"))
+        return true;
+    // Trailing `*` on a host pattern (e.g. `bank.test*` or `*.bank.test*`) must NEVER
+    // allow suffix-extended domain labels such as `bank.test.evil.test`.
+    // Explicit single-TLD wildcards (`bank.*`) match one label without crossing `.`.
+    if (pHost.endsWith(QLatin1Char('*'))) {
+        QString const prefix = pHost.left(pHost.size() - 1);
+        if (prefix.isEmpty())
+            return true;
+        if (prefix.endsWith(QLatin1Char('.'))) {
+            qsizetype const lastDot = tHost.lastIndexOf(QLatin1Char('.'));
+            if (lastDot < 0 || lastDot + 1 >= tHost.size())
+                return false;
+            return rawGlobMatch(prefix, tHost.left(lastDot + 1));
+        }
+        return rawGlobMatch(prefix, tHost);
+    }
+    return rawGlobMatch(pHost, tHost);
+}
+
 }
 
 bool globMatch(QString const& pattern, QString const& text)
 {
-    // PREFIX-03: Enforce URL authority/host boundaries so `*` in a host pattern can NEVER
-    // cross '/', '?', '#', or '@', and a trailing host `*` (e.g. `https://bank.com*`) can
-    // never match a suffix-extended domain like `https://bank.com.evil.com/`.
+    // PREFIX-03: Structured (scheme, host, port, tail) URL glob matching.
+    // Host and port are parsed and matched independently so `*` in a host pattern can NEVER
+    // cross '/', '?', '#', ':', or '@', and a trailing host `*` (e.g. `https://bank.test*`)
+    // never matches a suffix-extended domain like `https://bank.test.evil.test/`.
     qsizetype const pSep = pattern.indexOf(QStringLiteral("://"));
     if (pSep < 0)
         return rawGlobMatch(pattern, text);
@@ -1788,24 +1842,57 @@ bool globMatch(QString const& pattern, QString const& text)
     if (tAuth.contains(QLatin1Char('@')) && !pAuth.contains(QLatin1Char('@')))
         return false;
 
-    if (pAuth == QLatin1String("*")) {
-        return pTail.isEmpty() ? true : rawGlobMatch(pTail, tTail);
-    }
-    if (pAuth.endsWith(QLatin1Char('*'))) {
-        QString const prefix = pAuth.left(pAuth.size() - 1);
-        if (prefix.isEmpty())
-            return pTail.isEmpty() ? true : rawGlobMatch(pTail, tTail);
-        // Reject suffix-extended hostnames like `bank.com.evil.com` for `https://bank.com*`.
-        bool const hostOk = (tAuth == prefix)
-            || (tAuth.startsWith(prefix) && tAuth.size() > prefix.size() && tAuth.at(prefix.size()) == QLatin1Char(':'));
-        if (!hostOk)
-            return false;
-        return pTail.isEmpty() ? true : rawGlobMatch(pTail, tTail);
+    QString pHost, pPort;
+    QString tHost, tPort;
+    splitAuthorityHostPort(pAuth, pHost, pPort);
+    splitAuthorityHostPort(tAuth, tHost, tPort);
+
+    if (!matchHostGlob(pHost, tHost))
+        return false;
+
+    bool const terminalHostWild = pPort.isEmpty() && pTail.isEmpty() && pHost.endsWith(QLatin1Char('*'));
+    if (terminalHostWild) {
+        // e.g. `https://*` or `https://bank.test*` (with no explicit port or path) covers
+        // any port and any path on the matched host.
+        return true;
     }
 
-    if (!rawGlobMatch(pAuth, tAuth))
+    if (pPort.isEmpty()) {
+        if (!tPort.isEmpty())
+            return false;
+    } else if (!rawGlobMatch(pPort, tPort)) {
         return false;
+    }
+
+    if (pTail.isEmpty() && pPort.endsWith(QLatin1Char('*')))
+        return true;
     return rawGlobMatch(pTail, tTail);
+}
+
+bool downloadToDirectorySafe(QString const& downloadTo, QString const& homeDir)
+{
+    QString const t = downloadTo.trimmed();
+    if (!downloadToValid(t) || homeDir.isEmpty())
+        return false;
+    QString const rel = t.mid(2); // strip leading "~/"
+    QByteArray const homeBytes = QFile::encodeName(homeDir);
+    int curFd = ::open(homeBytes.constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (curFd < 0)
+        return errno == ENOENT;
+
+    for (QString const& comp : rel.split(QLatin1Char('/'), Qt::SkipEmptyParts)) {
+        QByteArray const compBytes = QFile::encodeName(comp);
+        int const nextFd = ::openat(curFd, compBytes.constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (nextFd < 0) {
+            int const err = errno;
+            ::close(curFd);
+            return err == ENOENT;
+        }
+        ::close(curFd);
+        curFd = nextFd;
+    }
+    ::close(curFd);
+    return true;
 }
 
 bool hostMatches(QString const& pattern, QString const& host)

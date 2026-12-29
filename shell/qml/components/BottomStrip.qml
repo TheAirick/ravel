@@ -705,6 +705,7 @@ Item {
                     readonly property string dlState: String(modelData.state || "")
                     readonly property bool isDownloading: dlState === "downloading"
                     readonly property bool isCompleted: dlState === "completed"
+                    readonly property bool isDangerous: Boolean(modelData.isDangerous)
                     readonly property real dlProgress: Math.max(0.0, Math.min(1.0, Number(modelData.progress || 0)))
 
                     width: downloadsListView.width
@@ -800,6 +801,7 @@ Item {
                                     font.pixelSize: Theme.fontSmall + 1
                                     font.weight: Theme.fontWeightMedium
                                     font.hintingPreference: Font.PreferNoHinting
+                                    textFormat: Text.PlainText
                                     elide: Text.ElideMiddle
                                 }
 
@@ -846,10 +848,10 @@ Item {
                                 }
                             }
 
-                            // Open file button when completed
+                            // Open file button when completed and classified safe (UI-13 / L4-113)
                             Rectangle {
                                 objectName: "downloadOpenButton_" + dlRow.index
-                                visible: dlRow.isCompleted
+                                visible: dlRow.isCompleted && !dlRow.isDangerous
                                 Layout.preferredWidth: 22
                                 Layout.preferredHeight: 22
                                 radius: Theme.radiusClose

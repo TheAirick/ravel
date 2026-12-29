@@ -14761,6 +14761,398 @@ Window {
                 check(warnings.size() == warningsBeforeRav46,
                     "RAV-46: non-square favicon checks emit 0 QML warnings");
             }
+
+            // RAV-497 (UI-06 / UI-13 / UI-04): Live QML offscreen verification for:
+            //   1. Verified HTTPS connectionSecure / label / icon across UrlPill, SiteControlPopover,
+            //      and PeekWindow (valid HTTPS, failed TLS, pending nav, missing/unloaded view, crash/recovery).
+            //   2. BottomStrip.qml hides "Open file" for dangerous downloads while keeping "Show in folder".
+            //   3. Unified paste sanitization across UrlPill, PeekWindow, StartPage, and CommandPalette
+            //      (keyboard Ctrl+V, selection replacement, pasteSanitized(), and normal edit preservation).
+            {
+                int const warningsBeforeRav497 = warnings.size();
+
+                // 1. UI-06: UrlPill + SiteControlPopover + PeekWindow connectionSecure bindings
+                QQmlComponent ui06Comp(&engine);
+                ui06Comp.setData(QByteArrayLiteral(R"QML(
+import QtQuick
+import QtQuick.Controls
+import Ravel.Shell
+
+Window {
+    id: win
+    width: 1000
+    height: 700
+    visible: true
+    property var tabMgr: null
+    property var viewRef: null
+    property string shownUrl: "https://bank.example/"
+    property var shownParts: RavelConfig.urlDisplayParts(shownUrl)
+
+    UrlPill {
+        id: pill
+        objectName: "rav497UrlPill"
+        width: 360
+        height: 32
+        tabManager: win.tabMgr
+        activeWebView: win.viewRef
+        url: win.shownUrl
+        parts: win.shownParts
+    }
+
+    SiteControlPopover {
+        id: sitePop
+        objectName: "rav497SitePop"
+        parent: win.contentItem
+        tabManager: win.tabMgr
+        site: ({
+            url: win.shownUrl,
+            parts: win.shownParts,
+            activeInternalPage: "",
+            host: String(win.shownParts.host || ""),
+            title: "Bank",
+            boost: ({ eligible: false })
+        })
+    }
+
+    StartPage {
+        id: startPg
+        objectName: "rav497StartPage"
+        x: 0; y: 60; width: 640; height: 400
+        tabManager: win.tabMgr
+    }
+
+    CommandPalette {
+        id: palette
+        objectName: "rav497Palette"
+        parent: win.contentItem
+        tabManager: win.tabMgr
+    }
+}
+)QML"),
+                    QUrl(QStringLiteral("qrc:/rav497_ui06.qml")));
+                if (!ui06Comp.isReady())
+                    std::cerr << "  [RAV-497 ui06Comp error] " << ui06Comp.errorString().toStdString() << '\n';
+                check(ui06Comp.isReady(), "RAV-497: UI-06/UI-04 QML harness compiled cleanly");
+                std::unique_ptr<QObject> ui06Root(ui06Comp.create());
+                auto* ui06Win = qobject_cast<QQuickWindow*>(ui06Root.get());
+                check(ui06Win != nullptr, "RAV-497: UI-06/UI-04 harness window instantiated");
+
+                Ravel::TabManager ui06Tabs;
+                Ravel::RavelWebViewItem ui06View(ui06Win ? ui06Win->contentItem() : nullptr);
+                ui06View.setDeferredLoad(true);
+                ui06View.setVisible(true);
+                int const tabId = ui06Tabs.createTab(QStringLiteral("https://bank.example/"), true);
+                ui06Tabs.attachWebView(tabId, &ui06View);
+
+                if (ui06Win) {
+                    ui06Win->setProperty("tabMgr", QVariant::fromValue<QObject*>(&ui06Tabs));
+                    ui06Win->setProperty("viewRef", QVariant::fromValue<QObject*>(&ui06View));
+                    QCoreApplication::processEvents();
+
+                    auto* pill = ui06Win->findChild<QQuickItem*>(QStringLiteral("rav497UrlPill"));
+                    QObject* sitePop = ui06Win->findChild<QObject*>(QStringLiteral("rav497SitePop"));
+                    auto* sitePopContent = sitePop ? sitePop->property("contentItem").value<QQuickItem*>() : nullptr;
+                    auto* statusText = sitePopContent ? sitePopContent->findChild<QQuickItem*>(QStringLiteral("siteControlsStatusText")) : nullptr;
+                    auto* statusIcon = sitePopContent ? sitePopContent->findChild<QQuickItem*>(QStringLiteral("siteControlsStatusIcon")) : nullptr;
+                    check(pill && sitePop && statusText && statusIcon,
+                        "RAV-497 (UI-06): located UrlPill and SiteControlPopover status text/icon");
+
+                    // Also instantiate PeekWindow for Mini Ravel verification
+                    QQmlComponent peekComp(&engine, QUrl::fromLocalFile(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/components/PeekWindow.qml")));
+                    std::unique_ptr<QObject> peekObj(peekComp.create());
+                    auto* peekWin = qobject_cast<QQuickWindow*>(peekObj.get());
+                    if (peekWin) {
+                        peekWin->setProperty("tabManager", QVariant::fromValue<QObject*>(&ui06Tabs));
+                        peekWin->setProperty("targetUrl", QStringLiteral("https://bank.example/"));
+                        peekWin->setProperty("linkTabId", tabId);
+                        peekWin->setProperty("_hostedTabView", QVariant::fromValue<QObject*>(&ui06View));
+                        QCoreApplication::processEvents();
+                    }
+
+                    // (a) Default unverified before committed HTTPS -> NOT Secure
+                    check(!ui06View.connectionSecure()
+                            && pill && !pill->property("isSecure").toBool() && pill->property("showWarningIcon").toBool()
+                            && statusText && statusText->property("text").toString() == QStringLiteral("Not Secure")
+                            && statusIcon && statusIcon->property("name").toString() == QStringLiteral("warning")
+                            && peekWin && !peekWin->property("isVerifiedSecure").toBool() && peekWin->property("isInsecure").toBool(),
+                        "RAV-497 (UI-06): defaults unverified (Not Secure + warning icon) across UrlPill, SiteControlPopover, and PeekWindow");
+
+                    // (b) Known good committed HTTPS -> Secure + lock icon
+                    ui06View.setConnectionStateForTesting(QStringLiteral("https://bank.example/"), true, false);
+                    QCoreApplication::processEvents();
+                    check(ui06View.connectionSecure() && !ui06View.hasTlsOrLoadError()
+                            && pill && pill->property("isSecure").toBool() && !pill->property("showWarningIcon").toBool()
+                            && statusText && statusText->property("text").toString() == QStringLiteral("Secure")
+                            && statusIcon && statusIcon->property("name").toString() == QStringLiteral("lock")
+                            && peekWin && peekWin->property("isVerifiedSecure").toBool() && !peekWin->property("isInsecure").toBool(),
+                        "RAV-497 (UI-06): verified committed HTTPS shows Secure + lock icon across UrlPill, SiteControlPopover, and PeekWindow");
+
+                    // (c) Failed TLS load -> Not Secure + warning icon + hasTlsOrLoadError
+                    ui06Win->setProperty("shownUrl", QStringLiteral("https://expired.badssl.com/"));
+                    if (peekWin)
+                        peekWin->setProperty("targetUrl", QStringLiteral("https://expired.badssl.com/"));
+                    ui06View.setConnectionStateForTesting(QStringLiteral("https://expired.badssl.com/"), false, true);
+                    QCoreApplication::processEvents();
+                    check(!ui06View.connectionSecure() && ui06View.hasTlsOrLoadError()
+                            && pill && !pill->property("isSecure").toBool() && pill->property("showWarningIcon").toBool()
+                            && statusText && statusText->property("text").toString() == QStringLiteral("Not Secure")
+                            && statusIcon && statusIcon->property("name").toString() == QStringLiteral("warning")
+                            && peekWin && !peekWin->property("isVerifiedSecure").toBool() && peekWin->property("isInsecure").toBool(),
+                        "RAV-497 (UI-06): failed TLS load shows Not Secure + warning icon across all three surfaces");
+
+                    // (d) Pending navigation transition from verified HTTPS -> immediately invalidated
+                    ui06Win->setProperty("shownUrl", QStringLiteral("https://bank.example/"));
+                    ui06View.setConnectionStateForTesting(QStringLiteral("https://bank.example/"), true, false);
+                    QCoreApplication::processEvents();
+                    check(ui06View.connectionSecure(), "RAV-497 (UI-06): restored verified HTTPS before transition test");
+                    ui06View.loadUrl(QStringLiteral("https://other.example/"));
+                    ui06Win->setProperty("shownUrl", QStringLiteral("https://other.example/"));
+                    if (peekWin)
+                        peekWin->setProperty("targetUrl", QStringLiteral("https://other.example/"));
+                    QCoreApplication::processEvents();
+                    check(!ui06View.connectionSecure()
+                            && pill && !pill->property("isSecure").toBool()
+                            && statusText && statusText->property("text").toString() == QStringLiteral("Not Secure")
+                            && peekWin && !peekWin->property("isVerifiedSecure").toBool(),
+                        "RAV-497 (UI-06): pending HTTPS navigation immediately invalidates connectionSecure");
+
+                    // (e) Crash & recovery
+                    ui06View.setConnectionStateForTesting(QStringLiteral("https://bank.example/"), true, false);
+                    ui06Win->setProperty("shownUrl", QStringLiteral("https://bank.example/"));
+                    if (peekWin)
+                        peekWin->setProperty("targetUrl", QStringLiteral("https://bank.example/"));
+                    ui06View.setCrashStateForTesting(true, false);
+                    QCoreApplication::processEvents();
+                    check(!ui06View.connectionSecure() && ui06View.hasTlsOrLoadError()
+                            && pill && !pill->property("isSecure").toBool()
+                            && statusText && statusText->property("text").toString() == QStringLiteral("Not Secure"),
+                        "RAV-497 (UI-06): crashed page invalidates connectionSecure and flags error");
+                    ui06View.setCrashStateForTesting(false, false);
+                    ui06View.setConnectionStateForTesting(QStringLiteral("https://bank.example/"), true, false);
+                    QCoreApplication::processEvents();
+                    check(ui06View.connectionSecure() && !ui06View.hasTlsOrLoadError()
+                            && pill && pill->property("isSecure").toBool()
+                            && statusText && statusText->property("text").toString() == QStringLiteral("Secure"),
+                        "RAV-497 (UI-06): recovery to committed HTTPS restores Secure cleanly");
+
+                    // (f) Missing / unloaded view -> NEVER falls back to URL-only Secure
+                    ui06Tabs.detachWebView(tabId, &ui06View);
+                    ui06Win->setProperty("viewRef", QVariant::fromValue<QObject*>(nullptr));
+                    if (peekWin)
+                        peekWin->setProperty("_hostedTabView", QVariant::fromValue<QQuickItem*>(nullptr));
+                    QCoreApplication::processEvents();
+                    bool const missingOk = pill && !pill->property("isSecure").toBool() && pill->property("showWarningIcon").toBool()
+                        && statusText && statusText->property("text").toString() == QStringLiteral("Not Secure")
+                        && statusIcon && statusIcon->property("name").toString() == QStringLiteral("warning")
+                        && peekWin && !peekWin->property("isVerifiedSecure").toBool() && peekWin->property("isInsecure").toBool();
+                    if (!missingOk) {
+                        std::cerr << "  [RAV-497 UI-06(f) diag] pillSec=" << (pill ? pill->property("isSecure").toBool() : -1)
+                                  << " status='" << (statusText ? statusText->property("text").toString().toStdString() : "")
+                                  << "' peekVer=" << (peekWin ? peekWin->property("isVerifiedSecure").toBool() : -1)
+                                  << " peekInsec=" << (peekWin ? peekWin->property("isInsecure").toBool() : -1) << '\n';
+                    }
+                    check(missingOk,
+                        "RAV-497 (UI-06): missing/unloaded view never claims Secure from URL alone");
+
+                    // 2. UI-04: Unified paste sanitization across UrlPill, PeekWindow, StartPage, and CommandPalette
+                    auto* urlInput = pill ? pill->findChild<QQuickItem*>(QStringLiteral("urlInput")) : nullptr;
+                    auto* startPg = ui06Win->findChild<QQuickItem*>(QStringLiteral("rav497StartPage"));
+                    auto* startInput = startPg ? startPg->findChild<QQuickItem*>(QStringLiteral("startPageSearchInput")) : nullptr;
+                    QObject* palette = ui06Win->findChild<QObject*>(QStringLiteral("rav497Palette"));
+                    auto* paletteContent = palette ? palette->property("contentItem").value<QQuickItem*>() : nullptr;
+                    auto* paletteInput = paletteContent ? paletteContent->findChild<QQuickItem*>(QStringLiteral("commandPaletteInput")) : nullptr;
+                    auto* peekInput = peekWin ? peekWin->findChild<QQuickItem*>(QStringLiteral("peekUrlInput")) : nullptr;
+                    check(urlInput && startInput && paletteInput && peekInput,
+                        "RAV-497 (UI-04): located all four address/search TextInput controls");
+
+                    auto verifyInputPaste = [&](QQuickItem* input, QQuickWindow* hostWin, char const* name) {
+                        if (!input || !hostWin)
+                            return;
+                        hostWin->show();
+                        hostWin->requestActivate();
+                        input->forceActiveFocus();
+                        QCoreApplication::processEvents();
+                        input->setProperty("text", QStringLiteral("https://keep.example/"));
+                        QMetaObject::invokeMethod(input, "selectAll");
+                        QCoreApplication::processEvents();
+
+                        // (i) Keyboard Ctrl+V pasting javascript: strips prefix cleanly
+                        QGuiApplication::clipboard()->setText(QStringLiteral("javascript:alert(1)"));
+                        QKeyEvent pasteEv(QEvent::KeyPress, Qt::Key_V, Qt::ControlModifier);
+                        QCoreApplication::sendEvent(hostWin, &pasteEv);
+                        QCoreApplication::processEvents();
+                        QString const afterJs = input->property("text").toString();
+                        bool const strippedJs = (afterJs == QStringLiteral("alert(1)"));
+
+                        // (ii) Selection replacement pasting file:// is refused and leaves existing text intact!
+                        input->setProperty("text", QStringLiteral("https://keep.example/"));
+                        QMetaObject::invokeMethod(input, "selectAll");
+                        QCoreApplication::processEvents();
+                        QGuiApplication::clipboard()->setText(QStringLiteral("file:///etc/passwd"));
+                        QKeyEvent blockedEv(QEvent::KeyPress, Qt::Key_V, Qt::ControlModifier);
+                        QCoreApplication::sendEvent(hostWin, &blockedEv);
+                        QCoreApplication::processEvents();
+                        QString const afterFile = input->property("text").toString();
+                        bool const preservedOnBlock = (afterFile == QStringLiteral("https://keep.example/"));
+
+                        // (iii) Direct pasteSanitized() (context-menu / action path) strips BiDi & C1
+                        QMetaObject::invokeMethod(input, "selectAll");
+                        QGuiApplication::clipboard()->setText(QStringLiteral("https://ok.example/\u202E\u0085path"));
+                        QVariant okVar;
+                        QMetaObject::invokeMethod(input, "pasteSanitized", Q_RETURN_ARG(QVariant, okVar));
+                        QCoreApplication::processEvents();
+                        QString const afterBidi = input->property("text").toString();
+                        bool const strippedBidi = (afterBidi == QStringLiteral("https://ok.example/path"));
+
+                        if (!(strippedJs && preservedOnBlock && strippedBidi)) {
+                            std::cerr << "  [RAV-497 paste diag] " << name
+                                      << " afterJs='" << afterJs.toStdString()
+                                      << "' afterFile='" << afterFile.toStdString()
+                                      << "' afterBidi='" << afterBidi.toStdString() << "'\n";
+                        }
+                        check(strippedJs && preservedOnBlock && strippedBidi,
+                            QStringLiteral("RAV-497 (UI-04): %1 unifies keyboard, selection-replacement, and pasteSanitized()").arg(QLatin1String(name)).toUtf8().constData());
+                    };
+                    verifyInputPaste(urlInput, ui06Win, "UrlPill");
+                    verifyInputPaste(startInput, ui06Win, "StartPage");
+                    if (palette) {
+                        QMetaObject::invokeMethod(palette, "openPalette");
+                        QCoreApplication::processEvents();
+                    }
+                    verifyInputPaste(paletteInput, ui06Win, "CommandPalette");
+                    if (palette) {
+                        QMetaObject::invokeMethod(palette, "closePalette");
+                        QCoreApplication::processEvents();
+                    }
+                    if (peekWin) {
+                        peekWin->show();
+                        peekWin->setProperty("editingUrl", true);
+                        QCoreApplication::processEvents();
+                    }
+                    verifyInputPaste(peekInput, peekWin, "PeekWindow");
+                    if (peekWin)
+                        peekWin->close();
+                    ui06Win->close();
+                }
+
+                // 3. UI-13: BottomStrip.qml hides "Open file" for dangerous downloads while keeping "Show in folder"
+                {
+                    QTemporaryDir dlUiTmp;
+                    auto* dlMgr = Ravel::DownloadsManager::instance();
+                    dlMgr->setDownloadsDirectoryForTesting(dlUiTmp.path());
+                    dlMgr->clearCompleted();
+
+                    QString const safePdf = dlUiTmp.filePath(QStringLiteral("invoice.pdf"));
+                    QString const badDesk = dlUiTmp.filePath(QStringLiteral("payload.desktop"));
+                    {
+                        QFile f1(safePdf);
+                        check(f1.open(QIODevice::WriteOnly), "RAV-497 (UI-13): created safe PDF fixture");
+                        f1.write("%PDF-1.7\n");
+                        QFile f2(badDesk);
+                        check(f2.open(QIODevice::WriteOnly), "RAV-497 (UI-13): created dangerous .desktop fixture");
+                        f2.write("[Desktop Entry]\nType=Application\nExec=id\n");
+                    }
+                    dlMgr->upsertDownloadForTesting(QStringLiteral("ui13-safe"), QStringLiteral("invoice.pdf"),
+                        QStringLiteral("https://example.com/invoice.pdf"), safePdf, 9, 9, QStringLiteral("completed"));
+                    dlMgr->upsertDownloadForTesting(QStringLiteral("ui13-bad"), QStringLiteral("payload.desktop"),
+                        QStringLiteral("https://evil.example/payload.desktop"), badDesk, 38, 38, QStringLiteral("completed"));
+
+                    QQmlComponent stripComp(&engine);
+                    stripComp.setData(QByteArrayLiteral(R"QML(
+import QtQuick
+import QtQuick.Controls
+import Ravel.Shell
+
+Window {
+    id: stripWin
+    width: 420
+    height: 600
+    visible: true
+    BottomStrip {
+        id: strip
+        objectName: "rav497BottomStrip"
+        anchors.bottom: parent.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: 44
+    }
+}
+)QML"),
+                        QUrl(QStringLiteral("qrc:/rav497_ui13.qml")));
+                    if (!stripComp.isReady())
+                        std::cerr << "  [RAV-497 stripComp error] " << stripComp.errorString().toStdString() << '\n';
+                    check(stripComp.isReady(), "RAV-497 (UI-13): BottomStrip harness compiled cleanly");
+                    std::unique_ptr<QObject> stripRoot(stripComp.create());
+                    auto* stripWin = qobject_cast<QQuickWindow*>(stripRoot.get());
+                    QQuickItem* stripItem = stripWin ? stripWin->findChild<QQuickItem*>(QStringLiteral("rav497BottomStrip")) : nullptr;
+                    if (stripWin)
+                        stripWin->show();
+                    if (stripItem)
+                        QMetaObject::invokeMethod(stripItem, "openDownloadsPopover");
+                    QObject* dlPop = stripItem ? stripItem->findChild<QObject*>(QStringLiteral("downloadsPopover")) : nullptr;
+                    auto* dlContent = dlPop ? dlPop->property("contentItem").value<QQuickItem*>() : nullptr;
+                    auto findVisualByName = [](auto&& self, QQuickItem* item, QString const& name) -> QQuickItem* {
+                        if (!item)
+                            return nullptr;
+                        if (item->objectName() == name)
+                            return item;
+                        for (QQuickItem* child : item->childItems()) {
+                            if (QQuickItem* hit = self(self, child, name))
+                                return hit;
+                        }
+                        return nullptr;
+                    };
+                    wait_until([&]() {
+                        return dlContent
+                            && findVisualByName(findVisualByName, dlContent, QStringLiteral("downloadOpenButton_0")) != nullptr
+                            && findVisualByName(findVisualByName, dlContent, QStringLiteral("downloadOpenButton_1")) != nullptr;
+                    }, 800, PollMode::Animation);
+                    QVariantList const items = dlMgr->items();
+                    int badIdx = -1;
+                    int safeIdx = -1;
+                    for (int i = 0; i < items.size(); ++i) {
+                        QVariantMap const m = items.at(i).toMap();
+                        if (m.value(QStringLiteral("id")).toString() == QStringLiteral("ui13-bad"))
+                            badIdx = i;
+                        if (m.value(QStringLiteral("id")).toString() == QStringLiteral("ui13-safe"))
+                            safeIdx = i;
+                    }
+                    QQuickItem* openBad = (dlContent && badIdx >= 0)
+                        ? findVisualByName(findVisualByName, dlContent, QStringLiteral("downloadOpenButton_%1").arg(badIdx))
+                        : nullptr;
+                    QQuickItem* revealBad = (dlContent && badIdx >= 0)
+                        ? findVisualByName(findVisualByName, dlContent, QStringLiteral("downloadRevealButton_%1").arg(badIdx))
+                        : nullptr;
+                    QQuickItem* openSafe = (dlContent && safeIdx >= 0)
+                        ? findVisualByName(findVisualByName, dlContent, QStringLiteral("downloadOpenButton_%1").arg(safeIdx))
+                        : nullptr;
+                    QQuickItem* revealSafe = (dlContent && safeIdx >= 0)
+                        ? findVisualByName(findVisualByName, dlContent, QStringLiteral("downloadRevealButton_%1").arg(safeIdx))
+                        : nullptr;
+                    bool const ui13Ok = badIdx >= 0 && safeIdx >= 0
+                        && items.at(badIdx).toMap().value(QStringLiteral("isDangerous")).toBool()
+                        && !items.at(safeIdx).toMap().value(QStringLiteral("isDangerous")).toBool()
+                        && openBad && revealBad && openSafe && revealSafe
+                        && !openBad->isVisible() && revealBad->isVisible()
+                        && openSafe->isVisible() && revealSafe->isVisible();
+                    if (!ui13Ok) {
+                        std::cerr << "  [RAV-497 UI-13 diag] badIdx=" << badIdx << " safeIdx=" << safeIdx
+                                  << " dlPop=" << (dlPop != nullptr) << " dlContent=" << (dlContent != nullptr)
+                                  << " openBad=" << (openBad ? openBad->isVisible() : -1)
+                                  << " revealBad=" << (revealBad ? revealBad->isVisible() : -1)
+                                  << " openSafe=" << (openSafe ? openSafe->isVisible() : -1)
+                                  << " revealSafe=" << (revealSafe ? revealSafe->isVisible() : -1) << '\n';
+                    }
+                    check(ui13Ok,
+                        "RAV-497 (UI-13): BottomStrip hides Open file for dangerous download while keeping Show in folder, and shows both for safe PDF");
+                    if (stripWin)
+                        stripWin->close();
+                    dlMgr->clearCompleted();
+                }
+
+                check(warnings.size() == warningsBeforeRav497,
+                    "RAV-497: live UI-06/UI-13/UI-04 QML checks emit 0 QML warnings");
+            }
         }
     }
 

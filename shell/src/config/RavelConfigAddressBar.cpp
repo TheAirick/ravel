@@ -42,8 +42,9 @@ bool RavelConfig::isValidSearchCustomUrl(QString const& url, QString* outError)
     if (trimmed.isEmpty())
         return setErr(QStringLiteral("Enter a search web address with %s"));
 
-    // FIX-04 (ROUTE-02): Bound template length and disallow multi-%s amplification.
-    if (trimmed.size() > 1024)
+    // FIX-04 (ROUTE-02): Count Unicode scalar values (matching Rust `.chars().count()`)
+    // and disallow multi-%s amplification.
+    if (trimmed.toStdU32String().size() > 1024)
         return setErr(QStringLiteral("Search web address must be 1024 characters or fewer"));
 
     if (TomlLite::hasAsciiControlChars(trimmed))
@@ -619,18 +620,16 @@ bool is_executable_data_mime(QString const& lowerDataUrl)
 
 QString RavelConfig::sanitizePastedAddress(QString const& raw)
 {
-    // FIX-04 (L4-79): Strip ASCII C0/DEL control characters first, then strip leading
-    // javascript:/vbscript: prefixes to fixed point, and block pasted file:// or
-    // executable data: URIs (text/html, image/svg+xml, application/xhtml+xml).
-    QString cleaned;
-    cleaned.reserve(std::min<qsizetype>(raw.size(), 4096));
-    for (QChar const ch : raw) {
-        ushort const u = ch.unicode();
-        if (u < 0x20 || u == 0x7F)
-            continue;
-        if (cleaned.size() >= 4096)
-            break;
-        cleaned.append(ch);
+    // FIX-04 (L4-79 / UI-04): Apply the full C0/DEL/C1/BiDi/ALM/Unicode-separator display
+    // sanitization policy first, then strip leading javascript:/vbscript: prefixes to fixed
+    // point, and block pasted file:// or executable data: URIs. Cap cleanly at 4096 code
+    // units without splitting a UTF-16 surrogate pair.
+    QString cleaned = strip_url_display_controls(raw);
+    if (cleaned.size() > 4096) {
+        qsizetype cut = 4096;
+        if (cleaned.at(cut - 1).isHighSurrogate())
+            --cut;
+        cleaned.truncate(cut);
     }
     cleaned = cleaned.trimmed();
     if (cleaned.isEmpty())
@@ -655,9 +654,43 @@ QString RavelConfig::sanitizePastedAddress(QString const& raw)
     if (finalLower.startsWith(QStringLiteral("data:")) && is_executable_data_mime(finalLower))
         return {};
 
-    if (cleaned.size() > 4096)
-        cleaned.truncate(4096);
+    if (cleaned.size() > 4096) {
+        qsizetype cut = 4096;
+        if (cleaned.at(cut - 1).isHighSurrogate())
+            --cut;
+        cleaned.truncate(cut);
+    }
     return cleaned;
+}
+
+QVariantMap RavelConfig::classifyTypedInput(QString const& raw)
+{
+    QVariantMap out;
+    TypedText const judged = judgeTypedText(raw);
+    switch (judged.kind) {
+    case TypedTextKind::Address:
+        out.insert(QStringLiteral("kind"), QStringLiteral("address"));
+        out.insert(QStringLiteral("url"), judged.url);
+        return out;
+    case TypedTextKind::Unclear:
+        out.insert(QStringLiteral("kind"), QStringLiteral("unclear"));
+        out.insert(QStringLiteral("url"), judged.url);
+        return out;
+    case TypedTextKind::InternalAddress:
+        out.insert(QStringLiteral("kind"), QStringLiteral("internal"));
+        out.insert(QStringLiteral("url"), judged.url);
+        return out;
+    case TypedTextKind::Search:
+        break;
+    }
+    if (isSensitiveNonSearchInput(raw)) {
+        out.insert(QStringLiteral("kind"), QStringLiteral("blocked"));
+        out.insert(QStringLiteral("url"), QString());
+        return out;
+    }
+    out.insert(QStringLiteral("kind"), QStringLiteral("search"));
+    out.insert(QStringLiteral("url"), QString());
+    return out;
 }
 
 bool RavelConfig::isSensitiveNonSearchInput(QString const& raw)

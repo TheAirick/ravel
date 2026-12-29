@@ -116,8 +116,9 @@ Rectangle {
     readonly property string urlKind: String(pill.parts.kind || "blank")
     readonly property bool isSettingsUrl: pill.urlKind === "internal" && pill.hostLabel === "Settings"
     readonly property bool isUnknownSchemeUrl: pill.urlKind === "unknown"
-    readonly property bool isSecure: Boolean(pill.parts.secure)
-        && (pill.urlKind !== "web" || !pill.activeWebView || Boolean(pill.activeWebView.connectionSecure))
+    readonly property bool isSecure: pill.urlKind === "web"
+        && Boolean(pill.parts.secure)
+        && Boolean(pill.activeWebView && pill.activeWebView.connectionSecure)
     readonly property bool showWarningIcon: !pill.isSettingsUrl
         && pill.urlKind !== "file"
         && pill.urlKind !== "blank"
@@ -813,7 +814,36 @@ Rectangle {
         maximumLength: 4096
         opacity: pill.editing ? 1.0 : 0.0
         text: pill.editableUrl
-        property int _prevEditLen: 0
+        property string _lastSafeText: ""
+
+        function _isSingleCharDelta(prev, next) {
+            if (Math.abs(prev.length - next.length) > 1)
+                return false
+            var p = 0
+            while (p < prev.length && p < next.length && prev.charCodeAt(p) === next.charCodeAt(p))
+                p++
+            var s = 0
+            while (s < (prev.length - p) && s < (next.length - p)
+                   && prev.charCodeAt(prev.length - 1 - s) === next.charCodeAt(next.length - 1 - s))
+                s++
+            return (p + s) >= Math.min(prev.length, next.length)
+        }
+
+        function pasteSanitized() {
+            if (!pill.tabManager || !pill.tabManager.prepareClipboardPaste)
+                return false
+            var res = pill.tabManager.prepareClipboardPaste()
+            if (res.blocked)
+                return true
+            var clean = String(res.clean || "")
+            if (clean.length === 0)
+                return true
+            if (selectionStart !== selectionEnd)
+                remove(selectionStart, selectionEnd)
+            insert(cursorPosition, clean)
+            _lastSafeText = text
+            return true
+        }
 
         Behavior on opacity {
             enabled: !Motion.reducedMotion
@@ -827,37 +857,34 @@ Rectangle {
         onActiveFocusChanged: {
             if (activeFocus) {
                 text = pill.editableUrl
-                _prevEditLen = text.length
+                _lastSafeText = text
                 selectAll()
             } else {
                 text = pill.editableUrl
-                _prevEditLen = text.length
+                _lastSafeText = text
             }
         }
 
         onTextEdited: {
-            // Defense-in-depth for middle-click paste or drag-and-drop self-XSS (L4-79).
-            if (text.length - _prevEditLen > 2) {
-                const clean = RavelConfig.sanitizePastedAddress(text)
+            if (!_isSingleCharDelta(_lastSafeText, text)) {
+                var clean = RavelConfig.sanitizePastedAddress(text)
+                if (clean.length === 0 && text.trim().length > 0) {
+                    text = _lastSafeText
+                    cursorPosition = text.length
+                    return
+                }
                 if (clean !== text) {
-                    const pos = Math.min(cursorPosition, clean.length)
+                    var pos = Math.min(cursorPosition, clean.length)
                     text = clean
                     cursorPosition = pos
                 }
             }
-            _prevEditLen = text.length
+            _lastSafeText = text
         }
 
         Keys.onPressed: function(event) {
-            if (event.matches(StandardKey.Paste) && pill.tabManager && pill.tabManager.sanitizedClipboardAddress) {
-                const clean = pill.tabManager.sanitizedClipboardAddress()
-                if (selectionStart !== selectionEnd)
-                    remove(selectionStart, selectionEnd)
-                if (clean.length > 0)
-                    insert(cursorPosition, clean)
-                _prevEditLen = text.length
+            if (event.matches(StandardKey.Paste) && pasteSanitized())
                 event.accepted = true
-            }
         }
 
         onAccepted: {

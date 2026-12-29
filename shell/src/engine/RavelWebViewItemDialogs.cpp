@@ -12,6 +12,7 @@
 #include <QFileDialog>
 #include <QMimeDatabase>
 #include <QMimeType>
+#include <QQuickWindow>
 #include <QTimer>
 
 #include <algorithm>
@@ -62,6 +63,24 @@ void RavelWebViewItem::handleExternalUrlConfirmationRequest(
         move(onComplete));
 }
 
+bool RavelWebViewItem::isEligibleForegroundPromptSurface() const
+{
+    if (!isVisible() || m_crashed)
+        return false;
+    if (auto const* win = window()) {
+        if (!win->isVisible() || win->visibility() == QWindow::Minimized)
+            return false;
+    }
+    if (QObject const* tm = ExternalProtocolHandler::instance()->tabManager()) {
+        QString const activeWs = tm->property("activeWorkspaceId").toString().trimmed();
+        QString const myWs = m_workspaceId.trimmed();
+        bool const isMiniRavelWindow = window() && window()->objectName().contains(QStringLiteral("peek"), Qt::CaseInsensitive);
+        if (!isMiniRavelWindow && !activeWs.isEmpty() && !myWs.isEmpty() && myWs != activeWs)
+            return false;
+    }
+    return true;
+}
+
 void RavelWebViewItem::handleExternalUrlConfirmationInternal(
     QString const& targetUrl,
     QString const& rawOrigin,
@@ -69,9 +88,9 @@ void RavelWebViewItem::handleExternalUrlConfirmationInternal(
     QString const& handlerId,
     Function<void(bool)> onComplete)
 {
-    // FIX-04 (L4-51): Reject background/inactive-Space external app launch requests before
-    // checking Always Allow so hidden tabs can never silently launch desktop apps.
-    if (!isVisible() || m_crashed || !ExternalProtocolHandler::isAllowedExternalUrl(targetUrl)) {
+    // FIX-04 (L4-51): Reject background, minimized, crashed, or inactive-Space external app
+    // launch requests before checking Always Allow so hidden tabs can never silently launch apps.
+    if (!isEligibleForegroundPromptSurface() || !ExternalProtocolHandler::isAllowedExternalUrl(targetUrl)) {
         if (onComplete)
             onComplete(false);
         return;
@@ -129,9 +148,10 @@ void RavelWebViewItem::answerExternalAppPrompt(bool allow, bool alwaysAllow)
         emit externalAppPromptChanged();
     }
 
-    // Re-validate scope before persisting or launching: reject if the view changed Space,
-    // crossed a private/normal session boundary, or navigated while the prompt was open.
-    bool const scopeMatches = (m_workspaceId.trimmed() == snapSpaceId)
+    // Re-validate foreground eligibility and scope before persisting or launching: reject if the
+    // view became hidden/crashed, changed Space, crossed a private/normal boundary, or navigated.
+    bool const scopeMatches = isEligibleForegroundPromptSurface()
+        && (m_workspaceId.trimmed() == snapSpaceId)
         && (isPageViewPrivate() == snapPrivate)
         && (m_navigationGeneration == snapNavGen);
     bool const effectiveAllow = allow && scopeMatches;

@@ -1,29 +1,17 @@
 .pragma library
 
-// FIX-04 (ROUTE-01): Must match RavelConfig.judgeTypedText() InternalAddress rules exactly so
-// javascript: or arbitrary chrome:// URLs never display "Open website" while submitting to search.
-function opensAsWritten(q) {
-    var lower = String(q || "").trim().toLowerCase()
-    if (lower.indexOf("file://") === 0 || lower.indexOf("file:/") === 0 || lower.indexOf("data:") === 0)
-        return true
-    if (lower.indexOf(" ") >= 0)
-        return false
-    return lower.indexOf("ravel://") === 0
-        || lower.indexOf("about:") === 0
-        || lower === "chrome://settings"
-        || lower.indexOf("chrome://settings/") === 0
-        || lower.indexOf("chrome://settings#") === 0
-}
-
-// Go to and search rows for typed text, decided by the same rule as the address bar and the command
-// palette (RavelConfig.judgeTypedText): the first one is what Enter does.
+// FIX-04 (UI-04 / ROUTE-01): Derive direct suggestions directly from RavelConfig.classifyTypedInput()
+// (the exact same C++ decision as RavelConfig::judgeTypedText + isSensitiveNonSearchInput) so QML
+// and C++ never diverge on whitespace, scheme, or Settings boundaries.
 function directRows(q, paletteProvider, config) {
     var engineName = (config && config.searchEngineDisplayName) ? String(config.searchEngineDisplayName) : "Search"
-    var goTo = (paletteProvider && paletteProvider.buildGoToItem) ? paletteProvider.buildGoToItem(q) : ({})
-    var isAddress = Boolean(goTo.isAddress)
-    var isInternal = Boolean(goTo.isInternal)
-    var isSensitive = Boolean(config && config.isSensitiveNonSearchInput && config.isSensitiveNonSearchInput(q))
-    if (isInternal || opensAsWritten(q)) {
+    var classified = (config && config.classifyTypedInput)
+        ? config.classifyTypedInput(q)
+        : ({ kind: "search", url: "" })
+    var kind = String(classified.kind || "search")
+    if (kind === "blocked")
+        return []
+    if (kind === "internal") {
         return [{
             id: "__direct__",
             kind: "navigate",
@@ -38,7 +26,9 @@ function directRows(q, paletteProvider, config) {
             commitTarget: q
         }]
     }
-    var rows = isSensitive ? [] : [{
+    var goTo = (paletteProvider && paletteProvider.buildGoToItem) ? paletteProvider.buildGoToItem(q) : ({})
+    var isAddress = (kind === "address")
+    var rows = [{
         id: "__search__",
         kind: "search",
         title: q,

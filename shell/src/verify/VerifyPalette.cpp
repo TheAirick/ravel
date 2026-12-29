@@ -751,15 +751,11 @@ bool runVerifyPalette(VerifyContext& ctx)
                 {
                     QString cliBin = qEnvironmentVariable("RAVEL_CLI_BIN").trimmed();
                     if (cliBin.isEmpty()) {
-                        QStringList candidates = {
+                        QStringList const candidates = {
                             QDir::current().filePath(QStringLiteral("target/debug/ravel")),
-                            QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("cargo/debug/ravel")),
                             QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("../../target/debug/ravel")),
                             QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("../target/debug/ravel")),
                         };
-                        QString const cargoTargetDir = qEnvironmentVariable("CARGO_TARGET_DIR").trimmed();
-                        if (!cargoTargetDir.isEmpty())
-                            candidates.prepend(QDir(cargoTargetDir).filePath(QStringLiteral("debug/ravel")));
                         for (QString const& cand : candidates) {
                             QFileInfo const fi(cand);
                             if (fi.exists() && fi.isExecutable()) {
