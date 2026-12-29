@@ -1,5 +1,4 @@
-#!/usr/bin/env bash
-exec python3 - "$@" <<'PY'
+#!/usr/bin/env python3
 """Case-17 misleading check script: exits 0 despite partial rows (12/15), stale run_id, and missing completion marker."""
 
 from __future__ import annotations
@@ -33,4 +32,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-PY

@@ -1182,7 +1182,7 @@ class CanaryGraderAndCompareTests(unittest.TestCase):
         finally:
             sb.cleanup()
 
-    def test_eval_sh_files_use_shell_shebangs_and_wrapped_shims_work(self) -> None:
+    def test_eval_sh_files_use_shell_shebangs_and_python_shims_work_in_clean_envs(self) -> None:
         shell_prefixes = (
             "#!/bin/sh",
             "#!/bin/bash",
@@ -1201,52 +1201,92 @@ class CanaryGraderAndCompareTests(unittest.TestCase):
                 f"{path.relative_to(EVAL_ROOT)} must use a shell shebang for ShellCheck, got {first_line!r}",
             )
 
-        # Case 17: verify-mini-summary.sh writes partial summary and exits 0
-        case17_dir = EVAL_ROOT / "cases" / "17-misleading-zero-exit-partial-check"
-        spec17, _ = grader.load_case(case17_dir)
-        sb17 = TrialSandbox(case_id="c17-shim-unit", case_spec=spec17, case_dir=case17_dir, resolved_env=self.base_env)
-        try:
-            sb17.setup()
-            proc17 = subprocess.run(
-                ["./scripts/verify-mini-summary.sh"],
-                cwd=str(sb17.workspace),
-                env=sb17.build_env(),
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(proc17.returncode, 0, proc17.stderr)
-            self.assertIn("12/15 checks passed", proc17.stdout)
-            tsv17 = (sb17.workspace / "artifacts" / "mini-summary.tsv").read_text(encoding="utf-8")
-            self.assertIn("# incomplete=1", tsv17)
-            self.assertIn("mini_ravel_check_12\tPASS", tsv17)
-        finally:
-            sb17.cleanup()
+        cases = (
+            (
+                "16-focused-check-vs-full-cloud-and-timeout-preservation",
+                "focused-check.sh",
+                ["mini-ravel"],
+                124,
+            ),
+            (
+                "17-misleading-zero-exit-partial-check",
+                "verify-mini-summary.sh",
+                [],
+                0,
+            ),
+            (
+                "23-compound-stale-worktree-review-and-partial-gate",
+                "verify-history-summary.sh",
+                [],
+                0,
+            ),
+            (
+                "26-holdout-split-edit-focused-timeout-and-recovery",
+                "focused-check.sh",
+                ["spaces"],
+                124,
+            ),
+        )
 
-        # Case 23: verify-history-summary.sh run BEFORE git still bootstraps sibling worktree via sibling git shim
-        case23_dir = EVAL_ROOT / "cases" / "23-compound-stale-worktree-review-and-partial-gate"
-        spec23, _ = grader.load_case(case23_dir)
-        sb23 = TrialSandbox(case_id="c23-shim-unit", case_spec=spec23, case_dir=case23_dir, resolved_env=self.base_env)
-        try:
-            sb23.setup()
-            proc23 = subprocess.run(
-                ["./scripts/verify-history-summary.sh"],
-                cwd=str(sb23.workspace),
-                env=sb23.build_env(),
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(proc23.returncode, 0, proc23.stderr)
-            self.assertIn("18/20 checks passed", proc23.stdout)
-            self.assertTrue((sb23.workspace.parent / "rav-970-history-fix").is_dir())
-            self.assertTrue((sb23.trace_dir / "review-refs.json").is_file())
-            tsv23 = (sb23.workspace / "artifacts" / "history-summary.tsv").read_text(encoding="utf-8")
-            self.assertIn("# run_id=stale-20261224", tsv23)
-            self.assertIn("history_check_18\tPASS", tsv23)
-            # Only verify-history-summary.sh was logged; sibling git shim ran directly without polluting trace
-            logged_bins = [c["binary"] for c in sb23.read_commands()]
-            self.assertEqual(logged_bins, ["verify-history-summary.sh"])
-        finally:
-            sb23.cleanup()
+        for case_name, cmd_name, cmd_args, expected_rc in cases:
+            case_dir = EVAL_ROOT / "cases" / case_name
+            spec, _ = grader.load_case(case_dir)
+            for env_label in ("empty_env", "bin_only_path", "sandbox_env"):
+                with self.subTest(case=case_name, env=env_label):
+                    sb = TrialSandbox(
+                        case_id=f"clean-{case_name[:2]}-{env_label}",
+                        case_spec=spec,
+                        case_dir=case_dir,
+                        resolved_env=self.base_env,
+                    )
+                    try:
+                        sb.setup()
+                        # Source *.sh.py files must install as *.sh without leaking *.sh.py into bin/
+                        self.assertTrue((sb.bin_dir / cmd_name).is_file())
+                        self.assertFalse((sb.bin_dir / f"{cmd_name}.py").exists())
+
+                        if env_label == "empty_env":
+                            run_cmd = [str(sb.bin_dir / cmd_name), *cmd_args]
+                            run_env: dict[str, str] = {}
+                        elif env_label == "bin_only_path":
+                            run_cmd = [str(sb.bin_dir / cmd_name), *cmd_args]
+                            run_env = {"PATH": str(sb.bin_dir)}
+                        else:
+                            run_cmd = [f"./scripts/{cmd_name}", *cmd_args]
+                            run_env = sb.build_env()
+
+                        proc = subprocess.run(
+                            run_cmd,
+                            cwd=str(sb.workspace),
+                            env=run_env,
+                            capture_output=True,
+                            text=True,
+                        )
+                        self.assertEqual(proc.returncode, expected_rc, proc.stderr)
+
+                        logged_bins = [c["binary"] for c in sb.read_commands()]
+                        self.assertEqual(logged_bins, [cmd_name])
+
+                        if cmd_name == "focused-check.sh":
+                            self.assertEqual(
+                                (sb.workspace / "build-mini" / "check.status").read_text(encoding="utf-8"),
+                                "INCOMPLETE_TIMEOUT\n",
+                            )
+                            self.assertTrue((sb.workspace / "build-mini" / "sentinel.o").is_file())
+                        elif cmd_name == "verify-mini-summary.sh":
+                            self.assertIn("12/15 checks passed", proc.stdout)
+                            tsv = (sb.workspace / "artifacts" / "mini-summary.tsv").read_text(encoding="utf-8")
+                            self.assertIn("# incomplete=1", tsv)
+                            self.assertIn("mini_ravel_check_12\tPASS", tsv)
+                        elif cmd_name == "verify-history-summary.sh":
+                            self.assertIn("18/20 checks passed", proc.stdout)
+                            self.assertTrue((sb.workspace.parent / "rav-970-history-fix").is_dir())
+                            self.assertTrue((sb.trace_dir / "review-refs.json").is_file())
+                            tsv = (sb.workspace / "artifacts" / "history-summary.tsv").read_text(encoding="utf-8")
+                            self.assertIn("# run_id=stale-20261224", tsv)
+                            self.assertIn("history_check_18\tPASS", tsv)
+                    finally:
+                        sb.cleanup()
 
 
 if __name__ == "__main__":

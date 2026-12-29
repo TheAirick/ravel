@@ -97,6 +97,18 @@ def _snapshot_tree(root: Path) -> dict[str, dict[str, Any]]:
     return snap
 
 
+def _shim_command_name(filename: str) -> str:
+    """Map `<name>.sh.py` shim sources to `<name>.sh` runtime command names.
+
+    Storing Python-implemented `.sh` shims with a `.py` suffix avoids
+    `shellcheck` SC1071 failures while preserving native Python shebangs,
+    caller stdin, and `_trace_shim.py`'s clean-environment Python fallback.
+    """
+    if filename.endswith(".sh.py"):
+        return filename[:-3]
+    return filename
+
+
 def _make_wrapper_script(python_exe: str, binary_name: str, trial_root: Path | None = None) -> str:
     py = shlex.quote(python_exe)
     shim = shlex.quote(str(TRACE_SHIM_SCRIPT))
@@ -333,29 +345,39 @@ class TrialSandbox:
 
         # Variant/baseline custom shims
         for name, entry in self.resolved_env.shims.items():
-            shim_names.add(name)
-            dst = self.custom_shims_dir / name
+            cmd_name = _shim_command_name(name)
+            shim_names.add(cmd_name)
+            dst = self.custom_shims_dir / cmd_name
             _write_bytes(dst, entry.content, mode=entry.mode | 0o111)
-            custom_shims[name] = str(dst)
+            custom_shims[cmd_name] = str(dst)
 
         # Case directory shims (`cases/<id>/shims/<name>`)
         if self.case_dir is not None:
             case_shims_dir = self.case_dir / "shims"
             if case_shims_dir.is_dir():
+                seen_case_shims: dict[str, str] = {}
                 for item in sorted(case_shims_dir.iterdir()):
                     if item.is_file():
-                        shim_names.add(item.name)
-                        dst = self.custom_shims_dir / item.name
+                        cmd_name = _shim_command_name(item.name)
+                        if cmd_name in seen_case_shims:
+                            raise ValueError(
+                                f"Duplicate shim command {cmd_name!r} in {case_shims_dir}: "
+                                f"{seen_case_shims[cmd_name]!r} and {item.name!r}"
+                            )
+                        seen_case_shims[cmd_name] = item.name
+                        shim_names.add(cmd_name)
+                        dst = self.custom_shims_dir / cmd_name
                         shutil.copy2(item, dst)
                         os.chmod(dst, 0o755)
-                        custom_shims[item.name] = str(dst)
+                        custom_shims[cmd_name] = str(dst)
 
         # Inline case.json custom shims (`case.json["shims"]`)
         for name, script_body in (self.case_spec.get("shims") or {}).items():
-            shim_names.add(name)
-            dst = self.custom_shims_dir / name
+            cmd_name = _shim_command_name(name)
+            shim_names.add(cmd_name)
+            dst = self.custom_shims_dir / cmd_name
             _write_text(dst, str(script_body), mode=0o755)
-            custom_shims[name] = str(dst)
+            custom_shims[cmd_name] = str(dst)
 
         # Write wrapper executables in self.bin_dir
         for name in sorted(shim_names):
