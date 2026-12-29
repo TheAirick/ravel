@@ -45,7 +45,12 @@ compile() {
     echo "Building object batch $i of ${#objects[@]}" >&3
     timeout -k 5 "$timeout" ninja -C "$build" -j16 "${objects[@]:i:80}" || return
   done
-  timeout -k 5 "$timeout" ninja -C "$build" -j16 "${requested[@]}"
+  timeout -k 5 "$timeout" ninja -C "$build" -j16 "${requested[@]}" || return
+  # The bridge exercises the real CLI. Build it from the same checkout even
+  # when the caller requested just the gate without the Rust test suite.
+  if [[ " $gates " == *" agent-bridge "* ]]; then
+    timeout -k 5 "$timeout" cargo build --locked -p ravel-cli
+  fi
 }
 
 isolated() (
@@ -56,8 +61,15 @@ isolated() (
   cd "$temp/cwd" || exit 70
   # Keep mock sockets available to the C++ tests. Only the browser gets
   # integration kill switches.
+  unset RAVEL_CLI_BIN
+  export DBUS_SESSION_BUS_ADDRESS=disabled:
   if [[ $1 == */ravel-shell ]]; then
     export RAVEL_DISABLE_MPRIS=1 RAVEL_DISABLE_HYPRLAND_PIP_IPC=1
+    if [[ ${2:-} == --verify-agent-bridge ]]; then
+      # As in cloud-test, the freeze checks need the VM's user systemd.
+      export RAVEL_CLI_BIN="$CARGO_TARGET_DIR/debug/ravel"
+      export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$UID/bus"
+    fi
   else
     # Qt searches beside the executable as well as in cwd. The generated
     # Ravel/Shell/qmldir points at resources only the shell embeds (RAV-482).
@@ -72,7 +84,7 @@ isolated() (
   env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u XAUTHORITY \
     HOME="$temp/home" XDG_CONFIG_HOME="$temp/config" XDG_DATA_HOME="$temp/data" \
     XDG_STATE_HOME="$temp/state" XDG_CACHE_HOME="$temp/cache" XDG_RUNTIME_DIR="$temp/run" \
-    TMPDIR="$temp/tmp" QT_QPA_PLATFORM=offscreen DBUS_SESSION_BUS_ADDRESS=disabled: \
+    TMPDIR="$temp/tmp" QT_QPA_PLATFORM=offscreen \
     timeout -k 5 "$timeout" "$@"
 )
 

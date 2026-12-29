@@ -191,6 +191,24 @@ echo 'warnings=2'
         self.assertFalse(list((self.tmp / "active").iterdir()))
         self.assertIn("instances stop", (self.vm / "events").read_text())
 
+    def test_agent_bridge_alone_gets_cli_and_user_bus(self):
+        self.env["RAVEL_CLI_BIN"] = "unexpected"
+        self.fake("cargo", '''echo "$*" >> "$VM/cargo"
+mkdir -p "$CARGO_TARGET_DIR/debug"
+cp "$VM/test" "$CARGO_TARGET_DIR/debug/ravel"''')
+        with (self.vm / "test").open("a") as script:
+            script.write('''
+if [[ ${1:-} == --verify-agent-bridge ]]; then
+  [[ $RAVEL_CLI_BIN == "$CARGO_TARGET_DIR/debug/ravel" && -x $RAVEL_CLI_BIN ]]
+  [[ $DBUS_SESSION_BUS_ADDRESS == "unix:path=/run/user/$UID/bus" ]]
+else
+  [[ -z ${RAVEL_CLI_BIN+x} && $DBUS_SESSION_BUS_ADDRESS == disabled: ]]
+fi
+''')
+        self.invoke("--out", self.out, "--tests", "ravel-palette-tests", "--gates", "agent-bridge,peek")
+        self.assertEqual((self.vm / "cargo").read_text().splitlines(), ["build --locked -p ravel-cli"])
+        self.assertIn("verify-agent-bridge | PASS", (self.out / "summary.md").read_text())
+
     def test_tampering_prevents_build(self):
         self.fake("ssh", '''cd "$VM"; export HOME="$VM"
 if [[ ${!#} == *flock* ]]; then echo bad > ravel-fast/.run-*/stage/tracked; fi
