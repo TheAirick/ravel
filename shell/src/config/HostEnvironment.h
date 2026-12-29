@@ -396,10 +396,11 @@ inline bool startDetachedExternalApp(
 // that ends with this Ravel is. 1Password may still refuse the replacement there, but it runs.
 //
 // False if it didn't start.
-inline bool startReplacement(QString const& program, QProcessEnvironment const& env)
+inline bool startReplacement(QString const& program, QProcessEnvironment const& env, QString const& argv0 = {})
 {
     QByteArray path = QFile::encodeName(program);
-    char* const argv[] = { path.data(), nullptr };
+    QByteArray name = argv0.isEmpty() ? path : QFile::encodeName(argv0);
+    char* const argv[] = { name.data(), nullptr };
     std::vector<QByteArray> storage;
     for (QString const& name : env.keys()) {
         // A value we didn't change goes on byte for byte: it may not be valid text.
@@ -444,7 +445,7 @@ inline bool startReplacement(QString const& program, QProcessEnvironment const& 
         for (int const sig : terminalSignals)
             ::signal(sig, SIG_IGN);
         ::sigprocmask(SIG_SETMASK, &before, nullptr);
-        ::execve(argv[0], argv, envp.data());
+        ::execve(path.constData(), argv, envp.data());
         int const error = errno;
         [[maybe_unused]] ssize_t const written = ::write(errorPipe[1], &error, sizeof(error));
         ::_exit(127);

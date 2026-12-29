@@ -28,6 +28,8 @@
 #include <fcntl.h>
 #include <iostream>
 #include <limits>
+#include <linux/magic.h>
+#include <sys/vfs.h>
 #include <poll.h>
 #include <sched.h>
 #include <signal.h>
@@ -175,23 +177,23 @@ bool readCgroupMemoryResidentAndSwap(QString const& dir, quint64& residentOut, q
     return true;
 }
 
-bool writeSingleCharSysfs(QString const& path, char ch)
+int openCgroupFile(QString const& path, int flags, bool fakeTree)
 {
-    QByteArray const encoded = QFile::encodeName(path);
-    int const fd = ::open(encoded.constData(), O_WRONLY | O_CLOEXEC);
-    if (fd < 0)
-        return false;
-    ssize_t const written = ::write(fd, &ch, 1);
-    int const savedErr = errno;
+    int const fd = ::open(QFile::encodeName(path).constData(), flags | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0 || fakeTree)
+        return fd;
+    struct statfs fs {};
+    if (::fstatfs(fd, &fs) == 0 && fs.f_type == CGROUP2_SUPER_MAGIC)
+        return fd;
     ::close(fd);
-    errno = savedErr;
-    return written == 1;
+    errno = EXDEV;
+    return -1;
 }
 
-bool writeBytesSysfs(QString const& path, QByteArray const& bytes)
+bool writeBytesSysfs(QString const& path, QByteArrayView bytes, bool fakeTree = false)
 {
-    QByteArray const encoded = QFile::encodeName(path);
-    int const fd = ::open(encoded.constData(), O_WRONLY | O_TRUNC | O_CLOEXEC);
+    // Never truncate a target before validating the actual descriptor.
+    int const fd = openCgroupFile(path, O_WRONLY | (fakeTree ? O_TRUNC : 0), fakeTree);
     if (fd < 0)
         return false;
     ssize_t const written = ::write(fd, bytes.constData(), static_cast<size_t>(bytes.size()));
@@ -552,14 +554,8 @@ QStringList CgroupFreezer::cleanUpCrashedShellScopes()
         // Thaw first: a frozen process can't act on the stop signal, and nothing else ever will
         // thaw it now that its shell is gone.
         if (scope.frozen) {
-            int const fd = ::open(QFile::encodeName(scope.dir + QStringLiteral("/cgroup.freeze")).constData(),
-                O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
-            if (fd >= 0) {
-                ssize_t const written = ::write(fd, "0", 1);
-                ::close(fd);
-                if (written != 1)
-                    std::cerr << "ravel-shell: could not thaw " << scope.name.toStdString() << " before stopping it\n";
-            }
+            if (!writeBytesSysfs(scope.dir + QStringLiteral("/cgroup.freeze"), "0", !systemd))
+                std::cerr << "ravel-shell: could not thaw " << scope.name.toStdString() << " before stopping it\n";
         }
         // Then stop the unit: what is left (the crashed shell's renderers and helpers) exits, since
         // no shell can ever wake or use it again.
@@ -2005,6 +2001,7 @@ bool CgroupFreezer::startReclaim(int tabId, quint64 bytes, ReclaimDone done)
     if (writes.isEmpty())
         return false;
 
+    bool const fakeTree = m_backendKind == Backend::FakeTree;
     auto writer = m_reclaimWriterForTesting;
     // Set when the tab wakes before the worker gets to this job: then it is skipped, so a tab the
     // user is looking at never has its memory pushed out.
@@ -2021,7 +2018,7 @@ bool CgroupFreezer::startReclaim(int tabId, quint64 bytes, ReclaimDone done)
     outcome->done = std::move(done);
     for (auto const& write : std::as_const(writes)) {
         ++m_reclaimsInFlight;
-        m_reclaimPool.start([this, tabId, path = write.first, payload = write.second, writer, cancelled, outcome]() {
+        m_reclaimPool.start([this, tabId, path = write.first, payload = write.second, writer, cancelled, outcome, fakeTree]() {
             bool ok = false;
             if (cancelled->load()) {
                 ok = false;
@@ -2030,7 +2027,7 @@ bool CgroupFreezer::startReclaim(int tabId, quint64 bytes, ReclaimDone done)
             } else {
                 // The kernel reclaims what it can and returns EAGAIN when it fell short of the full
                 // amount; that still counts as done.
-                ok = writeBytesSysfs(path, payload) || errno == EAGAIN;
+                ok = writeBytesSysfs(path, payload, fakeTree) || errno == EAGAIN;
             }
             // Report back on the owner's thread. The destructor waits for this pool, so `this` is
             // alive here; a result still queued when it is destroyed is dropped with it.
@@ -2272,7 +2269,7 @@ void CgroupFreezer::applyCpuWeight(ScopeRecord& rec, int weight)
         return; // applied once the scope exists
     if (!rec.cpuWeightViaSystemd) {
         QString const path = scopeFilePath(rec, QStringLiteral("cpu.weight"));
-        if (!path.isEmpty() && writeBytesSysfs(path, QByteArray::number(weight))) {
+        if (!path.isEmpty() && writeBytesSysfs(path, QByteArray::number(weight), m_backendKind == Backend::FakeTree)) {
             rec.cpuWeight = weight;
             return;
         }
@@ -2366,7 +2363,7 @@ bool CgroupFreezer::writeScopeFreeze(ScopeRecord& rec, bool freeze)
     QElapsedTimer timer;
     if (!freeze)
         timer.start();
-    bool const ok = writeSingleCharSysfs(freezePath, freeze ? '1' : '0');
+    bool const ok = writeBytesSysfs(freezePath, freeze ? "1" : "0", m_backendKind == Backend::FakeTree);
     if (!ok)
         return false;
     if (!freeze)
@@ -2375,7 +2372,7 @@ bool CgroupFreezer::writeScopeFreeze(ScopeRecord& rec, bool freeze)
     if (m_backendKind == Backend::FakeTree) {
         // The kernel flips cgroup.events itself; the fake tree mirrors it.
         writeBytesSysfs(scopeFilePath(rec, QStringLiteral("cgroup.events")),
-            freeze ? QByteArray("populated 1\nfrozen 1\n") : QByteArray("populated 1\nfrozen 0\n"));
+            freeze ? QByteArray("populated 1\nfrozen 1\n") : QByteArray("populated 1\nfrozen 0\n"), true);
     }
     rec.frozen = freeze;
     return true;
@@ -2563,9 +2560,12 @@ void CgroupFreezer::syncTabsLabel(ScopeRecord& rec)
     QString const procs = scopeFilePath(rec, QStringLiteral("cgroup.procs"));
     if (procs.isEmpty())
         return;
-    QByteArray const dir = QFile::encodeName(rec.dir);
+    int const fd = openCgroupFile(rec.dir, O_RDONLY | O_DIRECTORY, m_backendKind == Backend::FakeTree);
+    if (fd < 0)
+        return;
     // user.* extended attributes on cgroupfs (Linux 5.7+): best effort, for tools reading the tree.
-    ::setxattr(dir.constData(), "user.ravel.tabs", label.constData(), static_cast<size_t>(label.size()), 0);
+    ::fsetxattr(fd, "user.ravel.tabs", label.constData(), static_cast<size_t>(label.size()), 0);
+    ::close(fd);
     rec.tabsLabel = label.isNull() ? QByteArray("") : label;
 }
 
@@ -2657,9 +2657,12 @@ pid_t CgroupFreezer::spawnPlaceholder(void** stackOut)
     void* stack = ::mmap(nullptr, kPlaceholderStackBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
     if (stack == MAP_FAILED)
         return -1;
+    // Keep the pidfd at the bottom of the downward-growing mapping. Acquiring
+    // it in clone avoids a race with the engine's independent SIGCHLD reaper.
+    auto* pidfd = static_cast<int*>(stack);
     // CLONE_FILES: shares the fd table, so the placeholder never holds a copy of an IPC socket.
     pid_t const pid = ::clone(placeholderMain, static_cast<char*>(stack) + kPlaceholderStackBytes,
-        CLONE_VM | CLONE_FILES | SIGCHLD, reinterpret_cast<void*>(static_cast<intptr_t>(::getpid())));
+        CLONE_VM | CLONE_FILES | CLONE_PIDFD | SIGCHLD, reinterpret_cast<void*>(static_cast<intptr_t>(::getpid())), pidfd);
     if (pid <= 0) {
         ::munmap(stack, kPlaceholderStackBytes);
         return -1;
@@ -2670,19 +2673,21 @@ pid_t CgroupFreezer::spawnPlaceholder(void** stackOut)
 
 void CgroupFreezer::killPlaceholder(pid_t pid, void* stack)
 {
-    if (pid <= 1)
+    if (pid <= 1 || !stack)
         return;
-    ::kill(pid, SIGKILL);
-    // Reap it (Ladybird's SIGCHLD handler may get there first: ECHILD). Its stack is ours to free
-    // only once it is gone.
-    int status = 0;
-    pid_t r;
+    int const pidfd = *static_cast<int*>(stack);
+    // Never signal a recycled number. Only reclaim this CLONE_VM stack
+    // once the pinned task has exited, even if another thread reaped it.
+    if (::syscall(SYS_pidfd_send_signal, pidfd, SIGKILL, nullptr, 0) < 0 && errno != ESRCH)
+        return;
+    siginfo_t info {};
+    int result;
     do {
-        r = ::waitpid(pid, &status, __WALL);
-    } while (r < 0 && errno == EINTR);
-    bool const gone = r == pid || (r < 0 && errno == ECHILD);
-    if (gone && stack)
+        result = ::waitid(P_PIDFD, static_cast<id_t>(pidfd), &info, WEXITED | __WALL);
+    } while (result < 0 && errno == EINTR);
+    if (result == 0 || (result < 0 && errno == ECHILD))
         ::munmap(stack, kPlaceholderStackBytes);
+    ::close(pidfd);
 }
 
 bool CgroupFreezer::moveShellUnderUserManager()

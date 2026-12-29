@@ -202,7 +202,7 @@ UpdateWatcher::BinaryStamp UpdateWatcher::probeBinary(QString const& filePath)
     if (::stat(encoded.constData(), &st) != 0)
         return stamp;
 
-    if (!S_ISREG(st.st_mode))
+    if (!S_ISREG(st.st_mode) || (st.st_mode & S_IWOTH) || (st.st_uid != 0 && st.st_uid != ::geteuid()))
         return stamp;
     if (st.st_size <= 4)
         return stamp;
@@ -237,7 +237,7 @@ UpdateWatcher::SymlinkTargetInfo UpdateWatcher::probeSymlinkTarget(QString const
     if (::lstat(encoded.constData(), &st) != 0)
         return info;
 
-    if (!S_ISREG(st.st_mode))
+    if (!S_ISREG(st.st_mode) || (st.st_mode & S_IWOTH) || (st.st_uid != 0 && st.st_uid != ::geteuid()))
         return info;
     if (st.st_size <= 4)
         return info;
@@ -370,6 +370,7 @@ QProcessEnvironment UpdateWatcher::sanitizedRestartEnvironment(
     QString const& runningExecutableCanonical)
 {
     QProcessEnvironment env = baseEnv;
+    env.remove(QStringLiteral("RAVEL_CONTENT_BLOCKER_LISTS_DIR"));
     if (!symlinkMode || !is_immutable_store_path(runningCanonical))
         return env;
 
@@ -683,14 +684,18 @@ bool UpdateWatcher::finishRestartToUpdate()
     if (exePath.isEmpty())
         return failRestart();
 
+    // Keep the approved target across callbacks that can move the profile
+    // symlink. The profile path is only argv[0] for the next update check.
+    QString program = QFileInfo(exePath).canonicalFilePath();
     if (m_symlinkMode) {
-        // Security: re-validate again right before exec after async preflight too.
-        if (!validatedSymlinkTarget(exePath).valid) {
+        auto const target = validatedSymlinkTarget(exePath);
+        program = target.canonicalPath;
+        if (!target.valid) {
             if (m_updateAvailable)
                 setUpdateAvailable(false, m_updateSummary);
             return failRestart();
         }
-    } else if (!m_testMode && !probeBinary(exePath).valid) {
+    } else if (!probeBinary(program).valid) {
         return failRestart();
     }
 
@@ -702,20 +707,18 @@ bool UpdateWatcher::finishRestartToUpdate()
         m_preRestartCallback();
 
     if (m_testMode) {
-        m_lastRestartProgramForTesting = exePath;
+        m_lastRestartProgramForTesting = program;
         m_restartRequestedForTesting = true;
         return true;
     }
 
     QProcessEnvironment restartEnv = QProcessEnvironment::systemEnvironment();
-    if (m_symlinkMode && is_immutable_store_path(m_runningCanonical)) {
-        restartEnv = sanitizedRestartEnvironment(
-            restartEnv, m_symlinkMode, m_runningCanonical, resolve_running_canonical(QString()));
-    }
+    restartEnv = sanitizedRestartEnvironment(
+        restartEnv, m_symlinkMode, m_runningCanonical, resolve_running_canonical(QString()));
     // RAV-58: the new Ravel picks its own drivers (this one's Mesa may be a stale generation).
     HostEnvironment::restore(restartEnv);
     // The new Ravel sets its own open-file and core-dump limits; it starts from the user's, as the first one did.
-    if (!HostEnvironment::startReplacement(exePath, restartEnv))
+    if (!HostEnvironment::startReplacement(program, restartEnv, exePath))
         return failRestart();
 
     QTimer::singleShot(0, QCoreApplication::instance(), &QCoreApplication::quit);

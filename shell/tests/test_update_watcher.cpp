@@ -117,6 +117,12 @@ int main(int argc, char* argv[])
         QString const fakeBin = dir.filePath(QStringLiteral("ravel-shell"));
         writeFakeBinary(fakeBin, elfV1, true);
 
+        auto const permissions = QFile::permissions(fakeBin);
+        check(QFile::setPermissions(fakeBin, permissions | QFile::WriteOther)
+                && !Ravel::UpdateWatcher::probeBinary(fakeBin).valid
+                && !Ravel::UpdateWatcher::probeSymlinkTarget(fakeBin).valid
+                && QFile::setPermissions(fakeBin, permissions),
+            "RAV-506 rejects world-writable restart targets");
         uw->setWatchedPathForTesting(fakeBin, /*debounceMs=*/25);
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
         check(uw->isWatching() && !uw->isSymlinkMode() && !uw->updateAvailable()
@@ -225,7 +231,7 @@ int main(int argc, char* argv[])
                 && uw->restartExecutablePath() != hashAWrapped,
             "Nix symlink mode: restartExecutablePath() returns launch symlink resolving to hash-b, NOT stale hash-a");
 
-        // Restart launches launchPath (not stale hash-a/.ravel-shell-wrapped) and invokes hooks in order
+        // Restart launches the approved wrapper and invokes hooks in order
         QStringList order;
         uw->setSaveSessionCallback([&]() { order.append(QStringLiteral("saveSession")); });
         uw->setPreRestartCallback([&]() { order.append(QStringLiteral("stopSockets")); });
@@ -233,8 +239,8 @@ int main(int argc, char* argv[])
         check(restarted
                 && order == QStringList({ QStringLiteral("saveSession"), QStringLiteral("stopSockets") })
                 && uw->restartRequestedForTesting()
-                && uw->lastRestartProgramForTesting() == launchPath,
-            "Nix symlink mode: restartToUpdate relaunches launchPath with session save & socket stop");
+                && uw->lastRestartProgramForTesting() == hashBWrapper,
+            "Nix symlink mode: restartToUpdate relaunches the canonical wrapper with session save & socket stop");
 
         // Dismiss hides updateAvailable for hash-b and stays suppressed across polls
         uw->dismissUpdate();
@@ -316,7 +322,7 @@ int main(int argc, char* argv[])
         check(atomicSwapSymlink(sys2, currentLink), "Nix symlink mode: swap current -> system-2 after PATH resolution");
         check(waitUntil([&]() { return uw->updateAvailable(); }, 800)
                 && uw->restartExecutablePath() == launchPath,
-            "Nix symlink mode: PATH-resolved launch symlink detects update and restarts via launchPath");
+            "Nix symlink mode: PATH-resolved launch symlink detects update and restarts via canonical wrapper");
 
         // Direct leaf symlink swap (like ~/.local/bin/ravel-shell -> store/hash-a/bin/ravel-shell)
         uw->resetForTesting();
@@ -366,9 +372,11 @@ int main(int argc, char* argv[])
         nixEnv.insert(QStringLiteral("RAVEL_BUILD_TIMESTAMP"), QStringLiteral("1797636600"));
         nixEnv.insert(QStringLiteral("RAVEL_BUILD_REV"), QStringLiteral("aaa1111"));
         nixEnv.insert(QStringLiteral("RAVEL_LAUNCH_WRAPPER"), QStringLiteral("/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-ravel-0.1.0/bin/ravel-shell"));
+        nixEnv.insert(QStringLiteral("RAVEL_CONTENT_BLOCKER_LISTS_DIR"), QStringLiteral("/nix/store/old/lists"));
         nixEnv.insert(QStringLiteral("USER_CUSTOM_VAR"), QStringLiteral("keep-me"));
 
         QProcessEnvironment const cleaned = Ravel::UpdateWatcher::sanitizedRestartEnvironment(nixEnv, true, nixRunningWrapped);
+        check(!cleaned.contains(QStringLiteral("RAVEL_CONTENT_BLOCKER_LISTS_DIR")), "RAV-506 drops stale filter lists");
         check(!cleaned.contains(QStringLiteral("FONTCONFIG_FILE")),
             "Env sanitize: strips /nix/store/ FONTCONFIG_FILE on Nix symlink restart");
         check(!cleaned.contains(QStringLiteral("RAVEL_BUILD_VERSION"))
@@ -512,7 +520,7 @@ int main(int argc, char* argv[])
         // Direct store/hash-b/bin/.ravel-shell-wrapped target also passes legitimately
         check(atomicSwapSymlink(hashBWrapped, launchSym), "Security symlink mode: swap launch symlink -> store/hash-b/bin/.ravel-shell-wrapped");
         uw->checkForUpdateNowForTesting();
-        check(uw->updateAvailable() && uw->restartToUpdate() && callbackCalls == 2 && uw->lastRestartProgramForTesting() == launchSym,
+        check(uw->updateAvailable() && uw->restartToUpdate() && callbackCalls == 2 && uw->lastRestartProgramForTesting() == hashBWrapped,
             "Security symlink mode: legitimate in-store .ravel-shell-wrapped update passes detection and restartToUpdate");
 
         uw->resetForTesting();
@@ -649,12 +657,12 @@ int main(int argc, char* argv[])
         check(waitUntil([&]() { return !uw->updateAvailable(); }, 800),
             "Outer wrapper mode: rollback to running wrapper generation clears updateAvailable=false");
 
-        // (d) Wrapper-to-old-layout flip fires and restarts via launchPath; rollback clears
+        // (d) Wrapper-to-old-layout flip fires and restarts via canonical wrapper; rollback clears
         check(atomicSwapSymlink(genOldB, currentLink), "Outer wrapper mode: swap current -> gen-old-b");
         check(waitUntil([&]() { return uw->updateAvailable(); }, 800)
                 && uw->restartToUpdate()
-                && uw->lastRestartProgramForTesting() == launchPath,
-            "Outer wrapper mode: wrapper-to-old-layout flip fires and restarts via launchPath");
+                && uw->lastRestartProgramForTesting() == shellBWrapper,
+            "Outer wrapper mode: wrapper-to-old-layout flip fires and restarts via canonical wrapper");
         check(atomicSwapSymlink(genWrapA, currentLink), "Outer wrapper mode: rollback after old-layout flip -> gen-wrap-a");
         check(waitUntil([&]() { return !uw->updateAvailable(); }, 800),
             "Outer wrapper mode: rollback after old-layout flip clears updateAvailable=false");

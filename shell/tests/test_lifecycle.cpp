@@ -815,6 +815,20 @@ void testWholeTabFreezeInFakeCgroupTree()
     expect(freezer.isAvailable() && freezer.backend() == QStringLiteral("fake-cgroup-tree"),
         QStringLiteral("fake cgroup tree backend is available"));
 
+    {
+        CgroupFreezer isolated;
+        QTemporaryDir tree;
+        isolated.setFakeCgroupRootForTesting(tree.path());
+        isolated.setTabPids(17, { 73001 }, 73001);
+        isolated.setTabFreezeEligible(17, true);
+        QString const control = fakeScopeDir(tree, isolated, 73001) + QStringLiteral("/cgroup.freeze");
+        QString const target = tree.filePath(QStringLiteral("untouched"));
+        expect(QFile::rename(control, target) && QFile::link(target, control),
+            QStringLiteral("RAV-506 replaced fake freeze control with a symlink"));
+        isolated.setTabFreezeEligible(17, false);
+        expect(readFileTrimmed(target) == "1", QStringLiteral("RAV-506 thaw never follows a symlink"));
+    }
+
     // A hidden tab whose top-level renderer embeds two cross-site iframes (two more renderers).
     int const tab = 7;
     pid_t const mainPid = 71001;
@@ -3322,8 +3336,10 @@ void testMemorySamplerLeavesOutPlaceholders()
     expect(shellPrivate > 0 && real.helpersBytes < shellPrivate,
         QStringLiteral("real /proc: %1 live placeholders add nothing (helpers %2 B, shell %3 B)")
             .arg(holders.size()).arg(real.helpersBytes).arg(shellPrivate));
-    for (auto const& h : holders)
+    for (auto const& h : holders) {
         CgroupFreezer::killPlaceholder(h.first, h.second);
+        expect(!QFileInfo::exists(QStringLiteral("/proc/%1").arg(h.first)), QStringLiteral("RAV-506 reaps the pinned placeholder"));
+    }
 }
 
 // RAV-48 review: the helper launcher and its directory. A helper replaced on disk after the shell
