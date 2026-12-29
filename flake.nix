@@ -529,7 +529,7 @@
                   old=$(basename "${fullEngine}")
                   new=$(basename "$out")
                   export LC_ALL=C
-                  find "$out" -type f -exec grep -alZF "''${old:0:32}" {} + \
+                  grep -ralZF "''${old:0:32}" "$out" \
                     | xargs -0 -r sed -i "s/''${old:0:32}/''${new:0:32}/g"
                 '';
                 # Upstream Linux helpers dlopen() FFmpeg (libavcodec/libswresample) and libva at
