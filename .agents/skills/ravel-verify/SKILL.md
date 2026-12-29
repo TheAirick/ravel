@@ -56,8 +56,10 @@ before retrying. A service may survive a client timeout. Keep its lock intact.
 ## Evidence for review
 
 Use `./scripts/cloud-build.sh . ravel` for a cloud build, never bare `runic-cloud-build`.
-The wrappers own `~/.cache/ravel/cloud-build.lock`. Before formal review run
-`./scripts/cloud-test.sh --rev "$(git rev-parse HEAD)"` on the exact committed tree (§5).
+The wrappers own `~/.cache/ravel/cloud-build.lock`. For feature iteration and review rounds,
+inspect `./scripts/cloud-fast.sh --auto --dry-run` and run `./scripts/cloud-fast.sh --auto` with any
+missing tests or gates added. Use `./scripts/cloud-test.sh --rev "$(git rev-parse HEAD)"` for major
+merges, engine updates, cross-cutting refactors and releases (§5).
 
 Define expected cases and a failing control first. Check producer status, run ID, revision, each
 expected row exactly once, passed == expected, zero failures and a final completion marker

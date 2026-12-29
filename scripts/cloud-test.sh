@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Tier 2. For incremental iteration and review rounds use scripts/cloud-fast.sh.
 # Full Ravel test pass on another machine: builds .#ravel and .#ravel-tests there from a commit of
 # this repository and runs, headless and in a throwaway HOME:
 #   - an engine portability check: no AVX-512 in any engine library or helper outside code picked
@@ -22,7 +23,7 @@
 # overlapping the next one. The newest 5 run directories (and their result GC roots) are kept.
 #
 # Usage:
-#   scripts/cloud-test.sh [--rev REV | --worktree] [--host USER@HOST] [--copy-back] [--out FILE]
+#   scripts/cloud-test.sh [--rev REV | --worktree] [--host USER@HOST] [--copy-back | --install-local] [--out FILE]
 #     --rev REV      commit to test (default HEAD). Only committed files are sent.
 #     --worktree     send the working tree as it is, uncommitted changes included (tracked and
 #                    untracked files, not ignored ones).
@@ -34,6 +35,8 @@
 #                    builder). Refused without --host, or with the shared builder's key.
 #     --copy-back    copy the built .#ravel closure (engine, SDK, shell) back to the local store,
 #                    rooted at ~/.cache/ravel/gc-roots/cloud-test-last.
+#     --install-local  after a full pass on the shared VM, copy with signature checks,
+#                    smoke-test and update the existing RAV-399 local launcher.
 #     --out FILE     also write the results table to FILE.
 #     --skip-cargo   leave out cargo test.
 # Cloud VM configuration, lock and ref-count: see scripts/lib/cloud-vm.sh (RUNIC_CLOUD_* as for
@@ -47,6 +50,7 @@ REV=HEAD
 WORKTREE=0
 HOST=""
 COPY_BACK=0
+INSTALL_LOCAL=0
 OUT=""
 SKIP_CARGO=0
 HOST_KEY=""
@@ -59,12 +63,18 @@ while [ $# -gt 0 ]; do
     --key) HOST_KEY=$2; shift 2 ;;
     --no-lock) NO_LOCK=1; shift ;;
     --copy-back) COPY_BACK=1; shift ;;
+    --install-local) INSTALL_LOCAL=1; shift ;;
     --out) OUT=$2; shift 2 ;;
     --skip-cargo) SKIP_CARGO=1; shift ;;
-    -h|--help) sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,/^set -uo pipefail/{ /^#/p; }' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "cloud-test: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
+
+if [ "$INSTALL_LOCAL" = 1 ] && { [ -n "$HOST$HOST_KEY" ] || ((COPY_BACK || WORKTREE || SKIP_CARGO || NO_LOCK)); }; then
+  echo "cloud-test: --install-local requires a commit, shared VM, full checks and signed copy" >&2
+  exit 2
+fi
 
 # --no-lock is only for a machine of one's own: never the shared builder, which every Ravel run
 # shares under the lock.
@@ -482,6 +492,17 @@ if [ "$COPY_BACK" = 1 ]; then
 fi
 if [ -n "$OUT" ]; then
   { echo "Ravel cloud test of $LABEL on $HOST, $(date -u +%Y-%m-%dT%H:%MZ)"; grep -v '^RAVEL_OUT=' "$REPORT"; } > "$OUT"
+fi
+if [ "$INSTALL_LOCAL" = 1 ] && [ "$rc" = 0 ]; then
+  # Use this run's actual result link and require the finished table. Never
+  # reuse cloud-test-last or the permissive --copy-back path for installation.
+  pkg=$("${SSH[@]}" "readlink -f $RUN_DIR/result") || exit 70
+  [[ $pkg =~ ^/nix/store/[0-9a-z]{32}-ravel-0\.1\.0$ ]] &&
+    [ "$(grep -c '^RAVEL_OUT=' "$REPORT")" = 1 ] && grep -Fxq "RAVEL_OUT=$pkg" "$REPORT" &&
+    grep -Fq '[cloud-test] 0 step(s) failed,' "$REPORT" || exit 70
+  NIX_SSHOPTS="${SSH_OPTS[*]}" cloud_nolock nix copy --from "ssh-ng://$HOST?ssh-key=$KEY" "$pkg" || exit 70
+  cloud_nolock bash "$ROOT/scripts/lib/cloud-install-local.sh" "$pkg" "$SHA" || exit $?
+  if [ -n "$OUT" ]; then echo "Installed $SHA at $pkg" >> "$OUT" || exit 70; fi
 fi
 exit $rc
 }

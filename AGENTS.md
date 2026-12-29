@@ -10,7 +10,8 @@ Use the scripts from the checkout root. §4 is the machine-readable checklist. U
 | Low priority | Add `--systemd` first for a `Nice=19` user unit | User services need `--working-directory="$PWD"` and absolute `"$(command -v bash)"`. |
 | Headless Qt | `nix develop --command ./scripts/run-offscreen.sh ./build/shell/ravel-shell --verify-settings` | In the dev shell omit the prefix. Set offscreen **inside** Nix, unset both displays and isolate HOME, XDG and TMPDIR. |
 | Small UI change | `./scripts/safe-build.sh ./scripts/focused-check.sh split-view` or `mini-ravel` | No full cloud suite for iteration. Keep `build*` on exit 124. Even on exit 0 check counts and completion markers. |
-| Cloud build or full test | `./scripts/cloud-build.sh . ravel` or `./scripts/cloud-test.sh` before review | Never call bare `runic-cloud-build`. On exit 75 defer and leave active locks intact. |
+| Feature iteration and review | `./scripts/cloud-fast.sh --auto --dry-run` then `./scripts/cloud-fast.sh --auto` | Check the plan against the feature and add missing gates. See §5. |
+| Package build or full matrix | `./scripts/cloud-build.sh . ravel` or `./scripts/cloud-test.sh` | Never call bare `runic-cloud-build`. On exit 75 defer and leave active locks intact. |
 | Long job | `./scripts/local-job.sh wait "$job" --timeout 570` or a completion event | No `while` or `sleep` polling. See §7. |
 | Review a sibling | `git diff main..<branch>` or `git show <branch>:<path>` | If files are essential use `git checkout --detach <branch>` in a clean disposable checkout. Never attach the sibling branch. |
 | Authorized Orca worker | `orca orchestration worker-start --worktree new-child --repo ravel --base-branch main --name rav-<n>-<slug> --agent <agent> --spec-file <file>` | Use the session CLI (often `orca-ide` on Linux). Substitute an explicitly assigned base. |
@@ -48,7 +49,7 @@ Builders report blockers and results and leave the card open. Only the owner set
 ## 3. Workflow & Review Policy
 - Work on dedicated feature branches (`rav-<id>-<slug>`), never directly on `main`.
 - **Two-worker build + independent review:** Every feature branch should be built and verified cleanly, then reviewed by an independent reviewer before merging into `main`.
-- **Full test pass on another machine:** before a branch goes to review, run `scripts/cloud-test.sh` (see §5). A pass on a CPU other than the one that built the code is what shows the build is portable; post its results table in the review.
+- **Cloud verification:** Use Tier 1 for feature iteration and review rounds. Use Tier 2 for major merges, engine pin updates, cross-cutting refactors and public releases. Post the exact revision, table, warning counts and gaps in the review notes. Only the full package matrix checks portability (§5).
 - **Release notes:** a branch that changes something users can notice adds one change fragment per user-visible change, usually one per branch: `changes/unreleased/RAV-<n>-<slug>.md` (see §6). Engine bumps (RAV-59 nightly) add `changes/unreleased/ladybird-<YYYY-MM-DD>.md` with `kind: engine`. Pure test, tooling or docs branches add none.
 - **Web page code:** `RavelWebViewItem` is one class in several files, `shell/src/engine/RavelWebViewItem<Part>.cpp`,
   one subject each (loading, links, closing, drawing, input and so on; the list is in
@@ -94,6 +95,8 @@ nix develop --command python3 scripts/bench/test_build_figures.py
 # `command -v python3 shellcheck` prints where each one is, or nothing if it isn't on the PATH
 # This is the test of that script
 nix develop --command python3 scripts/test_python_checks.py
+# RAV-483: disposable checkout, fake VM, no cloud access
+nix develop --command python3 scripts/test_cloud_fast.py
 
 # 2. Rust formatting, linting, and tests
 nix develop --command cargo fmt --all -- --check
@@ -220,7 +223,56 @@ env -i HOME=/tmp/ravel-pkg-sandbox XDG_CONFIG_HOME=/tmp/ravel-pkg-sandbox/config
 rm -rf /tmp/ravel-pkg-verify /tmp/ravel-pkg-sandbox
 ```
 
-## 5. Full Test Pass on Another Machine (every branch)
+## 5. Cloud verification
+
+### Tier 1 — feature iteration and review rounds
+
+Run from the checkout root. Use a separate key for each line of work. These examples share a cache
+when run on the same branch.
+
+```sh
+scripts/cloud-fast.sh --auto --dry-run
+scripts/cloud-fast.sh --auto --worktree
+scripts/cloud-fast.sh --auto main --tests ravel-tabmodel-tests --gates split-view
+scripts/cloud-fast.sh --key rav483-proof --tests ravel-external-scheme-tests,ravel-presentation-tests --gates peek,external-scheme --out /tmp/ravel-proof
+```
+
+- The default builds `ravel-shell` from HEAD. `--targets` replaces that list. Tests add their binaries
+  and gates add the shell. Pass comma-separated names without spaces, with no `--verify-` on gates.
+  `--auto [BASE]` adds checks based on paths changed from BASE (default `main`) to HEAD.
+  `--worktree` includes tracked edits, deletions and new non-ignored files. Check for private files first.
+  Dry runs show the plan without using the VM. Selection is a heuristic. Check it and add missing tests.
+  An unrelated script edit may select only the shell, so run the relevant script tests separately.
+- Changes under `crates/` or to the workspace manifest or lockfile select `--rust` in auto mode
+  (formatting, Clippy and workspace tests). Changes under `changes/` always select the changelog check.
+  Use `--rust` and `--changelog` to request either explicitly.
+- The shared lock and user count apply while the VM runs. Only the four most recently used managed
+  keys under `~/ravel-fast` are kept. The key defaults to a sanitized branch name. Use `--clean-build`
+  after changing toolchains or build flags. The runner compares the complete SHA-256 manifest before
+  building, drops stale sources and preserves unchanged file times. Each test has an empty working
+  directory, temporary home and XDG folders, and offscreen Qt. C++ test executables run from a
+  separate folder so Qt cannot import the build tree's generated module. Use Tier 2 for special environments.
+- Expect roughly 20–40 seconds to rebuild a small change and 2–4 minutes for a focused round on a
+  warm cache. A first build takes longer. `--timeout` defaults to 180 seconds per check or build
+  batch, with a five-second kill grace. A failed build skips binary checks. Exit 75 means defer.
+- Use a new or empty `--out` directory (default under `~/.cache/ravel/cloud-fast`). Keep
+  `summary.md`, `logs/*.log` and `manifest-sha256.txt`. Check the final pass line, each expected row,
+  test counts and completion markers. Aim for zero warnings. The table counts compiler warnings on
+  changed files and in the whole build, plus QML diagnostic lines per check. Check the logs for
+  any warnings, including the gate's own count. A short run covers only the selected checks.
+
+### Tier 2 — full Nix packages and gate matrix
+
+Use this for major merges, engine updates, cross-cutting refactors and public releases. Nix can reuse
+unchanged store outputs. The shipped shell excludes test-only sources. The test package includes
+them and builds a second shell with test hooks and fixtures.
+
+To update an **existing** RAV-399 local launcher after verifying a reviewed commit, run
+`scripts/cloud-test.sh --rev HEAD --install-local --out /tmp/ravel-install.md`. This requires the
+shared VM, full checks, a signed copy and local offscreen smoke and CLI checks. It keeps the previous
+package rooted, replaces each launcher link by atomic rename and rolls back on a failed final check.
+The launcher falls back to the system between the two renames. This does not set up a new launcher,
+change the system package or restart running windows. Ordinary verification never installs anything.
 
 `scripts/cloud-test.sh` sends a commit (default `HEAD`; `--worktree` sends uncommitted changes too) to
 the shared cloud builder, builds `.#ravel` and `.#ravel-tests` there, and runs everything headless in
