@@ -5,7 +5,6 @@
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
 #include <QPromise>
-#include <QQmlFile>
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QSGRendererInterface>
@@ -87,6 +86,21 @@ void RibbonItem::inputsMayHaveChanged()
     }, Qt::QueuedConnection);
 }
 
+QByteArray readRibbonIcon(QUrl const& url)
+{
+    constexpr qint64 maxBytes = 1024 * 1024;
+    QString const path = url.toString();
+    QString const resource = url.scheme() == QLatin1String("qrc") && url.authority().isEmpty()
+        ? QLatin1Char(':') + url.path()
+        : path;
+    if (!resource.startsWith(QStringLiteral(":/")))
+        return {};
+    QFile file(resource);
+    if (!file.open(QIODevice::ReadOnly) || file.size() > maxBytes)
+        return {};
+    return file.read(maxBytes);
+}
+
 void RibbonItem::startJob()
 {
     if (m_running) // the run goes on as it is; whoever watches the window's size ends it
@@ -120,10 +134,9 @@ void RibbonItem::startJob()
             setOff();
     });
     promise->start();
-    QThreadPool::globalInstance()->start([promise, layout, markSize, icon = QQmlFile::urlToLocalFileOrQrc(m_icon)] {
-        QFile file(icon);
+    QThreadPool::globalInstance()->start([promise, layout, markSize, icon = m_icon] {
         promise->addResult(Made { std::make_shared<RibbonTrack const>(RibbonTrack::build(layout)),
-            ribbonMarkImage(file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray(), markSize) });
+            ribbonMarkImage(readRibbonIcon(icon), markSize) });
         promise->finish();
     });
 }

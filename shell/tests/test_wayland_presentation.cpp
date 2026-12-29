@@ -15809,6 +15809,9 @@ int main()
             "RAV-83: dithered StartPageWash removes banding across dark/light themes, 5 accents, and 1.0/1.33 scales");
 
         // Rounded corner AA mask clips outside corners transparently.
+        check(Ravel::StartPageWashItem::renderWashImage(100000, -5, 10, 10,
+                  Qt::black, Qt::white, 0.2, 0.1, 0.0, false).size() == QSize(2048, 1),
+            "RAV-506 bounds wash image dimensions before allocation");
         QImage const rounded = Ravel::StartPageWashItem::renderWashImage(200, 200, 200, 200,
             QColor(QStringLiteral("#111318")), QColor(QStringLiteral("#7AA2F7")), 0.22, 0.13, 16.0, true);
         check(qAlpha(rounded.pixel(0, 0)) == 0 && qAlpha(rounded.pixel(100, 100)) == 255,

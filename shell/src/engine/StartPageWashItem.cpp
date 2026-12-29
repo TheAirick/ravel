@@ -207,8 +207,8 @@ QImage StartPageWashItem::renderWashImage(
     qreal cornerRadius,
     bool dither)
 {
-    if (pixelW <= 0 || pixelH <= 0)
-        return QImage();
+    pixelW = std::clamp(pixelW, 1, 2048);
+    pixelH = std::clamp(pixelH, 1, 2048);
 
     float const safeW = std::max(float(logicalW), 1.0f);
     float const safeH = std::max(float(logicalH), 1.0f);
@@ -243,6 +243,8 @@ QImage StartPageWashItem::renderWashImage(
     constexpr float kInv255 = 1.0f / 255.0f;
 
     QImage img(pixelW, pixelH, QImage::Format_ARGB32_Premultiplied);
+    if (img.isNull())
+        return {};
     float const invPixW = safeW / float(pixelW);
     float const invPixH = safeH / float(pixelH);
 
@@ -336,8 +338,8 @@ QSGNode* StartPageWashItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeDat
     }
 
     qreal const dpr = std::max(window()->effectiveDevicePixelRatio(), 1.0);
-    int const pw = std::max(1, int(std::lround(lw * dpr)));
-    int const ph = std::max(1, int(std::lround(lh * dpr)));
+    int const pw = qRound(std::clamp(lw * dpr, 1.0, 2048.0));
+    int const ph = qRound(std::clamp(lh * dpr, 1.0, 2048.0));
 
     bool const cacheValid = !m_cache.isNull()
         && m_cachedPixelW == pw
@@ -381,6 +383,10 @@ QSGNode* StartPageWashItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeDat
         m_textureDirty = true;
     }
 
+    if (m_cache.isNull()) {
+        delete oldNode;
+        return nullptr;
+    }
     auto* node = static_cast<QSGSimpleTextureNode*>(oldNode);
     if (!node) {
         node = new QSGSimpleTextureNode();

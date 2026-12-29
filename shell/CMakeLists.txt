@@ -2120,6 +2120,8 @@ add_executable(ravel-welcome-ribbon-tests
     src/ribbon/RibbonMesh.cpp
     src/ribbon/RibbonLook.cpp
 )
+qt_add_resources(ravel-welcome-ribbon-tests "ribbon_test_icon"
+    PREFIX "/" BASE "qml/icons" FILES qml/icons/ravel.svg)
 set_target_properties(ravel-welcome-ribbon-tests PROPERTIES AUTOMOC ON)
 target_include_directories(ravel-welcome-ribbon-tests PRIVATE src)
 target_compile_options(ravel-welcome-ribbon-tests PRIVATE -Wall -Wextra)
