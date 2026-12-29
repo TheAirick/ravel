@@ -30,7 +30,7 @@ def url():
         '<circle cx="30" cy="30" r="20" fill="none" stroke="red" stroke-width="4"/></svg></div>'
     )
     cards = "".join(card % left_and_top(x, y) for y in range(ROWS) for x in range(COLUMNS))
-    return "data:text/html;charset=utf-8," + urllib.parse.quote(PAGE % (BACKGROUND, CARD, cards))
+    return "data:text/html," + urllib.parse.quote(PAGE % (BACKGROUND, CARD, cards))
 
 
 def decode_png(data):

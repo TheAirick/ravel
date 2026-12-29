@@ -141,7 +141,7 @@ else
 fi
 
 # ---- each desktop ---------------------------------------------------------------------------------
-PAGE='data:text/html;charset=utf-8,%3Ctitle%3ERavel%20matrix%3C/title%3E%3Cbody%20style%3D%22background%3A%232a6%3Bcolor%3A%23fff%3Bfont%3A32px%20sans-serif%22%3E%3Ch1%3ERavel%20matrix%3C/h1%3E%3Cp%3EThe%20quick%20brown%20fox.%3C/p%3E%3C/body%3E'
+PAGE='data:text/html,%3Ctitle%3ERavel%20matrix%3C/title%3E%3Cbody%20style%3D%22background%3A%232a6%3Bcolor%3A%23fff%3Bfont%3A32px%20sans-serif%22%3E%3Ch1%3ERavel%20matrix%3C/h1%3E%3Cp%3EThe%20quick%20brown%20fox.%3C/p%3E%3C/body%3E'
 CPUS="0-$(($(nproc) - 1))"
 for desk in ${DESKTOPS:-}; do
   RESULTS_TSV=$HERE/results-$desk.tsv
@@ -222,7 +222,7 @@ for desk in ${DESKTOPS:-}; do
   comp_gone "render check"
   skip_if_gone "pixel check (rounded corners)" \
     || EXTRA_ENV="$WENV" STEP_TIMEOUT=180 step "pixel check (rounded corners)" "$dl/rounded-corners.log" \
-      sandbox_run "$dl/rounded-corners.log" "$RAVEL/bin/ravel-shell" "--render-check=$PAGE" --verify-rounded-corners
+      sandbox_run "$dl/rounded-corners.log" "$TESTS/bin/ravel-shell" "--render-check=$PAGE" --verify-rounded-corners
   comp_gone "pixel check (rounded corners)"
 
   # Startup: first sidebar frame and first page on screen (ms from exec), cold (fresh profile each
@@ -288,9 +288,10 @@ PY
       pass=0 bad="" s=$SECONDS
       for i in $(seq 1 "$REPEAT_FLAKY"); do
         extra=()
-        [ "$kind" = pixel ] && extra=(--verify-rounded-corners)
+        check_shell=$RAVEL
+        if [ "$kind" = pixel ]; then check_shell=$TESTS; extra=(--verify-rounded-corners); fi
         if EXTRA_ENV="$WENV" STEP_TIMEOUT=180 sandbox_run "$LOGS/repeat/$kind-check-$desk-$i.log" \
-             "$RAVEL/bin/ravel-shell" "--render-check=$PAGE" "${extra[@]}"; then
+             "$check_shell/bin/ravel-shell" "--render-check=$PAGE" "${extra[@]}"; then
           pass=$((pass + 1))
         else
           bad="$bad $i"

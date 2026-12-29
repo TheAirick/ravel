@@ -270,10 +270,10 @@ else
 fi
 GATE_RETRY_TIMING=1 run_shell_gates "$RAVEL" "$TESTS" "$LOGS/agents-section-4.md" "$LOGS"
 
-RENDER_PAGE='data:text/html;charset=utf-8,%3Ctitle%3ERavel%20render%20check%3C/title%3E%3Cbody%20style%3D%22background%3A%231d4ed8%3Bcolor%3A%23fff%3Bfont%3A32px%20sans-serif%22%3E%3Ch1%3ERavel%20render%20check%3C/h1%3E%3C/body%3E'
+RENDER_PAGE='data:text/html,%3Ctitle%3ERavel%20render%20check%3C/title%3E%3Cbody%20style%3D%22background%3A%231d4ed8%3Bcolor%3A%23fff%3Bfont%3A32px%20sans-serif%22%3E%3Ch1%3ERavel%20render%20check%3C/h1%3E%3C/body%3E'
 EXTRA_ENV="$SHELL_ENV" STEP_TIMEOUT=300 \
   step "--verify-frosted-peek (render)" "$LOGS/verify-frosted-peek.log" \
-  sandbox_run "$LOGS/verify-frosted-peek.log" "$RAVEL/bin/ravel-shell" "--render-check=$RENDER_PAGE" --verify-frosted-peek
+  sandbox_run "$LOGS/verify-frosted-peek.log" "$TESTS/bin/ravel-shell" "--render-check=$RENDER_PAGE" --verify-frosted-peek
 
 # The welcome's ending with its shaders (RAV-182, RAV-201): the offscreen gates draw in software and never run them.
 WESTON=$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#weston 2>/dev/null | head -n 1)
@@ -323,7 +323,7 @@ DBUS_RUN_SESSION=$(command -v dbus-run-session 2>/dev/null \
 if [ -n "$DBUS_RUN_SESSION" ]; then
   EXTRA_ENV="RAVEL_DISABLE_HYPRLAND_PIP_IPC=1" STEP_TIMEOUT=600 \
     step "--verify-media-mpris (private bus)" "$LOGS/verify-media-mpris.log" \
-    sandbox_run_private_dbus "$LOGS/verify-media-mpris.log" "$RAVEL/bin/ravel-shell" --verify-media-mpris
+    sandbox_run_private_dbus "$LOGS/verify-media-mpris.log" "$TESTS/bin/ravel-shell" --verify-media-mpris
 else
   record "--verify-media-mpris (private bus)" FAIL 0 "dbus-run-session not found (neither on PATH nor in nixpkgs#dbus)"
 fi
