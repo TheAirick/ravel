@@ -210,6 +210,7 @@ Rectangle {
     function openNarrowList() {
         settingsPage.narrowListOpen = true
         settingsPage._listReturnIndex = -1
+        jumpAnim.stop()
         contentFlick.contentY = 0
         settingsPage.startPageTransition(-Motion.settingsSubpageShift, 0, Motion.settingsHistorySlide)
     }
@@ -219,6 +220,7 @@ Rectangle {
         settingsPage.narrowListOpen = false
         settingsPage.navigateTo(slug)
         settingsPage._listReturnIndex = settingsPage.currentHistoryIndex()
+        jumpAnim.stop()
         contentFlick.contentY = 0
         settingsPage.startPageTransition(Motion.settingsSubpageShift, 0, Motion.settingsHistorySlide)
     }
@@ -351,6 +353,7 @@ Rectangle {
         settingsPage.highlightPicked = false
         settingsPage.heldRow = null
         if (settingsPage.showingResults) {
+            jumpAnim.stop()
             contentFlick.contentY = 0
             if (FallbackLauncher.ensureDiscovered !== undefined)
                 FallbackLauncher.ensureDiscovered()
@@ -359,6 +362,7 @@ Rectangle {
 
     // Esc: clear the search and show the page underneath, without touching history.
     function clearSearch() {
+        jumpAnim.stop()
         settingsPage.searchQuery = ""
         settingsPage.showingResults = false
         settingsPage.searchHighlight = 0
@@ -368,9 +372,12 @@ Rectangle {
         if (sideRail.visible && sideRail.layoutMode === "wide")
             return sideRail.focusSearch()
         // Medium and narrow: the field sits in the scrolling column, so bring it into view.
+        jumpAnim.stop()
         contentFlick.contentY = 0
         narrowSearchOpen = true
         Qt.callLater(function() {
+            if (!settingsPage || settingsPage._destroying || !settingsPage.parent)
+                return
             narrowSearchField.forceActiveFocus()
             narrowSearchField.selectAll()
         })
@@ -389,10 +396,13 @@ Rectangle {
             var p = item.mapToItem(centerColumn, 0, 0)
             var top = centerWrapper.y + p.y - Theme.settingsHeaderH - 8
             var bottom = centerWrapper.y + p.y + item.height + 8
-            if (top < contentFlick.contentY)
+            if (top < contentFlick.contentY) {
+                jumpAnim.stop()
                 contentFlick.contentY = Math.max(0, top)
-            else if (bottom > contentFlick.contentY + contentFlick.height)
+            } else if (bottom > contentFlick.contentY + contentFlick.height) {
+                jumpAnim.stop()
                 contentFlick.contentY = Math.min(contentFlick.contentHeight - contentFlick.height, bottom - contentFlick.height)
+            }
         }
     }
 
@@ -641,6 +651,7 @@ Rectangle {
         } else {
             settingsPage.showingResults = false
         }
+        jumpAnim.stop()
         contentFlick.contentY = 0
         settingsPage.scheduleSettle(nextAnchor, restoreY)
     }
@@ -655,6 +666,7 @@ Rectangle {
     property int _settleTicks: 0
     property real _settleLastH: -1
     property bool _settleImmediatePending: false
+    property bool _destroying: false
 
     function isActivePageSettledForWidth() {
         if (settingsPage.showingResults || settingsPage.showingNarrowList)
@@ -710,12 +722,13 @@ Rectangle {
         } else if (restoreY > 0) {
             if (settingsPage.searching && JSON.stringify(settingsPage.searchResult.flat) === settingsPage._leftResults)
                 settingsPage.heldRoom = settingsPage._leftRoom
+            jumpAnim.stop()
             contentFlick.contentY = Math.max(0, Math.min(restoreY, contentFlick.contentHeight - contentFlick.height))
         }
     }
 
     function _runImmediateSettle() {
-        if (!settingsPage._settleImmediatePending)
+        if (!settingsPage || settingsPage._destroying || !settingsPage._settleImmediatePending || !settingsPage.parent)
             return
         settingsPage._settleImmediatePending = false
         var pageItem = settingsPage.activePageItem()
@@ -733,6 +746,8 @@ Rectangle {
     }
 
     function scheduleSettle(anchor, restoreY, action) {
+        if (settingsPage._destroying)
+            return
         settingsPage._settleAnchor = anchor || ""
         settingsPage._settleRestoreY = restoreY > 0 ? restoreY : -1
         settingsPage._settleAction = action || null
@@ -760,6 +775,10 @@ Rectangle {
     }
 
     function settleTick() {
+        if (settingsPage._destroying || !settingsPage.parent) {
+            settleTimer.stop()
+            return
+        }
         var pageItem = settingsPage.activePageItem()
         pageColumn.forceLayout()
         centerColumn.forceLayout()
@@ -950,6 +969,7 @@ Rectangle {
     function scrollToRow(row, animate) {
         if (!row)
             return -1
+        jumpAnim.stop()
         var p = row.mapToItem(centerColumn, 0, 0)
         var rowTop = centerWrapper.y + p.y
         var visibleTop = contentFlick.contentY + Theme.settingsHeaderH
@@ -959,7 +979,6 @@ Rectangle {
         var paneMid = Theme.settingsHeaderH + (contentFlick.height - Theme.settingsHeaderH) / 2
         var target = rowTop + row.height / 2 - paneMid
         target = Math.max(0, Math.min(target, contentFlick.contentHeight - contentFlick.height))
-        jumpAnim.stop()
         if (animate && Motion.scale > 0 && Math.abs(target - contentFlick.contentY) > 1) {
             jumpAnim.from = contentFlick.contentY
             jumpAnim.to = target
@@ -1002,6 +1021,15 @@ Rectangle {
     onTabIdChanged: settingsPage.reportLocalBack()
 
     Component.onDestruction: {
+        settingsPage._destroying = true
+        settingsPage._settleImmediatePending = false
+        settingsPage._pendingJump = null
+        settingsPage._settleAnchor = ""
+        settingsPage._settleRestoreY = -1
+        settingsPage._settleAction = null
+        settleTimer.stop()
+        jumpAnim.stop()
+        pageTransitionAnim.stop()
         if (settingsPage.tabManager && settingsPage._reportedLocalBackTabId >= 0)
             settingsPage.tabManager.setSettingsLocalBack(settingsPage._reportedLocalBackTabId, false)
     }
@@ -1305,8 +1333,10 @@ Rectangle {
                 // Clicking a page while searching clears the search and opens it (§5.3).
                 var wasSearching = settingsPage.searching
                 settingsPage.clearSearch()
-                if (!settingsPage.navigateTo(slug) && wasSearching)
+                if (!settingsPage.navigateTo(slug) && wasSearching) {
+                    jumpAnim.stop()
                     contentFlick.contentY = 0
+                }
             }
             onSearchTextEdited: function(text) { settingsPage.setSearchText(text) }
             onSearchKeyPressed: function(event) { settingsPage.handleSearchKey(event) }
@@ -1339,7 +1369,10 @@ Rectangle {
                     settingsPage.keepHeldRow()
                 }
                 onContentYChanged: if (!settingsPage.heldRow) settingsPage.keepHeldRow()
-                onMovementStarted: settingsPage.heldRow = null
+                onMovementStarted: {
+                    jumpAnim.stop()
+                    settingsPage.heldRow = null
+                }
                 onMovementEnded: settingsPage.keepHeldRow()
 
                 HoverHandler {
@@ -1350,7 +1383,11 @@ Rectangle {
                     id: vScroll
                     objectName: "settingsVerticalScrollBar"
                     readonly property bool needsScroll: contentFlick.contentHeight > contentFlick.height + 1
-                    onPressedChanged: settingsPage.heldRow = null
+                    onPressedChanged: {
+                        if (pressed)
+                            jumpAnim.stop()
+                        settingsPage.heldRow = null
+                    }
                     anchors.right: parent.right
                     anchors.rightMargin: 3
                     anchors.top: parent.top

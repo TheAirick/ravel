@@ -2996,6 +2996,110 @@ bool runVerifySettings(VerifyContext& ctx)
                         config->setMotionMode(QStringLiteral("full"));
                         config->flushPendingWrites();
 
+                        // (h2) RAV-477 regressions: interrupting an in-flight full-motion jump with Back
+                        // or a plain category switch must cancel jumpAnim (not overwrite the destination's
+                        // scroll position), and unloading SettingsPage in the same turn as a cached jump
+                        // must not emit any QML error from a stale Qt.callLater callback.
+                        {
+                            rootWindow->resize(1600, 560);
+                            pumpMs(40);
+                            int const intTab = tabMgr->createTab(QStringLiteral("ravel://settings/general"), true);
+                            QQuickItem* intPage = nullptr;
+                            pumpUntil([&]() {
+                                intPage = findQuickItem(rootWindow->contentItem(), QStringLiteral("settingsPage_%1").arg(intTab));
+                                return intPage && intPage->isVisible();
+                            }, 800);
+                            bool backOk = false;
+                            bool switchOk = false;
+                            qreal backFinalY = -1.0;
+                            qreal switchFinalY = -1.0;
+                            if (intPage) {
+                                auto warmCat = [&](QString const& slug) {
+                                    QMetaObject::invokeMethod(intPage, "selectCategory", Q_ARG(QVariant, slug));
+                                    pumpUntil([&]() { return intPage->property("currentPath").toString() == slug; }, 600);
+                                    pumpMs(80);
+                                };
+                                warmCat(QStringLiteral("appearance"));
+                                warmCat(QStringLiteral("tabs"));
+                                warmCat(QStringLiteral("general"));
+                                auto* intFlick = findQuickItem(intPage, QStringLiteral("settingsContentFlickable"));
+                                qreal const wantBackY = 180.0;
+                                if (intFlick)
+                                    intFlick->setProperty("contentY", wantBackY);
+                                pumpMs(30);
+                                // 1a: Jump to bottom of Appearance (starts 260 ms jumpAnim), then Go Back mid-flight.
+                                QMetaObject::invokeMethod(intPage, "navigateTo", Q_ARG(QVariant, QStringLiteral("appearance#motion-mode")));
+                                bool const animStartedBack = pumpUntil([&]() {
+                                    return intFlick && intFlick->property("contentY").toReal() > 20.0;
+                                }, 500, 5);
+                                tabMgr->goBack();
+                                pumpMs(360); // Wait past the 260 ms jumpAnim duration.
+                                backFinalY = intFlick ? intFlick->property("contentY").toReal() : -1.0;
+                                backOk = animStartedBack
+                                    && intPage->property("activeCategory").toString() == QStringLiteral("general")
+                                    && std::abs(backFinalY - wantBackY) < 2.0;
+
+                                // 1b: Full-motion search jump to bottom of Appearance, then plain switch to Tabs mid-flight.
+                                QMetaObject::invokeMethod(intPage, "setSearchText", Q_ARG(QVariant, QStringLiteral("motion")));
+                                pumpMs(40);
+                                QMetaObject::invokeMethod(intPage, "activateResult", Q_ARG(QVariant, 0));
+                                bool const animStartedSwitch = pumpUntil([&]() {
+                                    return intFlick && intFlick->property("contentY").toReal() > 20.0;
+                                }, 500, 5);
+                                QMetaObject::invokeMethod(intPage, "selectCategory", Q_ARG(QVariant, QStringLiteral("tabs")));
+                                pumpMs(360); // Wait past the 260 ms jumpAnim duration.
+                                switchFinalY = intFlick ? intFlick->property("contentY").toReal() : -1.0;
+                                switchOk = animStartedSwitch
+                                    && intPage->property("activeCategory").toString() == QStringLiteral("tabs")
+                                    && switchFinalY >= -0.5 && switchFinalY < 1.0;
+                            }
+                            tabMgr->closeTab(intTab);
+                            rootWindow->resize(1600, 1000);
+                            pumpMs(40);
+
+                            // 2: Same-turn host unload after scheduling a cached immediate settle via Qt.callLater.
+                            int const warnBeforeUnload = qmlWarnings.size();
+                            int const unloadTab = tabMgr->createTab(QStringLiteral("ravel://settings/general"), true);
+                            QQuickItem* unloadPage = nullptr;
+                            pumpUntil([&]() {
+                                unloadPage = findQuickItem(rootWindow->contentItem(), QStringLiteral("settingsPage_%1").arg(unloadTab));
+                                return unloadPage && unloadPage->isVisible();
+                            }, 800);
+                            if (unloadPage) {
+                                QMetaObject::invokeMethod(unloadPage, "selectCategory", Q_ARG(QVariant, QStringLiteral("appearance")));
+                                pumpMs(80);
+                                QMetaObject::invokeMethod(unloadPage, "selectCategory", Q_ARG(QVariant, QStringLiteral("general")));
+                                pumpMs(80);
+                                QMetaObject::invokeMethod(unloadPage, "setSearchText", Q_ARG(QVariant, QStringLiteral("motion")));
+                                pumpMs(40);
+                                // Queue Qt.callLater(_runImmediateSettle) and unload the host in the exact same turn.
+                                QMetaObject::invokeMethod(unloadPage, "activateResult", Q_ARG(QVariant, 0));
+                                tabMgr->closeTab(unloadTab);
+                                pumpMs(100);
+                            } else {
+                                tabMgr->closeTab(unloadTab);
+                            }
+                            int const unloadWarnings = qmlWarnings.size() - warnBeforeUnload;
+                            bool const unloadOk = (unloadPage != nullptr) && (unloadWarnings == 0);
+
+                            tabMgr->activateTab(searchTab);
+                            pumpUntil([&]() {
+                                page = findQuickItem(rootWindow->contentItem(), QStringLiteral("settingsPage_%1").arg(searchTab));
+                                return page && page->isVisible();
+                            }, 800);
+                            pumpMs(40);
+
+                            if (!(backOk && switchOk && unloadOk)) {
+                                fail19(QStringLiteral("RAV-477 interruptions backOk=%1(y=%2) switchOk=%3(y=%4) unloadOk=%5(warnings=%6)")
+                                           .arg(backOk).arg(backFinalY).arg(switchOk).arg(switchFinalY)
+                                           .arg(unloadOk).arg(unloadWarnings));
+                            } else {
+                                std::cout << "  step19: RAV-477 interrupted-jump (backY=" << backFinalY
+                                          << ", switchY=" << switchFinalY
+                                          << ") and same-turn-unload (warnings=" << unloadWarnings << ") OK\n";
+                            }
+                        }
+
                         // (d2) RAV-84: single-row hover, plain labels (no dot-separated internal keys),
                         // click/Enter jump across pages, cards, dropdowns, inputs, conditional rows,
                         // and same-page repeat jumps.
