@@ -153,6 +153,8 @@ def text_problems(text: str) -> list[str]:
     """Plain-words checks shared by fragments and CHANGELOG.md entries."""
     problems = []
     seen = set()
+    # A literal tag is safe to demonstrate in inline code.
+    text = re.sub(r"(?<![\\`])`<[a-zA-Z/!][^`\n]*>`(?!`)", "example", text)
     for pattern, what in FORBIDDEN:
         for match in pattern.finditer(text):
             found = match.group(0).strip(" (\"'")
@@ -235,6 +237,18 @@ def _engine_bullets(body: str) -> tuple[list[str], list[str]]:
     return bullets, problems
 
 
+def markup_problems(text: str) -> list[str]:
+    # Only inline code is allowed to show literal markup. An escaped backtick
+    # or part of a longer run cannot start a code span.
+    plain = re.sub(r"(?<![\\`])(`+)(?!`)[^\n]*?(?<!`)\1(?!`)", "", text)
+    problems = []
+    if re.search(r"<[a-zA-Z/!]", plain):
+        problems.append("raw HTML is not allowed outside inline code")
+    if re.search(r"(?:\]\s*\(\s*|^ {0,3}\[[^\n]+?\]:\s*)(?!\s*https?://)", plain, re.I | re.M):
+        problems.append("use only HTTP or HTTPS links")
+    return problems
+
+
 def parse_fragment(path: Path) -> Fragment:
     """Parse and validate one fragment; raise FragmentError listing every problem."""
     problems = []
@@ -255,6 +269,7 @@ def parse_fragment(path: Path) -> Fragment:
     except (OSError, UnicodeDecodeError) as err:
         raise FragmentError(f"{path.name}: can't read it ({err})") from err
 
+    problems.extend(markup_problems(raw))
     lines = raw.replace("\r\n", "\n").split("\n")
     kind = ""
     body = ""
@@ -489,7 +504,7 @@ def check_nightly_counter(root: Path, changelog_text: str) -> list[str]:
 
 def check_changelog(text: str) -> list[str]:
     """Headers well formed, versions unique, newest first, groups in order, entries plain."""
-    problems = []
+    problems = markup_problems(text)
     versions, dates = set(), []
     seq_numbers: list[int] = []
     seen_legacy_nightly = False

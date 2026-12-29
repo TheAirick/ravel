@@ -76,6 +76,16 @@ class RepoCase(unittest.TestCase):
 
 
 class ParseFragmentTests(RepoCase):
+    def test_public_markup(self):
+        for bad in ("<script>x</script>", "<img src=x onerror=x>", "<svg>", "[x](javascript:x)",
+                    "[x](DATA:text/html,x)", "[x]( vbscript:x)", "[x]: javascript:x", r"\`<img>`"):
+            with self.subTest(bad=bad), self.assertRaises(changelog.FragmentError):
+                changelog.parse_fragment(self.add("RAV-1-test.md", fragment_text(detail=bad)))
+            self.assertTrue(changelog.check_changelog(GOOD_HEADER + "\n" + bad))
+        changelog.parse_fragment(self.add("RAV-1-test.md", fragment_text(detail="Write `<script>` here.")))
+        self.assertFalse(changelog.markup_problems("[link](https://example.com)"))
+
+
     def test_good_fragment(self):
         frag = changelog.parse_fragment(self.add("RAV-48-sleep-levels.md", fragment_text()))
         self.assertEqual(frag.kind, "new")
