@@ -17,10 +17,12 @@ namespace Ravel {
 
 using namespace TabManagerInternal;
 
+#ifdef RAVEL_UNIT_TESTS
 void TabManager::setCloseHooksForTesting(CloseHooksForTesting hooks)
 {
     m_closeHooksForTesting = std::move(hooks);
 }
+#endif
 
 void TabManager::setCloseTimeoutMsForTesting(int timeoutMs)
 {
@@ -53,16 +55,20 @@ void TabManager::notifyBeforeUnloadDismissedForTesting(int tabId)
 
 bool TabManager::isLiveWebTab(TabEntry const& tab) const
 {
+#ifdef RAVEL_UNIT_TESTS
     if (m_closeHooksForTesting.isLiveWebTab)
         return m_closeHooksForTesting.isLiveWebTab(tab.id);
+#endif
     return tab.internalPage.isEmpty() && tab.isLoaded && tab.lifecycleState != LifecycleState::Discarded
         && tab.webView != nullptr && tab.webView->hasLivePage();
 }
 
 bool TabManager::needsBeforeUnloadCheckForTab(TabEntry const& tab) const
 {
+#ifdef RAVEL_UNIT_TESTS
     if (m_closeHooksForTesting.needsBeforeUnloadCheck)
         return m_closeHooksForTesting.needsBeforeUnloadCheck(tab.id);
+#endif
     return tab.webView != nullptr && tab.webView->needsBeforeUnloadCheck();
 }
 
@@ -208,9 +214,12 @@ void TabManager::advanceQuitPreflight()
         notifyBeforeTabWake(tabId);
         m_quitTimer.start(m_closeTimeoutMs);
 
+#ifdef RAVEL_UNIT_TESTS
         if (m_closeHooksForTesting.requestClosePreflight) {
             m_closeHooksForTesting.requestClosePreflight(tabId);
-        } else if (tab->webView) {
+        } else
+#endif
+        if (tab->webView) {
             QPointer<TabManager> safeThis(this);
             tab->webView->requestClosePreflight([safeThis, tabId, generation](bool approved) {
                 if (safeThis)
@@ -288,9 +297,12 @@ void TabManager::beginQuitDrain()
     for (int const tid : cleanDetachedBulkIds) {
         notifyBeforeTabWake(tid);
         auto const* tab = tabById(tid);
+#ifdef RAVEL_UNIT_TESTS
         if (m_closeHooksForTesting.requestClose)
             m_closeHooksForTesting.requestClose(tid);
-        else if (tab && tab->webView)
+        else
+#endif
+        if (tab && tab->webView)
             tab->webView->detachForCleanClose(m_closeTimeoutMs);
     }
 
@@ -311,9 +323,12 @@ void TabManager::beginQuitDrain()
             continue;
         }
         notifyBeforeTabWake(tabId);
+#ifdef RAVEL_UNIT_TESTS
         if (m_closeHooksForTesting.requestCloseWithoutPrompting)
             m_closeHooksForTesting.requestCloseWithoutPrompting(tabId);
-        else if (tab->webView)
+        else
+#endif
+        if (tab->webView)
             tab->webView->requestCloseWithoutPrompting();
     }
 
@@ -463,9 +478,12 @@ bool TabManager::requestCloseTab(int tabId)
 
     if (!needsBeforeUnloadCheckForTab(tab)) {
         notifyBeforeTabWake(tabId);
+#ifdef RAVEL_UNIT_TESTS
         if (m_closeHooksForTesting.requestClose)
             m_closeHooksForTesting.requestClose(tabId);
-        else if (tab.webView)
+        else
+#endif
+        if (tab.webView)
             tab.webView->detachForCleanClose(m_closeTimeoutMs);
         return (findIndexById(tabId) >= 0) ? closeTab(tabId) : true;
     }
@@ -474,9 +492,12 @@ bool TabManager::requestCloseTab(int tabId)
 
     armPendingTabClose(tabId, {});
 
+#ifdef RAVEL_UNIT_TESTS
     if (m_closeHooksForTesting.requestClose)
         m_closeHooksForTesting.requestClose(tabId);
-    else if (tab.webView)
+    else
+#endif
+    if (tab.webView)
         tab.webView->requestClose();
     return true;
 }
@@ -500,9 +521,12 @@ bool TabManager::requestUnloadTab(int tabId)
     pending.unloadOnly = true;
     armPendingTabClose(tabId, std::move(pending));
 
+#ifdef RAVEL_UNIT_TESTS
     if (m_closeHooksForTesting.requestClose)
         m_closeHooksForTesting.requestClose(tabId);
-    else if (tab.webView)
+    else
+#endif
+    if (tab.webView)
         tab.webView->requestClose();
     return true;
 }
@@ -581,9 +605,12 @@ bool TabManager::requestSleepDiscardCheck(int tabId, std::function<void()> onApp
     pending.returnTabId = returnTabId;
     armPendingTabClose(tabId, std::move(pending), /*preflight=*/true);
 
+#ifdef RAVEL_UNIT_TESTS
     if (m_closeHooksForTesting.requestClosePreflight) {
         m_closeHooksForTesting.requestClosePreflight(tabId);
-    } else if (tab.webView) {
+    } else
+#endif
+    if (tab.webView) {
         QPointer<TabManager> safeThis(this);
         tab.webView->requestClosePreflight([safeThis, tabId](bool approved) {
             if (safeThis)
@@ -601,11 +628,13 @@ bool TabManager::answerBeforeUnload(int tabId, bool leave)
     if (row < 0)
         return false;
 
+#ifdef RAVEL_UNIT_TESTS
     if (m_closeHooksForTesting.answerBeforeUnload) {
         m_closeHooksForTesting.answerBeforeUnload(tabId, leave);
         handleTabBeforeUnloadAnswered(tabId, leave);
         return true;
     }
+#endif
 
     auto const& tab = m_tabs.at(row);
     if (tab.webView && tab.webView->beforeUnloadPending()) {
@@ -849,8 +878,10 @@ void TabManager::recoverFromFailedRestart()
             });
             emit tabLifecycleStateChanged(tabId, lifecycleStateToString(LifecycleState::Discarded));
         }
+#ifdef RAVEL_UNIT_TESTS
         if (m_closeHooksForTesting.restoreDrainedTab)
             m_closeHooksForTesting.restoreDrainedTab(tabId, reloadNow);
+#endif
     }
 
     emit activeTabStateChanged();
@@ -905,9 +936,12 @@ bool TabManager::requestBulkClose(QVector<int> candidateTabIds, std::function<vo
         for (int const tid : liveIds) {
             notifyBeforeTabWake(tid);
             auto const* tab = tabById(tid);
+#ifdef RAVEL_UNIT_TESTS
             if (m_closeHooksForTesting.requestClose)
                 m_closeHooksForTesting.requestClose(tid);
-            else if (tab && tab->webView)
+            else
+#endif
+            if (tab && tab->webView)
                 tab->webView->detachForCleanClose(m_closeTimeoutMs);
         }
         if (commitAction)

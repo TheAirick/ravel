@@ -441,12 +441,14 @@ public:
     QString externalAppPromptScheme() const { return m_externalAppPromptScheme; }
     bool externalAppPromptCanAlwaysAllow() const { return m_externalAppPromptCanAlwaysAllow; }
     Q_INVOKABLE void answerExternalAppPrompt(bool allow, bool alwaysAllow = false);
+#ifdef RAVEL_UNIT_TESTS
     void requestExternalAppConfirmationForTesting(
         QString const& targetUrl,
         QString const& initiatorOrigin,
         QString const& appName,
         QString const& handlerId,
         std::function<void(bool)> onComplete = {});
+#endif
     // Single production delivery guard shared by adopted staging views (ensurePageView) and unit tests.
     void scheduleAdoptedExternalUrlDelivery(
         std::function<void()> deliverRequest,

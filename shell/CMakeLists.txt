@@ -1276,9 +1276,9 @@ endfunction()
 # Engine-only tests exercise Wayland DMA-BUF, config tests the background
 # effect, and full shell tests both plus EGL.
 function(_ravel_test_wayland target profile)
-    # The shortcut through Qt's desktop launcher is counted only by standalone
-    # unit tests. Keep inline host helpers identical in both shell variants.
-    target_compile_definitions(${target} PRIVATE RAVEL_COUNT_QT_LAUNCHES=1)
+    # Standalone tests inject fake tab close and external confirmation callbacks.
+    # Both shell variants must keep the same production layout and inline helpers.
+    target_compile_definitions(${target} PRIVATE RAVEL_UNIT_TESTS=1)
     if(Qt6WaylandClient_FOUND)
         target_compile_definitions(${target} PRIVATE RAVEL_HAS_QT_WAYLAND=1)
     endif()

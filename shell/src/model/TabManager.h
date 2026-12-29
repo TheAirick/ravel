@@ -752,6 +752,7 @@ public:
     void setTabLastActiveMsForTesting(int tabId, qint64 lastActiveMs);
     void setTabLastActivatedMsForTesting(int tabId, qint64 lastActivatedMs);
     void setDiscardBlockersHookForTesting(std::function<quint32(int tabId)> hook);
+#ifdef RAVEL_UNIT_TESTS
     struct CloseHooksForTesting {
         std::function<bool(int tabId)> isLiveWebTab;
         std::function<bool(int tabId)> needsBeforeUnloadCheck;
@@ -762,6 +763,7 @@ public:
         std::function<void(int tabId, bool reloadNow)> restoreDrainedTab;
     };
     void setCloseHooksForTesting(CloseHooksForTesting hooks);
+#endif
     void setCloseTimeoutMsForTesting(int timeoutMs);
     void notifyBeforeUnloadRequestedForTesting(int tabId);
     void notifyEngineClosedForTesting(int tabId);
@@ -1645,7 +1647,9 @@ private:
     QVector<int> m_restartDrainedTabIds;
     QTimer m_quitTimer;
     int m_closeTimeoutMs { kDefaultCloseTimeoutMs };
+#ifdef RAVEL_UNIT_TESTS
     CloseHooksForTesting m_closeHooksForTesting;
+#endif
     bool m_structureChangeActiveTabOnly { false };
     QPointer<RavelWebViewItem> m_peekWebView;
     QString m_peekWorkspaceId;

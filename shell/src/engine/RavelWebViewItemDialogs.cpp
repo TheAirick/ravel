@@ -159,6 +159,7 @@ void RavelWebViewItem::cancelPendingExternalAppPrompt(bool answerDeny)
         callback(false);
 }
 
+#ifdef RAVEL_UNIT_TESTS
 void RavelWebViewItem::requestExternalAppConfirmationForTesting(
     QString const& targetUrl,
     QString const& initiatorOrigin,
@@ -174,6 +175,7 @@ void RavelWebViewItem::requestExternalAppConfirmationForTesting(
     }
     handleExternalUrlConfirmationInternal(targetUrl, initiatorOrigin, appName, handlerId, move(cb));
 }
+#endif
 
 void RavelWebViewItem::scheduleAdoptedExternalUrlDelivery(
     std::function<void()> deliverRequest,

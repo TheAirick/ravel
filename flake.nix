@@ -773,6 +773,10 @@ EOF
               test "$present" = ${if tests then "yes" else "no"}
             done
             isolationFailed=0
+            # Only the standalone C++ tests can inject close and prompt callbacks.
+            if grep -E 'CloseHooksForTesting|requestExternalAppConfirmationForTesting' shell-symbols; then
+              isolationFailed=1
+            fi
             for marker in --verify- --verify-agent-bridge --record-motion --readme-shots MotionHarness ForTesting; do
               needle="$marker"
               case "$marker" in
@@ -787,7 +791,7 @@ EOF
               fi
               echo "shell isolation: $marker present=$present"
               if [ "$present" != ${if tests then "yes" else "no"} ]; then
-                grep -Fm 10 -- "$needle" shell-symbols shell-strings shell-wide-strings | cut -c1-180 >&2 || true
+                grep -Fm 60 -- "$needle" shell-symbols shell-strings shell-wide-strings | cut -c1-180 >&2 || true
                 isolationFailed=1
               fi
             done
