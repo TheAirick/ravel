@@ -823,6 +823,7 @@ private:
     void flushUnheldBackingStoreReleases();
     bool installHeldDmaBufNodeForTesting(QSGNode* rootNode, QSGTexture* texture, QSizeF contentSize);
     bool hasHeldDmaBufNodeForTesting(QSGNode* rootNode, QSGTexture* expectedTexture = nullptr, QSizeF* contentSizeOut = nullptr) const;
+    DmaBufTextureImporter* ensureImporterForTesting(QSGNode* rootNode);
 
     struct RetiredBackingStore {
         u64 page_id { 0 };

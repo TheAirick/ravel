@@ -1322,6 +1322,7 @@ Window {
                 mediaController: mediaController
                 pipVideoHost: pipWindow.videoHost
                 pipControlsVisible: pipWindow.controlsVisible
+                pipTransitioning: pipWindow.pipSurfaceTransitioning
                 pipCornerRadius: pipWindow.effectiveCornerRadius
                 pipTransitionExiting: pipWindow.pipTransitionExiting
                 pipTransitionTabId: pipWindow.transitionPipTabId

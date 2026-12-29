@@ -197,6 +197,12 @@ bool RavelWebViewItem::hasHeldDmaBufNodeForTesting(QSGNode* node, QSGTexture* ex
     return true;
 }
 
+DmaBufTextureImporter* RavelWebViewItem::ensureImporterForTesting(QSGNode* node)
+{
+    auto* rootNode = static_cast<RavelWebViewRootNode*>(node);
+    return rootNode ? rootNode->ensureImporter().get() : nullptr;
+}
+
 u64 RavelWebViewItem::qtDmaBufImportCount() const
 {
     return m_qtDmaBufLeaseTracker ? m_qtDmaBufLeaseTracker->import_count.load(std::memory_order_relaxed) : 0;

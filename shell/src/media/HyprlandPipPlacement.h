@@ -171,7 +171,7 @@ public:
     Q_INVOKABLE void setSocketPathOverrideForTesting(QString const& socketPath);
     Q_INVOKABLE void setSimulateWaylandForTesting(bool simulated);
     Q_INVOKABLE void setExpectedPidForTesting(qint64 pid);
-    bool pollActiveForTesting() const { return m_pollTimer.isActive() || m_pollQueryInFlight; }
+    bool pollActiveForTesting() const { return m_pollTimer.isActive() || m_pollQueryInFlight || m_placementDispatchInFlight; }
 
 signals:
     void targetWindowChanged();
@@ -190,6 +190,7 @@ private:
         quint64 generation,
         QByteArray const& clientsJson,
         QByteArray const& monitorsJson);
+    void handlePlacementApplied(quint64 generation, bool ok, QRect const& appliedRect);
     void captureGeometryAsync();
     void applyCapturedClient(HyprClient const& client, bool saveImmediately);
 
@@ -205,6 +206,7 @@ private:
     quint64 m_showGeneration { 0 };
     bool m_cancelledByUserInteraction { false };
     bool m_pollQueryInFlight { false };
+    bool m_placementDispatchInFlight { false };
     bool m_captureInFlight { false };
     int m_pollElapsedMs { 0 };
 

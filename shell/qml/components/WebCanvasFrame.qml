@@ -19,6 +19,7 @@ Item {
     property var mediaController: null
     property Item pipVideoHost: null
     property bool pipControlsVisible: false
+    property bool pipTransitioning: false
     property real pipCornerRadius: RavelConfig.tilingDesktop ? 0 : 12
     property bool pipTransitionExiting: false
     property int pipTransitionTabId: -1
@@ -453,8 +454,10 @@ Item {
                 readonly property bool pageProblem: Boolean(paneBody.webViewItem
                     && (paneBody.webViewItem.crashed || paneBody.webViewItem.unresponsive))
                 onPageProblemChanged: {
-                    if (pageProblem)
+                    if (pageProblem) {
                         problemCardEverShown = true
+                        cancelPipReturnCover()
+                    }
                 }
                 property bool readerOverlayActive: false
 
@@ -658,6 +661,16 @@ Item {
                 property real pipReturnCoverOpacity: 0.0
                 property bool _awaitingPipReturnReveal: false
 
+                function canArmPipReturnCover() {
+                    return Boolean(Motion.fadesAllowed
+                        && tabSlot
+                        && tabSlot.isLoaded
+                        && tabSlot.internalPage === ""
+                        && !paneBody.pageProblem
+                        && paneBody.webViewItem
+                        && !paneBody.webViewItem.crashed)
+                }
+
                 function cancelPipReturnCover() {
                     pipReturnWaitTimer.stop()
                     pipReturnFadeAnim.stop()
@@ -670,7 +683,7 @@ Item {
                     pipReturnWaitTimer.stop()
                     pipReturnFadeAnim.stop()
                     _awaitingPipReturnReveal = false
-                    if (!Motion.fadesAllowed || !tabSlot || !tabSlot.paneVisible || !tabSlot.isLoaded || tabSlot.internalPage !== "") {
+                    if (!canArmPipReturnCover() || !tabSlot.paneVisible) {
                         pipReturning = false
                         pipReturnCoverOpacity = 0.0
                         return
@@ -722,7 +735,7 @@ Item {
                     if (isInPip) {
                         pipPlaceholderEverShown = true
                         cancelPipReturnCover()
-                    } else if (Motion.fadesAllowed && tabSlot && tabSlot.isLoaded && tabSlot.internalPage === "") {
+                    } else if (canArmPipReturnCover()) {
                         if (tabSlot.paneVisible)
                             beginPipReturnCover()
                         else
@@ -775,6 +788,14 @@ Item {
                             paneBody.beginPipReturnCover()
                         }
                     }
+                    function onIsLoadedChanged() {
+                        if (!paneBody.tabSlot || !paneBody.tabSlot.isLoaded)
+                            paneBody.cancelPipReturnCover()
+                    }
+                    function onInternalPageChanged() {
+                        if (paneBody.tabSlot && paneBody.tabSlot.internalPage.length > 0)
+                            paneBody.cancelPipReturnCover()
+                    }
                 }
 
                 // Per-pane dark opaque canvas backdrop matching the pane's rounded corners
@@ -809,6 +830,7 @@ Item {
                         xScale: paneBody.settling ? canvasFrame.settleScale : 1.0
                         yScale: xScale
                     }
+                    onItemChanged: paneBody.cancelPipReturnCover()
                     onLoaded: {
                         paneBody.syncViewHost()
                         if (paneBody.tabSlot && paneBody.tabSlot.isActive
@@ -860,11 +882,13 @@ Item {
                                 || canvasFrame.findBarOpen
                                 || paneBody.asks
                                 || paneBody.readerOn
-                                || paneBody.readerOverlayActive)
+                                || paneBody.readerOverlayActive
+                                || paneBody.pipReturning
+                                || paneBody.pipReturnCoverOpacity > 0.005)
                             overlayCovered: (paneBody.isInMiniRavel
                                     ? paneBody.miniRavel.pageCovered
                                     : paneBody.isInPip
-                                    ? canvasFrame.pipControlsVisible
+                                    ? (canvasFrame.pipControlsVisible || canvasFrame.pipTransitioning)
                                     : (canvasFrame.sidebarPeeking
                                         || canvasFrame.sidebarHasOpenOverlay
                                         || canvasFrame.externalOverlayOpen
@@ -931,6 +955,10 @@ Item {
                                     if (paneBody.isInPip && canvasFrame.mediaController)
                                         canvasFrame.mediaController.exitPip(false)
                                 }
+                            }
+
+                            onPageViewUnloaded: {
+                                paneBody.cancelPipReturnCover()
                             }
 
                             onFramePainted: function(frameWidth, frameHeight) {
@@ -1175,6 +1203,18 @@ Item {
                             opacity: paneBody.isInPip ? 1.0 : paneBody.pipReturnCoverOpacity
                             radius: canvasFrame.cornerRadius
                             color: Theme.canvasBackdrop
+
+                            // RAV-491: Consume pointer events across the placeholder and return
+                            // cover until it disappears so clicks never reach the hidden page.
+                            MouseArea {
+                                id: pipCoverBlocker
+                                objectName: "pipCoverBlocker_" + (paneBody.tabSlot ? paneBody.tabSlot.tabId : -1)
+                                anchors.fill: parent
+                                acceptedButtons: Qt.AllButtons
+                                hoverEnabled: true
+                                preventStealing: true
+                                onWheel: function(wheel) { wheel.accepted = true }
+                            }
 
                             Column {
                                 anchors.centerIn: parent

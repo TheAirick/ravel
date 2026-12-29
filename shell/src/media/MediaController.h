@@ -170,6 +170,7 @@ class MediaController : public QObject {
     Q_PROPERTY(QRect pipExternalRect READ pipExternalRect NOTIFY pipStateChanged)
     Q_PROPERTY(bool pipActive READ pipActive NOTIFY pipStateChanged)
     Q_PROPERTY(int pipTabId READ pipTabId NOTIFY pipStateChanged)
+    Q_PROPERTY(qulonglong pipSessionGeneration READ pipSessionGeneration NOTIFY pipStateChanged)
     Q_PROPERTY(QString pipTitle READ pipTitle NOTIFY pipStateChanged)
     Q_PROPERTY(bool pipIsPlaying READ pipIsPlaying NOTIFY pipStateChanged)
     Q_PROPERTY(bool pipIsMuted READ pipIsMuted NOTIFY pipStateChanged)
@@ -290,6 +291,7 @@ public:
     QJsonObject handlePipRequest(QString const& action, PipOptions const& options = {});
     bool pipActive() const { return m_pipActive; }
     int pipTabId() const { return m_pipTabId; }
+    qulonglong pipSessionGeneration() const { return m_pipSessionGeneration; }
     QString pipTitle() const;
     bool pipIsPlaying() const;
     bool pipIsMuted() const;
@@ -673,6 +675,7 @@ private:
     PipOptions m_pipOptions;
     bool m_pipActive { false };
     int m_pipTabId { -1 };
+    qulonglong m_pipSessionGeneration { 0 };
     bool m_pipOpenedByAuto { false };
     int m_autoPipSuppressedTabId { -1 };
     int m_pendingAutoPipTabId { -1 };

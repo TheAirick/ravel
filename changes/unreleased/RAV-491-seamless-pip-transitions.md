@@ -1,6 +1,6 @@
 ---
 kind: fixed
 ---
-Moving a video into Picture-in-Picture and back to its tab no longer flashes black.
+Moving a video into Picture-in-Picture and back to its tab now transitions more smoothly.
 
-Picture-in-Picture now waits for the first resized video frame before fading in, keeps the last frame visible during window resizes, and holds the tab's transition cover until the full page has repainted on return.
+Picture-in-Picture waits for the resized video frame and window placement before fading in, keeps the last frame visible during resizes, and holds the tab transition cover until the returned page paints.

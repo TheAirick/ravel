@@ -46,6 +46,13 @@ Window {
     property real cardScale: 1.0
     property bool _waitingForEnterFrame: false
     property bool _enterFrameReady: false
+    property bool _hasPaintedFrameForSession: false
+    property var _activePipSessionGen: 0
+    readonly property bool pipSurfaceTransitioning: _waitingForEnterFrame
+        || enterTransitionAnim.running
+        || pipTransitionExiting
+        || exitTransitionAnim.running
+        || cardOpacity < 0.995
     readonly property bool _waitingForPlacement: hyprlandPlacement.hyprlandActive
         && (!externallyDocked || externalRect.width > 0)
         && (!hyprlandPlacement.placementApplied
@@ -168,12 +175,35 @@ Window {
         var found = null
         var kids = pipVideoHost.children
         for (var i = 0; i < kids.length; ++i) {
-            if (kids[i] && kids[i].framePainted !== undefined) {
-                found = kids[i]
+            var child = kids[i]
+            if (child && child.framePainted !== undefined
+                    && (pipWin.transitionPipTabId < 0 || child.tabId === pipWin.transitionPipTabId)) {
+                found = child
                 break
             }
         }
         _hostedWebView = found
+    }
+
+    function beginEnterWait() {
+        enterTransitionAnim.stop()
+        exitTransitionAnim.stop()
+        pipTransitionExiting = false
+        _pendingExitAction = ""
+        _hasPaintedFrameForSession = false
+        if (!Motion.fadesAllowed) {
+            enterFallbackTimer.stop()
+            _waitingForEnterFrame = false
+            _enterFrameReady = true
+            cardOpacity = 1.0
+            cardScale = 1.0
+            return
+        }
+        _waitingForEnterFrame = true
+        _enterFrameReady = false
+        cardOpacity = 0.0
+        cardScale = Motion.reducedMotion ? 1.0 : Motion.pipScale
+        enterFallbackTimer.restart()
     }
 
     function tryRevealPipCard() {
@@ -181,6 +211,7 @@ Window {
             return
         if (!pipWin._enterFrameReady || pipWin._waitingForPlacement)
             return
+        pipWin._hasPaintedFrameForSession = true
         pipWin.revealPipCard()
     }
 
@@ -210,6 +241,7 @@ Window {
         exitTransitionAnim.stop()
         _waitingForEnterFrame = false
         _enterFrameReady = false
+        _hasPaintedFrameForSession = false
         var pendingAction = _pendingExitAction
         _pendingExitAction = ""
         geometrySaveDebounce.stop()
@@ -282,11 +314,22 @@ Window {
         var wantVisible = (mediaController !== null && mediaController.pipActive)
         if (wantVisible) {
             var prevTabId = transitionPipTabId
-            transitionPipTabId = mediaController.pipTabId
+            var nextTabId = mediaController.pipTabId
+            var sessionGen = mediaController.pipSessionGeneration
             var rect = mediaController.pipExternalRect
             var reposition = externallyDocked !== mediaController.pipExternallyDocked
                 || externalRect.x !== rect.x || externalRect.y !== rect.y
                 || externalRect.width !== rect.width || externalRect.height !== rect.height
+            var tabChanged = (prevTabId !== nextTabId)
+            var sameSessionUpdate = (sessionGen === _activePipSessionGen) && !tabChanged && !reposition
+
+            // RAV-491: A routine media probe / playback update emits pipStateChanged for the
+            // same session; never let it cancel an in-progress user Back-to-Tab or Close exit.
+            if (pipTransitionExiting && _pendingExitAction.length > 0 && sameSessionUpdate)
+                return
+
+            transitionPipTabId = nextTabId
+            _activePipSessionGen = sessionGen
             if (reposition || !pipWin.visible) {
                 geometrySaveDebounce.stop()
                 _geometryInitialized = false
@@ -294,40 +337,35 @@ Window {
                 externallyDocked = mediaController.pipExternallyDocked
                 externalRect = rect
                 applyInitialGeometry()
-                if (pipWin.visible)
+                if (pipWin.visible) {
+                    _hasPaintedFrameForSession = false
                     startPlacement()
+                }
             }
             noFocus = mediaController.pipNoFocus
             if (pipTransitionExiting) {
-                exitTransitionAnim.stop()
-                _pendingExitAction = ""
-                pipTransitionExiting = false
-                if (prevTabId !== transitionPipTabId && Motion.fadesAllowed) {
-                    _waitingForEnterFrame = true
-                    _enterFrameReady = false
-                    enterFallbackTimer.restart()
-                    syncHostedWebViewRef()
-                } else {
+                var canReverseFade = !tabChanged && !reposition && _hasPaintedFrameForSession && !pipWin._waitingForPlacement
+                if (canReverseFade) {
+                    exitTransitionAnim.stop()
+                    _pendingExitAction = ""
+                    pipTransitionExiting = false
                     revealPipCard()
+                } else {
+                    beginEnterWait()
+                    syncHostedWebViewRef()
                 }
                 return
             }
             if (!pipWin.visible) {
-                _pendingExitAction = ""
-                if (!Motion.fadesAllowed) {
-                    _waitingForEnterFrame = false
-                    _enterFrameReady = true
-                    cardOpacity = 1.0
-                    cardScale = 1.0
-                } else {
-                    _waitingForEnterFrame = true
-                    _enterFrameReady = false
-                    cardOpacity = 0.0
-                    cardScale = Motion.reducedMotion ? 1.0 : Motion.pipScale
-                    enterFallbackTimer.restart()
-                }
+                beginEnterWait()
                 pipWin.visible = true
                 startPlacement()
+                syncHostedWebViewRef()
+            } else if (tabChanged) {
+                beginEnterWait()
+                syncHostedWebViewRef()
+            } else if (reposition && _waitingForEnterFrame) {
+                beginEnterWait()
                 syncHostedWebViewRef()
             }
         } else if (pipWin.visible) {
@@ -343,6 +381,7 @@ Window {
             pipTransitionExiting = false
             transitionPipTabId = -1
             _pendingExitAction = ""
+            _hasPaintedFrameForSession = false
         }
     }
 
@@ -381,10 +420,12 @@ Window {
         // RAV-491: Reveal only after a frame matching PipWindow's viewport size arrives
         // (ignoring stale full-tab frames still in flight from before reparent/CSS).
         function onFramePainted(frameWidth, frameHeight) {
-            if (!pipWin._waitingForEnterFrame)
-                return
             var view = pipWin._hostedWebView
-            if (view && view.frameFitsView(frameWidth, frameHeight)) {
+            if (!view || !view.frameFitsView(frameWidth, frameHeight))
+                return
+            if (!pipWin._waitingForPlacement)
+                pipWin._hasPaintedFrameForSession = true
+            if (pipWin._waitingForEnterFrame) {
                 pipWin._enterFrameReady = true
                 pipWin.tryRevealPipCard()
             }
@@ -501,6 +542,7 @@ Window {
             enterFallbackTimer.stop()
             _waitingForEnterFrame = false
             _enterFrameReady = false
+            _hasPaintedFrameForSession = false
             geometrySaveDebounce.stop()
             if (_geometryInitialized) {
                 persistCurrentGeometry(true)
@@ -535,6 +577,7 @@ Window {
     onWidthChanged: {
         if (visible && _waitingForEnterFrame) {
             _enterFrameReady = false
+            _hasPaintedFrameForSession = false
             tryRevealPipCard()
         }
         if (visible && _geometryInitialized) {
@@ -547,6 +590,7 @@ Window {
     onHeightChanged: {
         if (visible && _waitingForEnterFrame) {
             _enterFrameReady = false
+            _hasPaintedFrameForSession = false
             tryRevealPipCard()
         }
         if (visible && _geometryInitialized) {
