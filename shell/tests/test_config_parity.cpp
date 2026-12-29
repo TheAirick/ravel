@@ -359,10 +359,10 @@ void testUploadFoldersParity(QTemporaryDir const& dir)
 
     RavelConfig customCfg(false);
     loadTempConfig(dir, tempFile,
-        QByteArrayLiteral("[automation]\nupload_folders = [\"~/Pictures/\", \"/home/chi/shared//assets\", \"~/Pictures\"]\n"),
+        QByteArrayLiteral("[automation]\nupload_folders = [\"~/Pictures/\", \"/home/user/shared//assets\", \"~/Pictures\"]\n"),
         customCfg);
     expect(customCfg.lastConfigValid()
-            && customCfg.automationUploadFolders() == QStringList({ QStringLiteral("~/Pictures"), QStringLiteral("/home/chi/shared/assets") }),
+            && customCfg.automationUploadFolders() == QStringList({ QStringLiteral("~/Pictures"), QStringLiteral("/home/user/shared/assets") }),
         QStringLiteral("custom upload_folders normalize and deduplicate identically to Rust"));
 
     RavelConfig emptyCfg(false);

@@ -266,7 +266,7 @@ renderer live too) and the new `page-download-flood` (both at `244c654`).
 
 ### Where it ran, and what it cost
 
-- **Chaos cases:** on throwaway Spot VMs (`scripts/chaos/spot-run.sh`: project `runic-512621`,
+- **Chaos cases:** on throwaway Spot VMs (`scripts/chaos/spot-run.sh`: project `<gcp-project>`,
   `us-west1-b`, `c2d-standard-8`, `--max-run-duration=3h`, `--instance-termination-action=DELETE`,
   label `ravel-chaos=1`, ephemeral SSH key in a temp dir, deleted by a trap on exit). Five VMs in all:
   one whose user bus was missing (1 min, fixed in `0ff6501`), the full run (19 min), one stopped at

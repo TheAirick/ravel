@@ -4986,7 +4986,7 @@ mod tests {
             r#"
 [automation]
 enabled = true
-upload_folders = ["~/Pictures/", " ~/Work//Assets/ ", "/home/chi/uploads/", "~/Pictures"]
+upload_folders = ["~/Pictures/", " ~/Work//Assets/ ", "/home/user/uploads/", "~/Pictures"]
 "#,
         )
         .expect("custom upload_folders");
@@ -4995,7 +4995,7 @@ upload_folders = ["~/Pictures/", " ~/Work//Assets/ ", "/home/chi/uploads/", "~/P
             vec![
                 "~/Pictures".to_owned(),
                 "~/Work/Assets".to_owned(),
-                "/home/chi/uploads".to_owned(),
+                "/home/user/uploads".to_owned(),
             ]
         );
 

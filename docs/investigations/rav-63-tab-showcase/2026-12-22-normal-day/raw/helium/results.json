@@ -9,9 +9,9 @@
   "ravel": "/nix/store/nmbvp1ccli59mb06vnfq2rpbds5mkyqv-ravel-0.1.0",
   "helium_bin": "/nix/store/j9s0lrkdyvksxmiq63jjfybh5qn1ssyh-helium-0.19.2.1/bin/helium",
   "build_commit": "13af707",
-  "tools_dir": "/home/chi/.cache/ravel/tab-showcase/normal-day-tools",
-  "sites": "/home/chi/orca/workspaces/ravel/rav-63-normal-day/scripts/bench/tab-showcase/normal-day.tsv",
-  "out": "/home/chi/.cache/ravel/nday/2026-12-22/helium",
+  "tools_dir": "/home/user/.cache/ravel/tab-showcase/normal-day-tools",
+  "sites": "<workspace>/scripts/bench/tab-showcase/normal-day.tsv",
+  "out": "/home/user/.cache/ravel/nday/2026-12-22/helium",
   "display": "170",
   "run_id": "232101",
   "quiet_tabs": "0",
@@ -350,35 +350,35 @@
    ],
    "environment": {
     "DBUS_SESSION_BUS_ADDRESS": [
-     "unix:path=/home/chi/.cache/ravel/nday/2026-12-22/helium/private/bus"
+     "unix:path=/home/user/.cache/ravel/nday/2026-12-22/helium/private/bus"
     ],
     "DISPLAY": [
      ":170"
     ],
     "HOME": [
-     "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/home"
+     "/home/user/.cache/ravel/nday/2026-12-22/helium/private/home"
     ],
     "PULSE_SERVER": [
-     "unix:/home/chi/.cache/ravel/nday/2026-12-22/helium/private/pulse.sock"
+     "unix:/home/user/.cache/ravel/nday/2026-12-22/helium/private/pulse.sock"
     ],
     "XDG_CACHE_HOME": [
-     "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/cache"
+     "/home/user/.cache/ravel/nday/2026-12-22/helium/private/cache"
     ],
     "XDG_CONFIG_HOME": [
-     "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/config"
+     "/home/user/.cache/ravel/nday/2026-12-22/helium/private/config"
     ],
     "XDG_DATA_HOME": [
-     "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/data"
+     "/home/user/.cache/ravel/nday/2026-12-22/helium/private/data"
     ],
     "XDG_RUNTIME_DIR": [
-     "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/run"
+     "/home/user/.cache/ravel/nday/2026-12-22/helium/private/run"
     ],
     "XDG_STATE_HOME": [
-     "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/state"
+     "/home/user/.cache/ravel/nday/2026-12-22/helium/private/state"
     ]
    },
    "socket_peers": [
-    "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/bus",
+    "/home/user/.cache/ravel/nday/2026-12-22/helium/private/bus",
     "@/tmp/.X11-unix/X170",
     "@627de",
     "@66511",
@@ -399,35 +399,35 @@
    ],
    "environment": {
     "DBUS_SESSION_BUS_ADDRESS": [
-     "unix:path=/home/chi/.cache/ravel/nday/2026-12-22/helium/private/bus"
+     "unix:path=/home/user/.cache/ravel/nday/2026-12-22/helium/private/bus"
     ],
     "DISPLAY": [
      ":170"
     ],
     "HOME": [
-     "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/home"
+     "/home/user/.cache/ravel/nday/2026-12-22/helium/private/home"
     ],
     "PULSE_SERVER": [
-     "unix:/home/chi/.cache/ravel/nday/2026-12-22/helium/private/pulse.sock"
+     "unix:/home/user/.cache/ravel/nday/2026-12-22/helium/private/pulse.sock"
     ],
     "XDG_CACHE_HOME": [
-     "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/cache"
+     "/home/user/.cache/ravel/nday/2026-12-22/helium/private/cache"
     ],
     "XDG_CONFIG_HOME": [
-     "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/config"
+     "/home/user/.cache/ravel/nday/2026-12-22/helium/private/config"
     ],
     "XDG_DATA_HOME": [
-     "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/data"
+     "/home/user/.cache/ravel/nday/2026-12-22/helium/private/data"
     ],
     "XDG_RUNTIME_DIR": [
-     "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/run"
+     "/home/user/.cache/ravel/nday/2026-12-22/helium/private/run"
     ],
     "XDG_STATE_HOME": [
-     "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/state"
+     "/home/user/.cache/ravel/nday/2026-12-22/helium/private/state"
     ]
    },
    "socket_peers": [
-    "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/bus",
+    "/home/user/.cache/ravel/nday/2026-12-22/helium/private/bus",
     "@/tmp/.X11-unix/X170",
     "@627de",
     "@66511",
@@ -448,35 +448,35 @@
    ],
    "environment": {
     "DBUS_SESSION_BUS_ADDRESS": [
-     "unix:path=/home/chi/.cache/ravel/nday/2026-12-22/helium/private/bus"
+     "unix:path=/home/user/.cache/ravel/nday/2026-12-22/helium/private/bus"
     ],
     "DISPLAY": [
      ":170"
     ],
     "HOME": [
-     "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/home"
+     "/home/user/.cache/ravel/nday/2026-12-22/helium/private/home"
     ],
     "PULSE_SERVER": [
-     "unix:/home/chi/.cache/ravel/nday/2026-12-22/helium/private/pulse.sock"
+     "unix:/home/user/.cache/ravel/nday/2026-12-22/helium/private/pulse.sock"
     ],
     "XDG_CACHE_HOME": [
-     "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/cache"
+     "/home/user/.cache/ravel/nday/2026-12-22/helium/private/cache"
     ],
     "XDG_CONFIG_HOME": [
-     "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/config"
+     "/home/user/.cache/ravel/nday/2026-12-22/helium/private/config"
     ],
     "XDG_DATA_HOME": [
-     "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/data"
+     "/home/user/.cache/ravel/nday/2026-12-22/helium/private/data"
     ],
     "XDG_RUNTIME_DIR": [
-     "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/run"
+     "/home/user/.cache/ravel/nday/2026-12-22/helium/private/run"
     ],
     "XDG_STATE_HOME": [
-     "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/state"
+     "/home/user/.cache/ravel/nday/2026-12-22/helium/private/state"
     ]
    },
    "socket_peers": [
-    "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/bus",
+    "/home/user/.cache/ravel/nday/2026-12-22/helium/private/bus",
     "@/tmp/.X11-unix/X170",
     "@627de",
     "@66511",

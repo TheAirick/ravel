@@ -1,6 +1,6 @@
 # RAV-69 Fixes Batch 1 — Fair Interleaved Re-Measure (60 Hz & 165 Hz)
 
-- **NullBee:** [RAV-69](https://nullbee.com/f/RAV-69)
+- **NullBee:** RAV-69
 - **Date:** 2026-12-17
 - **Branch:** `TheAirick/rav-69-scroll-fixes-1` (rebased onto `main` `9aa5d2f`, pinned Ladybird `58189a555caa`)
 - **Harness:** On-demand test-only `ravel-scroll-bench` (`shell/tests/scroll_bench_main.cpp`, `EXCLUDE_FROM_ALL`, NOT compiled into shipping `ravel-shell` or default `ravel-tests` builds; build via `cmake --build build/shell --target ravel-scroll-bench`) driven by [`scripts/bench/rav69_scroll_bench.py`](../../../../scripts/bench/rav69_scroll_bench.py)

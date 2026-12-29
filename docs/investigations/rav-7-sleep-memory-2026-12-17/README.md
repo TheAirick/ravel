@@ -1,6 +1,6 @@
 # RAV-7 investigation: why sleeping tabs keep ~400 MB each until they unload
 
-- **NullBee:** [RAV-7](https://nullbee.com/f/RAV-7) (related open bug on RAV-63: `01a284b3`, *"frozen tabs keep their memory"*).
+- **NullBee:** RAV-7 (related open bug on RAV-63: `01a284b3`, *"frozen tabs keep their memory"*).
 - **Date:** 2026-12-17. **Branch:** `TheAirick/rav-7-sleep-memory-investigation` (from `main` `14d30db`).
 - **Scope:** Investigation only — no product code changed, no heavy local runs, no personal data. All numbers come from the RAV-63 showcase raw logs (`2026-12-17-local` on `14d30db` and `2026-12-16` cloud on `a6adec2`), the RAV-48 cloud soak (`fix-A-14af9d0`, `run-A`, `run-B`), the Dec 15 RAV-7 investigation (`docs/investigations/rav-7-sleep-ram.md`), and the live Ravel + upstream Ladybird (`58189a555caa`) source code.
 - **Reproducible data & script:** [`analyze.py`](analyze.py) (prints JSON to stdout by default without modifying `raw/summary.json`; pass `--out <path>` to write) and [`raw/`](raw/) (`summary.json` plus the four showcase `samples.csv` files). See [Data provenance & follow-ups](#data-provenance--follow-ups) for which figures come from `analyze.py` vs. hand-read logs.

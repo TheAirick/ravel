@@ -10798,7 +10798,7 @@ void test_hover_overlay_and_qml_policy()
                                     && openLabel == QStringLiteral("Open \u201Cexample.com\u201D"),
                                 "RAV-123: web-address selection adds Open \"example.com\" right after Search in Mini Ravel");
 
-                            selCtx.insert(QStringLiteral("selectedText"), QStringLiteral("friendsofthreefingers@gmail.com"));
+                            selCtx.insert(QStringLiteral("selectedText"), QStringLiteral("reader@example.com"));
                             activeView->triggerContextMenuForTesting(selCtx);
                             QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
                             bool emailOfferedOpen = false;

@@ -364,7 +364,7 @@ void testTotpSanitizationAndBackendParsers()
             {
                 "id": "op-url-fallback-2",
                 "title": "Obsidian",
-                "additional_information": "erik@obsidian.md",
+                "additional_information": "reader@example.com",
                 "urls": [{"primary": true, "url": "https://obsidian.md/account"}]
             },
             {
@@ -1157,7 +1157,7 @@ void testIndexFailureRecoveryAndLargeVaultCaps()
         obsEntry.providerName = QStringLiteral("1Password");
         obsEntry.itemId = QStringLiteral("obs-1");
         obsEntry.title = QStringLiteral("Obsidian");
-        obsEntry.username = QStringLiteral("erik@obsidian.md");
+        obsEntry.username = QStringLiteral("reader@example.com");
         obsEntry.hosts = { QStringLiteral("obsidian.md") };
         mock->entries = { obsEntry };
         mock->failList.store(true);

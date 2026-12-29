@@ -9,9 +9,9 @@
   "ravel": "/nix/store/nmbvp1ccli59mb06vnfq2rpbds5mkyqv-ravel-0.1.0",
   "helium_bin": "/nix/store/j9s0lrkdyvksxmiq63jjfybh5qn1ssyh-helium-0.19.2.1/bin/helium",
   "build_commit": "13af707",
-  "tools_dir": "/home/chi/.cache/ravel/tab-showcase/normal-day-tools",
-  "sites": "/home/chi/orca/workspaces/ravel/rav-63-normal-day/scripts/bench/tab-showcase/normal-day.tsv",
-  "out": "/home/chi/.cache/ravel/nday/2026-12-22/ravel",
+  "tools_dir": "/home/user/.cache/ravel/tab-showcase/normal-day-tools",
+  "sites": "<workspace>/scripts/bench/tab-showcase/normal-day.tsv",
+  "out": "/home/user/.cache/ravel/nday/2026-12-22/ravel",
   "display": "170",
   "run_id": "222129",
   "quiet_tabs": "0",
@@ -313,39 +313,39 @@
    ],
    "environment": {
     "DBUS_SESSION_BUS_ADDRESS": [
-     "unix:path=/home/chi/.cache/ravel/nday/2026-12-22/ravel/private/bus"
+     "unix:path=/home/user/.cache/ravel/nday/2026-12-22/ravel/private/bus"
     ],
     "DISPLAY": [
      ":170"
     ],
     "HOME": [
-     "/home/chi/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/home"
+     "/home/user/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/home"
     ],
     "PULSE_SERVER": [
-     "unix:/home/chi/.cache/ravel/nday/2026-12-22/ravel/private/pulse.sock"
+     "unix:/home/user/.cache/ravel/nday/2026-12-22/ravel/private/pulse.sock"
     ],
     "XDG_CACHE_HOME": [
-     "/home/chi/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/cache"
+     "/home/user/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/cache"
     ],
     "XDG_CONFIG_HOME": [
-     "/home/chi/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/config"
+     "/home/user/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/config"
     ],
     "XDG_DATA_DIRS": [
      "/nix/store/2148z59zjd1mcvhq2chfwm17xgk3pdd0-ladybird-0-unstable-2026-12-22/share:/nix/store/3cngi9jrz6a9gdb1hrybz751f3h7lnd6-ravel-shell-0.1.0/share:/run/opengl-driver/share",
      "/nix/store/3cngi9jrz6a9gdb1hrybz751f3h7lnd6-ravel-shell-0.1.0/share"
     ],
     "XDG_DATA_HOME": [
-     "/home/chi/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/data"
+     "/home/user/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/data"
     ],
     "XDG_RUNTIME_DIR": [
-     "/home/chi/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/run"
+     "/home/user/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/run"
     ],
     "XDG_STATE_HOME": [
-     "/home/chi/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/state"
+     "/home/user/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/state"
     ]
    },
    "socket_peers": [
-    "/home/chi/.cache/ravel/nday/2026-12-22/ravel/private/bus",
+    "/home/user/.cache/ravel/nday/2026-12-22/ravel/private/bus",
     "/run/dbus/system_bus_socket",
     "@/tmp/.X11-unix/X170"
    ],
@@ -366,40 +366,40 @@
    ],
    "environment": {
     "DBUS_SESSION_BUS_ADDRESS": [
-     "unix:path=/home/chi/.cache/ravel/nday/2026-12-22/ravel/private/bus"
+     "unix:path=/home/user/.cache/ravel/nday/2026-12-22/ravel/private/bus"
     ],
     "DISPLAY": [
      ":170"
     ],
     "HOME": [
-     "/home/chi/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/home"
+     "/home/user/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/home"
     ],
     "PULSE_SERVER": [
-     "unix:/home/chi/.cache/ravel/nday/2026-12-22/ravel/private/pulse.sock"
+     "unix:/home/user/.cache/ravel/nday/2026-12-22/ravel/private/pulse.sock"
     ],
     "XDG_CACHE_HOME": [
-     "/home/chi/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/cache"
+     "/home/user/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/cache"
     ],
     "XDG_CONFIG_HOME": [
-     "/home/chi/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/config"
+     "/home/user/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/config"
     ],
     "XDG_DATA_DIRS": [
      "/nix/store/2148z59zjd1mcvhq2chfwm17xgk3pdd0-ladybird-0-unstable-2026-12-22/share:/nix/store/3cngi9jrz6a9gdb1hrybz751f3h7lnd6-ravel-shell-0.1.0/share:/run/opengl-driver/share",
      "/nix/store/3cngi9jrz6a9gdb1hrybz751f3h7lnd6-ravel-shell-0.1.0/share"
     ],
     "XDG_DATA_HOME": [
-     "/home/chi/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/data"
+     "/home/user/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/data"
     ],
     "XDG_RUNTIME_DIR": [
-     "/home/chi/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/run"
+     "/home/user/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/run"
     ],
     "XDG_STATE_HOME": [
-     "/home/chi/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/state"
+     "/home/user/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/state"
     ]
    },
    "socket_peers": [
-    "/home/chi/.cache/ravel/nday/2026-12-22/ravel/private/bus",
-    "/home/chi/.cache/ravel/nday/2026-12-22/ravel/private/pulse.sock",
+    "/home/user/.cache/ravel/nday/2026-12-22/ravel/private/bus",
+    "/home/user/.cache/ravel/nday/2026-12-22/ravel/private/pulse.sock",
     "/run/dbus/system_bus_socket",
     "@/tmp/.X11-unix/X170"
    ],
@@ -420,40 +420,40 @@
    ],
    "environment": {
     "DBUS_SESSION_BUS_ADDRESS": [
-     "unix:path=/home/chi/.cache/ravel/nday/2026-12-22/ravel/private/bus"
+     "unix:path=/home/user/.cache/ravel/nday/2026-12-22/ravel/private/bus"
     ],
     "DISPLAY": [
      ":170"
     ],
     "HOME": [
-     "/home/chi/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/home"
+     "/home/user/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/home"
     ],
     "PULSE_SERVER": [
-     "unix:/home/chi/.cache/ravel/nday/2026-12-22/ravel/private/pulse.sock"
+     "unix:/home/user/.cache/ravel/nday/2026-12-22/ravel/private/pulse.sock"
     ],
     "XDG_CACHE_HOME": [
-     "/home/chi/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/cache"
+     "/home/user/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/cache"
     ],
     "XDG_CONFIG_HOME": [
-     "/home/chi/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/config"
+     "/home/user/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/config"
     ],
     "XDG_DATA_DIRS": [
      "/nix/store/2148z59zjd1mcvhq2chfwm17xgk3pdd0-ladybird-0-unstable-2026-12-22/share:/nix/store/3cngi9jrz6a9gdb1hrybz751f3h7lnd6-ravel-shell-0.1.0/share:/run/opengl-driver/share",
      "/nix/store/3cngi9jrz6a9gdb1hrybz751f3h7lnd6-ravel-shell-0.1.0/share"
     ],
     "XDG_DATA_HOME": [
-     "/home/chi/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/data"
+     "/home/user/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/data"
     ],
     "XDG_RUNTIME_DIR": [
-     "/home/chi/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/run"
+     "/home/user/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/run"
     ],
     "XDG_STATE_HOME": [
-     "/home/chi/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/state"
+     "/home/user/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/state"
     ]
    },
    "socket_peers": [
-    "/home/chi/.cache/ravel/nday/2026-12-22/ravel/private/bus",
-    "/home/chi/.cache/ravel/nday/2026-12-22/ravel/private/pulse.sock",
+    "/home/user/.cache/ravel/nday/2026-12-22/ravel/private/bus",
+    "/home/user/.cache/ravel/nday/2026-12-22/ravel/private/pulse.sock",
     "/run/dbus/system_bus_socket",
     "@/tmp/.X11-unix/X170"
    ],

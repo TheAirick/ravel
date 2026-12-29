@@ -1,6 +1,6 @@
 # RAV-69 Fixes Batch 2 — Per-Screen Refresh Rate (165 Hz) & Safe `qt-dmabuf` Fence Release
 
-- **NullBee:** [RAV-69](https://nullbee.com/f/RAV-69)
+- **NullBee:** RAV-69
 - **Date:** 2026-12-17
 - **Branch:** `TheAirick/rav-69-scroll-fixes-2` (rebased onto `main` `912b431`; benchmarks measured against Batch 1 `main` `9392f82`, pinned Ladybird `58189a555caa`)
 - **Harness:** Test-only `ravel-scroll-bench` (`shell/tests/scroll_bench_main.cpp`, NOT compiled into shipping `ravel-shell`) driven by [`scripts/bench/rav69_scroll_bench.py`](../../../../scripts/bench/rav69_scroll_bench.py)

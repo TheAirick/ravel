@@ -676,7 +676,7 @@ collapsed_group_shows = "active-and-loaded"
 
 void test_url_host_helpers()
 {
-    check(Ravel::TabManager::displayHostForUrl(QStringLiteral("https://www.nullbee.com/f/RAV-25"))
+    check(Ravel::TabManager::displayHostForUrl(QStringLiteral("https://www.nullbee.com/example"))
             == QStringLiteral("nullbee.com"),
         "displayHostForUrl strips scheme, path, and www. prefix");
     check(Ravel::TabManager::displayHostForUrl(QStringLiteral("https://news.ycombinator.com/item?id=1"))
@@ -1108,7 +1108,7 @@ void test_favicon_palette()
         "FaviconPalette decodes base64 PNG data URLs cleanly");
 
     Ravel::FaviconPalette cache;
-    QString const origin = Ravel::FaviconPalette::originKeyForUrl(QStringLiteral("https://nullbee.com/f/RAV-27"));
+    QString const origin = Ravel::FaviconPalette::originKeyForUrl(QStringLiteral("https://nullbee.com/example"));
     check(origin == QStringLiteral("https://nullbee.com"), "originKeyForUrl normalizes scheme+host");
     auto const r1 = cache.sampleForOrigin(origin, encodedGold, QColor(), fallbackAccent);
     auto const r2 = cache.sampleForOrigin(origin, encodedGold, QColor(), fallbackAccent);

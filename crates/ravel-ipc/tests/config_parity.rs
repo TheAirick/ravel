@@ -393,7 +393,7 @@ fn config_parity_upload_folders() {
     );
 
     let (custom_cfg, custom_warn) = parse(
-        "[automation]\nupload_folders = [\"~/Pictures/\", \"/home/chi/shared//assets\", \"~/Pictures\"]\n",
+        "[automation]\nupload_folders = [\"~/Pictures/\", \"/home/user/shared//assets\", \"~/Pictures\"]\n",
     )
     .expect("custom");
     assert!(custom_warn.is_empty());
@@ -401,7 +401,7 @@ fn config_parity_upload_folders() {
         custom_cfg.automation.upload_folders,
         vec![
             "~/Pictures".to_owned(),
-            "/home/chi/shared/assets".to_owned()
+            "/home/user/shared/assets".to_owned()
         ]
     );
 

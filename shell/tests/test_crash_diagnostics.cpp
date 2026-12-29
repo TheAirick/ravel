@@ -273,9 +273,9 @@ int main(int argc, char* argv[])
             == QStringLiteral("http://127.0.0.1:44391"),
         sanitizeUrlForReport(QStringLiteral("http://127.0.0.1:44391/crash-page?secret=1#frag")));
     check("origin-file-drops-local-path",
-        sanitizeUrlForReport(QStringLiteral("file:///home/chi/private/tax-return.pdf"))
+        sanitizeUrlForReport(QStringLiteral("file:///home/user/private/tax-return.pdf"))
             == QStringLiteral("file:"),
-        sanitizeUrlForReport(QStringLiteral("file:///home/chi/private/tax-return.pdf")));
+        sanitizeUrlForReport(QStringLiteral("file:///home/user/private/tax-return.pdf")));
     check("origin-data-url",
         sanitizeUrlForReport(QStringLiteral("data:text/html,<h1>secret</h1>")) == QStringLiteral("data:"));
     check("origin-blob-url",
@@ -423,7 +423,7 @@ int main(int argc, char* argv[])
             { "about-query", "err about:srcdoc?secret-m boom", "secret-m", "about:srcdoc", "secret-m", nullptr, nullptr },
             { "javascript-alert", "err javascript:alert(secret-n) boom", "secret-n", "javascript:", "alert(", nullptr, nullptr },
             { "email-user-at-host", "err user@mail-o.example boom", "mail-o.example", "user@mail-o.example", nullptr, nullptr, nullptr },
-            { "file-url", "err file:///home/chi/private/tax-return.pdf boom", "tax-return.pdf", "file:", "tax-return.pdf", nullptr, nullptr },
+            { "file-url", "err file:///home/user/private/tax-return.pdf boom", "tax-return.pdf", "file:", "tax-return.pdf", nullptr, nullptr },
             { "data-url", "err data:text/html,<h1>secret-data</h1> boom", "secret-data", "data:", "secret-data", nullptr, nullptr },
             { "blob-url", "err blob:https://example.com/uuid-1234 boom", "uuid-1234", "blob:", "uuid-1234", nullptr, nullptr },
             { "compound-key-values", "url=https://a.example/x?k=1,host=192.168.1.50:8443", "192.168.1.50", "url=https://a.example,host=192.168.1.50:8443", "k=1", nullptr, nullptr },

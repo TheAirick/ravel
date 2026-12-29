@@ -2258,7 +2258,7 @@ void testSelectionSearchAndWebAddressHelpers()
              QStringLiteral(""),
              QStringLiteral("localhost"),
              QStringLiteral("Three Fingers Lookout"),
-             QStringLiteral("friendsofthreefingers@gmail.com"),
+             QStringLiteral("reader@example.com"),
              QStringLiteral("https://user:pass@example.com/"),
              QStringLiteral("javascript:alert(1)"),
              QStringLiteral("file:///etc/passwd"),

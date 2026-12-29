@@ -1,6 +1,6 @@
 # RAV-62 design: the sidebar media player across Spaces and for sleeping videos
 
-NullBee: [RAV-62](https://nullbee.com/f/RAV-62), under RAV-30 (bottom-tray Mini Media Player). Date: 2026-12-16.
+NullBee: RAV-62, under RAV-30 (bottom-tray Mini Media Player). Date: 2026-12-16.
 Status: **round 3, with Erik's picks.** No product code. The Play / PiP bug on a sleeping video is a
 separate builder lane (`TheAirick/rav-30-media-wake`); this doc decides what the player shows and how
 it looks and moves. Earlier rounds are kept for the record: [`round-1/`](round-1/) (options A, B, C)
