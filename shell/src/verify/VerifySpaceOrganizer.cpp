@@ -730,6 +730,8 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                 tabMgr->switchWorkspace(personalWs);
                 waitMs(40);
                 QMetaObject::invokeMethod(rootWindow, "handleEscapeAction");
+                // processEvents alone does not deliver the Loader's deferred deletes in this nested gate.
+                QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
                 bool const settledCloseS = waitUntil([&]() {
                     return chromeHost && !chromeHost->property("organizerOpen").toBool()
                         && !chromeHost->property("canvasAnimating").toBool()
@@ -747,9 +749,10 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                     && std::abs(closeCanvasW - baseCanvasW) < 0.5
                     && !chromeHost->property("canvasAnimating").toBool();
                 reportStep(QStringLiteral("S.escape-closes-and-tears-down"), checkS,
-                    QStringLiteral("settled=%1 models=%2/%3 dX=%4 dW=%5")
+                    QStringLiteral("settled=%1 models=%2/%3 dX=%4 dW=%5 open=%6 animating=%7")
                         .arg(settledCloseS).arg(afterCloseListModelCount).arg(baselineListModelCount)
-                        .arg(closeCanvasX - baseCanvasX).arg(closeCanvasW - baseCanvasW));
+                        .arg(closeCanvasX - baseCanvasX).arg(closeCanvasW - baseCanvasW)
+                        .arg(chromeHost->property("organizerOpen").toBool()).arg(chromeHost->property("canvasAnimating").toBool()));
 
                 config->setAutomationEnabled(false);
 
@@ -1139,7 +1142,8 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                 QCoreApplication::processEvents();
                 bool const rmOpenInstant = chromeHost->property("organizerOpen").toBool()
                     && rootWindow->findChild<QQuickItem*>(QStringLiteral("spaceOrganizerBoard")) != nullptr;
-                clickItem(rootWindow->findChild<QQuickItem*>(QStringLiteral("organizerDone")));
+                auto* currentBoard = rootWindow->findChild<QQuickItem*>(QStringLiteral("spaceOrganizerBoard"));
+                clickItem(currentBoard ? currentBoard->findChild<QQuickItem*>(QStringLiteral("organizerDone")) : nullptr);
                 QCoreApplication::processEvents();
                 QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
                 bool const rmCloseInstant = !chromeHost->property("organizerOpen").toBool()

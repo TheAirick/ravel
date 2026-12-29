@@ -460,7 +460,7 @@ struct CurveSpec {
     std::function<std::optional<double>()> from; // value at t = 0 when it isn't the previous sample
     double pxPerUnit { 1.0 };                    // converts the value's travel to pixels (scale)
     std::function<std::optional<double>()> to;   // value the curve heads for when it isn't the last sample
-    QString unitName;                            // what pxPerUnit converts to, when it isn't px
+    QString unitName {};                         // what pxPerUnit converts to, when it isn't px
     double delayMs { 0 };                        // the curve starts this long after the trigger (stagger, fold delay)
 };
 
@@ -1758,7 +1758,6 @@ void buildBatch3Scenario(Ctx& ctx, Scenario& s)
     TabManager* tabs = ctx.tabs;
     auto emil = [&ctx](double d) { return bezierShape(ctx.motionList("emilEaseOut"), d); };
     auto easeIn = [&ctx](double d) { return bezierShape(ctx.motionList("easeInCurve"), d); };
-    auto snappy = [&ctx](double d) { return bezierShape(ctx.motionList("snappyCurve"), d); };
 
     s.readAfterRender = true;
     s.startSlackMs = 3 * kFrameMs;

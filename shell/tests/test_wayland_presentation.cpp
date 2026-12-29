@@ -12650,6 +12650,8 @@ void test_hover_overlay_and_qml_policy()
                         bool const covered = settlesTo(true);
                         QMetaObject::invokeMethod(curChromeHost, "closeOrganizer", Q_ARG(QVariant, true));
                         bool const clear = settlesTo(false);
+                        // Drain the old Loader item before looking up the replacement by name.
+                        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
                         QMetaObject::invokeMethod(curChromeHost, "openOrganizer");
                         overlayOk = steadyFalse && covered && clear && settlesTo(true);
                         curWebView->setUsesWaylandSubsurfaceForTesting(false);
