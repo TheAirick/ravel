@@ -234,6 +234,16 @@ mod tests {
         }
     }
 
+    fn shutdown_listener(listener: &UnixListener) {
+        let rc = unsafe { libc::shutdown(listener.as_raw_fd(), libc::SHUT_RDWR) };
+        assert_eq!(
+            rc,
+            0,
+            "shutdown listener failed: {}",
+            io::Error::last_os_error()
+        );
+    }
+
     fn assert_shell_not_running_json(err: CliError) {
         match err {
             CliError::NotDone { report, json: true } => {
@@ -252,9 +262,7 @@ mod tests {
         let path = dir.path().join("shell-handoff.sock");
         let listener = UnixListener::bind(&path).unwrap();
         let stream = UnixStream::connect(&path).unwrap();
-        unsafe {
-            libc::shutdown(listener.as_raw_fd(), libc::SHUT_RDWR);
-        }
+        shutdown_listener(&listener);
         drop(listener);
         let err = exchange(stream, &path, &json!({"action": "pip_status"}), true).unwrap_err();
         assert_shell_not_running_json(err);
@@ -268,9 +276,12 @@ mod tests {
         let client = UnixStream::connect(&path).unwrap();
         let (mut server, _) = listener.accept().unwrap();
         server.write_all(b"{\"ok\":true").unwrap();
-        unsafe {
-            libc::shutdown(listener.as_raw_fd(), libc::SHUT_RDWR);
-        }
+        // Shut down the accepted stream's read half before dropping so an inherited
+        // descriptor in a concurrently spawning test child cannot let the client write succeed.
+        server
+            .shutdown(std::net::Shutdown::Read)
+            .expect("shutdown accepted server read side");
+        shutdown_listener(&listener);
         drop(listener);
         drop(server);
         let err = exchange(client, &path, &json!({"action": "pip_status"}), true).unwrap_err();
@@ -295,6 +306,9 @@ mod tests {
         let listener = UnixListener::bind(&path).unwrap();
         let client = UnixStream::connect(&path).unwrap();
         let (server, _) = listener.accept().unwrap();
+        server
+            .shutdown(std::net::Shutdown::Read)
+            .expect("shutdown accepted server read side");
         drop(server);
         let err = exchange(client, &path, &json!({"action": "pip_status"}), true).unwrap_err();
         drop(listener);
@@ -324,9 +338,7 @@ mod tests {
                 wait_full_request_unread(&client);
                 // Shut down the listener before closing so a sibling thread's in-flight
                 // fork/exec cannot keep it listening past drop(listener).
-                unsafe {
-                    libc::shutdown(listener.as_raw_fd(), libc::SHUT_RDWR);
-                }
+                shutdown_listener(&listener);
                 drop(listener);
                 if unlink {
                     std::fs::remove_file(&server_path).unwrap();
@@ -372,9 +384,7 @@ mod tests {
             let mut line = String::new();
             BufReader::new(&client).read_line(&mut line).unwrap();
             assert_eq!(line, "{\"action\":\"pip_status\"}\n");
-            unsafe {
-                libc::shutdown(listener.as_raw_fd(), libc::SHUT_RDWR);
-            }
+            shutdown_listener(&listener);
             drop(client);
             drop(listener);
         });
@@ -392,9 +402,7 @@ mod tests {
             let (mut client, _) = listener.accept().unwrap();
             wait_full_request_unread(&client);
             client.write_all(b"{\"ok\":true").unwrap();
-            unsafe {
-                libc::shutdown(listener.as_raw_fd(), libc::SHUT_RDWR);
-            }
+            shutdown_listener(&listener);
             drop(listener);
             // Unread request bytes still trigger ECONNRESET after the partial reply is read.
             drop(client);
@@ -460,6 +468,7 @@ mod tests {
         assert!(saturated, "expected listen backlog to saturate");
         assert!(!socket_stopped(&path));
         drop(pending);
+        shutdown_listener(&listener);
         drop(listener);
         assert!(socket_stopped(&path));
     }
