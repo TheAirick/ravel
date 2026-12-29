@@ -225,15 +225,15 @@ Item {
 
     // §3.1 State machine on click, for what was pressed (HeldClick.take):
     // - Plain Essential -> activate tab
-    // - S2 (Inactive stack) -> activate MRU (S1)
-    // - S1 (Active stack) -> open StackPopover (S3)
+    // - S2 with a loaded member -> activate the displayed tab (S1)
+    // - Multi-icon stack or S1 (active stack) -> open StackPopover (S3)
     // - S3 (Open) -> close StackPopover
     function click(pressed) {
         if (pressed.stackId.length === 0)
             tile.activateRequested(pressed.tabId, "", false)
         else if (tile.stackId === pressed.stackId && tile.stackOpen)
             tile.closeStackRequested()
-        else if (tile.stackId === pressed.stackId && tile.isActive)
+        else if (tile.stackId === pressed.stackId && (tile.isActive || !tile.hasLoadedMember))
             tile.openStackRequested(tile.stackId, tile)
         else
             tile.activateRequested(pressed.tabId, pressed.stackId, true)

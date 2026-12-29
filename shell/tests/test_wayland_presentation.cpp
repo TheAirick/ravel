@@ -2054,7 +2054,7 @@ void test_hover_overlay_and_qml_policy()
                                 "RAV-33 Fix 4: inactive stacked Essential tile with loaded member keeps front activeFavicon + stack badge (not cluster)");
 
                             // Unload ALL members in the stack -> flips to multi-icon cluster (showSideBySideFavicons=true, showStackBadge=false)
-                            tabMgr->unloadTab(e1);
+                            tabMgr->discardTabWithSnapshot(e1, {});
                             tabMgr->unloadTab(e2);
                             tabMgr->unloadTab(e3);
                             QCoreApplication::processEvents();
@@ -2064,24 +2064,37 @@ void test_hover_overlay_and_qml_policy()
                                     && !tile0->property("showStackBadge").toBool(),
                                 "RAV-33 Fix 4: inactive stacked Essential tile with ALL members unloaded shows multi-icon cluster");
 
-                            // S2 -> S1 on stack activation (wakes MRU e2 -> single front icon + stack badge + active glow)
-                            tabMgr->activateStack(essStackId);
-                            QCoreApplication::processEvents();
-                            check(tile0 != nullptr && tile0->property("stackVisualState").toString() == QStringLiteral("S1")
+                            // RAV-488: the cluster offers a choice even though e2 was used last.
+                            SidebarDriver const stackDriver { rootWindow, sidebarItem, sidebarList, nullptr, tabMgr };
+                            check(stackDriver.clickItem(tile0, 0.5)
+                                    && wait_until([&]() { return stackPopover->property("opened").toBool(); })
+                                    && stackPopover->property("stackId").toString() == essStackId
+                                    && tabMgr->activeTabId() == todayAnchor
+                                    && tabMgr->isTabUnloaded(e1) && tabMgr->isTabUnloaded(e2) && tabMgr->isTabUnloaded(e3),
+                                "RAV-488: clicking an unloaded Essential stack opens its picker without waking any member");
+
+                            QVariant choice;
+                            QMetaObject::invokeMethod(stackPopover, "memberRowAt", Q_RETURN_ARG(QVariant, choice), Q_ARG(QVariant, 2));
+                            auto* row = qobject_cast<QQuickItem*>(choice.value<QObject*>());
+                            check(row && row->property("rowTabId").toInt() == e3 && stackDriver.clickItem(row)
+                                    && wait_until([&]() { return !stackPopover->property("visible").toBool(); })
+                                    && tabMgr->activeTabId() == e3 && !tabMgr->isTabUnloaded(e3)
+                                    && tabMgr->isTabUnloaded(e1) && tabMgr->isTabUnloaded(e2)
+                                    && tile0 && tile0->property("stackVisualState").toString() == QStringLiteral("S1")
                                     && tile0->property("hasLoadedMember").toBool()
                                     && tile0->property("showStackBadge").toBool()
                                     && !tile0->property("showSideBySideFavicons").toBool()
-                                    && tile0->property("activeFavicon").toString() == e2Fav,
-                                "Activating Stacked Essential transitions S2 -> S1 and reveals stack badge with MRU favicon");
+                                    && tile0->property("activeFavicon").toString() == e3Fav,
+                                "RAV-488: picking e3 closes the picker, loads only e3 and shows its icon and badge");
 
-                            // Switch back to Today tab -> e2 remains loaded so tile keeps e2's favicon + stack badge!
+                            // Switch back to Today. The tile keeps the chosen member's icon and badge.
                             tabMgr->activateTab(todayAnchor);
                             QCoreApplication::processEvents();
                             check(tile0 != nullptr && !tile0->property("isActive").toBool()
                                     && tile0->property("hasLoadedMember").toBool()
                                     && !tile0->property("showSideBySideFavicons").toBool()
                                     && tile0->property("showStackBadge").toBool()
-                                    && tile0->property("activeFavicon").toString() == e2Fav,
+                                    && tile0->property("activeFavicon").toString() == e3Fav,
                                 "RAV-33 Fix 4: clicking away from loaded stack keeps front tab icon + corner badge");
 
                             // Finding 2: if MRU (e2) is unloaded while another member (e3) is loaded, tile shows e3 AND clicking tile activates e3!
@@ -2095,34 +2108,21 @@ void test_hover_overlay_and_qml_policy()
                                     && tile0->property("tabId").toInt() == e3
                                     && tile0->property("activeFavicon").toString() == e3Fav,
                                 "RAV-33 Finding 2: unloading MRU while e3 is loaded displays e3 on inactive Essential tile");
-                            {
-                                QPointF const tileCenter = tile0->mapToScene(QPointF(tile0->width() * 0.5, tile0->height() * 0.5));
-                                QPointF const tileGlobal = rootWindow->mapToGlobal(tileCenter);
-                                QMouseEvent tPress(QEvent::MouseButtonPress, tileCenter, tileGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-                                QMouseEvent tRel(QEvent::MouseButtonRelease, tileCenter, tileGlobal, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-                                QCoreApplication::sendEvent(rootWindow, &tPress);
-                                QCoreApplication::sendEvent(rootWindow, &tRel);
-                                QCoreApplication::processEvents();
-                                check(tabMgr->activeTabId() == e3 && tile0->property("isActive").toBool(),
-                                    "RAV-33 Finding 2: clicking inactive Essential tile activates the displayed loaded member (e3)");
-                            }
-                            tabMgr->activateTab(e2);
+                            check(stackDriver.clickItem(tile0, 0.5) && tabMgr->activeTabId() == e3
+                                    && tile0->property("isActive").toBool() && !stackPopover->property("visible").toBool()
+                                    && tabMgr->isTabUnloaded(e1) && tabMgr->isTabUnloaded(e2),
+                                "RAV-488: clicking an inactive Essential stack switches to the displayed loaded member");
                             tabMgr->closeTab(todayAnchor);
                             QCoreApplication::processEvents();
 
-                            // S1 -> S3 on opening StackPopover; verify hasOpenOverlay == true and clamping
-                            QMetaObject::invokeMethod(
-                                stackPopover,
-                                "openForStack",
-                                Q_ARG(QVariant, essStackId),
-                                Q_ARG(QVariant, QStringLiteral("Mail")),
-                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(tile0))),
-                                Q_ARG(QVariant, false));
-                            QCoreApplication::processEvents();
-                            check(stackPopover->property("visible").toBool()
+                            // Let the picker's outside-press guard expire before the next independent click.
+                            stackDriver.waitForLayout(250);
+                            check(stackDriver.clickItem(tile0, 0.5)
+                                    && wait_until([&]() { return stackPopover->property("opened").toBool(); })
+                                    && tabMgr->activeTabId() == e3
                                     && tile0->property("stackVisualState").toString() == QStringLiteral("S3")
                                     && sidebarItem->property("hasOpenOverlay").toBool(),
-                                "Opening StackPopover transitions tile to S3 and keeps sidebar.hasOpenOverlay == true");
+                                "RAV-488: clicking the active Essential stack opens its picker and keeps the sidebar open");
 
                             // RAV-33 Fix 3: StackPopover headerMenu & rowContextMenu stay ABOVE stackPopover (z > stackPopover.z),
                             // Rename works without prematurely dismissing stackPopover, Esc/outside-click behave cleanly,
