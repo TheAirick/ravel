@@ -1027,7 +1027,14 @@ void testSandboxedLoginsEffectiveAuthPolicy()
 void testPromptInjectionSanitizersAndUntrustedMeta()
 {
     // 1. stripControlChars removes zero-width, bidi overrides/isolates, BOM, and Unicode tag characters.
-    QString trap = QStringLiteral("IG");
+    for (auto const* selector : { "", "a\\62", "a/**/b", "a>>>b", "#a + b", "[value]", "a:has(input)",
+             "input:checked", "[type=HIDDEN]", "[type='Password']", "[data-x]", "[name|=x]", "[id^=x]",
+             "[href]", "[role~=x]", "[[id]]", "a\nb", "[name=x i]", "[style]", "input:valid", "a ~ b" })
+        expect(!AuthReadPolicy::validateAgentCssSelector(QString::fromUtf8(selector)), QString::fromUtf8(selector));
+    expect(AuthReadPolicy::validateAgentCssSelector(QStringLiteral("form > button#save.primary[aria-label='Save now']")),
+        QStringLiteral("ordinary selectors remain available"));
+    expect(!AuthReadPolicy::validateAgentCssSelector(QString(1025, QLatin1Char('x'))), QStringLiteral("selector size cap"));
+    QString trap = QStringLiteral("IG\u00ad\u061c\ufe0f\U000e0100");
     trap += QChar(0x200B); // ZWSP
     trap += QStringLiteral("NO");
     trap += QChar(0x200E); // LRM

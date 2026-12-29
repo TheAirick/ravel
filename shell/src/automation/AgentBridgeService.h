@@ -40,7 +40,7 @@ class AgentBridgeService final : public QObject, public AgentBridgeBackend {
 
 public:
     static constexpr int kDefaultAgentIdleMs = 30000;
-    static constexpr int kDefaultUploadArmTimeoutMs = 3500;
+    static constexpr int kDefaultUploadArmTimeoutMs = 1000;
     static constexpr int kMaxWaitMs = 15000;
     static constexpr int kDefaultWaitMs = 5000;
     static constexpr int kMaxSnapshotElements = 500;

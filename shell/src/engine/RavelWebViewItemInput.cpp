@@ -221,14 +221,16 @@ Web::UIEvents::KeyCode to_web_keycode(QKeyEvent const& event)
 
 void RavelWebViewItem::sendAgentPointerClickCss(qreal cssX, qreal cssY)
 {
-    if (!m_pageView)
+    if (!m_pageView || !std::isfinite(cssX) || !std::isfinite(cssY) || cssX < 0 || cssY < 0)
         return;
-    m_lastLinkGestureTimer.invalidate(); // what follows isn't the person's doing
-    notePagePress(Web::UIEvents::MouseButton::Primary, Qt::NoModifier);
-    notePageRelease(Web::UIEvents::MouseButton::Primary, Qt::NoModifier);
-    double const dpr = m_pageView->device_pixel_ratio() > 0.0 ? m_pageView->device_pixel_ratio() : 1.0;
-    double const zoom = m_zoomLevel > 0.0 ? m_zoomLevel : 1.0;
+    double const dpr = m_pageView->device_pixel_ratio();
+    double const zoom = m_zoomLevel;
     double const scale = dpr * zoom;
+    if (!std::isfinite(scale) || scale <= 0 || cssX * zoom >= width() || cssY * zoom >= height()
+        || cssX * scale > std::numeric_limits<int>::max() || cssY * scale > std::numeric_limits<int>::max())
+        return;
+    m_lastLinkGestureTimer.invalidate();
+    // An assistant click must not register as a press by the person.
     Web::DevicePixelPoint const pos {
         static_cast<int>(std::lround(cssX * scale)),
         static_cast<int>(std::lround(cssY * scale)),
@@ -976,7 +978,7 @@ void RavelWebViewItem::keyPressEvent(QKeyEvent* event)
         m_vimProbeTimeoutTimer.start();
 
         QPointer<RavelWebViewItem> self(this);
-        evaluateJavaScript(
+        evaluateJavaScriptIsolated(
             VimHintController::buildCollectHintsScript(probeGen, bgMode),
             [self, probeGen, bgMode](QString const& rawJson) {
                 if (!self || !self->m_vimProbeInFlight || self->m_vimProbeGeneration != probeGen)
@@ -1126,41 +1128,18 @@ void RavelWebViewItem::keyReleaseEvent(QKeyEvent* event)
 
 bool RavelWebViewItem::dispatchAutomationKey(QString const& keyName)
 {
-    if (!m_pageView)
+    // Only the link-routing probe calls this directly. The agent bridge
+    // checks the target and sends synthetic DOM events in one isolated script.
+    if (!m_pageView || keyName != QStringLiteral("Enter"))
         return false;
-
-    Qt::Key qtKey = Qt::Key_unknown;
-    QString text;
-    if (keyName == QStringLiteral("Enter")) {
-        qtKey = Qt::Key_Return;
-        text = QStringLiteral("\r");
-    } else if (keyName == QStringLiteral("Tab")) {
-        qtKey = Qt::Key_Tab;
-        text = QStringLiteral("\t");
-    } else if (keyName == QStringLiteral("Escape")) {
-        qtKey = Qt::Key_Escape;
-    } else if (keyName == QStringLiteral("Backspace")) {
-        qtKey = Qt::Key_Backspace;
-    } else if (keyName == QStringLiteral("ArrowUp")) {
-        qtKey = Qt::Key_Up;
-    } else if (keyName == QStringLiteral("ArrowDown")) {
-        qtKey = Qt::Key_Down;
-    } else if (keyName == QStringLiteral("ArrowLeft")) {
-        qtKey = Qt::Key_Left;
-    } else if (keyName == QStringLiteral("ArrowRight")) {
-        qtKey = Qt::Key_Right;
-    } else if (keyName == QStringLiteral("Space")) {
-        qtKey = Qt::Key_Space;
-        text = QStringLiteral(" ");
-    } else {
-        return false;
-    }
-
     m_lastAutomationKeyTimer.start();
-    QKeyEvent pressEvt(QEvent::KeyPress, qtKey, Qt::NoModifier, text);
-    QKeyEvent releaseEvt(QEvent::KeyRelease, qtKey, Qt::NoModifier, text);
-    m_pageView->enqueue_input_event(build_web_key_event(pressEvt, Web::KeyEvent::Type::KeyDown));
-    m_pageView->enqueue_input_event(build_web_key_event(releaseEvt, Web::KeyEvent::Type::KeyUp));
+    evaluateJavaScriptIsolated(QStringLiteral(R"JS(
+        (() => {
+            const link = Object.getOwnPropertyDescriptor(Document.prototype,'activeElement').get.call(document);
+            if (link && Element.prototype.matches.call(link,'a[href]') && /^https?:$/.test(link.protocol))
+                HTMLElement.prototype.click.call(link);
+        })()
+    )JS"));
     return true;
 }
 

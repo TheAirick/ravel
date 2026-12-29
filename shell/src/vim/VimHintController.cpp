@@ -2,6 +2,7 @@
 
 #include "config/RavelConfig.h"
 #include "engine/RavelWebViewItem.h"
+#include "engine/PageExtractScripts.h"
 #include "model/TabManager.h"
 
 #include <QJSEngine>
@@ -73,23 +74,24 @@ QString VimHintController::buildCollectHintsScript(quint64 generation, bool back
     QString const maxTargetsStr = QString::number(kMaxHintTargets);
     return QStringLiteral(
                "(() => {"
+               RAVEL_SAFE_DOM_JS
                "  try {"
-               "    if (String(document.designMode || '').toLowerCase() === 'on') {"
+               "    if (String(__S.get(document,'designMode') || '').toLowerCase() === 'on') {"
                "      return JSON.stringify({ editable: true, targets: [] });"
                "    }"
-               "    let active = document.activeElement;"
-               "    while (active && active.shadowRoot && active.shadowRoot.activeElement) {"
-               "      active = active.shadowRoot.activeElement;"
+               "    let active = __S.get(document,'activeElement');"
+               "    while (active && __S.get(active,'shadowRoot') && __S.get(__S.get(active,'shadowRoot'),'activeElement')) {"
+               "      active = __S.get(__S.get(active,'shadowRoot'),'activeElement');"
                "    }"
                "    const isEditable = (el) => {"
-               "      if (!el || el === document.body || el === document.documentElement) return false;"
-               "      if (el.isContentEditable) return true;"
-               "      const tag = (el.tagName || '').toUpperCase();"
+               "      if (!el || el === __S.get(document,'body') || el === __S.get(document,'documentElement')) return false;"
+               "      if (__S.get(el,'isContentEditable')) return true;"
+               "      const tag = (__S.get(el,'tagName') || '').toUpperCase();"
                "      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'IFRAME' || tag === 'FRAME' || tag === 'OBJECT' || tag === 'EMBED') return true;"
-               "      if (el.getAttribute) {"
-               "        const ce = el.getAttribute('contenteditable');"
+               "      if (__S.has(el,'getAttribute')) {"
+               "        const ce = __S.call(el,'getAttribute','contenteditable');"
                "        if (ce !== null && String(ce).toLowerCase() !== 'false') return true;"
-               "        const role = String(el.getAttribute('role') || '').toLowerCase();"
+               "        const role = String(__S.call(el,'getAttribute','role') || '').toLowerCase();"
                "        if (role === 'textbox' || role === 'searchbox' || role === 'combobox') return true;"
                "      }"
                "      return false;"
@@ -102,9 +104,9 @@ QString VimHintController::buildCollectHintsScript(quint64 generation, bool back
         + QStringLiteral(
             ";"
             "    const sel = bgOnly ? 'a[href]' : 'a[href], button, [role=\"button\"], [role=\"link\"], input:not([type=\"hidden\"]), select, textarea, summary, [tabindex]:not([tabindex=\"-1\"])';"
-            "    const nodes = document.querySelectorAll(sel);"
-            "    const vw = window.innerWidth || document.documentElement.clientWidth || 0;"
-            "    const vh = window.innerHeight || document.documentElement.clientHeight || 0;"
+            "    const nodes = __S.call(document,'querySelectorAll',sel);"
+            "    const vw = window.innerWidth || __S.get(__S.get(document,'documentElement'),'clientWidth') || 0;"
+            "    const vh = window.innerHeight || __S.get(__S.get(document,'documentElement'),'clientHeight') || 0;"
             "    const elements = [];"
             "    const targets = [];"
             "    const seen = new Set();"
@@ -115,17 +117,17 @@ QString VimHintController::buildCollectHintsScript(quint64 generation, bool back
             "      const el = nodes[i];"
             "      if (!el || seen.has(el)) continue;"
             "      seen.add(el);"
-            "      if (el.disabled || (el.getAttribute && el.getAttribute('aria-disabled') === 'true')) continue;"
+            "      if (__S.get(el,'disabled') || (__S.has(el,'getAttribute') && __S.call(el,'getAttribute','aria-disabled') === 'true')) continue;"
             "      const st = window.getComputedStyle ? window.getComputedStyle(el) : null;"
             "      if (st && (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) === 0)) continue;"
-            "      const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;"
+            "      const r = __S.has(el,'getBoundingClientRect') ? __S.call(el,'getBoundingClientRect') : null;"
             "      if (!r || r.width < 2 || r.height < 2) continue;"
             "      if (r.bottom <= 0 || r.right <= 0 || r.top >= vh || r.left >= vw) continue;"
-            "      const tag = (el.tagName || '').toUpperCase();"
+            "      const tag = (__S.get(el,'tagName') || '').toUpperCase();"
             "      let href = '';"
-            "      if (tag === 'A' && el.hasAttribute('href')) {"
-            "        const rawHref = String(el.getAttribute('href') || '').trim();"
-            "        href = rawHref.toLowerCase().startsWith('javascript:') ? rawHref : String(el.href || rawHref);"
+            "      if (tag === 'A' && __S.call(el,'hasAttribute','href')) {"
+            "        const rawHref = String(__S.call(el,'getAttribute','href') || '').trim();"
+            "        href = rawHref.toLowerCase().startsWith('javascript:') ? rawHref : String(__S.get(el,'href') || rawHref);"
             "      }"
             "      if (bgOnly) {"
             "        const lowHref = href.toLowerCase();"
@@ -143,7 +145,7 @@ QString VimHintController::buildCollectHintsScript(quint64 generation, bool back
             "        isEditable: isEditable(el)"
             "      });"
             "    }"
-            "    window.__ravelVimHints = { gen: ")
+            "    __S.state.hints = { gen: ")
         + genStr
         + QStringLiteral(
             ", elements: elements };"
@@ -220,9 +222,10 @@ QString VimHintController::buildActivateHintScript(quint64 generation, int index
     QString const idxStr = QString::number(index);
     return QStringLiteral(
                "(() => {"
+               RAVEL_SAFE_DOM_JS
                "  try {"
-               "    const state = window.__ravelVimHints;"
-               "    delete window.__ravelVimHints;"
+               "    const state = __S.state.hints;"
+               "    delete __S.state.hints;"
                "    if (!state || state.gen !== ")
         + genStr
         + QStringLiteral(" || !Array.isArray(state.elements)) return;"
@@ -231,15 +234,15 @@ QString VimHintController::buildActivateHintScript(quint64 generation, int index
         + QStringLiteral(
             "];"
             "    if (!el) return;"
-            "    const tag = (el.tagName || '').toUpperCase();"
-            "    const inputType = tag === 'INPUT' ? String(el.type || 'text').toLowerCase() : '';"
+            "    const tag = (__S.get(el,'tagName') || '').toUpperCase();"
+            "    const inputType = tag === 'INPUT' ? String(__S.get(el,'type') || 'text').toLowerCase() : '';"
             "    const focusOnlyInput = tag === 'INPUT' && !['button','submit','reset','checkbox','radio','file','image'].includes(inputType);"
-            "    const focusOnly = focusOnlyInput || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(el.isContentEditable);"
+            "    const focusOnly = focusOnlyInput || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(__S.get(el,'isContentEditable'));"
             "    if (focusOnly) {"
-            "      if (typeof el.focus === 'function') el.focus();"
+            "      if (__S.has(el,'focus')) __S.call(el,'focus');"
             "    } else {"
-            "      if (typeof el.focus === 'function') { try { el.focus({ preventScroll: true }); } catch (_) { el.focus(); } }"
-            "      if (typeof el.click === 'function') el.click();"
+            "      if (__S.has(el,'focus')) { try { __S.call(el,'focus',{ preventScroll: true }); } catch (_) { __S.call(el,'focus'); } }"
+            "      if (__S.has(el,'click')) __S.call(el,'click');"
             "    }"
             "  } catch (_) {}"
             "})()");
@@ -247,7 +250,7 @@ QString VimHintController::buildActivateHintScript(quint64 generation, int index
 
 QString VimHintController::buildClearHintsScript()
 {
-    return QStringLiteral("(() => { try { delete window.__ravelVimHints; } catch (_) {} })()");
+    return QStringLiteral("(() => {" RAVEL_SAFE_DOM_JS " try { delete __S.state.hints; } catch (_) {} })()");
 }
 
 RavelConfig* VimHintController::effectiveConfig() const
@@ -368,7 +371,7 @@ void VimHintController::resetState(bool clearPageHints)
     }
 
     if (clearPageHints && m_targetView && m_targetView->hasLivePageView())
-        m_targetView->runJavaScript(buildClearHintsScript());
+        m_targetView->evaluateJavaScriptIsolated(buildClearHintsScript());
 
     bool const wasActive = m_active;
     m_active = false;
@@ -465,7 +468,7 @@ void VimHintController::activateTarget(HintTarget const& target)
 
     if (bgMode) {
         if (view && view->hasLivePageView())
-            view->runJavaScript(buildClearHintsScript());
+            view->evaluateJavaScriptIsolated(buildClearHintsScript());
 
         // parseAndCapTargets admits only navigable web links in background mode.
         if (m_tabManager)
@@ -474,7 +477,7 @@ void VimHintController::activateTarget(HintTarget const& target)
     }
 
     if (view && view->hasLivePageView())
-        view->runJavaScript(buildActivateHintScript(gen, target.domIndex));
+        view->evaluateJavaScriptIsolated(buildActivateHintScript(gen, target.domIndex));
 }
 
 void VimHintController::setConfigForTesting(RavelConfig* config)

@@ -39,6 +39,7 @@ struct WebViewHints;
 
 #include <QColor>
 #include <QElapsedTimer>
+#include <QHash>
 #include <QImage>
 #include <QJSValue>
 #include <QJsonArray>
@@ -569,6 +570,9 @@ public:
         QString const& script,
         std::function<void(QString const&)> callback,
         int timeoutMs = kDefaultJsEvalTimeoutMs);
+    void evaluateJavaScriptIsolated(QString const& script,
+        std::function<void(QString const&)> callback = {},
+        int timeoutMs = kDefaultJsEvalTimeoutMs);
     void cancelPendingJsEvaluations();
     quint64 navigationGeneration() const { return m_navigationGeneration; }
     void enableConsoleCapture();
@@ -1013,6 +1017,7 @@ private:
     qint64 m_hangLastReplyMs { -1 };
     bool m_hangHeardSinceRendererStart { false };
     qint64 m_hangWaitUntilMs { -1 };
+    QHash<quint64, std::function<void(QString const&)>> m_isolatedEvaluations;
     std::deque<PendingJsEvaluation> m_jsEvalQueue;
     bool m_jsEvalInFlight { false };
     quint64 m_jsEvalGeneration { 0 };

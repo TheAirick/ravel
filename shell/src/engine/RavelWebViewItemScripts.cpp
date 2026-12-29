@@ -1,6 +1,8 @@
 #include "RavelWebViewItem.h"
 
 #include "EmbeddedMetadata.h"
+#include "PageExtractScripts.h"
+#include "automation/AuthReadPolicy.h"
 #include "RavelPageView.h"
 #include "StringUtils.h"
 #include "reader/ReaderExtractor.h"
@@ -140,22 +142,23 @@ void RavelWebViewItem::extractReadabilityPayload(
     QString const script = QStringLiteral(
         "(() => {"
         "  try {"
+        RAVEL_SAFE_DOM_JS
         "    const SKIP = new Set(['SCRIPT','STYLE','NOSCRIPT','SVG','TEMPLATE','IFRAME','OBJECT','EMBED','NAV','FOOTER','ASIDE']);"
         "    const MAX = 65536;"
         "    const toMd = (node, budget) => {"
         "      if (!node || budget.len >= MAX) return '';"
-        "      if (node.nodeType === 3) {"
-        "        const t = String(node.nodeValue || '').replace(/\\s+/g, ' ');"
+        "      if (__S.get(node,'nodeType') === 3) {"
+        "        const t = String(__S.get(node,'nodeValue') || '').replace(/\\s+/g, ' ');"
         "        budget.len += t.length;"
         "        return t;"
         "      }"
-        "      if (node.nodeType !== 1) return '';"
-        "      const tag = (node.tagName || '').toUpperCase();"
+        "      if (__S.get(node,'nodeType') !== 1) return '';"
+        "      const tag = (__S.get(node,'tagName') || '').toUpperCase();"
         "      if (SKIP.has(tag)) return '';"
         "      if (tag === 'BR') return '\\n';"
         "      if (tag === 'HR') return '\\n---\\n';"
         "      let inner = '';"
-        "      for (let c = node.firstChild; c && budget.len < MAX; c = c.nextSibling) {"
+        "      for (let c = __S.get(node,'firstChild'); c && budget.len < MAX; c = __S.get(c,'nextSibling')) {"
         "        inner += toMd(c, budget);"
         "      }"
         "      const trimmed = inner.trim();"
@@ -170,12 +173,12 @@ void RavelWebViewItem::extractReadabilityPayload(
         "      if (tag === 'LI') return '- ' + trimmed + '\\n';"
         "      if (tag === 'UL' || tag === 'OL') return '\\n' + inner.trim() + '\\n\\n';"
         "      if (tag === 'BLOCKQUOTE') return '\\n> ' + trimmed.replace(/\\n/g, '\\n> ') + '\\n\\n';"
-        "      if (tag === 'PRE') return '\\n```\\n' + String(node.textContent || '').trim() + '\\n```\\n\\n';"
+        "      if (tag === 'PRE') return '\\n```\\n' + String(__S.get(node,'textContent') || '').trim() + '\\n```\\n\\n';"
         "      if (tag === 'CODE') return '`' + trimmed + '`';"
         "      if (tag === 'STRONG' || tag === 'B') return '**' + trimmed + '**';"
         "      if (tag === 'EM' || tag === 'I') return '*' + trimmed + '*';"
         "      if (tag === 'A') {"
-        "        const href = String(node.href || '');"
+        "        const href = String(__S.get(node,'href') || '');"
         "        if (href.startsWith('http://') || href.startsWith('https://')) return '[' + trimmed + '](' + href + ')';"
         "        return trimmed;"
         "      }"
@@ -188,19 +191,18 @@ void RavelWebViewItem::extractReadabilityPayload(
         "    if (sel && sel.rangeCount > 0) {"
         "      selText = String(sel.toString() || '').trim();"
         "      if (selText.length > 0) {"
-        "        const box = document.createElement('div');"
+        "        const box = __S.call(document,'createElement','div');"
         "        box.appendChild(sel.getRangeAt(0).cloneContents());"
         "        selMd = normMd(toMd(box, { len: 0 })) || selText;"
         "      }"
         "    }"
-        "    const root = document.querySelector('article') || document.querySelector('main') || document.body;"
-        "    const pageMd = root ? normMd(toMd(root, { len: 0 })) : '';"
+        "    const pageMd = normMd(JSON.parse(%5).markdown || '').slice(0, MAX);"
         "    let linkText = '';"
         "    const cx = %1, cy = %2;"
-        "    if (cx >= 0 && cy >= 0 && document.elementFromPoint) {"
-        "      const hit = document.elementFromPoint(cx, cy);"
-        "      const anchor = hit && hit.closest ? hit.closest('a[href]') : null;"
-        "      if (anchor) linkText = String(anchor.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 240);"
+        "    if (cx >= 0 && cy >= 0 && __S.has(document,'elementFromPoint')) {"
+        "      const hit = __S.call(document,'elementFromPoint',cx, cy);"
+        "      const anchor = hit && __S.has(hit,'closest') ? __S.call(hit,'closest','a[href]') : null;"
+        "      if (anchor) linkText = String(__S.get(anchor,'textContent') || '').replace(/\\s+/g, ' ').trim().slice(0, 240);"
         "    }"
         "    const EXPECTED_ORIGIN = (%4)[0];"
         "    let embedded = null;"
@@ -214,10 +216,10 @@ void RavelWebViewItem::extractReadabilityPayload(
         "    return JSON.stringify({ selection_text: '', selection_markdown: '', page_markdown: '', link_text: '', embedded: null });"
         "  }"
         "})()")
-                               .arg(QString::number(cssX), QString::number(cssY), embeddedExpr, expectedOriginJson);
+                               .arg(QString::number(cssX), QString::number(cssY), embeddedExpr, expectedOriginJson, qstring_from_ak_string(kMarkdownExtractScript));
 
     QPointer<RavelWebViewItem> safeSelf(this);
-    evaluateJavaScript(script, [safeSelf, completed, settle, fallback, shouldExtractEmbedded, pageUrlSnapshot, navGenSnapshot, expectedOrigin](QString const& rawResult) {
+    evaluateJavaScriptIsolated(script, [safeSelf, completed, settle, fallback, shouldExtractEmbedded, pageUrlSnapshot, navGenSnapshot, expectedOrigin](QString const& rawResult) {
         if (*completed)
             return;
 
@@ -277,7 +279,7 @@ void RavelWebViewItem::extractReaderArticle(
     }
 
     QString const script = ReaderExtractor::buildExtractScript(expectedOrigin);
-    evaluateJavaScript(script, [callback = std::move(callback), navGenSnapshot, pageUrlSnapshot](QString const& raw) {
+    evaluateJavaScriptIsolated(script, [callback = std::move(callback), navGenSnapshot, pageUrlSnapshot](QString const& raw) {
         callback(raw, navGenSnapshot, pageUrlSnapshot);
     });
 }
@@ -356,14 +358,49 @@ void RavelWebViewItem::dispatchNextJsEvaluation()
     m_pageView->run_script(akScript.release_value());
 }
 
+// Isolated replies use a dedicated IPC callback. Never accept a page console
+// message as a reply, even when the page guesses an outstanding request ID.
+void RavelWebViewItem::evaluateJavaScriptIsolated(QString const& script,
+    std::function<void(QString const&)> callback, int timeoutMs)
+{
+    if (!m_pageView || script.isEmpty() || m_isolatedEvaluations.size() >= 8) {
+        if (callback)
+            callback({});
+        return;
+    }
+    auto const id = m_nextJsEvalId++;
+    m_isolatedEvaluations.insert(id, std::move(callback));
+    QPointer<RavelWebViewItem> self(this);
+    auto settle = [self, id](QString const& result) {
+        if (self) {
+            if (auto cb = self->m_isolatedEvaluations.take(id))
+                cb(result);
+        }
+    };
+    QTimer::singleShot(std::clamp(timeoutMs, 200, 30000), this, [settle] { settle({}); });
+    // Bind snapshot identities to this view's navigation, including history restores.
+    QString const scoped = QStringLiteral("(() => { const __ravelNavigation = '%1'; return (").arg(navigationGeneration())
+        + script + QStringLiteral("\n); })()");
+    m_pageView->run_javascript_isolated(ak_string_from_qstring(scoped), "ravel-agent-internal"sv,
+        [settle](Optional<AK::String> result) {
+            settle(result.has_value() ? qstring_from_ak_string(*result) : QString());
+        });
+}
+
 void RavelWebViewItem::cancelPendingJsEvaluations()
 {
     ++m_jsEvalGeneration;
     m_jsEvalTimeoutTimer.stop();
     m_jsEvalInFlight = false;
     m_jsEvalInFlightId = 0;
+    auto isolated = std::move(m_isolatedEvaluations);
+    m_isolatedEvaluations.clear();
     auto cancelled = std::move(m_jsEvalQueue);
     m_jsEvalQueue.clear();
+    for (auto& cb : isolated) {
+        if (cb)
+            cb({});
+    }
     for (auto& pending : cancelled) {
         if (pending.callback)
             pending.callback(QString());
@@ -426,33 +463,7 @@ QJsonArray RavelWebViewItem::consoleMessages() const
         QJsonObject obj;
         obj.insert(QStringLiteral("level"), e.level);
         // RAV-42 §4.2: Strip control, zero-width, bidi, and Unicode tag characters; cap at 500 chars.
-        QString cleanText;
-        cleanText.reserve(std::min<qsizetype>(e.text.size(), 500));
-        qsizetype const n = e.text.size();
-        for (qsizetype i = 0; i < n && cleanText.size() < 500; ++i) {
-            QChar const ch = e.text.at(i);
-            ushort const u = ch.unicode();
-            if (u == '\n' || u == '\r' || u == '\t') {
-                cleanText.append(QLatin1Char(' '));
-                continue;
-            }
-            if (u <= 0x1F || (u >= 0x7F && u <= 0x9F)
-                || (u >= 0x200B && u <= 0x200F)
-                || (u >= 0x202A && u <= 0x202E)
-                || (u >= 0x2060 && u <= 0x2064)
-                || (u >= 0x2066 && u <= 0x2069)
-                || u == 0xFEFF) {
-                continue;
-            }
-            if (u == 0xDB40 && i + 1 < n) {
-                ushort const low = e.text.at(i + 1).unicode();
-                if (low >= 0xDC00 && low <= 0xDC7F) {
-                    ++i;
-                    continue;
-                }
-            }
-            cleanText.append(ch);
-        }
+        QString const cleanText = AuthReadPolicy::stripControlChars(e.text.left(4096), false).left(500);
         obj.insert(QStringLiteral("text"), cleanText.trimmed());
         obj.insert(QStringLiteral("timestamp_ms"), e.timestampMs);
         out.append(obj);

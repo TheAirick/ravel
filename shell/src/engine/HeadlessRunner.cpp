@@ -11,9 +11,7 @@
 #include <AK/JsonArray.h>
 #include <AK/JsonObject.h>
 #include <AK/JsonValue.h>
-#include <AK/StringBuilder.h>
 #include <AK/Time.h>
-#include <AK/Utf8View.h>
 #include <LibCore/EventLoop.h>
 #include <LibCore/Timer.h>
 #include <LibHTTP/Header.h>
@@ -135,6 +133,12 @@ AK::StringView network_error_code(Requests::NetworkError error)
 // RAV-57 M4: the page itself didn't load. `network_error` is set for a failed connection (the
 // browser would show its own "Can't reach" page, which must never be read as the site);
 // `http_status` is the last top-level HTTP status when one arrived.
+AK::String safe_headless_url(AK::String const& url)
+{
+    auto const sanitized = AuthReadPolicy::sanitizePublicUrl(qstring_from_ak_string(url));
+    return ak_string_from_qstring(sanitized.section(QLatin1Char('#'), 0, 0));
+}
+
 void print_load_error_json(
     AK::StringView reason,
     AK::String const& message,
@@ -148,7 +152,7 @@ void print_load_error_json(
     obj.set("reason"sv, reason);
     obj.set("error"sv, message);
     if (!url.is_empty())
-        obj.set("url"sv, url);
+        obj.set("url"sv, safe_headless_url(url));
     if (network_error.has_value())
         obj.set("network_error"sv, *network_error);
     if (http_status.has_value())
@@ -158,29 +162,15 @@ void print_load_error_json(
 
 AK::String strip_control_chars(AK::StringView input, bool keep_newlines_and_tabs)
 {
-    StringBuilder builder;
-    for (u32 cp : Utf8View(input)) {
-        if (cp == '\n' || cp == '\t') {
-            if (keep_newlines_and_tabs)
-                builder.append_code_point(cp);
-            else
-                builder.append(' ');
-            continue;
-        }
-        if (cp == '\r') {
-            if (!keep_newlines_and_tabs)
-                builder.append(' ');
-            continue;
-        }
-        if (cp <= 0x1F || (cp >= 0x7F && cp <= 0x9F))
-            continue;
-        builder.append_code_point(cp);
-    }
-    return MUST(builder.to_string());
+    return ak_string_from_qstring(AuthReadPolicy::stripControlChars(qstring_from_ak_string(input), keep_newlines_and_tabs));
 }
 
 constexpr AK::StringView kSnapshotExtractScript = R"RAVEL_JS(
 (() => {
+    try {
+)RAVEL_JS"
+    RAVEL_TEXT_VISIBILITY_HELPER_JS
+    R"RAVEL_JS(
     const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'HEAD']);
     const INTERACTIVE_ROLES = new Set([
         'button', 'link', 'textbox', 'searchbox', 'checkbox', 'radio', 'switch',
@@ -191,95 +181,16 @@ constexpr AK::StringView kSnapshotExtractScript = R"RAVEL_JS(
         'search', 'region', 'dialog', 'alert', 'form'
     ]);
 
-    function isHidden(el) {
-        if (!el || el.nodeType !== 1) return false;
-        if (el.hidden) return true;
-        if (el.getAttribute('aria-hidden') === 'true') return true;
-        if (typeof getComputedStyle === 'function') {
-            try {
-                const style = getComputedStyle(el);
-                if (style && (style.display === 'none' || style.visibility === 'hidden')) return true;
-            } catch (_) {}
-        }
-        return false;
-    }
-
     function normalizeText(str) {
-        return String(str || '')
-            .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, '')
-            .replace(/\s+/g, ' ')
-            .trim();
-    }
-
-    function labelTextForControl(el) {
-        const id = el.getAttribute('id');
-        if (id) {
-            const labels = document.querySelectorAll('label[for]');
-            for (const lbl of Array.from(labels)) {
-                if (lbl.getAttribute('for') === id) {
-                    const txt = normalizeText(lbl.textContent);
-                    if (txt) return txt;
-                }
-            }
-        }
-        const parentLabel = el.closest ? el.closest('label') : null;
-        if (parentLabel) {
-            const txt = normalizeText(parentLabel.textContent);
-            if (txt) return txt;
-        }
-        return '';
-    }
-
-    function accessibleName(el, tag, role) {
-        const ariaLabel = normalizeText(el.getAttribute('aria-label'));
-        if (ariaLabel) return ariaLabel;
-
-        const labelledBy = normalizeText(el.getAttribute('aria-labelledby'));
-        if (labelledBy) {
-            const parts = labelledBy.split(/\s+/).map(id => {
-                const target = document.getElementById(id);
-                return target ? normalizeText(target.textContent) : '';
-            }).filter(Boolean);
-            if (parts.length > 0) return parts.join(' ');
-        }
-
-        if (tag === 'input' || tag === 'textarea' || tag === 'select') {
-            const lbl = labelTextForControl(el);
-            if (lbl) return lbl;
-            const placeholder = normalizeText(el.getAttribute('placeholder'));
-            if (placeholder) return placeholder;
-            if (tag === 'input') {
-                const inputType = (el.getAttribute('type') || 'text').toLowerCase();
-                if (inputType === 'button' || inputType === 'submit' || inputType === 'reset') {
-                    const val = normalizeText(el.value || el.getAttribute('value'));
-                    if (val) return val;
-                }
-                const alt = normalizeText(el.getAttribute('alt'));
-                if (alt) return alt;
-            }
-            const nameAttr = normalizeText(el.getAttribute('name'));
-            if (nameAttr) return nameAttr;
-        }
-
-        const titleAttr = normalizeText(el.getAttribute('title'));
-        if (tag === 'input' || tag === 'textarea' || tag === 'select') {
-            if (titleAttr) return titleAttr;
-        }
-
-        if (!LANDMARK_ROLES.has(role) || role === 'dialog' || role === 'alert') {
-            const text = normalizeText(el.innerText || el.textContent);
-            if (text) return text.length > 200 ? text.slice(0, 200) : text;
-        }
-
-        return titleAttr || '';
+        return ravelCleanText(str,256);
     }
 
     function classify(el) {
-        const tag = (el.tagName || '').toLowerCase();
-        const explicitRole = normalizeText(el.getAttribute('role')).toLowerCase();
+        const tag = (__S.get(el,'tagName') || '').toLowerCase();
+        const explicitRole = normalizeText(__S.call(el,'getAttribute','role')).toLowerCase();
 
         if (tag === 'input') {
-            const inputType = (el.getAttribute('type') || 'text').toLowerCase();
+            const inputType = (__S.call(el,'getAttribute','type') || 'text').toLowerCase();
             if (inputType === 'hidden') return null;
             let role = 'textbox';
             if (inputType === 'button' || inputType === 'submit' || inputType === 'reset' || inputType === 'image') role = 'button';
@@ -293,7 +204,7 @@ constexpr AK::StringView kSnapshotExtractScript = R"RAVEL_JS(
         if (tag === 'button' || tag === 'summary') {
             return { role: explicitRole || 'button', interactive: true };
         }
-        if (tag === 'a' && el.hasAttribute('href')) {
+        if (tag === 'a' && __S.call(el,'hasAttribute','href')) {
             return { role: explicitRole || 'link', interactive: true };
         }
         if (tag === 'textarea') {
@@ -302,10 +213,11 @@ constexpr AK::StringView kSnapshotExtractScript = R"RAVEL_JS(
         if (tag === 'select') {
             return { role: explicitRole || 'combobox', interactive: true };
         }
+        if (__S.get(el,'isContentEditable')) return {role:'textbox',interactive:true};
         if (explicitRole && INTERACTIVE_ROLES.has(explicitRole)) {
             return { role: explicitRole, interactive: true };
         }
-        if (el.getAttribute('contenteditable') === 'true') {
+        if (__S.call(el,'getAttribute','contenteditable') === 'true') {
             return { role: explicitRole || 'textbox', interactive: true };
         }
         if (/^h[1-6]$/.test(tag)) {
@@ -320,7 +232,7 @@ constexpr AK::StringView kSnapshotExtractScript = R"RAVEL_JS(
         if (explicitRole && LANDMARK_ROLES.has(explicitRole)) {
             return { role: explicitRole, interactive: false };
         }
-        if ((tag === 'section' || tag === 'article') && (el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby'))) {
+        if ((tag === 'section' || tag === 'article') && (__S.call(el,'hasAttribute','aria-label') || __S.call(el,'hasAttribute','aria-labelledby'))) {
             return { role: explicitRole || 'region', interactive: false };
         }
         return null;
@@ -329,15 +241,17 @@ constexpr AK::StringView kSnapshotExtractScript = R"RAVEL_JS(
     const elements = [];
     let refCounter = 1;
 
-    function walk(node) {
-        if (!node || node.nodeType !== 1) return;
-        const upperTag = (node.tagName || '').toUpperCase();
-        if (SKIP_TAGS.has(upperTag) || isHidden(node)) return;
+    let remaining = 512000;
+    function walk(node,depth = 0) {
+        if (depth > 64 || --__remainingNodes < 0 || elements.length >= 2000 || remaining <= 0 || Date.now() > __deadline) return;
+        if (!node || __S.get(node,'nodeType') !== 1) return;
+        const upperTag = (__S.get(node,'tagName') || '').toUpperCase();
+        if (SKIP_TAGS.has(upperTag) || ravelTextVisibility(node) !== 'visible') return;
 
         const info = classify(node);
         if (info) {
             const tag = upperTag.toLowerCase();
-            const name = accessibleName(node, tag, info.role);
+            const {name,nameSource} = ravelAccessibleName(node);
             const item = {
                 ref: `@e${refCounter++}`,
                 role: info.role,
@@ -345,41 +259,41 @@ constexpr AK::StringView kSnapshotExtractScript = R"RAVEL_JS(
                 name,
                 interactive: info.interactive,
             };
-            if (tag === 'a' && node.hasAttribute('href')) {
-                const resolved = normalizeText(node.href || node.getAttribute('href') || '');
+            if (nameSource) item.name_source = nameSource;
+            if (tag === 'a' && __S.call(node,'hasAttribute','href')) {
+                const resolved = ravelSanitizeHref(__S.get(node,'href'));
                 if (resolved) item.href = resolved;
             }
-            if (tag === 'input') {
-                const inputType = (node.getAttribute('type') || 'text').toLowerCase();
+            if (isSensitiveInput(node)) {
+                item.value = '[redacted]';
+            } else if (tag === 'input') {
+                const inputType = (__S.call(node,'getAttribute','type') || 'text').toLowerCase();
                 if (inputType === 'checkbox' || inputType === 'radio') {
-                    item.value = node.checked ? 'checked' : 'unchecked';
+                    item.value = __S.get(node,'checked') ? 'checked' : 'unchecked';
                 } else if (inputType !== 'password' && inputType !== 'button' && inputType !== 'submit' && inputType !== 'reset') {
-                    const val = normalizeText(node.value || '');
+                    const val = normalizeText(__S.get(node,'value') || '');
                     if (val) item.value = val;
                 }
             } else if (tag === 'textarea') {
-                const val = normalizeText(node.value || '');
-                if (val) item.value = val;
-            } else if (tag === 'select') {
-                const opt = node.options && node.selectedIndex >= 0 ? node.options[node.selectedIndex] : null;
-                const val = opt ? normalizeText(opt.text || opt.value) : normalizeText(node.value || '');
+                const val = normalizeText(__S.get(node,'value') || '');
                 if (val) item.value = val;
             }
-            elements.push(item);
+            remaining -= JSON.stringify(item).length;
+            if (remaining >= 0) elements.push(item);
         }
-
-        for (const child of Array.from(node.children || [])) {
-            walk(child);
-        }
+        for (let child = __S.get(node,'firstElementChild'); child && __remainingNodes > 0 && elements.length < 2000
+            && remaining > 0 && Date.now() <= __deadline; child = __S.get(child,'nextElementSibling'))
+            walk(child,depth+1);
     }
 
-    const root = document.body || document.documentElement;
+    const root = __S.get(document,'body');
     if (root) walk(root);
 
     return JSON.stringify({
-        title: normalizeText(document.title || ''),
+        title: normalizeText(__S.get(document,'title') || ''),
         elements,
     });
+    } catch (_) { return JSON.stringify({error:'extraction_failed'}); }
 })()
 )RAVEL_JS"sv;
 
@@ -535,6 +449,22 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
                                                          Optional<String> const&,
                                                          Vector<HTTP::Header> const& headers,
                                                          Requests::CacheState) {
+            if (!finished && document.request_id.has_value() && request_id == *document.request_id
+                && status_code >= 200 && status_code < 300) {
+                for (auto const& header : headers) {
+                    auto const name = header.name.view().trim_whitespace();
+                    auto const value = header.value.view().trim_whitespace();
+                    if ((name.equals_ignoring_ascii_case("content-type"sv) && value.starts_with("application/octet-stream"sv, CaseSensitivity::CaseInsensitive))
+                        || (name.equals_ignoring_ascii_case("content-disposition"sv) && value.starts_with("attachment"sv, CaseSensitivity::CaseInsensitive))) {
+                        finished = true;
+                        timeout_timer->stop();
+                        view->stop_loading();
+                        print_error_json("Cannot read a download as a page"sv);
+                        Core::EventLoop::current().quit(1);
+                        return;
+                    }
+                }
+            }
             if (!finished)
                 document.received_headers(request_id, status_code, headers, public_web, allow_public_hop);
         };
@@ -600,15 +530,12 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
             return 1;
         };
 
-        if (public_web) {
-            view->on_url_change = [&](URL::URL const& next_url) {
-                if (finished || !load_requested)
-                    return;
-                if (next_url.equals(URL::about_blank(), URL::ExcludeFragment::Yes))
-                    return;
-                allow_public_hop(qstring_from_ak_string(next_url.serialize()));
-            };
-        }
+        view->on_url_change = [&](URL::URL const& next_url) {
+            if (finished || !load_requested || next_url.equals(URL::about_blank(), URL::ExcludeFragment::Yes))
+                return;
+            if (allow_public_hop(qstring_from_ak_string(next_url.serialize())))
+                final_url_str = next_url.serialize();
+        };
 
         // RAV-291: a page that draws itself by script may show nothing yet when its load finishes. Look
         // again for up to 5 seconds before saying it is empty.
@@ -618,19 +545,35 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
             if (!finished)
                 run_extraction();
         });
-        auto shows_nothing_yet = [&](WebView::DebuggerValue const& value) {
+        // A script or meta refresh after a 200 starts a new top-level load.
+        // Discard late answers and track its status independently of subframes.
+        u64 generation = 0;
+        view->on_load_start = [&]() {
+            if (finished || !load_requested)
+                return;
+            ++generation;
+            eval_requested = false;
+            look_again_timer->stop();
+            if (document.http_status.has_value() && !document.is_redirect()) {
+                document = {};
+                doc_network_error.clear();
+            }
+        };
+        auto shows_nothing_yet = [&](Optional<AK::String> const& value) {
             if (mode != HeadlessMode::Read && mode != HeadlessMode::PublicRead)
                 return false;
-            if (value.type != WebView::DebuggerValueType::String)
+            if (!value.has_value())
                 return false;
-            auto parsed = JsonValue::from_string(value.text.to_utf8());
+            auto parsed = JsonValue::from_string(*value);
             if (parsed.is_error() || !parsed.value().is_object())
+                return false;
+            if (parsed.value().as_object().has("no_body"sv) || parsed.value().as_object().has("error"sv))
                 return false;
             auto const markdown = parsed.value().as_object().get_string("markdown"sv);
             return !markdown.has_value() || markdown->bytes_as_string_view().is_whitespace();
         };
 
-        auto on_script_result = [&](WebView::DebuggerValue value) {
+        auto on_script_result = [&](Optional<AK::String> value) {
             if (finished || !eval_requested)
                 return;
             if (empty_looks_left > 0 && shows_nothing_yet(value)) {
@@ -641,13 +584,13 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
             finished = true;
             timeout_timer->stop();
 
-            if (value.type != WebView::DebuggerValueType::String) {
+            if (!value.has_value()) {
                 print_error_json("JavaScript extraction did not return a JSON string"sv);
                 Core::EventLoop::current().quit(1);
                 return;
             }
 
-            auto const json_text = value.text.to_utf8();
+            auto const json_text = *value;
             auto parsed = JsonValue::from_string(json_text);
             if (parsed.is_error() || !parsed.value().is_object()) {
                 print_error_json("JavaScript extraction returned malformed JSON"sv);
@@ -656,6 +599,11 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
             }
 
             auto const& extracted = parsed.value().as_object();
+            if (extracted.has("error"sv)) {
+                print_error_json("Page extraction failed"sv);
+                Core::EventLoop::current().quit(1);
+                return;
+            }
             auto title = strip_control_chars(page_title_str, false);
             if (title.is_empty()) {
                 if (auto js_title = extracted.get_string("title"sv); js_title.has_value())
@@ -664,7 +612,7 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
 
             JsonObject obj;
             obj.set("ok"sv, true);
-            obj.set("url"sv, final_url_str);
+            obj.set("url"sv, safe_headless_url(final_url_str));
             obj.set("title"sv, title);
 
             if (mode == HeadlessMode::Read || mode == HeadlessMode::PublicRead) {
@@ -719,7 +667,7 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
 
                         JsonObject obj;
                         obj.set("ok"sv, true);
-                        obj.set("url"sv, final_url_str);
+                        obj.set("url"sv, safe_headless_url(final_url_str));
                         obj.set("title"sv, strip_control_chars(page_title_str, false));
                         obj.set("text"sv, strip_control_chars(page_text, true));
                         exit_code = annotate_http_status(obj);
@@ -755,11 +703,11 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
                 return;
             }
 
-            view->js_console_input(script_or_error.release_value(), [&](ErrorOr<WebView::DebuggerValue> result) {
-                // A page that went away without answering: the time limit reports it.
-                if (!result.is_error())
-                    on_script_result(result.release_value());
-            });
+            view->run_javascript_isolated(script_or_error.release_value(), "ravel-agent-internal"sv,
+                [&, expected = generation](Optional<AK::String> result) {
+                    if (generation == expected)
+                        on_script_result(std::move(result));
+                });
         };
 
         timeout_timer->start();

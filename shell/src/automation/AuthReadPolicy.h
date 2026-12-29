@@ -137,6 +137,7 @@ public:
         QString const& commandType);
 
     static QString utcNowIso8601();
+    static bool validateAgentCssSelector(QString const& selector);
     static QString stripControlChars(QString const& input, bool keepNewlinesAndTabs);
     static QString truncateChars(QString const& input, int maxChars, bool* outTruncated = nullptr);
     static QString sanitizePublicUrl(QString const& rawUrl);
@@ -188,5 +189,48 @@ public:
         bool truncated = false,
         int hiddenTextFiltered = 0);
 };
+
+// Also used by the standalone WebView test targets, which do not link the policy service.
+inline QString AuthReadPolicy::stripControlChars(QString const& input, bool keepNewlinesAndTabs)
+{
+    QString out;
+    out.reserve(input.size());
+    qsizetype const len = input.size();
+    for (qsizetype i = 0; i < len; ++i) {
+        QChar const ch = input.at(i);
+        ushort const u = ch.unicode();
+        if (u == '\n' || u == '\t') {
+            out.append(keepNewlinesAndTabs ? ch : QLatin1Char(' '));
+            continue;
+        }
+        if (u == '\r') {
+            if (!keepNewlinesAndTabs)
+                out.append(QLatin1Char(' '));
+            continue;
+        }
+        // Strip C0, DEL, C1 controls.
+        if (u <= 0x1F || (u >= 0x7F && u <= 0x9F))
+            continue;
+        // RAV-42 §4.2: Strip zero-width, bidi override/isolate, and BOM characters.
+        if (u == 0x061C || u == 0x00AD || (u >= 0xFE00 && u <= 0xFE0F)
+            || (u >= 0x200B && u <= 0x200F)
+            || (u >= 0x202A && u <= 0x202E)
+            || (u >= 0x2060 && u <= 0x2064)
+            || (u >= 0x2066 && u <= 0x2069)
+            || u == 0xFEFF) {
+            continue;
+        }
+        // RAV-42 §4.2: Strip Unicode tag characters U+E0000..U+E007F (UTF-16: 0xDB40 + 0xDC00..0xDC7F).
+        if (u == 0xDB40 && i + 1 < len) {
+            ushort const low = input.at(i + 1).unicode();
+            if ((low >= 0xDC00 && low <= 0xDC7F) || (low >= 0xDD00 && low <= 0xDDEF)) {
+                ++i;
+                continue;
+            }
+        }
+        out.append(ch);
+    }
+    return keepNewlinesAndTabs ? out : out.trimmed();
+}
 
 }

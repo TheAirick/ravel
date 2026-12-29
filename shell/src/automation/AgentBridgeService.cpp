@@ -211,7 +211,7 @@ QJsonObject buildNavigatedSuccessJson(
         res.insert(QStringLiteral("typed_length"), typedLength);
     res.insert(
         QStringLiteral("untrusted"),
-        AuthReadPolicy::buildUntrustedMeta(pubUrl, { QStringLiteral("title") }));
+        AuthReadPolicy::buildUntrustedMeta(pubUrl, { QStringLiteral("title"), QStringLiteral("url"), QStringLiteral("name"), QStringLiteral("tag") }));
     return res;
 }
 
@@ -277,18 +277,18 @@ QString sharedCaptchaAndHostCheckJs()
     function ravelSetValue(el, proto, value) {
         const desc = Object.getOwnPropertyDescriptor(proto, 'value');
         if (desc && typeof desc.set === 'function') desc.set.call(el, value);
-        else el.value = value;
+        else __S.set(el,'value',value);
     }
     function ravelInsertText(el, tag, text) {
-        const cur = '' + (el.value || '');
-        const start = typeof el.selectionStart === 'number' ? el.selectionStart : cur.length;
-        const end = typeof el.selectionEnd === 'number' ? el.selectionEnd : cur.length;
+        const cur = '' + (__S.get(el,'value') || '');
+        const start = typeof __S.get(el,'selectionStart') === 'number' ? __S.get(el,'selectionStart') : cur.length;
+        const end = typeof __S.get(el,'selectionEnd') === 'number' ? __S.get(el,'selectionEnd') : cur.length;
         const nextVal = cur.slice(0, start) + text + cur.slice(end);
         const proto = tag === 'textarea' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
         ravelSetValue(el, proto, nextVal);
         try {
-            if (typeof el.setSelectionRange === 'function')
-                el.setSelectionRange(start + text.length, start + text.length);
+            if (__S.has(el,'setSelectionRange'))
+                __S.call(el,'setSelectionRange',start + text.length, start + text.length);
         } catch (_) {}
     }
     function ravelElementHidden(R, el, checkOpacity) {
@@ -297,11 +297,11 @@ QString sharedCaptchaAndHostCheckJs()
             return R.isHiddenProp(el) || (st && (R.test(R.re.noneRe, R.css(st, 'display'))
                 || R.test(R.re.hiddenVisRe, R.css(st, 'visibility'))
                 || (checkOpacity && R.parseFloat(R.css(st, 'opacity') || '1') <= 0)));
-        } catch (_) { return false; }
+        } catch (_) { return true; }
     }
     function ravelScrollToElement(el) {
-        if (typeof el.scrollIntoView === 'function') {
-            try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch (_) {}
+        if (__S.has(el,'scrollIntoView')) {
+            try { __S.call(el,'scrollIntoView',{ block: 'center', inline: 'center' }); } catch (_) {}
         }
     }
     function hostMatchesExpected(expectedHost) {
@@ -316,125 +316,31 @@ QString sharedCaptchaAndHostCheckJs()
             return false;
         }
     }
-    function isSensitiveInput(el) {
-        if (!el || el.nodeType !== 1) return false;
-        const tag = (el.tagName || '').toLowerCase();
-        if (tag !== 'input' && tag !== 'textarea' && tag !== 'select') return false;
-        if (!window.__ravelSensitiveInputs) {
-            try {
-                Object.defineProperty(window, '__ravelSensitiveInputs', {
-                    value: new WeakSet(),
-                    configurable: true,
-                    writable: true,
-                    enumerable: false
-                });
-            } catch (_) {
-                window.__ravelSensitiveInputs = new WeakSet();
-            }
-        }
-        const seenSensitive = window.__ravelSensitiveInputs;
-        if (seenSensitive && typeof seenSensitive.has === 'function' && seenSensitive.has(el))
-            return true;
-
-        const propType = ('' + (el.type || '')).toLowerCase();
-        const attrType = ('' + (el.getAttribute('type') || '')).toLowerCase();
-        if (propType === 'password' || attrType === 'password') {
-            if (seenSensitive && typeof seenSensitive.add === 'function')
-                seenSensitive.add(el);
-            return true;
-        }
-        if (el.getAttribute('data-ravel-was-password') === 'true')
-            return true;
-
-        const ac = ('' + (el.getAttribute('autocomplete') || '')).toLowerCase();
-        if (ac) {
-            const tokens = ac.split(/\s+/);
-            const sensitiveAc = [
-                'current-password', 'new-password', 'one-time-code',
-                'cc-number', 'cc-csc', 'cc-exp', 'cc-exp-month', 'cc-exp-year',
-                'cc-name', 'cc-given-name', 'cc-additional-name', 'cc-family-name', 'cc-type'
-            ];
-            for (const t of tokens) {
-                if (sensitiveAc.indexOf(t) !== -1 || t.indexOf('cc-') === 0) {
-                    if (seenSensitive && typeof seenSensitive.add === 'function')
-                        seenSensitive.add(el);
-                    return true;
-                }
-            }
-        }
-
-        const labelTexts = [];
-        const extractLabelText = (lbl) => {
-            if (!lbl) return;
-            let txt = '';
-            const walker = document.createTreeWalker(lbl, NodeFilter.SHOW_TEXT);
-            let node;
-            while ((node = walker.nextNode())) {
-                const parentTag = node.parentElement ? (node.parentElement.tagName || '').toLowerCase() : '';
-                if (parentTag === 'option' || parentTag === 'select' || parentTag === 'script' || parentTag === 'style')
-                    continue;
-                txt += ' ' + (node.nodeValue || '');
-            }
-            if (txt.trim()) labelTexts.push(txt.trim());
-        };
-        try {
-            if (el.labels && el.labels.length) {
-                for (let i = 0; i < el.labels.length; ++i)
-                    extractLabelText(el.labels[i]);
-            }
-            if (typeof el.closest === 'function') {
-                const wrapLbl = el.closest('label');
-                if (wrapLbl) extractLabelText(wrapLbl);
-            }
-            const labelledBy = ('' + (el.getAttribute('aria-labelledby') || '')).trim();
-            if (labelledBy) {
-                for (const lid of labelledBy.split(/\s+/)) {
-                    const refEl = document.getElementById(lid);
-                    if (refEl) extractLabelText(refEl);
-                }
-            }
-        } catch (_) {}
-
-        const hints = [
-            el.getAttribute('name') || '',
-            el.getAttribute('id') || '',
-            el.getAttribute('aria-label') || '',
-            el.getAttribute('placeholder') || '',
-            el.getAttribute('data-testid') || '',
-            labelTexts.join(' ')
-        ].join(' ').toLowerCase();
-        if (/(?:pass(?:word|code|phrase)?|\bpwd\b|one[-_\s]?time(?:[-_\s]?code)?|\botp\b|totp|\b2fa\b|\bmfa\b|\bcvv\b|\bcvc\b|\bcsc\b|security[-_\s]?code|card[-_\s]?num(?:ber)?|cc[-_\s]?(?:num|exp|csc|cvc|cvv)|credit[-_\s]?card|expir(?:y|ation)|\bssn\b|social[-_\s]?security|\bpin\b|secret|api[-_\s]?key|access[-_\s]?token|auth[-_\s]?token)/i.test(hints)) {
-            if (seenSensitive && typeof seenSensitive.add === 'function')
-                seenSensitive.add(el);
-            return true;
-        }
-        return false;
-    }
     function ravelSafeActionLabel(el, maxLen) {
         const cap = maxLen || 120;
-        if (!el || el.nodeType !== 1 || isSensitiveInput(el))
+        if (!el || __S.get(el,'nodeType') !== 1 || isSensitiveInput(el))
             return null;
-        const aria = ravelCleanText(el.getAttribute('aria-label') || '', cap);
+        const aria = ravelCleanText(__S.call(el,'getAttribute','aria-label') || '', cap);
         if (aria) return aria;
-        const labelledBy = ravelCleanText(el.getAttribute('aria-labelledby') || '', 120);
+        const labelledBy = ravelCleanText(__S.call(el,'getAttribute','aria-labelledby') || '', 120);
         if (labelledBy) {
             const parts = labelledBy.split(/\s+/).map(id => {
-                const refEl = document.getElementById(id);
+                const refEl = __S.call(document,'getElementById',id);
                 return refEl ? ravelLabelAccessibleText(refEl, el, cap) : '';
             }).filter(Boolean);
             if (parts.length > 0) return parts.join(' ').slice(0, cap);
         }
-        if (el.id) {
+        if (__S.get(el,'id')) {
             try {
-                const lbl = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+                const lbl = __S.call(document,'querySelector','label[for="' + CSS.escape(__S.get(el,'id')) + '"]');
                 if (lbl) {
                     const lt = ravelLabelAccessibleText(lbl, el, cap);
                     if (lt) return lt;
                 }
             } catch (_) {}
         }
-        if (typeof el.closest === 'function') {
-            const wrapLbl = el.closest('label');
+        if (__S.has(el,'closest')) {
+            const wrapLbl = __S.call(el,'closest','label');
             if (wrapLbl && wrapLbl !== el) {
                 const lt = ravelLabelAccessibleText(wrapLbl, el, cap);
                 if (lt) return lt;
@@ -442,77 +348,52 @@ QString sharedCaptchaAndHostCheckJs()
         }
         return '';
     }
-    function ravelCollectShadowElements(root, selector, maxDepth, maxShadows, helperFrame) {
+    function ravelCollectShadowElements(root, selector) {
         const results = [];
-        let visitedShadows = 0;
-        function walkNode(node, depth) {
-            if (!node || node === helperFrame || depth > maxDepth) return;
-            if (node.nodeType === 1) {
-                try {
-                    if (typeof node.matches === 'function' && node.matches(selector))
-                        results.push(node);
-                } catch (_) {}
-                try {
-                    const sr = node.shadowRoot;
-                    if (sr && depth < maxDepth && visitedShadows < maxShadows) {
-                        ++visitedShadows;
-                        const srKids = sr.children || [];
-                        for (let i = 0; i < srKids.length; ++i)
-                            walkNode(srKids[i], depth + 1);
-                    }
-                } catch (_) {}
+        let count = 0, shadows = 0;
+        function walk(parent, depth, shadowDepth) {
+            if (depth > 64 || shadowDepth > 16) return;
+            for (let node = __S.get(parent,'firstElementChild'); node; node = __S.get(node,'nextElementSibling')) {
+                if (++count > 20000 || Date.now() > __deadline) return;
+                if (__S.call(node,'matches',selector)) results.push(node);
+                const sr = __S.get(node,'shadowRoot');
+                if (sr && ++shadows <= 256) {
+                    __S.state.observe(sr);
+                    walk(sr, depth + 1, shadowDepth + 1);
+                }
+                walk(node, depth + 1, shadowDepth);
             }
-            const kids = node.children || [];
-            for (let i = 0; i < kids.length; ++i)
-                walkNode(kids[i], depth);
         }
-        const startKids = (root && root.children) ? root.children : [];
-        for (let i = 0; i < startKids.length; ++i)
-            walkNode(startKids[i], 0);
+        walk(root,0,0);
         return results;
     }
-    function ravelQuerySelectorDeep(R, selector) {
-        if (!selector) return null;
-        // Support explicit shadow-piercing chains ("host >>> inner") if given.
-        if (selector.indexOf('>>>') !== -1) {
-            const parts = selector.split('>>>').map(s => s.trim()).filter(Boolean);
-            if (!parts.length) return null;
-            let scope = document;
-            let hit = null;
-            for (let i = 0; i < parts.length; ++i) {
-                hit = scope.querySelector(parts[i]);
-                if (!hit || hit === R.helperFrame) return null;
-                if (i + 1 < parts.length) {
-                    if (!hit.shadowRoot) return null;
-                    scope = hit.shadowRoot;
-                }
-            }
-            return hit;
+    function ravelIdentity(el) {
+        return JSON.stringify([__ravelNavigation, location.origin, location.pathname, __S.get(el,'tagName'), __S.call(el,'getAttribute','role'),
+            __S.get(el,'type'), ravelAccessibleName(el).name, __S.get(el,'href'),
+            __S.get(el,'formAction'), __S.get(__S.get(el,'form') || el,'action')]);
+    }
+    function ravelSafeDestination(el) {
+        const control = __S.call(el,'closest','a[href],area[href],button,input,label') || el;
+        const target = __S.get(control,'control') || control;
+        const form = __S.get(target,'form');
+        const href = __S.get(target,'href');
+        const url = form && (__S.call(target,'hasAttribute','formaction')
+            ? __S.get(target,'formAction') : __S.get(form,'action'));
+        return (!href || /^https?:/i.test(href)) && (!form || /^https?:/i.test(url));
+    }
+    function deepElementFromPoint(x,y) {
+        let hit = __S.call(document,'elementFromPoint',x,y);
+        for (let i = 0; hit && i < 16; ++i) {
+            const root = __S.get(hit,'shadowRoot');
+            if (!root || !__S.has(root,'elementFromPoint')) break;
+            const inner = __S.call(root,'elementFromPoint',x,y);
+            if (!inner || inner === hit) break;
+            hit = inner;
         }
-        const direct = R.apply(R.docQs, document, [selector]);
-        if (direct && direct !== R.helperFrame) return direct;
-        let visitedShadows = 0;
-        const maxShadows = 256;
-        const maxDepth = 16;
-        function walk(scope, depth) {
-            if (!scope || depth > maxDepth || visitedShadows >= maxShadows) return null;
-            let all;
-            try { all = scope.querySelectorAll('*'); } catch (_) { return null; }
-            for (let i = 0; i < all.length; ++i) {
-                const node = all[i];
-                if (!node || node === R.helperFrame) continue;
-                const sr = node.shadowRoot;
-                if (!sr) continue;
-                if (visitedShadows >= maxShadows) return null;
-                ++visitedShadows;
-                const found = sr.querySelector(selector);
-                if (found && found !== R.helperFrame) return found;
-                const nested = walk(sr, depth + 1);
-                if (nested) return nested;
-            }
-            return null;
-        }
-        return walk(document, 0);
+        return hit;
+    }
+    function ravelAvailable(R,el) {
+        return el && !ravelElementHidden(R,el,true) && !isSensitiveInput(el) && ravelTextVisibility(el) === 'visible';
     }
     )RAVEL_JS");
 }
@@ -542,23 +423,23 @@ QString buildSnapshotScript(int maxElements, bool interactiveOnly, QString const
     }
 
     function isVisible(el) {
-        if (!el || el.nodeType !== 1) return false;
+        if (!el || __S.get(el,'nodeType') !== 1) return false;
         if (ravelTextVisibility(el) !== 'visible') return false;
-        const rect = el.getBoundingClientRect();
+        const rect = __S.call(el,'getBoundingClientRect');
         return !!(rect && rect.width > 0 && rect.height > 0);
     }
 
     function inferRole(el) {
-        const explicit = clean(el.getAttribute('role') || '', 40).toLowerCase();
+        const explicit = clean(__S.call(el,'getAttribute','role') || '', 40).toLowerCase();
         if (explicit) return explicit;
-        const tag = (el.tagName || '').toLowerCase();
+        const tag = (__S.get(el,'tagName') || '').toLowerCase();
         if (tag === 'a') return 'link';
         if (tag === 'button') return 'button';
         if (tag === 'textarea') return 'textbox';
         if (tag === 'select') return 'combobox';
         if (tag === 'summary') return 'button';
         if (tag === 'input') {
-            const t = ('' + (el.type || 'text')).toLowerCase();
+            const t = ('' + (__S.get(el,'type') || 'text')).toLowerCase();
             if (t === 'checkbox') return 'checkbox';
             if (t === 'radio') return 'radio';
             if (t === 'submit' || t === 'button' || t === 'reset') return 'button';
@@ -567,7 +448,7 @@ QString buildSnapshotScript(int maxElements, bool interactiveOnly, QString const
         if (/^h[1-6]$/.test(tag)) return 'heading';
         if (tag === 'nav') return 'navigation';
         if (tag === 'main') return 'main';
-        if (el.isContentEditable) return 'textbox';
+        if (__S.get(el,'isContentEditable')) return 'textbox';
         return tag;
     }
 
@@ -591,7 +472,7 @@ QString buildSnapshotScript(int maxElements, bool interactiveOnly, QString const
     const LANDMARK_SEL = 'h1,h2,h3,h4,h5,h6,main,nav';
 
     const selector = INTERACTIVE_ONLY ? INTERACTIVE_SEL : (INTERACTIVE_SEL + ',' + LANDMARK_SEL);
-    const nodes = ravelCollectShadowElements(document, selector, 16, 256, R.helperFrame);
+    const nodes = ravelCollectShadowElements(document, selector);
     const refsMap = new Map();
     const elements = [];
     let truncated = false;
@@ -601,16 +482,16 @@ QString buildSnapshotScript(int maxElements, bool interactiveOnly, QString const
         if (el === R.helperFrame) continue;
         if (!isVisible(el)) continue;
         if (ravelIsCaptchaPart(R, el, captcha.widgets)) continue;
-        const tag = (el.tagName || '').toLowerCase();
+        const tag = (__S.get(el,'tagName') || '').toLowerCase();
         if (tag === 'iframe' || tag === 'frame' || tag === 'object' || tag === 'embed') continue;
         if (elements.length >= MAX_ELEMENTS) {
             truncated = true;
             break;
         }
-        const interactive = el.matches(INTERACTIVE_SEL);
+        const interactive = __S.call(el,'matches',INTERACTIVE_SEL);
         const refId = '@e' + (refCounter++);
-        refsMap.set(refId, el);
-        const rect = el.getBoundingClientRect();
+        refsMap.set(refId, {el, identity:ravelIdentity(el)});
+        const rect = __S.call(el,'getBoundingClientRect');
         const nameInfo = ravelAccessibleName(el);
         const item = {
             ref: refId,
@@ -626,22 +507,22 @@ QString buildSnapshotScript(int maxElements, bool interactiveOnly, QString const
             }
         };
         if (nameInfo.nameSource) item.name_source = nameInfo.nameSource;
-        const placeholder = clean(el.getAttribute('placeholder') || '', 120);
+        const placeholder = __S.get(el,'value') ? '' : clean(__S.call(el,'getAttribute','placeholder') || '', 120);
         if (placeholder) item.placeholder = placeholder;
         if (tag === 'a') {
-            const rawHref = clean(el.getAttribute('href') || '', 512);
-            const resolved = ravelSanitizeHref(el.href || rawHref).slice(0, 512);
+            const rawHref = clean(__S.call(el,'getAttribute','href') || '', 512);
+            const resolved = ravelSanitizeHref(__S.get(el,'href') || rawHref).slice(0, 512);
             if (resolved && !/^javascript:/i.test(rawHref)) item.href = resolved;
         }
-        if (tag === 'input' || tag === 'textarea' || tag === 'select') {
+        if (tag === 'input' || tag === 'textarea' || tag === 'select' || __S.get(el,'isContentEditable')) {
             const sensitive = isSensitiveInput(el);
-            if (tag === 'input') item.input_type = clean(el.type || 'text', 32).toLowerCase();
+            if (tag === 'input') item.input_type = clean(__S.get(el,'type') || 'text', 32).toLowerCase();
             if (sensitive) {
                 item.redacted = true;
                 item.value = '[redacted]';
                 // M3: NEVER include value_length on sensitive inputs!
             } else {
-                const rawVal = typeof el.value === 'string' ? el.value : '';
+                const rawVal = typeof __S.get(el,'value') === 'string' ? __S.get(el,'value') : '';
                 item.value_length = rawVal.length;
                 if (rawVal.length > 0) {
                     item.value = clean(rawVal, 256);
@@ -651,20 +532,8 @@ QString buildSnapshotScript(int maxElements, bool interactiveOnly, QString const
         elements.push(item);
     }
 
-    try {
-        Object.defineProperty(window, '__ravelAgentRefs', {
-            value: refsMap,
-            configurable: true,
-            writable: true,
-            enumerable: false
-        });
-    } catch (_) {
-        window.__ravelAgentRefs = refsMap;
-    }
-
-    ravelCountHiddenTextElements(document.body || document.documentElement);
-    const textRoot = R.apply(R.docBody, document, []);
-    const pageText = textRoot && typeof textRoot.innerText === 'string' ? textRoot.innerText : '';
+    __S.state.refs = refsMap;
+    const pageText = ravelExtractVisibleText(R.apply(R.docBody, document, []));
 
     return R.jsonStringify({
         ok: true,
@@ -684,7 +553,7 @@ QString buildSnapshotScript(int maxElements, bool interactiveOnly, QString const
             sharedCaptchaAndHostCheckJs() + AuthReadPolicy::sharedSignInDetectJs());
 }
 
-// Share the lookup and CAPTCHA preamble, retaining upload's shadow DOM search.
+// Open shadow roots are addressed only through snapshot references.
 QString elementActionPreamble(bool upload = false)
 {
     return QStringLiteral(R"RAVEL_JS(
@@ -700,29 +569,24 @@ QString elementActionPreamble(bool upload = false)
 
     let el = null;
     if (REF_ID) {
-        const refs = window.__ravelAgentRefs;
-        if (refs && typeof refs.get === 'function')
-            el = refs.get(REF_ID) || null;
-        if (el && !R.isConnected(el))
-            el = null;
-    }
-    if (!el && SELECTOR) {
-        try {
-            el = %1;
-        } catch (err) {
-            return R.jsonStringify({ ok: false, error: 'invalid_selector', message: '' + (err || 'Invalid selector'), href, title });
-        }
+        const ref = __S.state.refs.get(REF_ID);
+        if (ref && (!R.isConnected(ref.el) || ref.identity !== ravelIdentity(ref.el)))
+            return R.jsonStringify({ok:false,error:'element_changed',message:'Take a new snapshot before acting.',href,title});
+        el = ref && ref.el;
+    } else if (SELECTOR) {
+        try { el = R.apply(R.docQs, document, [SELECTOR]); }
+        catch (_) { return R.jsonStringify({ ok:false, error:'invalid_selector', href,title }); }
+        if (!ravelAvailable(R,el)) el = null;
     }
     if (!el) {
-        return R.jsonStringify({ ok: false, error: 'element_not_found', message: %2, href, title });
+        return R.jsonStringify({ ok: false, error: 'element_not_found', message: %1, href, title });
     }
 
     if (ravelIsCaptchaTarget(R, el, captcha.widgets)) {
         return R.jsonStringify({ ok: false, blocked: 'captcha_target', captcha_state: captcha.state, href, title });
     }
 )RAVEL_JS")
-        .arg(upload ? QStringLiteral("ravelQuerySelectorDeep(R, SELECTOR)") : QStringLiteral("R.apply(R.docQs, document, [SELECTOR])"),
-            upload ? QStringLiteral("'Target upload element was not found.'")
+        .arg(upload ? QStringLiteral("'Target upload element was not found.'")
                    : QStringLiteral("REF_ID && !SELECTOR ? 'There is no ' + REF_ID + ' on the page now. Take a new snapshot and use a ref from it.' : 'Nothing on the page matches that selector. Take a snapshot to see what is there.'"));
 }
 
@@ -762,8 +626,12 @@ QString buildClickScript(QString const& refId, QString const& selector, QString 
 
     const cx = rect.left + rect.width / 2;
     const cy = rect.top + rect.height / 2;
-    if (R.docElFromPoint) {
-        const topHit = R.apply(R.docElFromPoint, document, [cx, cy]);
+    if (!ravelSafeDestination(el))
+        return R.jsonStringify({ok:false,error:'external_protocol',href,title});
+    {
+        const topHit = deepElementFromPoint(cx, cy);
+        if (!topHit || !__S.call(el,'contains',topHit))
+            return R.jsonStringify({ok:false,error:'element_obscured',href,title});
         if (topHit) {
             if (ravelIsCaptchaTarget(R, topHit, captcha.widgets)) {
                 return R.jsonStringify({ ok: false, blocked: 'captcha_target', captcha_state: captcha.state, href, title });
@@ -779,12 +647,14 @@ QString buildClickScript(QString const& refId, QString const& selector, QString 
 
     let clickErr = null;
     const submitBlocked = ravelWithSubmitGuard(R, captcha, () => {
-        try { if (typeof el.focus === 'function') el.focus(); } catch (_) {}
-        try { el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: cx, clientY: cy })); } catch (_) {}
-        try { el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: cx, clientY: cy })); } catch (_) {}
+        try { if (__S.has(el,'focus')) __S.call(el,'focus'); } catch (_) {}
+        try { __S.call(el,'dispatchEvent',new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: cx, clientY: cy })); } catch (_) {}
+        try { __S.call(el,'dispatchEvent',new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: cx, clientY: cy })); } catch (_) {}
         try {
-            if (typeof el.click === 'function') el.click();
-            else el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: cx, clientY: cy }));
+            if (!ravelSafeDestination(el) || !__S.call(el,'contains',deepElementFromPoint(cx,cy)))
+                throw new Error('The click target changed.');
+            if (__S.has(el,'click')) __S.call(el,'click');
+            else __S.call(el,'dispatchEvent',new MouseEvent('click', { bubbles: true, cancelable: true, clientX: cx, clientY: cy }));
         } catch (err) {
             clickErr = err;
         }
@@ -816,10 +686,11 @@ QString buildClickScript(QString const& refId, QString const& selector, QString 
         .arg(jsQuote(refId), jsQuote(selector), jsQuote(expectedHost), sharedCaptchaAndHostCheckJs(), elementActionPreamble());
 }
 
-QString buildUploadPrepareScript(QString const& refId, QString const& selector, QString const& expectedHost)
+QString buildUploadPrepareScript(QString const& refId, QString const& selector, QString const& expectedHost, bool recheck = false)
 {
     return QStringLiteral(R"RAVEL_JS(
 (() => {
+    const RECHECK = %6;
     const REF_ID = %1;
     const SELECTOR = %2;
     const EXPECTED_HOST = %3;
@@ -832,12 +703,12 @@ QString buildUploadPrepareScript(QString const& refId, QString const& selector, 
     if (ravelIsEmbeddedFrameEl(R, el)) {
         return R.jsonStringify({ ok: false, blocked: 'cross_origin_iframe', message: 'Refusing to upload into an embedded frame element.', href, title });
     }
-    if (el.disabled) {
+    if (__S.get(el,'disabled')) {
         return R.jsonStringify({ ok: false, error: 'element_disabled', message: 'Target upload control is disabled.', href, title });
     }
 
     const tag = R.lower(R.tag(el));
-    const isFileInput = (tag === 'input') && (R.lower('' + (el.type || el.getAttribute('type') || '')) === 'file');
+    const isFileInput = (tag === 'input') && (R.lower('' + (__S.get(el,'type') || __S.call(el,'getAttribute','type') || '')) === 'file');
 
     function isElementVisibleForClick(node) {
         if (ravelElementHidden(R, node, true)) return false;
@@ -845,40 +716,28 @@ QString buildUploadPrepareScript(QString const& refId, QString const& selector, 
         return !!(rect && rect.width > 0 && rect.height > 0);
     }
 
-    function deepElementFromPoint(x, y) {
-        if (!R.docElFromPoint) return null;
-        let hit = R.apply(R.docElFromPoint, document, [x, y]);
-        let guard = 0;
-        while (hit && hit.shadowRoot && typeof hit.shadowRoot.elementFromPoint === 'function' && guard++ < 16) {
-            const inner = hit.shadowRoot.elementFromPoint(x, y);
-            if (!inner || inner === hit) break;
-            hit = inner;
-        }
-        return hit;
-    }
-
     let clickTarget = el;
     if (isFileInput && !isElementVisibleForClick(el)) {
         // Visually hidden <input type=file>: prefer an associated visible <label> if one exists.
         let visibleLabel = null;
         try {
-            if (el.labels && el.labels.length) {
-                for (let i = 0; i < el.labels.length; ++i) {
-                    if (isElementVisibleForClick(el.labels[i])) {
-                        visibleLabel = el.labels[i];
+            if (__S.get(el,'labels') && __S.get(el,'labels').length) {
+                for (let i = 0; i < __S.get(el,'labels').length; ++i) {
+                    if (isElementVisibleForClick(__S.get(el,'labels')[i])) {
+                        visibleLabel = __S.get(el,'labels')[i];
                         break;
                     }
                 }
             }
-            if (!visibleLabel && typeof el.closest === 'function') {
-                const wrap = el.closest('label');
+            if (!visibleLabel && __S.has(el,'closest')) {
+                const wrap = __S.call(el,'closest','label');
                 if (wrap && isElementVisibleForClick(wrap))
                     visibleLabel = wrap;
             }
-            if (!visibleLabel && el.id) {
-                const root = (typeof el.getRootNode === 'function' ? el.getRootNode() : document) || document;
-                const forLbl = (typeof root.querySelector === 'function' ? root.querySelector('label[for="' + CSS.escape(el.id) + '"]') : null)
-                    || document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+            if (!visibleLabel && __S.get(el,'id')) {
+                const root = (__S.has(el,'getRootNode') ? __S.call(el,'getRootNode') : document) || document;
+                const forLbl = (__S.has(root,'querySelector') ? __S.call(root,'querySelector','label[for="' + CSS.escape(__S.get(el,'id')) + '"]') : null)
+                    || __S.call(document,'querySelector','label[for="' + CSS.escape(__S.get(el,'id')) + '"]');
                 if (forLbl && isElementVisibleForClick(forLbl))
                     visibleLabel = forLbl;
             }
@@ -927,6 +786,17 @@ QString buildUploadPrepareScript(QString const& refId, QString const& selector, 
         cx = rtl ? (rect.right - offset) : (rect.left + offset);
     }
     const topHit = deepElementFromPoint(cx, cy);
+    if (!topHit || !__S.call(clickTarget,'contains',topHit))
+        return R.jsonStringify({ok:false,error:'element_obscured',href,title});
+    const previous = __S.state.upload;
+    if (RECHECK) {
+        delete __S.state.upload;
+        if (!previous || previous.el !== el || previous.clickTarget !== clickTarget
+            || previous.identity !== ravelIdentity(el) || previous.cx !== cx || previous.cy !== cy)
+            return R.jsonStringify({ok:false,error:'element_changed',href,title});
+    } else {
+        __S.state.upload = {el,clickTarget,identity:ravelIdentity(el),cx,cy};
+    }
     if (topHit) {
         if (ravelIsCaptchaTarget(R, topHit, captcha.widgets)) {
             return R.jsonStringify({ ok: false, blocked: 'captcha_target', captcha_state: captcha.state, href, title });
@@ -952,7 +822,7 @@ QString buildUploadPrepareScript(QString const& refId, QString const& selector, 
     });
 })()
 )RAVEL_JS")
-        .arg(jsQuote(refId), jsQuote(selector), jsQuote(expectedHost), sharedCaptchaAndHostCheckJs(), elementActionPreamble(true));
+        .arg(jsQuote(refId), jsQuote(selector), jsQuote(expectedHost), sharedCaptchaAndHostCheckJs(), elementActionPreamble(true), recheck ? QStringLiteral("true") : QStringLiteral("false"));
 }
 
 QString buildFillScript(QString const& refId, QString const& selector, QString const& value, QString const& expectedHost)
@@ -974,7 +844,7 @@ QString buildFillScript(QString const& refId, QString const& selector, QString c
     if (isSensitiveInput(el)) {
         return R.jsonStringify({ ok: false, blocked: 'sensitive_field_blocked', message: 'Refusing to fill sensitive credential or payment field.', href, title });
     }
-    if (el.disabled || el.readOnly) {
+    if (__S.get(el,'disabled') || __S.get(el,'readOnly')) {
         return R.jsonStringify({ ok: false, error: 'element_not_editable', message: 'Target field is disabled or read-only.', href, title });
     }
 
@@ -984,7 +854,7 @@ QString buildFillScript(QString const& refId, QString const& selector, QString c
 
     ravelScrollToElement(el);
 
-    try { if (typeof el.focus === 'function') el.focus(); } catch (_) {}
+    try { if (__S.has(el,'focus')) __S.call(el,'focus'); } catch (_) {}
 
     let value = VALUE;
     if (tag === 'select') {
@@ -996,7 +866,7 @@ QString buildFillScript(QString const& refId, QString const& selector, QString c
         }
         value = wanted.value;
     }
-    const before = '' + (el.value || '');
+    const before = '' + (__S.get(el,'value') || '');
 
     let notEditable = false;
     const submitBlocked = ravelWithSubmitGuard(R, captcha, () => {
@@ -1004,11 +874,11 @@ QString buildFillScript(QString const& refId, QString const& selector, QString c
             const proto = tag === 'select' ? HTMLSelectElement.prototype
                 : tag === 'textarea' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
             ravelSetValue(el, proto, tag === 'select' ? value : VALUE);
-            el.dispatchEvent(new Event('input', { bubbles: true }));
-            el.dispatchEvent(new Event('change', { bubbles: true }));
-        } else if (R.isContentEditable(el) || el.isContentEditable) {
-            el.textContent = VALUE;
-            el.dispatchEvent(new Event('input', { bubbles: true }));
+            __S.call(el,'dispatchEvent',new Event('input', { bubbles: true }));
+            __S.call(el,'dispatchEvent',new Event('change', { bubbles: true }));
+        } else if (R.isContentEditable(el) || __S.get(el,'isContentEditable')) {
+            __S.set(el,'textContent',VALUE);
+            __S.call(el,'dispatchEvent',new Event('input', { bubbles: true }));
         } else {
             notEditable = true;
         }
@@ -1022,7 +892,7 @@ QString buildFillScript(QString const& refId, QString const& selector, QString c
     // The page may change what it was given (a phone number, say), but a field that is still as it was, or
     // empty, didn't take the text.
     if (tag === 'input' || tag === 'textarea') {
-        const now = '' + (el.value || '');
+        const now = '' + (__S.get(el,'value') || '');
         // The same number given again comes out the same again: a field that writes a phone number its own way has it.
         const isSameNumber = (given, shown) => {
             if (/\p{L}/u.test(given + shown)) return false;
@@ -1071,7 +941,7 @@ QString buildTypeScript(QString const& text, QString const& expectedHost)
         return R.jsonStringify({ ok: false, blocked: 'captcha', captcha_state: 'interstitial', href, title });
     }
 
-    const el = R.apply(R.docActiveEl, document, []);
+    const el = ravelDeepActiveElement();
     const body = R.apply(R.docBody, document, []);
     const docEl = R.apply(R.docEl, document, []);
     if (!el || el === body || el === docEl) {
@@ -1090,15 +960,15 @@ QString buildTypeScript(QString const& text, QString const& expectedHost)
     let typeError = null;
     const submitBlocked = ravelWithSubmitGuard(R, captcha, () => {
         if (tag === 'input' || tag === 'textarea') {
-            if (el.disabled || el.readOnly) {
+            if (__S.get(el,'disabled') || __S.get(el,'readOnly')) {
                 typeError = 'Focused field is disabled or read-only.';
                 return;
             }
             ravelInsertText(el, tag, TEXT);
-            el.dispatchEvent(new Event('input', { bubbles: true }));
-        } else if (R.isContentEditable(el) || el.isContentEditable) {
-            el.textContent = ('' + (el.textContent || '')) + TEXT;
-            el.dispatchEvent(new Event('input', { bubbles: true }));
+            __S.call(el,'dispatchEvent',new Event('input', { bubbles: true }));
+        } else if (R.isContentEditable(el) || __S.get(el,'isContentEditable')) {
+            __S.set(el,'textContent',('' + (__S.get(el,'textContent') || '')) + TEXT);
+            __S.call(el,'dispatchEvent',new Event('input', { bubbles: true }));
         } else {
             typeError = 'Focused element is not editable.';
         }
@@ -1164,11 +1034,15 @@ QString buildKeyActionScript(QString const& expectedHost, QString const& keyName
         return R.jsonStringify({ ok: false, blocked: 'captcha', captcha_state: 'interstitial', href, title });
     }
 
-    const rawActive = R.apply(R.docActiveEl, document, []);
+    const rawActive = ravelDeepActiveElement();
     const body = R.apply(R.docBody, document, []);
     const docEl = R.apply(R.docEl, document, []);
     const target = (rawActive && R.nodeTypeOf(rawActive) === 1) ? rawActive : (body || docEl);
 
+    if (target && isSensitiveInput(target))
+        return R.jsonStringify({ok:false,blocked:'sensitive_field_blocked',href,title});
+    if (target && !ravelSafeDestination(target))
+        return R.jsonStringify({ok:false,blocked:'external_protocol',href,title});
     if (rawActive) {
         if (ravelIsCaptchaTarget(R, rawActive, captcha.widgets)) {
             return R.jsonStringify({ ok: false, blocked: 'captcha_target', captcha_state: captcha.state, href, title });
@@ -1192,9 +1066,9 @@ QString buildKeyActionScript(QString const& expectedHost, QString const& keyName
     }
 
     const isEnter = KEY_NAME === 'Enter';
-    const evtInit = isEnter
-        ? { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true, composed: false }
-        : { key: ' ', code: 'Space', keyCode: 32, which: 32, bubbles: true, cancelable: true, composed: false };
+    const isSpace = KEY_NAME === 'Space';
+    const code = {Enter:13,Space:32,Tab:9,Escape:27,Backspace:8,ArrowLeft:37,ArrowUp:38,ArrowRight:39,ArrowDown:40}[KEY_NAME];
+    const evtInit = { key:isSpace ? ' ' : KEY_NAME, code:KEY_NAME, keyCode:code, which:code, bubbles:true, cancelable:true, composed:false };
 
     const submitBlocked = ravelWithSubmitGuard(R, captcha, () => {
         if (!target)
@@ -1202,51 +1076,73 @@ QString buildKeyActionScript(QString const& expectedHost, QString const& keyName
         let prevented = false;
         try {
             const kd = new KeyboardEvent('keydown', evtInit);
-            if (!target.dispatchEvent(kd) || kd.defaultPrevented)
+            if (!__S.call(target,'dispatchEvent',kd) || kd.defaultPrevented)
                 prevented = true;
         } catch (_) {}
-        if (!prevented) {
+        if (!prevented && (isEnter || isSpace)) {
             try {
                 const kp = new KeyboardEvent('keypress', evtInit);
-                if (!target.dispatchEvent(kp) || kp.defaultPrevented)
+                if (!__S.call(target,'dispatchEvent',kp) || kp.defaultPrevented)
                     prevented = true;
             } catch (_) {}
         }
 
+        if (!prevented && (target === body || target === docEl)) {
+            if (KEY_NAME === 'ArrowDown' || KEY_NAME === 'ArrowUp')
+                window.scrollBy(0, KEY_NAME === 'ArrowDown' ? 40 : -40);
+            if (isSpace) window.scrollBy(0, window.innerHeight * 0.85);
+        }
         if (!prevented && rawActive && rawActive === target && target !== body && target !== docEl
             && !ravelIsCaptchaTarget(R, target, captcha.widgets) && !ravelIsEmbeddedFrameEl(R, target)) {
             const tag = R.lower(R.tag(target));
             const sensitive = isSensitiveInput(target);
-            if (!isEnter) {
+            if (sensitive || !ravelSafeDestination(target)) return;
+            if (!isEnter && !isSpace) {
+                if (KEY_NAME === 'Tab') {
+                    const controls = Array.from(R.apply(R.docQsa,document,['input,textarea,select,button,a[href],[tabindex]']))
+                        .filter(n => __S.get(n,'tabIndex') >= 0 && !__S.get(n,'disabled') && ravelAvailable(R,n));
+                    if (controls.length) __S.call(controls[(controls.indexOf(target)+1)%controls.length],'focus');
+                } else if ((tag === 'input' || tag === 'textarea') && !__S.get(target,'disabled') && !__S.get(target,'readOnly') && typeof __S.get(target,'selectionStart') === 'number') {
+                    const start = __S.get(target,'selectionStart'), end = __S.get(target,'selectionEnd');
+                    if (KEY_NAME === 'Backspace' && end > 0) {
+                        __S.call(target,'setSelectionRange',start === end ? start-1 : start,end);
+                        ravelInsertText(target,tag,'');
+                        __S.call(target,'dispatchEvent',new Event('input',{bubbles:true}));
+                    } else if (KEY_NAME === 'ArrowLeft' || KEY_NAME === 'ArrowRight') {
+                        const pos = KEY_NAME === 'ArrowLeft' ? Math.max(0,start-1) : end+1;
+                        __S.call(target,'setSelectionRange',pos,pos);
+                    }
+                }
+            } else if (isSpace) {
                 const inpType = ravelInputType(R, target);
                 const isTextInput = tag === 'input'
                     && (inpType === '' || inpType === 'text' || inpType === 'search'
                         || inpType === 'url' || inpType === 'tel' || inpType === 'email' || inpType === 'number');
-                if (!sensitive && (isTextInput || tag === 'textarea') && !target.disabled && !target.readOnly) {
+                if (!sensitive && (isTextInput || tag === 'textarea') && !__S.get(target,'disabled') && !__S.get(target,'readOnly')) {
                     ravelInsertText(target, tag, ' ');
-                    try { target.dispatchEvent(new Event('input', { bubbles: true })); } catch (_) {}
-                } else if (!sensitive && (R.isContentEditable(target) || target.isContentEditable)) {
-                    target.textContent = ('' + (target.textContent || '')) + ' ';
-                    try { target.dispatchEvent(new Event('input', { bubbles: true })); } catch (_) {}
+                    try { __S.call(target,'dispatchEvent',new Event('input', { bubbles: true })); } catch (_) {}
+                } else if (!sensitive && (R.isContentEditable(target) || __S.get(target,'isContentEditable'))) {
+                    __S.set(target,'textContent',('' + (__S.get(target,'textContent') || '')) + ' ');
+                    try { __S.call(target,'dispatchEvent',new Event('input', { bubbles: true })); } catch (_) {}
                 } else {
                     const isSpaceControl = R.elMatches
                         ? R.apply(R.elMatches, target, ['button,input[type="button"],input[type="reset"],input[type="checkbox"],input[type="radio"],summary,[role="button"],[role="checkbox"]'])
                         : false;
                     if (isSpaceControl && !ravelIsCaptchaTarget(R, target, captcha.widgets) && !ravelIsBlockedSubmitClick(R, target, captcha)) {
-                        try { if (typeof target.click === 'function') target.click(); } catch (_) {}
+                        try { if (__S.has(target,'click')) __S.call(target,'click'); } catch (_) {}
                     }
                 }
             } else {
-                if (!sensitive && tag === 'textarea' && !target.disabled && !target.readOnly) {
+                if (!sensitive && tag === 'textarea' && !__S.get(target,'disabled') && !__S.get(target,'readOnly')) {
                     ravelInsertText(target, tag, '\n');
-                    try { target.dispatchEvent(new Event('input', { bubbles: true })); } catch (_) {}
+                    try { __S.call(target,'dispatchEvent',new Event('input', { bubbles: true })); } catch (_) {}
                 } else {
                     const isEnterControl = R.elMatches
                         ? R.apply(R.elMatches, target, ['a[href],button,input[type="button"],input[type="reset"],input[type="submit"],input[type="image"],summary,[role="button"],[role="link"]'])
                         : false;
                     if (isEnterControl) {
                         if (!ravelIsCaptchaTarget(R, target, captcha.widgets) && !ravelIsBlockedSubmitClick(R, target, captcha)) {
-                            try { if (typeof target.click === 'function') target.click(); } catch (_) {}
+                            try { if (__S.has(target,'click')) __S.call(target,'click'); } catch (_) {}
                         }
                     } else if (tag === 'input') {
                         const fm = ravelElementForm(R, target);
@@ -1255,8 +1151,7 @@ QString buildKeyActionScript(QString const& expectedHost, QString const& keyName
                             const guarded = info && (info.hasUnscoped || R.indexOfArr(info.forms, fm) !== -1);
                             if (!guarded) {
                                 try {
-                                    if (typeof fm.requestSubmit === 'function') fm.requestSubmit();
-                                    else if (typeof fm.submit === 'function') fm.submit();
+                                    __S.call(fm,'requestSubmit');
                                 } catch (_) {}
                             }
                         }
@@ -1265,7 +1160,7 @@ QString buildKeyActionScript(QString const& expectedHost, QString const& keyName
             }
         }
 
-        try { target.dispatchEvent(new KeyboardEvent('keyup', evtInit)); } catch (_) {}
+        try { __S.call(target,'dispatchEvent',new KeyboardEvent('keyup', evtInit)); } catch (_) {}
     });
 
     if (submitBlocked) {
@@ -1304,7 +1199,8 @@ QString buildGuardProbeScript(QString const& expectedHost, QString const& select
         return R.jsonStringify({ ok: false, blocked: 'captcha', captcha_state: 'interstitial', href, title });
     }
     if (CHECK_ACTIVE_CAPTCHA) {
-        const activeEl = R.apply(R.docActiveEl, document, []);
+        const activeEl = ravelDeepActiveElement();
+        if (isSensitiveInput(activeEl)) return R.jsonStringify({ok:false,blocked:'sensitive_field_blocked',href,title});
         if (activeEl && ravelIsCaptchaTarget(R, activeEl, captcha.widgets)) {
             return R.jsonStringify({ ok: false, blocked: 'captcha_target', captcha_state: captcha.state, href, title });
         }
@@ -1328,14 +1224,14 @@ QString buildGuardProbeScript(QString const& expectedHost, QString const& select
     let matched = true;
     if (SELECTOR) {
         try {
-            matched = Boolean(R.apply(R.docQs, document, [SELECTOR]));
+            matched = Boolean(ravelAvailable(R,R.apply(R.docQs, document, [SELECTOR])));
         } catch (_) {
             return R.jsonStringify({ ok: false, error: 'invalid_selector', href, title });
         }
     }
     if (matched && NEED_TEXT) {
         const body = R.apply(R.docBody, document, []);
-        const bodyText = '' + ((body && (body.innerText || body.textContent)) || '');
+        const bodyText = ravelExtractVisibleText(body);
         matched = R.indexOfStr(bodyText, NEED_TEXT) !== -1;
     }
     return R.jsonStringify({ ok: true, matched, href, title, captcha_state: captcha.state });
@@ -1497,8 +1393,17 @@ void AgentBridgeService::setTabManager(TabManager* tabManager)
             if (!leftForUser)
                 clearTabAgentTimer(tabId);
         });
-        connect(m_tabManager, &TabManager::tabWebViewAttached, this, [this](int tabId, RavelWebViewItem*) {
+        connect(m_tabManager, &TabManager::tabWebViewAttached, this, [this](int tabId, RavelWebViewItem* view) {
             syncConsoleCaptureForTab(tabId);
+            if (view) {
+                connect(view, &RavelWebViewItem::loadFinished, this, [this, view, tabId] {
+                    if (m_config && m_config->automationEnabled() && m_tabManager
+                        && m_tabManager->webViewForTab(tabId) == view && view->url().startsWith(QStringLiteral("http"))) {
+                        view->evaluateJavaScriptIsolated(QStringLiteral("(() => {")
+                            + AuthReadPolicy::sharedTextVisibilityJs() + QStringLiteral("return ''; })()"));
+                    }
+                });
+            }
         });
         connect(m_tabManager, &QAbstractItemModel::dataChanged, this, [this](QModelIndex const& topLeft, QModelIndex const& bottomRight, QList<int> const& roles) {
             if (!m_tabManager)
@@ -3332,7 +3237,7 @@ void AgentBridgeService::handleTabs(QJsonObject const& cmdObj, CompletionCallbac
     res.insert(QStringLiteral("tabs"), tabsArr);
     res.insert(
         QStringLiteral("untrusted"),
-        AuthReadPolicy::buildUntrustedMeta(tabsOrigin, { QStringLiteral("tabs[].title") }));
+        AuthReadPolicy::buildUntrustedMeta(tabsOrigin, { QStringLiteral("tabs[].title"), QStringLiteral("tabs[].url") }));
     callback(res);
 }
 
@@ -3909,7 +3814,7 @@ void AgentBridgeService::readLiveTab(QJsonObject const& cmdObj, CompletionCallba
 
             QString const script = AuthReadService::buildAuthReadExtractScript(includeEmbedded);
             bool const opWoke = safeThis->currentOpWoke();
-            view->evaluateJavaScript(
+            view->evaluateJavaScriptIsolated(
                 script,
                 [safeThis, opId, target, navGenBefore, includeEmbedded, effectiveLimit, opWoke](
                     QString const& rawJson) {
@@ -4110,7 +4015,7 @@ void AgentBridgeService::handleSnapshot(QJsonObject const& cmdObj, CompletionCal
 
         QString const script = buildSnapshotScript(maxElements, interactiveOnly, target.expectedHost);
         bool const opWoke = safeThis->currentOpWoke();
-        view->evaluateJavaScript(script, [safeThis, opId, target, navGenBefore, opWoke](QString const& rawJson) {
+        view->evaluateJavaScriptIsolated(script, [safeThis, opId, target, navGenBefore, opWoke](QString const& rawJson) {
             if (!safeThis || !safeThis->findOpById(opId))
                 return;
             auto* curView = safeThis->m_tabManager ? safeThis->m_tabManager->webViewForTab(target.tabId) : nullptr;
@@ -4189,7 +4094,16 @@ void AgentBridgeService::handleSnapshot(QJsonObject const& cmdObj, CompletionCal
             res.insert(QStringLiteral("space"), target.spaceName);
             res.insert(QStringLiteral("url"), pubUrl);
             res.insert(QStringLiteral("title"), safeTitle);
-            res.insert(QStringLiteral("elements"), obj.value(QStringLiteral("elements")).toArray());
+            QJsonArray elements;
+            for (auto const& value : obj.value(QStringLiteral("elements")).toArray()) {
+                auto item = value.toObject();
+                for (auto it = item.begin(); it != item.end(); ++it) {
+                    if (it.value().isString())
+                        it.value() = AuthReadPolicy::stripControlChars(it.value().toString(), false);
+                }
+                elements.append(item);
+            }
+            res.insert(QStringLiteral("elements"), elements);
             res.insert(QStringLiteral("truncated"), obj.value(QStringLiteral("truncated")).toBool(false));
             res.insert(
                 QStringLiteral("untrusted"),
@@ -4197,6 +4111,7 @@ void AgentBridgeService::handleSnapshot(QJsonObject const& cmdObj, CompletionCal
                     pubUrl,
                     {
                         QStringLiteral("title"),
+                        QStringLiteral("url"),
                         QStringLiteral("elements[].name"),
                         QStringLiteral("elements[].value"),
                         QStringLiteral("elements[].placeholder"),
@@ -4268,6 +4183,8 @@ void AgentBridgeService::handleScreenshot(QJsonObject const& cmdObj, CompletionC
         res.insert(QStringLiteral("width"), working.width());
         res.insert(QStringLiteral("height"), working.height());
         res.insert(QStringLiteral("mime"), QStringLiteral("image/png"));
+        res.insert(QStringLiteral("untrusted"), AuthReadPolicy::buildUntrustedMeta(normUrl,
+            { QStringLiteral("url"), QStringLiteral("png_base64") }));
         res.insert(QStringLiteral("png_base64"), QString::fromLatin1(pngBytes.toBase64()));
         return res;
     };
@@ -4322,7 +4239,7 @@ void AgentBridgeService::handleScreenshot(QJsonObject const& cmdObj, CompletionC
 
         QString const viewCheckUrl = viewCheck.normalizedUrl;
         QString const probeScript = buildCaptchaProbeScript(viewCheck.host);
-        view->evaluateJavaScript(probeScript, [safeThis, checkedView, probeOpId, target, viewCheckUrl, encodeScreenshotJson, opWoke](QString const& rawJson) {
+        view->evaluateJavaScriptIsolated(probeScript, [safeThis, checkedView, probeOpId, target, viewCheckUrl, encodeScreenshotJson, opWoke](QString const& rawJson) {
             if (!safeThis)
                 return;
             auto owned = safeThis->takePendingOp(probeOpId);
@@ -4609,6 +4526,8 @@ void AgentBridgeService::handleCrashes(QJsonObject const& cmdObj, CompletionCall
     QJsonObject res;
     res.insert(QStringLiteral("ok"), true);
     res.insert(QStringLiteral("status"), QStringLiteral("ok"));
+    res.insert(QStringLiteral("untrusted"), AuthReadPolicy::buildUntrustedMeta(QStringLiteral("crash_log"),
+        { QStringLiteral("crashes[].site"), QStringLiteral("crashes[].engine_output") }));
     res.insert(
         QStringLiteral("crashes"),
         CrashLogStore::instance()->toAgentJsonArray(
@@ -4711,7 +4630,7 @@ std::optional<QJsonObject> AgentBridgeService::validateActionReply(
         return {};
     }
     if (blocked == QStringLiteral("cross_origin_iframe")
-        || ((action == Action::Fill || action == Action::Type) && blocked == QStringLiteral("sensitive_field_blocked"))) {
+        || blocked == QStringLiteral("sensitive_field_blocked") || blocked == QStringLiteral("external_protocol")) {
         QString const fallback = key ? QStringLiteral("Refusing to send keys into an embedded frame.") : QString();
         finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("denied"), blocked, obj.value(QStringLiteral("message")).toString(fallback), target.spaceName));
@@ -4723,14 +4642,14 @@ std::optional<QJsonObject> AgentBridgeService::validateActionReply(
         QJsonObject res = AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("error"), obj.value(QStringLiteral("error")).toString(verb + QStringLiteral("_failed")),
             obj.value(QStringLiteral("message")).toString(), target.spaceName);
+        res.insert(QStringLiteral("untrusted"), AuthReadPolicy::buildUntrustedMeta(target.tabUrl,
+            { QStringLiteral("message"), QStringLiteral("choices") }));
         if (action == Action::Fill) {
             QJsonArray choices;
             for (QJsonValue const& choice : obj.value(QStringLiteral("choices")).toArray())
                 choices.append(AuthReadPolicy::stripControlChars(choice.toString(), false));
             if (!choices.isEmpty()) {
                 res.insert(QStringLiteral("choices"), choices);
-                res.insert(QStringLiteral("untrusted"),
-                    AuthReadPolicy::buildUntrustedMeta(AuthReadPolicy::sanitizePublicUrl(obj.value(QStringLiteral("href")).toString()), { QStringLiteral("choices") }));
             }
         }
         finishOpById(opId, res);
@@ -4770,7 +4689,7 @@ void AgentBridgeService::finishActionSuccess(quint64 opId, ResolvedTarget const&
     }
     res.insert(
         QStringLiteral("untrusted"),
-        AuthReadPolicy::buildUntrustedMeta(pubUrl, { QStringLiteral("title") }));
+        AuthReadPolicy::buildUntrustedMeta(pubUrl, { QStringLiteral("title"), QStringLiteral("url"), QStringLiteral("name"), QStringLiteral("tag") }));
     if (obj.value(QStringLiteral("captcha_state")).toString() == QStringLiteral("widget")) {
         bool const attn = requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
         AuthReadPolicy::attachVisibleCaptchaNotice(res, attn);
@@ -4783,7 +4702,7 @@ void AgentBridgeService::evaluateAction(RavelWebViewItem* view, QString const& s
 {
     QPointer<AgentBridgeService> safeThis(this);
     QPointer<RavelWebViewItem> safeView(view);
-    view->evaluateJavaScript(script, [safeThis, safeView, opId, target, navGenBefore, action, keyName, typedLength](QString const& rawJson) {
+    view->evaluateJavaScriptIsolated(script, [safeThis, safeView, opId, target, navGenBefore, action, keyName, typedLength](QString const& rawJson) {
         if (!safeThis || !safeThis->findOpById(opId))
             return;
         // Keys stay bound to the view that received the activation script.
@@ -4842,7 +4761,13 @@ void AgentBridgeService::handleClick(QJsonObject const& cmdObj, CompletionCallba
     }
 
     QString const refId = cmdObj.value(QStringLiteral("ref")).toString().trimmed();
-    QString const selector = cmdObj.value(QStringLiteral("selector")).toString().trimmed();
+    auto const selectorValue = cmdObj.value(QStringLiteral("selector"));
+    QString const selector = selectorValue.toString();
+    if (!selectorValue.isUndefined() && !selectorValue.isNull() && !AuthReadPolicy::validateAgentCssSelector(selector)) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(QStringLiteral("error"), QStringLiteral("invalid_selector"),
+            QStringLiteral("Use a simple CSS selector or a snapshot ref."), target.spaceName));
+        return;
+    }
     if (refId.isEmpty() && selector.isEmpty()) {
         callback(AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("error"),
@@ -4863,6 +4788,10 @@ void AgentBridgeService::handleClick(QJsonObject const& cmdObj, CompletionCallba
             return;
         if (auto const* liveTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr; liveTab && liveTab->leftForUser) {
             wrappedCb(buildLeftForUserReadOnlyJson(target.spaceName));
+            return;
+        }
+        if (QString const liveUrl = view->url(); AuthReadPolicy::isLoginOrSsoUrl(liveUrl)) {
+            wrappedCb(buildSignInRequiredJson(target.spaceName, AuthReadPolicy::sanitizePublicUrl(liveUrl), safeThis->requestSignInAttention(target)));
             return;
         }
         quint64 const navGenBefore = view->navigationGeneration();
@@ -4891,7 +4820,13 @@ void AgentBridgeService::handleUpload(QJsonObject const& cmdObj, CompletionCallb
     }
 
     QString const refId = cmdObj.value(QStringLiteral("ref")).toString().trimmed();
-    QString const selector = cmdObj.value(QStringLiteral("selector")).toString().trimmed();
+    auto const selectorValue = cmdObj.value(QStringLiteral("selector"));
+    QString const selector = selectorValue.toString();
+    if (!selectorValue.isUndefined() && !selectorValue.isNull() && !AuthReadPolicy::validateAgentCssSelector(selector)) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(QStringLiteral("error"), QStringLiteral("invalid_selector"),
+            QStringLiteral("Use a simple CSS selector or a snapshot ref."), target.spaceName));
+        return;
+    }
     if (refId.isEmpty() && selector.isEmpty()) {
         callback(AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("error"),
@@ -4952,6 +4887,10 @@ void AgentBridgeService::handleUpload(QJsonObject const& cmdObj, CompletionCallb
             wrappedCb(buildLeftForUserReadOnlyJson(target.spaceName));
             return;
         }
+        if (QString const liveUrl = view->url(); AuthReadPolicy::isLoginOrSsoUrl(liveUrl)) {
+            wrappedCb(buildSignInRequiredJson(target.spaceName, AuthReadPolicy::sanitizePublicUrl(liveUrl), safeThis->requestSignInAttention(target)));
+            return;
+        }
         quint64 const navGenBefore = view->navigationGeneration();
         safeThis->markTabAgentDriven(target.tabId);
 
@@ -4965,7 +4904,7 @@ void AgentBridgeService::handleUpload(QJsonObject const& cmdObj, CompletionCallb
         safeThis->registerPendingOp(std::move(op));
 
         QString const prepareScript = buildUploadPrepareScript(refId, selector, target.expectedHost);
-        view->evaluateJavaScript(prepareScript, [safeThis, opId, target, navGenBefore, approvedFiles](QString const& rawJson) {
+        auto activate = [safeThis, opId, target, navGenBefore, approvedFiles](QString const& rawJson) {
             if (!safeThis || !safeThis->findOpById(opId))
                 return;
             auto* curView = safeThis->m_tabManager ? safeThis->m_tabManager->webViewForTab(target.tabId) : nullptr;
@@ -5098,7 +5037,7 @@ void AgentBridgeService::handleUpload(QJsonObject const& cmdObj, CompletionCallb
                         res.insert(QStringLiteral("warnings"), QJsonArray::fromStringList(pickerRes.acceptedTypeWarnings));
                     res.insert(
                         QStringLiteral("untrusted"),
-                        AuthReadPolicy::buildUntrustedMeta(pubUrl, { QStringLiteral("title") }));
+                        AuthReadPolicy::buildUntrustedMeta(pubUrl, { QStringLiteral("title"), QStringLiteral("url"), QStringLiteral("name"), QStringLiteral("tag") }));
                     if (uploadCaptchaState == QStringLiteral("widget")) {
                         bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                         AuthReadPolicy::attachVisibleCaptchaNotice(res, attn);
@@ -5112,8 +5051,8 @@ void AgentBridgeService::handleUpload(QJsonObject const& cmdObj, CompletionCallb
                 }
                 // FIFO barrier: by the time this JS roundtrip completes on the same WebContent
                 // channel, file_picker_closed has populated input.files and fired change events.
-                viewNow->evaluateJavaScript(
-                    QStringLiteral("JSON.stringify({ href: '' + location.href, title: '' + document.title })"),
+                viewNow->evaluateJavaScriptIsolated(
+                    QStringLiteral("JSON.stringify({ href: '' + location.href, title: Object.getOwnPropertyDescriptor(Document.prototype,'title').get.call(document) })"),
                     [safeThis, opId, target, navGenBefore, preHref, preTitle, finalizeReply](QString const& syncJson) {
                         if (!safeThis || !safeThis->findOpById(opId))
                             return;
@@ -5236,7 +5175,20 @@ void AgentBridgeService::handleUpload(QJsonObject const& cmdObj, CompletionCallb
             double const cx = obj.value(QStringLiteral("cx")).toDouble(0.0);
             double const cy = obj.value(QStringLiteral("cy")).toDouble(0.0);
             curView->sendAgentPointerClickCss(cx, cy);
-        }, safeThis->effectiveJsEvalTimeoutMs());
+        };
+        view->evaluateJavaScriptIsolated(prepareScript,
+            [safeThis, opId, target, navGenBefore, refId, selector, activate](QString const& raw) {
+                if (!safeThis || !safeThis->findOpById(opId))
+                    return;
+                auto* current = safeThis->m_tabManager ? safeThis->m_tabManager->webViewForTab(target.tabId) : nullptr;
+                if (!current || current->navigationGeneration() != navGenBefore
+                    || !QJsonDocument::fromJson(raw.toUtf8()).object().value(QStringLiteral("ok")).toBool()) {
+                    activate(raw);
+                    return;
+                }
+                current->evaluateJavaScriptIsolated(buildUploadPrepareScript(refId, selector, target.expectedHost, true),
+                    activate, safeThis->effectiveJsEvalTimeoutMs());
+            }, safeThis->effectiveJsEvalTimeoutMs());
     });
 }
 
@@ -5249,7 +5201,13 @@ void AgentBridgeService::handleFill(QJsonObject const& cmdObj, CompletionCallbac
     }
 
     QString const refId = cmdObj.value(QStringLiteral("ref")).toString().trimmed();
-    QString const selector = cmdObj.value(QStringLiteral("selector")).toString().trimmed();
+    auto const selectorValue = cmdObj.value(QStringLiteral("selector"));
+    QString const selector = selectorValue.toString();
+    if (!selectorValue.isUndefined() && !selectorValue.isNull() && !AuthReadPolicy::validateAgentCssSelector(selector)) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(QStringLiteral("error"), QStringLiteral("invalid_selector"),
+            QStringLiteral("Use a simple CSS selector or a snapshot ref."), target.spaceName));
+        return;
+    }
     if (refId.isEmpty() && selector.isEmpty()) {
         callback(AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("error"),
@@ -5279,6 +5237,10 @@ void AgentBridgeService::handleFill(QJsonObject const& cmdObj, CompletionCallbac
             return;
         if (auto const* liveTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr; liveTab && liveTab->leftForUser) {
             wrappedCb(buildLeftForUserReadOnlyJson(target.spaceName));
+            return;
+        }
+        if (QString const liveUrl = view->url(); AuthReadPolicy::isLoginOrSsoUrl(liveUrl)) {
+            wrappedCb(buildSignInRequiredJson(target.spaceName, AuthReadPolicy::sanitizePublicUrl(liveUrl), safeThis->requestSignInAttention(target)));
             return;
         }
         quint64 const navGenBefore = view->navigationGeneration();
@@ -5326,6 +5288,10 @@ void AgentBridgeService::handleType(QJsonObject const& cmdObj, CompletionCallbac
             return;
         if (auto const* liveTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr; liveTab && liveTab->leftForUser) {
             wrappedCb(buildLeftForUserReadOnlyJson(target.spaceName));
+            return;
+        }
+        if (QString const liveUrl = view->url(); AuthReadPolicy::isLoginOrSsoUrl(liveUrl)) {
+            wrappedCb(buildSignInRequiredJson(target.spaceName, AuthReadPolicy::sanitizePublicUrl(liveUrl), safeThis->requestSignInAttention(target)));
             return;
         }
         quint64 const navGenBefore = view->navigationGeneration();
@@ -5385,54 +5351,9 @@ void AgentBridgeService::handleKey(QJsonObject const& cmdObj, CompletionCallback
         op->callback = std::move(wrappedCb);
         safeThis->registerPendingOp(std::move(op));
 
-        QPointer<RavelWebViewItem> safeView(view);
-        bool const isActivationKey = (keyName == QStringLiteral("Enter") || keyName == QStringLiteral("Space"));
-        if (isActivationKey) {
-            // RAV-11: NEVER dispatch Space/Enter as trusted engine input for agent keys.
-            // Synthesize them synchronously on the already-checked top-document element so
-            // poisoned helpers, closed shadow roots, and check-then-act focus races cannot
-            // redirect the key into a CAPTCHA iframe.
-            safeThis->evaluateAction(view, buildKeyActionScript(target.expectedHost, keyName),
-                opId, target, navGenBefore, Action::Key, keyName);
-            return;
-        }
-
-        view->evaluateJavaScript(
-            buildGuardProbeScript(target.expectedHost, QString(), QString(), /*checkActiveCaptcha=*/true, keyName),
-            [safeThis, safeView, opId, target, keyName, navGenBefore](QString const& rawJson) {
-                if (!safeThis || !safeThis->findOpById(opId))
-                    return;
-                if (!safeView || safeView->navigationGeneration() != navGenBefore) {
-                    safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                        QStringLiteral("denied"),
-                        QStringLiteral("domain_not_allowed"),
-                        QStringLiteral("Tab navigated before key press."),
-                        target.spaceName));
-                    return;
-                }
-                if (!safeThis->isTabAuthAllowed(target.tabId, target.spaceId)) {
-                    safeThis->finishOpById(opId, buildAuthNotAllowedJson(target.spaceName));
-                    return;
-                }
-                auto const reply = safeThis->validateActionReply(opId, target, Action::KeyProbe, rawJson);
-                if (!reply)
-                    return;
-                if (QString const liveUrl = safeView->url(); AuthReadPolicy::isLoginOrSsoUrl(liveUrl)) {
-                    safeThis->finishOpById(opId, buildSignInRequiredJson(target.spaceName, AuthReadPolicy::sanitizePublicUrl(liveUrl), safeThis->requestSignInAttention(target)));
-                    return;
-                }
-                if (!safeView->dispatchAutomationKey(keyName)) {
-                    safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                        QStringLiteral("error"),
-                        QStringLiteral("key_failed"),
-                        QStringLiteral("Failed to dispatch key event to tab."),
-                        target.spaceName));
-                    return;
-                }
-
-                safeThis->finishActionSuccess(opId, target, Action::KeyProbe, *reply, safeView->url(), safeView->title(), keyName);
-            },
-            safeThis->effectiveJsEvalTimeoutMs());
+        // Synthetic DOM keys never grant transient user activation.
+        safeThis->evaluateAction(view, buildKeyActionScript(target.expectedHost, keyName),
+            opId, target, navGenBefore, Action::Key, keyName);
     });
 }
 
@@ -5515,7 +5436,13 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
         }
     }
 
-    QString const selector = cmdObj.value(QStringLiteral("selector")).toString().trimmed();
+    auto const selectorValue = cmdObj.value(QStringLiteral("selector"));
+    QString const selector = selectorValue.toString();
+    if (!selectorValue.isUndefined() && !selectorValue.isNull() && !AuthReadPolicy::validateAgentCssSelector(selector)) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(QStringLiteral("error"), QStringLiteral("invalid_selector"),
+            QStringLiteral("Use a simple CSS selector or a snapshot ref."), target.spaceName));
+        return;
+    }
     QString const text = cmdObj.value(QStringLiteral("text")).toString();
     bool const hasMs = cmdObj.contains(QStringLiteral("ms")) && !cmdObj.value(QStringLiteral("ms")).isNull();
     int const ms = std::clamp(cmdObj.value(QStringLiteral("ms")).toInt(0), 0, kMaxWaitMs);
@@ -5646,7 +5573,7 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
                 res.insert(QStringLiteral("waited_ms"), static_cast<qint64>(curOp->elapsed.elapsed()));
                 res.insert(
                     QStringLiteral("untrusted"),
-                    AuthReadPolicy::buildUntrustedMeta(pubUrl, { QStringLiteral("title") }));
+                    AuthReadPolicy::buildUntrustedMeta(pubUrl, { QStringLiteral("title"), QStringLiteral("url"), QStringLiteral("name"), QStringLiteral("tag") }));
                 safeThis->finishOpById(opId, res);
                 });
             });
@@ -5731,7 +5658,7 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
 
             curOp->pollInFlight = true;
             QString const probeScript = buildGuardProbeScript(recheck.host, curOp->selector, curOp->text);
-            curView->evaluateJavaScript(probeScript, [safeThis, opId, target](QString const& rawJson) {
+            curView->evaluateJavaScriptIsolated(probeScript, [safeThis, opId, target](QString const& rawJson) {
                 if (!safeThis)
                     return;
                 PendingOp* opNow = safeThis->findOpById(opId);
@@ -5804,7 +5731,7 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
                     res.insert(QStringLiteral("waited_ms"), static_cast<qint64>(opNow->elapsed.elapsed()));
                     res.insert(
                         QStringLiteral("untrusted"),
-                        AuthReadPolicy::buildUntrustedMeta(pubUrl, { QStringLiteral("title") }));
+                        AuthReadPolicy::buildUntrustedMeta(pubUrl, { QStringLiteral("title"), QStringLiteral("url"), QStringLiteral("name"), QStringLiteral("tag") }));
                     if (obj.value(QStringLiteral("captcha_state")).toString() == QStringLiteral("widget")) {
                         bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                         AuthReadPolicy::attachVisibleCaptchaNotice(res, attn);
@@ -6321,6 +6248,7 @@ void AgentBridgeService::handleLeaveForUser(QJsonObject const& cmdObj, Completio
     res.insert(QStringLiteral("tab_id"), tabId);
     res.insert(QStringLiteral("space"), spaceName);
     res.insert(QStringLiteral("space_id"), spaceId);
+    res.insert(QStringLiteral("untrusted"), AuthReadPolicy::buildUntrustedMeta(updated ? updated->url : QString(), { QStringLiteral("url") }));
     res.insert(QStringLiteral("url"), updated ? AuthReadPolicy::sanitizePublicUrl(updated->url) : QString());
     res.insert(QStringLiteral("left_for_user"), true);
     if (updated && !updated->leftByAgent.isEmpty())

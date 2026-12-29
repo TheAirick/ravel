@@ -14,11 +14,197 @@ namespace Ravel {
 // Shared prompt-injection / hidden-text visibility & invisible-character hygiene helper
 // injected into HeadlessRunner (RAV-10), AuthReadService (RAV-37), and AgentBridgeService (RAV-42).
 // Single source of truth for RAV-42 §4.2 rules.
-#define RAVEL_TEXT_VISIBILITY_HELPER_JS R"RAVEL_VIS_JS(
+// The isolated world has pristine JavaScript prototypes, but named controls
+// still override properties on Document and HTMLFormElement. Resolve WebIDL
+// members on prototypes, including for another same-origin document.
+#define RAVEL_SAFE_DOM_JS R"RAVEL_SAFE(
+    const __S = (() => {
+        const apply = Reflect.apply;
+        const descriptor = Object.getOwnPropertyDescriptor;
+        const cache = new Map();
+        const member = (obj, key) => {
+            const proto = Object.getPrototypeOf(obj);
+            if (!cache.has(proto)) cache.set(proto, new Map());
+            const members = cache.get(proto);
+            if (!members.has(key)) {
+                for (let p = proto; p; p = Object.getPrototypeOf(p)) {
+                    const d = descriptor(p, key);
+                    if (d) { members.set(key, d); break; }
+                }
+            }
+            return members.get(key);
+        };
+        const get = (obj, key) => {
+            const d = member(obj, key);
+            return d && d.get ? apply(d.get, obj, []) : undefined;
+        };
+        const call = (obj, key, ...args) => apply(member(obj,key).value, obj, args);
+        const set = (obj,key,value) => apply(member(obj,key).set, obj, [value]);
+        const has = (obj,key) => !!member(obj,key);
+        const type = descriptor(Node.prototype, 'nodeType').get;
+        const isDoc = root => root && apply(type,root,[]) === 9;
+        const byId = (root,id) => isDoc(root) ? apply(Document.prototype.getElementById,root,[id]) : call(root,'getElementById',id);
+        const key = Symbol.for('ravel-agent-internal');
+        if (!globalThis[key]) {
+            const state = { refs: new Map(), sensitive: new WeakSet(), roots: new WeakSet() };
+            const observe = root => {
+                if (!root || state.roots.has(root)) return;
+                state.roots.add(root);
+                const mark = el => {
+                    if (get(el,'type') === 'password') state.sensitive.add(el);
+                };
+                const scan = node => {
+                    if (apply(type,node,[]) === 1) mark(node);
+                    if (![1,9,11].includes(apply(type,node,[]))) return;
+                    for (const input of call(node,'querySelectorAll','input[type=password i]')) mark(input);
+                };
+                const observer = new MutationObserver(records => {
+                    for (const r of records) {
+                        if (r.attributeName === 'type') {
+                            if (String(r.oldValue).toLowerCase() === 'password') state.sensitive.add(r.target);
+                            mark(r.target);
+                        }
+                        for (const node of r.addedNodes) scan(node);
+                    }
+                });
+                observer.observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:['type'],attributeOldValue:true});
+                scan(root);
+            };
+            state.observe = observe;
+            Object.defineProperty(globalThis,key,{value:state});
+        }
+        return {get, set, has, call, byId, state:globalThis[key]};
+    })();
+)RAVEL_SAFE"
+
+#define RAVEL_TEXT_VISIBILITY_HELPER_JS RAVEL_SAFE_DOM_JS R"RAVEL_VIS_JS(
+    __S.state.observe(document);
+    const __deadline = Date.now() + 1500;
+    let __remainingNodes = 20000;
+    const __visibleCache = new WeakMap();
+    const __labelMaps = new WeakMap();
+    function ravelLabels(el) {
+        const root = __S.call(el,'getRootNode');
+        if (!__labelMaps.has(root)) {
+            const labels = new Map();
+            const nodes = __S.call(root,'querySelectorAll','label[for]');
+            for (let i = 0; i < Math.min(20000,nodes.length) && Date.now() < __deadline; ++i) {
+                const label = nodes[i];
+                const id = __S.call(label,'getAttribute','for');
+                if (!labels.has(id)) labels.set(id, []);
+                labels.get(id).push(label);
+            }
+            __labelMaps.set(root, labels);
+        }
+        return __labelMaps.get(root).get(__S.get(el,'id')) || [];
+    }
+    function ravelDeepActiveElement() {
+        let el = __S.get(document,'activeElement');
+        for (let depth = 0; el && depth < 16; ++depth) {
+            const root = __S.get(el,'shadowRoot');
+            if (!root) return el;
+            __S.state.observe(root);
+            const inner = __S.get(root,'activeElement');
+            if (!inner) return el;
+            el = inner;
+        }
+        if (el) throw new Error('Shadow depth exceeded');
+        return null;
+    }
+    function isSensitiveInput(el) {
+        if (!el || __S.get(el,'nodeType') !== 1) return false;
+        const tag = (__S.get(el,'tagName') || '').toLowerCase();
+        if (tag !== 'input' && tag !== 'textarea' && tag !== 'select' && !__S.get(el,'isContentEditable') && !__S.call(el,'hasAttribute','contenteditable'))
+            return false;
+        const seenSensitive = __S.state.sensitive;
+        const style = getComputedStyle(el);
+        if (/disc|circle|square/i.test([style.getPropertyValue('-webkit-text-security'),
+            style.getPropertyValue('text-security'), (__S.call(el,'getAttribute','style') || '').match(/(?:-webkit-)?text-security\s*:\s*(disc|circle|square)/i)].join(' ')))
+            return true;
+        if (seenSensitive && typeof seenSensitive.has === 'function' && seenSensitive.has(el))
+            return true;
+
+        const propType = ('' + (__S.get(el,'type') || '')).toLowerCase();
+        const attrType = ('' + (__S.call(el,'getAttribute','type') || '')).toLowerCase();
+        if (propType === 'password' || attrType === 'password') {
+            if (seenSensitive && typeof seenSensitive.add === 'function')
+                seenSensitive.add(el);
+            return true;
+        }
+        if (__S.call(el,'getAttribute','data-ravel-was-password') === 'true')
+            return true;
+
+        const ac = ('' + (__S.call(el,'getAttribute','autocomplete') || '')).toLowerCase();
+        if (ac) {
+            const tokens = ac.split(/\s+/);
+            const sensitiveAc = [
+                'current-password', 'new-password', 'one-time-code',
+                'cc-number', 'cc-csc', 'cc-exp', 'cc-exp-month', 'cc-exp-year',
+                'cc-name', 'cc-given-name', 'cc-additional-name', 'cc-family-name', 'cc-type'
+            ];
+            for (const t of tokens) {
+                if (sensitiveAc.indexOf(t) !== -1 || t.indexOf('cc-') === 0) {
+                    if (seenSensitive && typeof seenSensitive.add === 'function')
+                        seenSensitive.add(el);
+                    return true;
+                }
+            }
+        }
+
+        const labelTexts = [];
+        const extractLabelText = (lbl) => {
+            if (!lbl) return;
+            if (labelTexts.length >= 64 || Date.now() > __deadline) throw new Error('Label budget exhausted');
+            let txt = '';
+            const walker = __S.call(document,'createTreeWalker',lbl, NodeFilter.SHOW_TEXT);
+            let node;
+            while (txt.length < 4096 && (node = __S.call(walker,'nextNode'))) {
+                if (--__remainingNodes < 0 || Date.now() > __deadline) throw new Error('Label budget exhausted');
+                const parentTag = __S.get(node,'parentElement') ? (__S.get(__S.get(node,'parentElement'),'tagName') || '').toLowerCase() : '';
+                if (parentTag === 'option' || parentTag === 'select' || parentTag === 'script' || parentTag === 'style')
+                    continue;
+                txt += ' ' + (__S.get(node,'nodeValue') || '').slice(0,4096);
+            }
+            if (txt.trim()) labelTexts.push(txt.trim());
+        };
+        try {
+            if (ravelLabels(el).length) {
+                for (let i = 0; i < ravelLabels(el).length; ++i)
+                    extractLabelText(ravelLabels(el)[i]);
+            }
+            if (__S.has(el,'closest')) {
+                const wrapLbl = __S.call(el,'closest','label');
+                if (wrapLbl) extractLabelText(wrapLbl);
+            }
+            const labelledBy = ('' + (__S.call(el,'getAttribute','aria-labelledby') || '')).trim();
+            if (labelledBy.length > 1024) return true;
+            if (labelledBy) {
+                for (const lid of labelledBy.split(/\s+/)) {
+                    const refEl = __S.byId(__S.call(el, 'getRootNode'), lid);
+                    if (refEl) extractLabelText(refEl);
+                }
+            }
+        } catch (_) { return true; }
+
+        const hints = [
+            __S.call(el,'getAttribute','name') || '',
+            __S.call(el,'getAttribute','id') || '',
+            __S.call(el,'getAttribute','aria-label') || '',
+            __S.call(el,'getAttribute','placeholder') || '',
+            __S.call(el,'getAttribute','data-testid') || '',
+            labelTexts.join(' ')
+        ].join(' ').toLowerCase();
+        if (/(?:pass(?:word|code|phrase)?|\bpwd\b|one[-_\s]?time(?:[-_\s]?code)?|\botp\b|totp|\b2fa\b|\bmfa\b|\bcvv\b|\bcvc\b|\bcsc\b|security[-_\s]?code|card[-_\s]?num(?:ber)?|cc[-_\s]?(?:num|exp|csc|cvc|cvv)|credit[-_\s]?card|expir(?:y|ation)|\bssn\b|social[-_\s]?security|\bpin\b|secret|api[-_\s]?key|access[-_\s]?token|auth[-_\s]?token)/i.test(hints)) {
+            if (seenSensitive && typeof seenSensitive.add === 'function')
+                seenSensitive.add(el);
+            return true;
+        }
+        return false;
+    }
+
     let __hiddenFiltered = 0;
     const __hiddenCounted = (typeof WeakSet === 'function') ? new WeakSet() : null;
-    const __SECRET_QUERY_RE = /^(token|access_token|id_token|code|session|sessionid|sid|auth|key|api_key|sig|signature|password|pass|secret)$/i;
-    const __INVISIBLE_CHARS_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]|\uDB40[\uDC00-\uDC7F]/g;
+    const __INVISIBLE_CHARS_RE = /[\u00AD\u061C\uFE00-\uFE0F\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]|\uDB40[\uDC00-\uDC7F\uDD00-\uDDEF]/g;
 
     function ravelStripInvisible(str, keepNewlinesAndTabs) {
         let s = ('' + (str || '')).replace(__INVISIBLE_CHARS_RE, '');
@@ -35,19 +221,11 @@ namespace Ravel {
             const u = new URL(cleaned, (typeof location !== 'undefined' && location.href) ? location.href : undefined);
             u.username = '';
             u.password = '';
-            const toDelete = [];
-            for (const pair of u.searchParams.entries()) {
-                if (__SECRET_QUERY_RE.test(pair[0])) {
-                    toDelete.push(pair[0]);
-                }
-            }
-            for (const key of toDelete) {
-                u.searchParams.delete(key);
-            }
-            return ravelStripInvisible(u.toString(), false);
-        } catch (_) {
-            return cleaned;
-        }
+            if (!/^https?:$/.test(u.protocol)) return '';
+            u.search = '';
+            u.hash = '';
+            return ravelStripInvisible(u.toString(), false).slice(0,512);
+        } catch (_) { return ''; }
     }
 
     function ravelColorAlpha(colorStr) {
@@ -78,13 +256,13 @@ namespace Ravel {
     }
 
     function __ravelMarkHidden(el) {
-        if (!el || el.nodeType !== 1) return 'hidden';
-        if (el === document.body || el === document.documentElement) return 'hidden';
+        if (!el || __S.get(el,'nodeType') !== 1) return 'hidden';
+        if (el === __S.get(document,'body') || el === __S.get(document,'documentElement')) return 'hidden';
         if (__hiddenCounted) {
             if (!__hiddenCounted.has(el)) {
-                const txt = (el.textContent || '').trim();
-                const isCtrl = !!(el.matches && el.matches('a,button,input,textarea,select,summary'));
-                if (txt.length > 0 || isCtrl) {
+                const hasContent = !!__S.get(el,'firstChild');
+                const isCtrl = !!(__S.has(el,'matches') && __S.call(el,'matches','a,button,input,textarea,select,summary'));
+                if (hasContent || isCtrl) {
                     __hiddenCounted.add(el);
                     __hiddenFiltered++;
                 }
@@ -96,7 +274,7 @@ namespace Ravel {
     }
 
     function ravelIsClippedOrTiny(el, st) {
-        if (!el || !st || el === document.body || el === document.documentElement) return false;
+        if (!el || !st || false) return false;
         const clipNorm = ('' + (st.clip || '')).toLowerCase().replace(/,/g, ' ').replace(/\s+/g, ' ').trim();
         if (/^rect\(\s*0(?:px)?\s+0(?:px)?\s+0(?:px)?\s+0(?:px)?\s*\)$/.test(clipNorm)) {
             return true;
@@ -110,8 +288,8 @@ namespace Ravel {
         const ovY = ('' + (st.overflowY || '')).toLowerCase();
         const clipsX = ov === 'hidden' || ov === 'clip' || ovX === 'hidden' || ovX === 'clip';
         const clipsY = ov === 'hidden' || ov === 'clip' || ovY === 'hidden' || ovY === 'clip';
-        if ((clipsX || clipsY) && typeof el.getBoundingClientRect === 'function') {
-            const cr = el.getBoundingClientRect();
+        if ((clipsX || clipsY) && __S.has(el,'getBoundingClientRect')) {
+            const cr = __S.call(el,'getBoundingClientRect');
             if (cr && ((clipsX && cr.width <= 1) || (clipsY && cr.height <= 1))) {
                 return true;
             }
@@ -120,11 +298,11 @@ namespace Ravel {
     }
 
     function ravelHasZeroTransform(el, st) {
-        if (!el || !st || el === document.body || el === document.documentElement) return false;
+        if (!el || !st || false) return false;
         const tr = ('' + (st.transform || '')).trim().toLowerCase();
         if (!tr || tr === 'none') return false;
-        if (typeof el.getBoundingClientRect === 'function') {
-            const cr = el.getBoundingClientRect();
+        if (__S.has(el,'getBoundingClientRect')) {
+            const cr = __S.call(el,'getBoundingClientRect');
             if (cr && (cr.width <= 0.5 || cr.height <= 0.5)) return true;
         }
         const m2 = /^matrix\(\s*([^,]+),\s*([^,]+),\s*([^,]+),\s*([^,]+),/.exec(tr);
@@ -159,51 +337,60 @@ namespace Ravel {
     }
 
     function ravelElementInkHidden(el) {
-        if (!el || el.nodeType !== 1 || el === document.body || el === document.documentElement) return false;
-        if (typeof getComputedStyle !== 'function') return false;
+        if (!el || __S.get(el,'nodeType') !== 1) return false;
+        if (__S.get(el,'tagName') === 'DETAILS' && !__S.get(el,'open')) return true;
+        if (typeof getComputedStyle !== 'function') return true;
         try {
             const st = getComputedStyle(el);
             if (!st) return false;
             const fs = parseFloat(st.fontSize);
-            if (!Number.isNaN(fs) && fs < 2) return true;
+            if (!Number.isNaN(fs) && fs < 4) return true;
             const bgClip = ('' + (st.backgroundClip || (st.getPropertyValue ? st.getPropertyValue('background-clip') : '') || '')).toLowerCase();
             const wkBgClip = ('' + (st.webkitBackgroundClip || (st.getPropertyValue ? st.getPropertyValue('-webkit-background-clip') : '') || '')).toLowerCase();
             const bgImg = ('' + (st.backgroundImage || (st.getPropertyValue ? st.getPropertyValue('background-image') : '') || '')).toLowerCase().trim();
             const isGradientText = (bgClip.indexOf('text') !== -1 || wkBgClip.indexOf('text') !== -1)
                 && bgImg.length > 0 && bgImg !== 'none';
             if (!isGradientText && ravelColorAlpha(st.color) < 0.05) return true;
-        } catch (_) {}
+            if (!isGradientText) {
+                for (let p = el, n = 0; p && n < 64; p = __S.get(p,'parentElement'), n++) {
+                    const bg = getComputedStyle(p);
+                    if (bg.backgroundImage && bg.backgroundImage !== 'none') break;
+                    if (ravelColorAlpha(bg.backgroundColor) > 0.95)
+                        return st.color === bg.backgroundColor;
+                    if (!__S.get(p,'parentElement') && st.color === 'rgb(255, 255, 255)') return true;
+                }
+            }
+        } catch (_) { return true; }
         return false;
     }
 
     function ravelTextVisibility(el) {
-        if (!el || el.nodeType !== 1) return 'hidden';
-        const tag = (el.tagName || '').toUpperCase();
+        if (!el || Date.now() > __deadline) return 'hidden';
+        if (!__visibleCache.has(el)) __visibleCache.set(el, ravelCheckVisibility(el));
+        return __visibleCache.get(el);
+    }
+    function ravelCheckVisibility(el) {
+        if (!el || __S.get(el,'nodeType') !== 1) return 'hidden';
+        const tag = (__S.get(el,'tagName') || '').toUpperCase();
         if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE' || tag === 'HEAD') {
             return 'hidden';
         }
-        if (el === document.body || el === document.documentElement) {
-            if (el.hidden || (el.getAttribute && el.getAttribute('aria-hidden') === 'true')) return 'hidden';
-            if (typeof getComputedStyle === 'function') {
-                try {
-                    const bs = getComputedStyle(el);
-                    if (bs && (bs.display === 'none' || bs.visibility === 'hidden' || bs.visibility === 'collapse'))
-                        return 'hidden';
-                } catch (_) {}
-            }
-            return 'visible';
-        }
-
         let opacityProduct = 1.0;
         let cur = el;
-        while (cur && cur.nodeType === 1) {
-            if (cur.hidden || (cur.hasAttribute && cur.hasAttribute('hidden'))) {
+        let depth = 0;
+        while (cur && __S.get(cur,'nodeType') === 1) {
+            if (++depth > 64) return 'hidden';
+            if (__S.get(cur,'tagName') === 'OPTION' || (__S.get(cur,'tagName') === 'INPUT' && __S.get(cur,'type') === 'hidden')) return 'hidden';
+            const parent = __S.get(cur,'parentElement');
+            if (parent && __S.get(parent,'tagName') === 'DETAILS' && !__S.get(parent,'open') && __S.get(cur,'tagName') !== 'SUMMARY')
+                return __ravelMarkHidden(cur);
+            if (__S.get(cur,'hidden') || (__S.has(cur,'hasAttribute') && __S.call(cur,'hasAttribute','hidden'))) {
                 return __ravelMarkHidden(cur);
             }
-            if (cur.inert || (cur.hasAttribute && cur.hasAttribute('inert'))) {
+            if (__S.get(cur,'inert') || (__S.has(cur,'hasAttribute') && __S.call(cur,'hasAttribute','inert'))) {
                 return __ravelMarkHidden(cur);
             }
-            if (cur.getAttribute && cur.getAttribute('aria-hidden') === 'true') {
+            if (__S.has(cur,'getAttribute') && __S.call(cur,'getAttribute','aria-hidden') === 'true') {
                 return __ravelMarkHidden(cur);
             }
             if (typeof getComputedStyle === 'function') {
@@ -238,21 +425,26 @@ namespace Ravel {
                     }
                 } catch (_) {}
             }
-            if (cur === document.body) break;
-            cur = cur.parentElement;
+
+            cur = __S.get(cur,'parentElement') || __S.get(__S.call(cur,'getRootNode'),'host');
         }
 
+        if (el === __S.get(document,'body') || el === __S.get(document,'documentElement')) return 'visible';
         // Leaf invisible-ink check (containers with children may reset font-size:0 for inline-block layout;
         // direct text nodes under such containers are filtered by ravelElementInkHidden).
-        if ((!el.children || el.children.length === 0) && ravelElementInkHidden(el)) {
+        if ((!__S.get(el,'children') || __S.get(el,'children').length === 0) && ravelElementInkHidden(el)) {
             return __ravelMarkHidden(el);
         }
 
         // Offscreen bounding rect check.
-        if (typeof el.getBoundingClientRect === 'function') {
+        if (__S.has(el,'getBoundingClientRect')) {
             try {
-                const r = el.getBoundingClientRect();
+                const r = __S.call(el,'getBoundingClientRect');
                 if (r) {
+                    if ((r.width <= 0 || r.height <= 0) && getComputedStyle(el).display !== 'contents')
+                        return __ravelMarkHidden(el);
+                    if (tag === 'IMG' && (r.width < 16 || r.height < 16
+                        || ['width','height'].some(k => __S.call(el,'hasAttribute',k) && parseFloat(__S.call(el,'getAttribute',k)) < 16))) return __ravelMarkHidden(el);
                     const sx = window.scrollX || window.pageXOffset || 0;
                     const sy = window.scrollY || window.pageYOffset || 0;
                     const dl = r.left + sx;
@@ -262,10 +454,10 @@ namespace Ravel {
                     if (dr < 0 || db < 0) {
                         return __ravelMarkHidden(el);
                     }
-                    const de = document.documentElement;
-                    const bd = document.body;
-                    const maxW = Math.max(de ? de.scrollWidth : 0, bd ? bd.scrollWidth : 0, window.innerWidth || 0);
-                    const maxH = Math.max(de ? de.scrollHeight : 0, bd ? bd.scrollHeight : 0, window.innerHeight || 0);
+                    const de = __S.get(document,'documentElement');
+                    const bd = __S.get(document,'body');
+                    const maxW = Math.max(de ? __S.get(de,'scrollWidth') : 0, bd ? __S.get(bd,'scrollWidth') : 0, window.innerWidth || 0);
+                    const maxH = Math.max(de ? __S.get(de,'scrollHeight') : 0, bd ? __S.get(bd,'scrollHeight') : 0, window.innerHeight || 0);
                     if ((r.width > 0 || r.height > 0) && maxW > 0 && maxH > 0) {
                         if (dr <= 0 || db <= 0 || dl >= maxW || dt >= maxH) {
                             return __ravelMarkHidden(el);
@@ -278,148 +470,83 @@ namespace Ravel {
         return 'visible';
     }
 
-    function ravelExtractVisibleText(rootEl) {
-        if (!rootEl) return '';
-        const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'HEAD']);
-        function walk(node) {
-            if (!node) return '';
-            if (node.nodeType === 3) {
-                const parent = node.parentElement;
-                if (parent && ravelElementInkHidden(parent)) {
-                    __ravelMarkHidden(parent);
-                    return '';
-                }
-                return node.nodeValue || '';
+    function ravelExtractVisibleText(rootEl, maxLen = 512000, exclude = null) {
+        let out = '';
+        function walk(node, depth) {
+            if (!node || node === exclude || depth > 64 || --__remainingNodes < 0 || Date.now() > __deadline) return;
+            if (__S.get(node,'nodeType') === 3) {
+                if (!ravelElementInkHidden(__S.get(node,'parentElement')))
+                    out += ' ' + (__S.get(node,'nodeValue') || '').slice(0,maxLen-out.length);
+                return;
             }
-            if (node.nodeType !== 1) return '';
-            const tag = (node.tagName || '').toUpperCase();
-            if (SKIP.has(tag)) return '';
-            if (node !== rootEl && ravelTextVisibility(node) !== 'visible') return '';
-            if (tag === 'BR') return ' ';
-            let out = '';
-            for (const ch of Array.from(node.childNodes || [])) {
-                const piece = walk(ch);
-                if (piece) out += (out && !out.endsWith(' ') && !piece.startsWith(' ') ? ' ' : '') + piece;
-            }
-            return out;
+            if (__S.get(node,'nodeType') !== 1 || /^(SCRIPT|STYLE|TEMPLATE|HEAD|NOSCRIPT|SVG|INPUT|TEXTAREA|SELECT|OPTION)$/.test(__S.get(node,'tagName'))
+                || isSensitiveInput(node) || ravelTextVisibility(node) !== 'visible') return;
+            for (let ch = __S.get(node,'firstChild'); ch && out.length < maxLen && __remainingNodes > 0; ch = __S.get(ch,'nextSibling'))
+                walk(ch, depth+1);
         }
-        return ravelStripInvisible(walk(rootEl), false).replace(/\s+/g, ' ').trim();
+        walk(rootEl,0);
+        return ravelStripInvisible(out,false).replace(/\s+/g,' ').trim();
     }
-
-    function ravelCountHiddenTextElements(rootEl) {
-        if (!rootEl) return;
-        const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'HEAD']);
-        let visited = 0;
-        const MAX_SCAN = 2500;
-        function walk(el) {
-            if (!el || el.nodeType !== 1 || visited >= MAX_SCAN) return;
-            visited++;
-            const tag = (el.tagName || '').toUpperCase();
-            if (SKIP.has(tag)) return;
-            if (el !== document.body && el !== document.documentElement) {
-                if (ravelTextVisibility(el) !== 'visible') return;
-                if (ravelElementInkHidden(el)) {
-                    for (const cn of Array.from(el.childNodes || [])) {
-                        if (cn.nodeType === 3 && (cn.nodeValue || '').trim().length > 0) {
-                            __ravelMarkHidden(el);
-                            break;
-                        }
-                    }
-                }
-            }
-            for (const child of Array.from(el.children || [])) {
-                walk(child);
-                if (visited >= MAX_SCAN) break;
-            }
-        }
-        walk(rootEl);
-    }
-    // What an element is called: for the snapshot, and for the check that keeps assistants off a challenge.
     function ravelCleanText(str, maxLen) {
-        const s = ravelStripInvisible(str, false);
-        return maxLen && s.length > maxLen ? s.slice(0, maxLen) : s;
+        return ravelStripInvisible(String(str || '').slice(0,maxLen || 512000), false);
     }
     function ravelLabelAccessibleText(lbl, excludeEl, maxLen) {
-        if (!lbl || lbl.nodeType !== 1) return '';
-        const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'HEAD', 'INPUT', 'TEXTAREA', 'SELECT', 'OPTION']);
-        function walk(node) {
-            if (!node) return '';
-            if (node.nodeType === 3) return node.nodeValue || '';
-            if (node.nodeType !== 1) return '';
-            if (excludeEl && node === excludeEl) return '';
-            const tag = (node.tagName || '').toUpperCase();
-            if (SKIP.has(tag)) return '';
-            if (node.hidden || (node.hasAttribute && node.hasAttribute('hidden'))) return '';
-            if (node.inert || (node.hasAttribute && node.hasAttribute('inert'))) return '';
-            if (node.getAttribute && node.getAttribute('aria-hidden') === 'true') return '';
-            if (typeof getComputedStyle === 'function') {
-                try {
-                    const st = getComputedStyle(node);
-                    if (st) {
-                        if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse') return '';
-                        const op = parseFloat(st.opacity);
-                        if (!Number.isNaN(op) && op <= 0.05) return '';
-                        const fs = parseFloat(st.fontSize);
-                        if (!Number.isNaN(fs) && fs < 2) return '';
-                        if (ravelColorAlpha(st.color) < 0.05) return '';
-                    }
-                } catch (_) {}
-            }
-            let out = '';
-            for (const ch of Array.from(node.childNodes || [])) {
-                const piece = walk(ch);
-                if (piece) out += (out && !out.endsWith(' ') && !piece.startsWith(' ') ? ' ' : '') + piece;
-            }
-            return out;
-        }
-        return ravelCleanText(walk(lbl), maxLen || 160);
+        return ravelExtractVisibleText(lbl, maxLen || 160, excludeEl);
     }
     function ravelAccessibleName(el) {
-        const aria = ravelCleanText(el.getAttribute('aria-label') || '', 160);
+        const kind = __S.get(el,'tagName');
+        if (!/^(INPUT|TEXTAREA|SELECT)$/.test(kind) && !isSensitiveInput(el)) {
+            const visible = ravelExtractVisibleText(el,160);
+            if (visible) return {name:visible,nameSource:''};
+        }
+        const aria = ravelCleanText(__S.call(el,'getAttribute','aria-label') || '', 160);
         if (aria) return { name: aria, nameSource: 'aria' };
-        const root = (typeof el.getRootNode === 'function' ? el.getRootNode() : document) || document;
-        const labelledBy = ravelCleanText(el.getAttribute('aria-labelledby') || '', 120);
+        const root = (__S.has(el,'getRootNode') ? __S.call(el,'getRootNode') : document) || document;
+        const labelledBy = ravelCleanText(__S.call(el,'getAttribute','aria-labelledby') || '', 120);
         if (labelledBy) {
             const parts = labelledBy.split(/\s+/).map(id => {
-                const refEl = (typeof root.getElementById === 'function' ? root.getElementById(id) : null) || document.getElementById(id);
+                const refEl = __S.byId(root,id);
                 return refEl ? ravelLabelAccessibleText(refEl, el) : '';
             }).filter(Boolean);
             if (parts.length > 0) return { name: parts.join(' ').slice(0, 160), nameSource: 'aria' };
         }
-        if (el.id) {
+        if (__S.get(el,'id')) {
             try {
-                const lbl = (typeof root.querySelector === 'function' ? root.querySelector('label[for="' + CSS.escape(el.id) + '"]') : null)
-                    || document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+                const lbl = ravelLabels(el)[0];
                 if (lbl) {
                     const lt = ravelLabelAccessibleText(lbl, el);
                     if (lt) return { name: lt, nameSource: 'aria' };
                 }
             } catch (_) {}
         }
-        if (typeof el.closest === 'function') {
-            const wrapLbl = el.closest('label');
+        if (__S.has(el,'closest')) {
+            const wrapLbl = __S.call(el,'closest','label');
             if (wrapLbl && wrapLbl !== el) {
                 const lt = ravelLabelAccessibleText(wrapLbl, el);
                 if (lt) return { name: lt, nameSource: 'aria' };
             }
         }
-        const ph = ravelCleanText(el.getAttribute('placeholder') || '', 120);
+        if (kind === 'TEXTAREA' || kind === 'SELECT' || isSensitiveInput(el))
+            return {name:'',nameSource:''};
+        const ph = __S.get(el,'value') ? '' : ravelCleanText(__S.call(el,'getAttribute','placeholder') || '', 120);
         if (ph) return { name: ph, nameSource: '' };
-        const titleAttr = ravelCleanText(el.getAttribute('title') || '', 120);
+        const titleAttr = ravelCleanText(__S.call(el,'getAttribute','title') || '', 120);
         if (titleAttr) return { name: titleAttr, nameSource: '' };
-        const tag = (el.tagName || '').toLowerCase();
+        const tag = (__S.get(el,'tagName') || '').toLowerCase();
         if (tag === 'input') {
-            const t = ('' + (el.type || '')).toLowerCase();
+            const t = ('' + (__S.get(el,'type') || '')).toLowerCase();
             if (t === 'submit' || t === 'button' || t === 'reset') {
-                return { name: ravelCleanText(el.value || '', 120), nameSource: '' };
+                return { name: ravelCleanText(__S.get(el,'value') || '', 120), nameSource: '' };
             }
-            if (t === 'image' && el.alt) return { name: ravelCleanText(el.alt, 120), nameSource: '' };
-            return { name: ravelCleanText(el.name || '', 120), nameSource: '' };
+            if (t === 'image' && __S.get(el,'alt')) return { name: ravelCleanText(__S.get(el,'alt'), 120), nameSource: '' };
+            return { name: ravelCleanText(__S.get(el,'name') || '', 120), nameSource: '' };
         }
-        const text = ravelCleanText(ravelExtractVisibleText(el), 160);
-        if (text) return { name: text, nameSource: '' };
         // A button with only a picture is called what the picture is.
-        const alts = Array.from(el.querySelectorAll('img[alt]')).filter(img => ravelTextVisibility(img) === 'visible').map(img => img.alt);
+        const alts = [];
+        for (const img of __S.call(el,'querySelectorAll','img[alt]')) {
+            if (--__remainingNodes < 0 || Date.now() > __deadline || alts.length >= 8) break;
+            if (ravelTextVisibility(img) === 'visible') alts.push(ravelCleanText(__S.get(img,'alt'),160));
+        }
         return { name: ravelCleanText(alts.join(' '), 160), nameSource: '' };
     }
 )RAVEL_VIS_JS"
@@ -430,60 +557,17 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
 
 // Shared, side-effect-free, hostile-JS-safe CAPTCHA visibility, text/image challenge,
 // submit-guard, embedded-frame-key, and target classifier (RAV-11).
-// Executes inside a fresh temporary about:blank iframe realm with a canary self-test,
-// never relies on page-mutable prototypes, and fails CLOSED to interstitial on any error.
+// Runs only in the isolated wrapper world.
 #define RAVEL_CAPTCHA_DETECT_HELPER_JS R"RAVEL_CAP_JS(
     const __RAVEL_CAP_FAIL_CLOSED_JSON = '{"ok":false,"blocked":"captcha","captcha_state":"interstitial","failed_closed":true}';
     const __RAVEL_CAP_ORDINARY_FIELD_SEL = 'input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="image"]):not([type="checkbox"]):not([type="radio"]),textarea,select,[contenteditable="true"]';
     const __RAVEL_CAP_WIDGET_CLASS_SEL = '.g-recaptcha,.h-captcha,.cf-turnstile';
     const __RAVEL_CAP_CANDIDATE_SEL = '.g-recaptcha,.h-captcha,.cf-turnstile,[id*="recaptcha" i],[id*="hcaptcha" i],[id*="turnstile" i],[data-sitekey]';
 
-    function ravelAcquireCleanRealm() {
-        let frame = null;
-        let cleanup = function() {};
+    function ravelCaptchaIntrinsics() {
         try {
-            const root = document.documentElement || document.body;
-            if (!root || typeof document.createElement !== 'function' || typeof root.appendChild !== 'function')
-                return null;
-            frame = document.createElement('iframe');
-            if (!frame || typeof frame.setAttribute !== 'function')
-                return null;
-            frame.setAttribute('data-ravel-cap-probe', '1');
-            frame.setAttribute('aria-hidden', 'true');
-            frame.setAttribute('tabindex', '-1');
-            // One property at a time: a style attribute is refused by pages whose security policy doesn't
-            // allow inline styles (Mastodon, OpenStreetMap), and then the check couldn't run (RAV-259).
-            const hide = [['display', 'none'], ['width', '0'], ['height', '0'], ['border', '0'], ['position', 'fixed'], ['visibility', 'hidden']];
-            for (let i = 0; i < hide.length; ++i)
-                frame.style.setProperty(hide[i][0], hide[i][1], 'important');
-            root.appendChild(frame);
-
-            let nodeParentElFallback = null;
-            let nodeRemoveChildFallback = null;
-            cleanup = function() {
-                try {
-                    const p = nodeParentElFallback ? applyFallback(nodeParentElFallback, frame, []) : frame.parentNode;
-                    if (p) {
-                        if (nodeRemoveChildFallback) applyFallback(nodeRemoveChildFallback, p, [frame]);
-                        else if (typeof p.removeChild === 'function') p.removeChild(frame);
-                    }
-                } catch (_) {
-                    try {
-                        if (frame && frame.parentNode && typeof frame.parentNode.removeChild === 'function')
-                            frame.parentNode.removeChild(frame);
-                    } catch (__) {}
-                }
-            };
-
-            const cw = frame.contentWindow;
-            if (!cw || cw === window || !cw.Reflect || typeof cw.Reflect.apply !== 'function') {
-                cleanup();
-                return null;
-            }
-            const apply = cw.Reflect.apply;
-            function applyFallback(fn, self, args) {
-                return apply(fn, self, args);
-            }
+            const cw = globalThis;
+            const apply = Reflect.apply;
             const RegExpCtor = cw.RegExp;
             const StringCtor = cw.String;
             const reTest = cw.RegExp.prototype.test;
@@ -556,8 +640,6 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
             const nodeChildNodes = getGetter([nodeProto], 'childNodes');
             const nodeValue = getGetter([nodeProto], 'nodeValue');
             const nodeIsConnected = getGetter([nodeProto], 'isConnected');
-            nodeParentElFallback = nodeParentEl;
-            nodeRemoveChildFallback = nodeRemoveChild;
 
             const listLen = getGetter([nodeListProto], 'length');
             const listItem = nodeListProto && nodeListProto.item;
@@ -597,7 +679,6 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
                 || typeof nodeType !== 'function' || typeof nodeParentEl !== 'function'
                 || typeof nodeChildNodes !== 'function' || typeof nodeValue !== 'function'
                 || typeof cssGetProp !== 'function') {
-                cleanup();
                 return null;
             }
 
@@ -651,7 +732,6 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
             // Canary self-test: if any intrinsic, CAPTCHA regex, or WebIDL check fails, abort and fail closed.
             const canaryRe = new RegExpCtor('abc', 'i');
             if (apply(reTest, canaryRe, ['ABC']) !== true || apply(reTest, canaryRe, ['xyz']) !== false) {
-                cleanup();
                 return null;
             }
             if (apply(reTest, re.iframeSrc, ['https://www.google.com/recaptcha/api2/anchor']) !== true
@@ -668,16 +748,6 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
                 || apply(reTest, re.submitTypeRe, ['button']) !== false
                 || apply(reTest, re.imgCaptcha, ['captcha image']) !== true
                 || apply(reTest, re.imgCaptcha, ['site logo']) !== false) {
-                cleanup();
-                return null;
-            }
-            if (apply(elGetAttr, frame, ['data-ravel-cap-probe']) !== '1') {
-                cleanup();
-                return null;
-            }
-            const canaryStyle = apply(getStyle, window, [frame]);
-            if (!canaryStyle || apply(reTest, re.noneRe, [apply(cssGetProp, canaryStyle, ['display'])]) !== true) {
-                cleanup();
                 return null;
             }
             let brandThrew = false;
@@ -687,11 +757,9 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
                 brandThrew = true;
             }
             if (!brandThrew) {
-                cleanup();
                 return null;
             }
             if (apply(jsonStringify, cw.JSON, [{ a: 1 }]) !== '{"a":1}') {
-                cleanup();
                 return null;
             }
             apply(docActiveEl, document, []);
@@ -814,8 +882,7 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
             }
 
             return {
-                helperFrame: frame,
-                cleanup,
+                helperFrame: null,
                 apply,
                 cw,
                 re,
@@ -883,14 +950,13 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
                 elNum,
             };
         } catch (_) {
-            cleanup();
             return null;
         }
     }
 
     function ravelWithCaptchaContext(fn, failClosedJson) {
         const fc = (typeof failClosedJson === 'string' && failClosedJson) ? failClosedJson : __RAVEL_CAP_FAIL_CLOSED_JSON;
-        const R = ravelAcquireCleanRealm();
+        const R = ravelCaptchaIntrinsics();
         if (!R) return fc;
         try {
             const captcha = ravelDetectCaptchaState(R);
@@ -899,8 +965,7 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
             return fn(R, captcha);
         } catch (_) {
             return fc;
-        } finally {
-            R.cleanup();
+
         }
     }
 
@@ -1736,7 +1801,9 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
             if (R.test(R.re.formTagRe, t)) break;
             if (R.test(R.re.buttonTagRe, t)) {
                 const bt = ravelInputType(R, cur);
-                if (!bt || R.test(R.re.submitTypeRe, bt)) return cur;
+                // A scripted button can call form.submit(), which bypasses
+                // the submit event and cannot be intercepted across worlds.
+                if (!bt || R.test(R.re.submitTypeRe, bt) || R.hasAttr(cur,'onclick')) return cur;
                 return null;
             }
             if (R.test(R.re.inputTagRe, t)) {
@@ -1881,283 +1948,66 @@ inline constexpr AK::StringView kRavelCaptchaDetectHelperJs = RAVEL_CAPTCHA_DETE
 inline constexpr AK::StringView kMarkdownExtractScript =
     R"RAVEL_JS(
 (() => {
-    const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'CANVAS', 'IFRAME', 'OBJECT', 'EMBED', 'HEAD']);
-    const BLOCK_TAGS = new Set(['P', 'DIV', 'SECTION', 'ARTICLE', 'MAIN', 'HEADER', 'FOOTER', 'ASIDE', 'NAV', 'FIGURE', 'FIGCAPTION', 'ADDRESS', 'DETAILS']);
+    try {
 )RAVEL_JS"
     RAVEL_TEXT_VISIBILITY_HELPER_JS
     R"RAVEL_JS(
-    function isHidden(el) {
-        if (!el || el.nodeType !== 1) return false;
-        return ravelTextVisibility(el) !== 'visible';
+    const root = __S.get(document,'body');
+    if (!root) return JSON.stringify({no_body:true,markdown:'',text:''});
+    const MAX_CHARS = 512000;
+    let markdown = '', text = '';
+    function write(md, plain = md) {
+        markdown += md.slice(0, MAX_CHARS - markdown.length);
+        text += plain.slice(0, MAX_CHARS - text.length);
     }
-
-    function collapseInline(text) {
-        return String(text || '').replace(/\s+/g, ' ');
-    }
-
-    function textNodeValue(node) {
-        const parent = node && node.parentElement;
-        if (parent && ravelElementInkHidden(parent)) {
-            __ravelMarkHidden(parent);
-            return '';
+    function walk(node, depth, inPre = false, listDepth = 0) {
+        if (!node || depth > 64 || --__remainingNodes < 0 || Date.now() > __deadline || markdown.length >= MAX_CHARS) return;
+        if (__S.get(node,'nodeType') === 3) {
+            if (ravelElementInkHidden(__S.get(node,'parentElement'))) { __ravelMarkHidden(__S.get(node,'parentElement')); return; }
+            const raw = __S.call(node,'substringData',0, MAX_CHARS - markdown.length);
+            write(inPre ? raw : raw.replace(/\s+/g,' '));
+            return;
         }
-        return node.nodeValue || '';
-    }
-
-    function renderInline(node) {
-        if (!node) return '';
-        if (node.nodeType === 3) {
-            return collapseInline(textNodeValue(node));
-        }
-        if (node.nodeType !== 1) return '';
-        const tag = (node.tagName || '').toUpperCase();
-        if (SKIP_TAGS.has(tag) || isHidden(node)) return '';
-
-        if (tag === 'BR') return '\n';
+        if (__S.get(node,'nodeType') !== 1) return;
+        const tag = __S.get(node,'tagName');
+        if (/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|SVG|CANVAS|IFRAME|OBJECT|EMBED|HEAD|TEXTAREA|SELECT|OPTION|INPUT)$/.test(tag)
+            || isSensitiveInput(node) || ravelTextVisibility(node) !== 'visible') return;
+        if (tag === 'BR') { write('\n'); return; }
+        if (tag === 'HR') { write('\n\n---\n\n','\n'); return; }
         if (tag === 'IMG') {
-            const alt = ravelStripInvisible(node.getAttribute('alt') || '', false);
-            return alt ? `![${alt}]` : '';
+            const alt = ravelCleanText(__S.call(node,'getAttribute','alt'),160);
+            if (alt) write('![' + alt + ']',alt);
+            return;
         }
-        if (tag === 'CODE') {
-            const txt = ravelExtractVisibleText(node);
-            return txt ? '`' + txt.replace(/`/g, '\\`') + '`' : '';
+        const block = /^(P|DIV|SECTION|ARTICLE|MAIN|HEADER|FOOTER|ASIDE|NAV|FIGURE|FIGCAPTION|ADDRESS|DETAILS|SUMMARY|BLOCKQUOTE|PRE|TABLE|UL|OL|H[1-6])$/.test(tag);
+        if (block) write('\n\n');
+        if (/^H[1-6]$/.test(tag)) write('#'.repeat(Number(tag[1])) + ' ', '');
+        if (tag === 'BLOCKQUOTE') write('> ','');
+        if (tag === 'LI') {
+            const ordered = __S.get(__S.get(node,'parentElement'),'tagName') === 'OL';
+            write('\n' + '  '.repeat(Math.max(0,listDepth-1)) + (ordered ? '1. ' : '- '),'\n');
         }
-        if (tag === 'A') {
-            const inner = Array.from(node.childNodes).map(renderInline).join('').trim();
-            const rawHref = (node.getAttribute('href') || '').trim();
-            const resolvedHref = ravelSanitizeHref(node.href || rawHref || '');
-            if (!inner) return '';
-            if (!resolvedHref || /^javascript:/i.test(rawHref)) return inner;
-            return `[${inner}](${resolvedHref})`;
-        }
-        if (tag === 'STRONG' || tag === 'B') {
-            const inner = Array.from(node.childNodes).map(renderInline).join('').trim();
-            return inner ? `**${inner}**` : '';
-        }
-        if (tag === 'EM' || tag === 'I') {
-            const inner = Array.from(node.childNodes).map(renderInline).join('').trim();
-            return inner ? `*${inner}*` : '';
-        }
-
-        return Array.from(node.childNodes).map(renderInline).join('');
+        if (tag === 'TR') write('\n|','\n');
+        if (tag === 'TD' || tag === 'TH') write(' ');
+        const marker = inPre ? '' : (tag === 'PRE' ? '\x60\x60\x60\n' : tag === 'CODE' ? '\x60' :
+            /^(B|STRONG)$/.test(tag) ? '**' : /^(I|EM)$/.test(tag) ? '*' : '');
+        const href = tag === 'A' && __S.call(node,'hasAttribute','href') ? ravelSanitizeHref(__S.get(node,'href')) : '';
+        write(href ? '[' : marker,'');
+        const start = markdown.length;
+        for (let ch = __S.get(node,'firstChild'); ch && __remainingNodes > 0 && markdown.length < MAX_CHARS && Date.now() <= __deadline; ch = __S.get(ch,'nextSibling'))
+            walk(ch, depth+1, inPre || tag === 'PRE', listDepth + Number(tag === 'UL' || tag === 'OL'));
+        if (href && markdown.length === start) markdown = markdown.slice(0,-1);
+        else write(href ? '](' + href + ')' : tag === 'PRE' ? '\n\x60\x60\x60' : marker,'');
+        if (tag === 'TD' || tag === 'TH') write(' |',' ');
+        if (tag === 'TR' && !__S.get(node,'previousElementSibling'))
+            write('\n|' + ' --- |'.repeat(Math.min(256,__S.get(node,'children').length)), '');
+        if (block) write('\n\n');
     }
-
-    function renderPlainInline(node) {
-        if (!node) return '';
-        if (node.nodeType === 3) {
-            return collapseInline(textNodeValue(node));
-        }
-        if (node.nodeType !== 1) return '';
-        const tag = (node.tagName || '').toUpperCase();
-        if (SKIP_TAGS.has(tag) || isHidden(node)) return '';
-        if (tag === 'BR') return '\n';
-        if (tag === 'IMG') {
-            return ravelStripInvisible(node.getAttribute('alt') || '', false);
-        }
-        return Array.from(node.childNodes).map(renderPlainInline).join('');
-    }
-
-    function renderList(listEl, depth) {
-        const ordered = (listEl.tagName || '').toUpperCase() === 'OL';
-        const indent = '  '.repeat(depth);
-        let index = 1;
-        const lines = [];
-        for (const child of Array.from(listEl.children || [])) {
-            if ((child.tagName || '').toUpperCase() !== 'LI' || isHidden(child)) continue;
-            const nested = [];
-            const inlineParts = [];
-            for (const itemChild of Array.from(child.childNodes)) {
-                if (itemChild.nodeType === 1) {
-                    const ctag = (itemChild.tagName || '').toUpperCase();
-                    if (ctag === 'UL' || ctag === 'OL') {
-                        const sub = renderList(itemChild, depth + 1);
-                        if (sub) nested.push(sub);
-                        continue;
-                    }
-                }
-                inlineParts.push(renderInline(itemChild));
-            }
-            const text = inlineParts.join('').replace(/[ \t]+/g, ' ').trim();
-            const bullet = ordered ? `${index++}. ` : '- ';
-            if (text) lines.push(`${indent}${bullet}${text}`);
-            for (const sub of nested) lines.push(sub);
-        }
-        return lines.join('\n');
-    }
-
-    function renderTable(tableEl) {
-        const rows = [];
-        const trs = tableEl.querySelectorAll('tr');
-        for (const tr of Array.from(trs)) {
-            if (isHidden(tr)) continue;
-            const cells = Array.from(tr.children)
-                .filter(c => {
-                    const t = (c.tagName || '').toUpperCase();
-                    return (t === 'TH' || t === 'TD') && !isHidden(c);
-                })
-                .map(c => renderInline(c).replace(/[ \t]+/g, ' ').replace(/\|/g, '\\|').trim());
-            if (cells.length > 0) rows.push('| ' + cells.join(' | ') + ' |');
-        }
-        if (rows.length >= 2) {
-            const colCount = rows[0].split('|').length - 2;
-            const sep = '| ' + Array(Math.max(1, colCount)).fill('---').join(' | ') + ' |';
-            rows.splice(1, 0, sep);
-        }
-        return rows.join('\n');
-    }
-
-    function renderPreText(node) {
-        if (!node) return '';
-        if (node.nodeType === 3) return textNodeValue(node);
-        if (node.nodeType !== 1) return '';
-        const tag = (node.tagName || '').toUpperCase();
-        if (SKIP_TAGS.has(tag) || isHidden(node)) return '';
-        if (tag === 'BR') return '\n';
-        return Array.from(node.childNodes).map(renderPreText).join('');
-    }
-
-    function renderBlock(node) {
-        if (!node) return '';
-        if (node.nodeType === 3) {
-            return collapseInline(textNodeValue(node)).trim();
-        }
-        if (node.nodeType !== 1) return '';
-        const tag = (node.tagName || '').toUpperCase();
-        if (SKIP_TAGS.has(tag) || isHidden(node)) return '';
-
-        if (/^H[1-6]$/.test(tag)) {
-            const level = Number(tag.slice(1));
-            const text = Array.from(node.childNodes).map(renderInline).join('').replace(/[ \t]+/g, ' ').trim();
-            return text ? `${'#'.repeat(level)} ${text}` : '';
-        }
-        if (tag === 'PRE') {
-            const code = ravelStripInvisible(renderPreText(node), true)
-                .replace(/\r\n/g, '\n')
-                .replace(/^\n+|\n+$/g, '');
-            return code ? '```\n' + code + '\n```' : '';
-        }
-        if (tag === 'BLOCKQUOTE') {
-            const inner = renderChildrenBlocks(node);
-            if (!inner) return '';
-            return inner.split('\n').map(l => (l ? `> ${l}` : '>')).join('\n');
-        }
-        if (tag === 'UL' || tag === 'OL') {
-            return renderList(node, 0);
-        }
-        if (tag === 'TABLE') {
-            return renderTable(node);
-        }
-        if (tag === 'HR') {
-            return '---';
-        }
-        if (tag === 'P') {
-            return Array.from(node.childNodes).map(renderInline).join('').replace(/[ \t]+/g, ' ').trim();
-        }
-        if (BLOCK_TAGS.has(tag) || tag === 'BODY' || tag === 'HTML') {
-            return renderChildrenBlocks(node);
-        }
-        return renderInline(node).replace(/[ \t]+/g, ' ').trim();
-    }
-
-    function renderPlainBlock(node) {
-        if (!node) return '';
-        if (node.nodeType === 3) {
-            return collapseInline(textNodeValue(node)).trim();
-        }
-        if (node.nodeType !== 1) return '';
-        const tag = (node.tagName || '').toUpperCase();
-        if (SKIP_TAGS.has(tag) || isHidden(node)) return '';
-
-        if (tag === 'PRE') {
-            return ravelStripInvisible(renderPreText(node), true).replace(/\r\n/g, '\n').trim();
-        }
-        if (BLOCK_TAGS.has(tag) || tag === 'BODY' || tag === 'HTML' || tag === 'BLOCKQUOTE' || tag === 'UL' || tag === 'OL' || tag === 'LI' || tag === 'TABLE' || tag === 'TR' || /^H[1-6]$/.test(tag)) {
-            const blocks = [];
-            let inlineBuf = '';
-            const flush = () => {
-                const cleaned = inlineBuf.replace(/[ \t]+/g, ' ').replace(/ *\n */g, '\n').trim();
-                if (cleaned) blocks.push(cleaned);
-                inlineBuf = '';
-            };
-            for (const child of Array.from(node.childNodes)) {
-                if (child.nodeType === 3) {
-                    inlineBuf += collapseInline(textNodeValue(child));
-                    continue;
-                }
-                if (child.nodeType !== 1) continue;
-                const ctag = (child.tagName || '').toUpperCase();
-                if (SKIP_TAGS.has(ctag) || isHidden(child)) continue;
-                const isBlk = BLOCK_TAGS.has(ctag) || /^H[1-6]$/.test(ctag) || ctag === 'PRE' || ctag === 'BLOCKQUOTE' || ctag === 'UL' || ctag === 'OL' || ctag === 'LI' || ctag === 'TABLE' || ctag === 'TR' || hasBlockDescendant(child);
-                if (isBlk) {
-                    flush();
-                    const sub = renderPlainBlock(child);
-                    if (sub) blocks.push(sub);
-                } else {
-                    inlineBuf += renderPlainInline(child);
-                }
-            }
-            flush();
-            return blocks.join('\n\n');
-        }
-        return renderPlainInline(node).replace(/[ \t]+/g, ' ').trim();
-    }
-
-    function hasBlockDescendant(el) {
-        for (const child of Array.from(el.children || [])) {
-            const t = (child.tagName || '').toUpperCase();
-            if (BLOCK_TAGS.has(t) || /^H[1-6]$/.test(t) || t === 'PRE' || t === 'BLOCKQUOTE' || t === 'UL' || t === 'OL' || t === 'TABLE' || t === 'HR') {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    function renderChildrenBlocks(parent) {
-        const blocks = [];
-        let inlineBuf = '';
-        const flushInline = () => {
-            const cleaned = inlineBuf.replace(/[ \t]+/g, ' ').replace(/ *\n */g, '\n').trim();
-            if (cleaned) blocks.push(cleaned);
-            inlineBuf = '';
-        };
-
-        for (const child of Array.from(parent.childNodes)) {
-            if (child.nodeType === 3) {
-                inlineBuf += collapseInline(textNodeValue(child));
-                continue;
-            }
-            if (child.nodeType !== 1) continue;
-            const tag = (child.tagName || '').toUpperCase();
-            if (SKIP_TAGS.has(tag) || isHidden(child)) continue;
-
-            const isBlock = BLOCK_TAGS.has(tag) || /^H[1-6]$/.test(tag) || tag === 'PRE' || tag === 'BLOCKQUOTE' || tag === 'UL' || tag === 'OL' || tag === 'TABLE' || tag === 'HR' || hasBlockDescendant(child);
-            if (isBlock) {
-                flushInline();
-                const rendered = renderBlock(child);
-                if (rendered) blocks.push(rendered);
-            } else {
-                inlineBuf += renderInline(child);
-            }
-        }
-        flushInline();
-        return blocks.join('\n\n');
-    }
-
-    const root = document.body || document.documentElement;
-    let markdown = root ? renderBlock(root) : '';
-    markdown = ravelStripInvisible(markdown, true).replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
-    let text = root ? renderPlainBlock(root) : '';
-    text = ravelStripInvisible(text, true).replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
-
-    let title = ravelStripInvisible(document.title || '', false);
-    if (title.length > 300) title = title.slice(0, 300);
-
-    return JSON.stringify({
-        title,
-        markdown,
-        text,
-        hidden_text_filtered: __hiddenFiltered,
-    });
+    walk(root,0);
+    const clean = value => ravelStripInvisible(value,true).replace(/ *\n */g,'\n').replace(/\n{3,}/g,'\n\n').trim();
+    return JSON.stringify({ title:ravelCleanText(__S.get(document,'title'),300), markdown:clean(markdown),
+        text:clean(text), hidden_text_filtered:__hiddenFiltered });
+    } catch (_) { return JSON.stringify({error:'extraction_failed'}); }
 })()
 )RAVEL_JS"sv;
 #endif
@@ -2169,6 +2019,7 @@ inline constexpr AK::StringView kMarkdownExtractScript =
 #define RAVEL_READER_EXTRACT_SCRIPT_TEMPLATE \
     R"RAVEL_READER_JS(
 (() => {
+    try {
     try {
         const proto = (typeof location === 'object' && location && typeof location.protocol === 'string')
             ? location.protocol.toLowerCase()
@@ -2219,7 +2070,7 @@ inline constexpr AK::StringView kMarkdownExtractScript =
 
     const __visCache = (typeof WeakMap === 'function') ? new WeakMap() : null;
     function isShown(el) {
-        if (!el || el.nodeType !== 1) return false;
+        if (!el || __S.get(el,'nodeType') !== 1) return false;
         if (__visCache && __visCache.has(el)) return __visCache.get(el);
         const shown = ravelTextVisibility(el) === 'visible';
         if (__visCache) __visCache.set(el, shown);
@@ -2245,15 +2096,15 @@ inline constexpr AK::StringView kMarkdownExtractScript =
     ]);
 
     function classIdStr(el) {
-        if (!el || el.nodeType !== 1) return '';
-        const cn = (typeof el.className === 'string') ? el.className : '';
-        const id = (typeof el.id === 'string') ? el.id : '';
+        if (!el || __S.get(el,'nodeType') !== 1) return '';
+        const cn = (typeof __S.get(el,'className') === 'string') ? __S.get(el,'className') : '';
+        const id = (typeof __S.get(el,'id') === 'string') ? __S.get(el,'id') : '';
         return cn + ' ' + id;
     }
 
     function matchesWikiSkip(el) {
         try {
-            return !!(el && typeof el.matches === 'function' && el.matches(WIKI_SKIP_SEL));
+            return !!(el && __S.has(el,'matches') && __S.call(el,'matches',WIKI_SKIP_SEL));
         } catch (_) {
             return false;
         }
@@ -2261,16 +2112,16 @@ inline constexpr AK::StringView kMarkdownExtractScript =
 
     function fastTextLen(el) {
         if (!el) return 0;
-        const raw = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+        const raw = (__S.get(el,'innerText') || __S.get(el,'textContent') || '').replace(/\s+/g, ' ').trim();
         return raw.length;
     }
 
     function linkDensity(el) {
-        if (!el || el.nodeType !== 1) return 0;
+        if (!el || __S.get(el,'nodeType') !== 1) return 0;
         const total = fastTextLen(el);
         if (total <= 0) return 0;
         let linkLen = 0;
-        const links = el.querySelectorAll ? el.querySelectorAll('a') : [];
+        const links = __S.has(el,'querySelectorAll') ? __S.call(el,'querySelectorAll','a') : [];
         const lim = Math.min(links.length, 300);
         for (let i = 0; i < lim; i++) {
             linkLen += fastTextLen(links[i]);
@@ -2279,19 +2130,20 @@ inline constexpr AK::StringView kMarkdownExtractScript =
     }
 
     function isSkippedElement(el, rootWinner) {
-        if (!el || el.nodeType !== 1) return true;
-        const tag = (el.tagName || '').toUpperCase();
+        if (el && __S.get(el,'nodeType') === 1 && isSensitiveInput(el)) return true;
+        if (!el || __S.get(el,'nodeType') !== 1) return true;
+        const tag = (__S.get(el,'tagName') || '').toUpperCase();
         if (SKIP_SUBTREE.has(tag)) return true;
         if (el !== rootWinner && tag === 'HEADER') return true;
-        if (el.hidden || (el.hasAttribute && el.hasAttribute('hidden'))) {
+        if (__S.get(el,'hidden') || (__S.has(el,'hasAttribute') && __S.call(el,'hasAttribute','hidden'))) {
             __ravelMarkHidden(el);
             return true;
         }
-        if (el.getAttribute && el.getAttribute('aria-hidden') === 'true') {
+        if (__S.has(el,'getAttribute') && __S.call(el,'getAttribute','aria-hidden') === 'true') {
             __ravelMarkHidden(el);
             return true;
         }
-        const role = (el.getAttribute && el.getAttribute('role') || '').trim().toLowerCase();
+        const role = (__S.has(el,'getAttribute') && __S.call(el,'getAttribute','role') || '').trim().toLowerCase();
         if (role && SKIP_ROLES.has(role)) return true;
         if (matchesWikiSkip(el)) return true;
         if (!isShown(el)) return true;
@@ -2302,7 +2154,7 @@ inline constexpr AK::StringView kMarkdownExtractScript =
                 if (ld > 0.5) return true;
                 if (CHROME_RE.test(cid)) {
                     const tlen = fastTextLen(el);
-                    if (tlen < 500 || (el.querySelector && el.querySelector('button, input, form'))) {
+                    if (tlen < 500 || (__S.has(el,'querySelector') && __S.call(el,'querySelector','button, input, form'))) {
                         return true;
                     }
                 }
@@ -2324,7 +2176,7 @@ inline constexpr AK::StringView kMarkdownExtractScript =
         ];
         for (const sel of selectors) {
             let nodes = [];
-            try { nodes = Array.from(document.querySelectorAll(sel)); } catch (_) { nodes = []; }
+            try { nodes = Array.from(__S.call(document,'querySelectorAll',sel)); } catch (_) { nodes = []; }
             let best = null;
             let bestLen = 0;
             for (const n of nodes) {
@@ -2341,29 +2193,29 @@ inline constexpr AK::StringView kMarkdownExtractScript =
     }
 
     function pickScoredCandidate() {
-        const body = document.body;
+        const body = __S.get(document,'body');
         if (!body) return null;
         const scores = new Map();
         const addScore = (el, delta) => {
-            if (!el || el.nodeType !== 1) return;
-            const tag = (el.tagName || '').toUpperCase();
+            if (!el || __S.get(el,'nodeType') !== 1) return;
+            const tag = (__S.get(el,'tagName') || '').toUpperCase();
             if (tag === 'HTML') return;
             scores.set(el, (scores.get(el) || 0) + delta);
         };
         let paras = [];
-        try { paras = Array.from(body.querySelectorAll('p, pre, blockquote')); } catch (_) { paras = []; }
+        try { paras = Array.from(__S.call(body,'querySelectorAll','p, pre, blockquote')); } catch (_) { paras = []; }
         for (const p of paras) {
             visited++;
             if (!budgetOk()) break;
             if (!isShown(p)) continue;
-            const txt = (p.textContent || '').replace(/\s+/g, ' ').trim();
+            const txt = (__S.get(p,'textContent') || '').replace(/\s+/g, ' ').trim();
             if (txt.length < 25) continue;
             const commas = (txt.match(/[,，]/g) || []).length;
             const s = 1 + commas + Math.min(3, Math.floor(txt.length / 100));
-            const parent = p.parentElement;
+            const parent = __S.get(p,'parentElement');
             if (parent) {
                 addScore(parent, s);
-                if (parent.parentElement) addScore(parent.parentElement, s / 2);
+                if (__S.get(parent,'parentElement')) addScore(__S.get(parent,'parentElement'), s / 2);
             }
         }
         let best = null;
@@ -2405,8 +2257,8 @@ inline constexpr AK::StringView kMarkdownExtractScript =
 
     function metaContent(sel) {
         try {
-            const m = document.querySelector(sel);
-            return m ? ravelStripInvisible(m.getAttribute('content') || '', false) : '';
+            const m = __S.call(document,'querySelector',sel);
+            return m ? ravelStripInvisible(__S.call(m,'getAttribute','content') || '', false) : '';
         } catch (_) {
             return '';
         }
@@ -2419,7 +2271,7 @@ inline constexpr AK::StringView kMarkdownExtractScript =
 
     function firstVisibleText(root, sel) {
         try {
-            const list = root.querySelectorAll(sel);
+            const list = __S.call(root,'querySelectorAll',sel);
             for (const el of Array.from(list)) {
                 if (isShown(el)) {
                     const t = ravelExtractVisibleText(el);
@@ -2434,7 +2286,7 @@ inline constexpr AK::StringView kMarkdownExtractScript =
     if (!title) title = firstVisibleText(winner, 'h1');
     if (!title) title = firstVisibleText(document, 'h1');
     if (!title) {
-        title = ravelStripInvisible(document.title || '', false);
+        title = ravelStripInvisible(__S.get(document,'title') || '', false);
         if (title && site) {
             const seps = [' | ', ' — ', ' – ', ' - '];
             for (const sep of seps) {
@@ -2456,19 +2308,19 @@ inline constexpr AK::StringView kMarkdownExtractScript =
     let published = metaContent('meta[property="article:published_time"]');
     if (!published) {
         try {
-            const tEl = winner.querySelector('time[datetime]') || document.querySelector('time[datetime]');
-            if (tEl) published = ravelStripInvisible(tEl.getAttribute('datetime') || '', false);
+            const tEl = __S.call(winner,'querySelector','time[datetime]') || __S.call(document,'querySelector','time[datetime]');
+            if (tEl) published = ravelStripInvisible(__S.call(tEl,'getAttribute','datetime') || '', false);
         } catch (_) {}
     }
 
-    const lang = (document.documentElement && document.documentElement.lang) ? String(document.documentElement.lang) : '';
-    let dir = (document.documentElement && document.documentElement.dir) ? String(document.documentElement.dir) : '';
+    const lang = (__S.get(document,'documentElement') && __S.get(document,'documentElement').lang) ? String(__S.get(document,'documentElement').lang) : '';
+    let dir = (__S.get(document,'documentElement') && __S.get(document,'documentElement').dir) ? String(__S.get(document,'documentElement').dir) : '';
     if (!dir && typeof getComputedStyle === 'function') {
         try { dir = getComputedStyle(winner).direction || ''; } catch (_) {}
     }
 
     function sanitizeReaderLink(anchorEl) {
-        const rawAttr = (anchorEl.getAttribute('href') || '').trim();
+        const rawAttr = (__S.call(anchorEl,'getAttribute','href') || '').trim();
         if (!rawAttr || rawAttr.startsWith('#')) return '';
         if (/^(?:javascript|data|file|ravel|vbscript|blob|about):/i.test(rawAttr)) return '';
         try {
@@ -2487,7 +2339,7 @@ inline constexpr AK::StringView kMarkdownExtractScript =
     }
 
     function sanitizeReaderImgSrc(imgEl) {
-        const raw = (imgEl.currentSrc || imgEl.getAttribute('src') || imgEl.src || '').trim();
+        const raw = (imgEl.currentSrc || __S.call(imgEl,'getAttribute','src') || imgEl.src || '').trim();
         if (!raw || /^(?:javascript|data|file|ravel|vbscript|blob|about):/i.test(raw)) return '';
         try {
             const u = new URL(raw, location.href);
@@ -2505,15 +2357,15 @@ inline constexpr AK::StringView kMarkdownExtractScript =
         const nh = Number(imgEl.naturalHeight) || 0;
         if (nw > 0 && nh > 0) {
             if (nw < 64 || nh < 64) return true;
-            if (typeof imgEl.getBoundingClientRect === 'function') {
+            if (__S.has(imgEl,'getBoundingClientRect')) {
                 try {
-                    const r = imgEl.getBoundingClientRect();
+                    const r = __S.call(imgEl,'getBoundingClientRect');
                     if (r && r.width > 0 && r.height > 0 && (r.width < 64 || r.height < 64)) return true;
                 } catch (_) {}
             }
         }
-        const aw = parseInt(imgEl.getAttribute('width') || '', 10);
-        const ah = parseInt(imgEl.getAttribute('height') || '', 10);
+        const aw = parseInt(__S.call(imgEl,'getAttribute','width') || '', 10);
+        const ah = parseInt(__S.call(imgEl,'getAttribute','height') || '', 10);
         if ((aw > 0 && aw < 64) || (ah > 0 && ah < 64)) return true;
         return false;
     }
@@ -2564,29 +2416,29 @@ inline constexpr AK::StringView kMarkdownExtractScript =
 
     function collectRuns(node, style, outRuns) {
         if (!node || !budgetOk() || outRuns.length >= 200) return;
-        if (node.nodeType === 3) {
-            const parent = node.parentElement;
+        if (__S.get(node,'nodeType') === 3) {
+            const parent = __S.get(node,'parentElement');
             if (parent && ravelElementInkHidden(parent)) {
                 __ravelMarkHidden(parent);
                 return;
             }
-            const collapsed = String(node.nodeValue || '').replace(/\s+/g, ' ');
+            const collapsed = String(__S.get(node,'nodeValue') || '').replace(/\s+/g, ' ');
             if (collapsed) {
                 outRuns.push({ x: collapsed, b: style.b, i: style.i, c: style.c, h: style.h });
             }
             return;
         }
-        if (node.nodeType !== 1) return;
+        if (__S.get(node,'nodeType') !== 1) return;
         visited++;
         if (!budgetOk()) return;
-        const tag = (node.tagName || '').toUpperCase();
+        const tag = (__S.get(node,'tagName') || '').toUpperCase();
         if (SKIP_SUBTREE.has(tag) || tag === 'IMG') return;
         if (matchesWikiSkip(node)) return;
-        if (node.hidden || (node.hasAttribute && node.hasAttribute('hidden')) || (node.getAttribute && node.getAttribute('aria-hidden') === 'true')) {
+        if (__S.get(node,'hidden') || (__S.has(node,'hasAttribute') && __S.call(node,'hasAttribute','hidden')) || (__S.has(node,'getAttribute') && __S.call(node,'getAttribute','aria-hidden') === 'true')) {
             __ravelMarkHidden(node);
             return;
         }
-        if (tag === 'A' || (node.hasAttribute && (node.hasAttribute('style') || node.hasAttribute('class')))) {
+        if (tag === 'A' || (__S.has(node,'hasAttribute') && (__S.call(node,'hasAttribute','style') || __S.call(node,'hasAttribute','class')))) {
             if (!isShown(node)) return;
         }
         if (tag === 'BR') {
@@ -2599,19 +2451,19 @@ inline constexpr AK::StringView kMarkdownExtractScript =
             c: style.c || tag === 'CODE' || tag === 'KBD' || tag === 'SAMP' || tag === 'TT',
             h: style.h
         };
-        if (tag === 'A' && node.hasAttribute && node.hasAttribute('href')) {
+        if (tag === 'A' && __S.has(node,'hasAttribute') && __S.call(node,'hasAttribute','href')) {
             const h = sanitizeReaderLink(node);
             if (h) nextStyle.h = h;
         }
-        for (const ch of Array.from(node.childNodes || [])) {
+        for (const ch of Array.from(__S.get(node,'childNodes') || [])) {
             collectRuns(ch, nextStyle, outRuns);
             if (outRuns.length >= 200 || !budgetOk()) break;
         }
     }
 
     function hasBlockChildren(el) {
-        for (const ch of Array.from(el.children || [])) {
-            const t = (ch.tagName || '').toUpperCase();
+        for (const ch of Array.from(__S.get(el,'children') || [])) {
+            const t = (__S.get(ch,'tagName') || '').toUpperCase();
             if (BLOCK_TAGS.has(t)) return true;
         }
         return false;
@@ -2632,28 +2484,28 @@ inline constexpr AK::StringView kMarkdownExtractScript =
     }
 
     function walkList(listEl, depth) {
-        const ordered = (listEl.tagName || '').toUpperCase() === 'OL';
-        let num = parseInt(listEl.getAttribute('start') || '1', 10);
+        const ordered = (__S.get(listEl,'tagName') || '').toUpperCase() === 'OL';
+        let num = parseInt(__S.call(listEl,'getAttribute','start') || '1', 10);
         if (Number.isNaN(num) || num < 1) num = 1;
         const clampedDepth = Math.min(3, depth);
-        for (const child of Array.from(listEl.children || [])) {
+        for (const child of Array.from(__S.get(listEl,'children') || [])) {
             visited++;
             if (!budgetOk() || blocks.length >= MAX_BLOCKS || totalChars >= MAX_CHARS) {
                 truncated = true;
                 return;
             }
-            const ctag = (child.tagName || '').toUpperCase();
+            const ctag = (__S.get(child,'tagName') || '').toUpperCase();
             if (ctag !== 'LI' || isSkippedElement(child, winner)) continue;
-            const rawVal = child.getAttribute('value');
+            const rawVal = __S.call(child,'getAttribute','value');
             if (ordered && rawVal) {
                 const parsedVal = parseInt(rawVal, 10);
                 if (!Number.isNaN(parsedVal) && parsedVal >= 1) num = parsedVal;
             }
             const nestedLists = [];
             const rawRuns = [];
-            for (const sub of Array.from(child.childNodes || [])) {
-                if (sub.nodeType === 1) {
-                    const stag = (sub.tagName || '').toUpperCase();
+            for (const sub of Array.from(__S.get(child,'childNodes') || [])) {
+                if (__S.get(sub,'nodeType') === 1) {
+                    const stag = (__S.get(sub,'tagName') || '').toUpperCase();
                     if (stag === 'UL' || stag === 'OL') {
                         nestedLists.push(sub);
                         continue;
@@ -2676,17 +2528,17 @@ inline constexpr AK::StringView kMarkdownExtractScript =
     }
 
     function walkTable(tableEl) {
-        const role = (tableEl.getAttribute('role') || '').trim().toLowerCase();
+        const role = (__S.call(tableEl,'getAttribute','role') || '').trim().toLowerCase();
         if (role === 'presentation' || role === 'none') return;
-        if (tableEl.querySelector && tableEl.querySelector('table')) return;
-        const allRows = Array.from(tableEl.querySelectorAll('tr'));
+        if (__S.has(tableEl,'querySelector') && __S.call(tableEl,'querySelector','table')) return;
+        const allRows = Array.from(__S.call(tableEl,'querySelectorAll','tr'));
         let totalCells = 0;
         const visibleRows = [];
         for (const tr of allRows) {
             if (visibleRows.length >= 60) break;
             if (!isShown(tr)) continue;
-            const cells = Array.from(tr.children || []).filter(c => {
-                const ct = (c.tagName || '').toUpperCase();
+            const cells = Array.from(__S.get(tr,'children') || []).filter(c => {
+                const ct = (__S.get(c,'tagName') || '').toUpperCase();
                 return (ct === 'TH' || ct === 'TD') && isShown(c);
             });
             if (cells.length === 0) continue;
@@ -2699,8 +2551,8 @@ inline constexpr AK::StringView kMarkdownExtractScript =
                 truncated = true;
                 return;
             }
-            const parentTag = row.tr.parentElement ? (row.tr.parentElement.tagName || '').toUpperCase() : '';
-            const allTh = row.cells.every(c => (c.tagName || '').toUpperCase() === 'TH');
+            const parentTag = __S.get(row.tr,'parentElement') ? (__S.get(__S.get(row.tr,'parentElement'),'tagName') || '').toUpperCase() : '';
+            const allTh = row.cells.every(c => (__S.get(c,'tagName') || '').toUpperCase() === 'TH');
             const isHd = parentTag === 'THEAD' || allTh;
             const cellRuns = [];
             let rowChars = 0;
@@ -2720,10 +2572,10 @@ inline constexpr AK::StringView kMarkdownExtractScript =
     function emitFigure(figEl, imgEl) {
         if (imgEl && isTinyImage(imgEl)) return;
         const src = imgEl ? sanitizeReaderImgSrc(imgEl) : '';
-        const alt = imgEl ? ravelStripInvisible(imgEl.getAttribute('alt') || '', false) : '';
+        const alt = imgEl ? ravelStripInvisible(__S.call(imgEl,'getAttribute','alt') || '', false) : '';
         let cap = '';
         if (figEl) {
-            const fc = figEl.querySelector ? figEl.querySelector('figcaption') : null;
+            const fc = __S.has(figEl,'querySelector') ? __S.call(figEl,'querySelector','figcaption') : null;
             if (fc && isShown(fc)) cap = ravelExtractVisibleText(fc);
         }
         if (!src && !alt && !cap) return;
@@ -2731,14 +2583,14 @@ inline constexpr AK::StringView kMarkdownExtractScript =
     }
 
     function walkBlock(el) {
-        if (!el || el.nodeType !== 1) return;
+        if (!el || __S.get(el,'nodeType') !== 1) return;
         visited++;
         if (!budgetOk() || blocks.length >= MAX_BLOCKS || totalChars >= MAX_CHARS) {
             truncated = true;
             return;
         }
         if (el !== winner && isSkippedElement(el, winner)) return;
-        const tag = (el.tagName || '').toUpperCase();
+        const tag = (__S.get(el,'tagName') || '').toUpperCase();
 
         if (/^H[1-6]$/.test(tag)) {
             const rawRuns = [];
@@ -2762,11 +2614,11 @@ inline constexpr AK::StringView kMarkdownExtractScript =
         }
 
         if (tag === 'PRE') {
-            let codeText = String(el.textContent || '');
+            let codeText = String(__S.get(el,'textContent') || '');
             if (codeText.length > 40000) codeText = codeText.slice(0, 40000);
             let codeLang = '';
-            const codeChild = el.querySelector ? el.querySelector('code') : null;
-            const classes = ((typeof el.className === 'string' ? el.className : '') + ' ' + (codeChild && typeof codeChild.className === 'string' ? codeChild.className : '')).split(/\s+/);
+            const codeChild = __S.has(el,'querySelector') ? __S.call(el,'querySelector','code') : null;
+            const classes = ((typeof __S.get(el,'className') === 'string' ? __S.get(el,'className') : '') + ' ' + (codeChild && typeof codeChild.className === 'string' ? codeChild.className : '')).split(/\s+/);
             for (const cls of classes) {
                 const m = /^language-([a-z0-9+#-]{1,20})$/i.exec(cls);
                 if (m) { codeLang = m[1].toLowerCase(); break; }
@@ -2788,7 +2640,7 @@ inline constexpr AK::StringView kMarkdownExtractScript =
         }
 
         if (tag === 'FIGURE') {
-            const img = el.querySelector ? el.querySelector('img') : null;
+            const img = __S.has(el,'querySelector') ? __S.call(el,'querySelector','img') : null;
             emitFigure(el, img);
             return;
         }
@@ -2799,11 +2651,11 @@ inline constexpr AK::StringView kMarkdownExtractScript =
         }
 
         if (tag === 'BLOCKQUOTE') {
-            const innerPs = Array.from(el.children || []).filter(c => {
-                const ct = (c.tagName || '').toUpperCase();
+            const innerPs = Array.from(__S.get(el,'children') || []).filter(c => {
+                const ct = (__S.get(c,'tagName') || '').toUpperCase();
                 return (ct === 'P' || ct === 'DIV') && !isSkippedElement(c, winner);
             });
-            const cites = Array.from(el.children || []).filter(c => (c.tagName || '').toUpperCase() === 'CITE' && !isSkippedElement(c, winner));
+            const cites = Array.from(__S.get(el,'children') || []).filter(c => (__S.get(c,'tagName') || '').toUpperCase() === 'CITE' && !isSkippedElement(c, winner));
             if (innerPs.length > 0) {
                 for (const ip of innerPs) {
                     const rr = [];
@@ -2837,7 +2689,7 @@ inline constexpr AK::StringView kMarkdownExtractScript =
             if (plain) {
                 pushBlock({ t: 'p', r: runs }, plain.length);
             } else {
-                const onlyImg = el.querySelector ? el.querySelector('img') : null;
+                const onlyImg = __S.has(el,'querySelector') ? __S.call(el,'querySelector','img') : null;
                 if (onlyImg && isShown(onlyImg)) emitFigure(null, onlyImg);
             }
             return;
@@ -2851,7 +2703,7 @@ inline constexpr AK::StringView kMarkdownExtractScript =
             if (plain) {
                 pushBlock({ t: 'p', r: runs }, plain.length);
             } else {
-                const imgs = el.querySelectorAll ? Array.from(el.querySelectorAll('img')) : [];
+                const imgs = __S.has(el,'querySelectorAll') ? Array.from(__S.call(el,'querySelectorAll','img')) : [];
                 for (const im of imgs) {
                     if (isShown(im)) emitFigure(null, im);
                 }
@@ -2866,17 +2718,17 @@ inline constexpr AK::StringView kMarkdownExtractScript =
             const plain = runsPlainText(runs);
             if (plain) pushBlock({ t: 'p', r: runs }, plain.length);
         };
-        for (const child of Array.from(el.childNodes || [])) {
+        for (const child of Array.from(__S.get(el,'childNodes') || [])) {
             if (!budgetOk() || blocks.length >= MAX_BLOCKS || totalChars >= MAX_CHARS) {
                 truncated = true;
                 break;
             }
-            if (child.nodeType === 3) {
+            if (__S.get(child,'nodeType') === 3) {
                 collectRuns(child, { b: false, i: false, c: false, h: '' }, inlineBuf);
                 continue;
             }
-            if (child.nodeType !== 1) continue;
-            const ctag = (child.tagName || '').toUpperCase();
+            if (__S.get(child,'nodeType') !== 1) continue;
+            const ctag = (__S.get(child,'tagName') || '').toUpperCase();
             if (BLOCK_TAGS.has(ctag) || ctag === 'IMG' || hasBlockChildren(child)) {
                 flushInlineBuf();
                 walkBlock(child);
@@ -2916,6 +2768,7 @@ inline constexpr AK::StringView kMarkdownExtractScript =
         serialized = JSON.stringify(payload);
     }
     return serialized;
+    } catch (_) { return JSON.stringify({ v:1, ok:false, reason:'extraction-failed' }); }
 })()
 )RAVEL_READER_JS"
 

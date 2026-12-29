@@ -17,6 +17,7 @@
 #include <QThread>
 #include <QThreadPool>
 #include <QJsonArray>
+#include <QRegularExpression>
 #include <QSet>
 #include <QUrl>
 #include <QUrlQuery>
@@ -1083,45 +1084,33 @@ QString AuthReadPolicy::utcNowIso8601()
     return QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
 }
 
-QString AuthReadPolicy::stripControlChars(QString const& input, bool keepNewlinesAndTabs)
+// Deliberately small grammar shared with the MCP client. No CSS escapes,
+// comments, pseudo-classes, sibling combinators or attribute substring tests.
+bool AuthReadPolicy::validateAgentCssSelector(QString const& selector)
 {
-    QString out;
-    out.reserve(input.size());
-    qsizetype const len = input.size();
-    for (qsizetype i = 0; i < len; ++i) {
-        QChar const ch = input.at(i);
-        ushort const u = ch.unicode();
-        if (u == '\n' || u == '\t') {
-            out.append(keepNewlinesAndTabs ? ch : QLatin1Char(' '));
-            continue;
-        }
-        if (u == '\r') {
-            if (!keepNewlinesAndTabs)
-                out.append(QLatin1Char(' '));
-            continue;
-        }
-        // Strip C0, DEL, C1 controls.
-        if (u <= 0x1F || (u >= 0x7F && u <= 0x9F))
-            continue;
-        // RAV-42 §4.2: Strip zero-width, bidi override/isolate, and BOM characters.
-        if ((u >= 0x200B && u <= 0x200F)
-            || (u >= 0x202A && u <= 0x202E)
-            || (u >= 0x2060 && u <= 0x2064)
-            || (u >= 0x2066 && u <= 0x2069)
-            || u == 0xFEFF) {
-            continue;
-        }
-        // RAV-42 §4.2: Strip Unicode tag characters U+E0000..U+E007F (UTF-16: 0xDB40 + 0xDC00..0xDC7F).
-        if (u == 0xDB40 && i + 1 < len) {
-            ushort const low = input.at(i + 1).unicode();
-            if (low >= 0xDC00 && low <= 0xDC7F) {
-                ++i;
-                continue;
-            }
-        }
-        out.append(ch);
+    if (selector.size() > 1024 || selector.toUtf8().size() > 1024 || selector.trimmed().isEmpty()
+        || selector.contains(QStringLiteral(">>>")) || selector.contains(QStringLiteral("/*"))
+        || selector.contains(QLatin1Char('\\')))
+        return false;
+    static QRegularExpression const token(QStringLiteral(
+        R"CSS(\G(?:[a-zA-Z0-9_#. *>-]+|\[ *(id|name|role|type|aria-label|placeholder|for) *(?:= *("[^"'=\[\]]+"|'[^"'=\[\]]+'|[a-zA-Z0-9_-]+) *)?\]))CSS"));
+    for (QChar ch : selector) {
+        if (ch.category() == QChar::Other_Control)
+            return false;
     }
-    return keepNewlinesAndTabs ? out : out.trimmed();
+    qsizetype offset = 0;
+    while (offset < selector.size()) {
+        auto const match = token.match(selector, offset);
+        if (!match.hasMatch())
+            return false;
+        if (match.captured(1) == QStringLiteral("type")) {
+            QString const type = match.captured(2).remove(QLatin1Char('"')).remove(QLatin1Char('\'')).toLower();
+            if (type == QStringLiteral("password") || type == QStringLiteral("hidden"))
+                return false;
+        }
+        offset = match.capturedEnd();
+    }
+    return true;
 }
 
 QString AuthReadPolicy::truncateChars(QString const& input, int maxChars, bool* outTruncated)
@@ -1333,6 +1322,8 @@ QJsonObject AuthReadPolicy::buildNeedsAttentionJson(
     obj.insert(QStringLiteral("url"), url);
     obj.insert(QStringLiteral("final_url"), finalUrl);
     obj.insert(QStringLiteral("fetched_at"), utcNowIso8601());
+    obj.insert(QStringLiteral("untrusted"), buildUntrustedMeta(url,
+        { QStringLiteral("url"), QStringLiteral("final_url"), QStringLiteral("message") }));
     obj.insert(QStringLiteral("surfaced"), surfaced);
     return obj;
 }

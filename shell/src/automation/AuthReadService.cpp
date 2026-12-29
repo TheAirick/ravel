@@ -123,7 +123,7 @@ struct AuthReadService::ActiveJob {
     QElapsedTimer elapsedTimer;
     OwnPtr<WebView::HeadlessWebView> view;
     // Gets the value of each script run with runScript(), while the job lasts.
-    std::shared_ptr<std::function<void(WebView::DebuggerValue)>> onScriptResult;
+    std::shared_ptr<std::function<void(Optional<AK::String>)>> onScriptResult;
     QTimer* timeoutTimer { nullptr };
     QTimer* graceTimer { nullptr };
     QTimer* readinessPollTimer { nullptr };
@@ -133,13 +133,11 @@ struct AuthReadService::ActiveJob {
 
     void runScript(AK::String const& script)
     {
-        view->js_console_input(script, [weak = std::weak_ptr(onScriptResult)](ErrorOr<WebView::DebuggerValue> result) {
-            // No answer (the page was replaced or closed): the job's own time limits deal with it.
-            if (result.is_error())
-                return;
-            if (auto handler = weak.lock())
-                (*handler)(result.release_value());
-        });
+        view->run_javascript_isolated(script, "ravel-agent-internal"sv,
+            [weak = std::weak_ptr(onScriptResult)](Optional<AK::String> result) {
+                if (auto handler = weak.lock())
+                    (*handler)(std::move(result));
+            });
     }
 };
 
@@ -587,12 +585,10 @@ QString AuthReadService::buildReadinessProbeScript()
     %1
     return ravelWithCaptchaContext((R, captcha) => {
     const href = R.str(location.href);
-    const readyState = R.str(document.readyState);
+    const readyState = R.str(__S.get(document, 'readyState'));
     const title = R.trim(R.replace(R.apply(R.docTitle, document, []), R.re.wsRe, ' ')).replace(/[\u0000-\u001F\u007F-\u009F]/g, '').trim();
     const root = R.apply(R.docBody, document, []) || R.apply(R.docEl, document, []);
-    const rawText = root
-        ? (typeof root.innerText === 'string' ? root.innerText : R.str(root.textContent))
-        : '';
+    const rawText = root ? ravelExtractVisibleText(root, 8192) : '';
     const trimmed = R.trim(R.replace(rawText, R.re.wsRe, ' '));
 
     const captchaState = captcha.state;
@@ -613,7 +609,7 @@ QString AuthReadService::buildReadinessProbeScript()
             const titleLower = R.lower(title);
             const headingText = Array.from(R.apply(R.docQsa, document, ['h1, h2, button, input[type="submit"]']))
                 .slice(0, 12)
-                .map(el => R.lower(el.textContent || R.attr(el, 'value')))
+                .map(el => R.lower(__S.get(el, 'textContent') || R.attr(el, 'value')))
                 .join(' ');
             const looksLikeLogin = /(sign\s*in|log\s*in|authenticate|enter\s+your\s+password|member\s+login)/.test(titleLower + ' ' + headingText);
             if (looksLikeLogin || trimmed.length < 600) {
@@ -635,7 +631,7 @@ QString AuthReadService::buildReadinessProbeScript()
     });
     }, '{"_kind":"probe","captchaState":"interstitial","hasCaptcha":true,"failed_closed":true}');
 })()
-)RAVEL_JS").arg(AuthReadPolicy::sharedCaptchaDetectJs());
+)RAVEL_JS").arg(AuthReadPolicy::sharedTextVisibilityJs() + AuthReadPolicy::sharedCaptchaDetectJs());
 }
 
 bool AuthReadService::looksLikeLoadingShell(QString const& text)
@@ -972,10 +968,10 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
                 jobPtr->finalUrl));
     };
 
-    jobPtr->onScriptResult = std::make_shared<std::function<void(WebView::DebuggerValue)>>([this, jobPtr](WebView::DebuggerValue value) {
+    jobPtr->onScriptResult = std::make_shared<std::function<void(Optional<AK::String>)>>([this, jobPtr](Optional<AK::String> value) {
         if (jobPtr->finished)
             return;
-        if (value.type != WebView::DebuggerValueType::String) {
+        if (!value.has_value()) {
             if (jobPtr->waitingCaptionFetch) {
                 finishJobWithSuccess(jobPtr);
                 return;
@@ -996,7 +992,7 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
             return;
         }
 
-        QString const payload = qstring_from_ak_string(value.text.to_utf8());
+        QString const payload = qstring_from_ak_string(*value);
         QJsonParseError kindErr {};
         QJsonDocument const kindDoc = QJsonDocument::fromJson(payload.toUtf8(), &kindErr);
         QString const kind = (kindErr.error == QJsonParseError::NoError && kindDoc.isObject())
@@ -1481,17 +1477,17 @@ void AuthReadService::startCaptionTranscriptFetch(ActiveJob* job, QString const&
 
     job->waitingCaptionFetch = true;
     job->captionTrackIndex = trackIndex;
-    job->captionToken = QStringLiteral("__ravelCap_%1").arg(m_nextTokenId++);
+    job->captionToken = QStringLiteral("ravel-caption-%1").arg(m_nextTokenId++);
 
     QString const urlJson = QString::fromUtf8(QJsonDocument(QJsonArray { trackUrl }).toJson(QJsonDocument::Compact));
     QString const kickScript = QStringLiteral(R"RAVEL_JS(
 (() => {
-    const key = %1;
+    const key = Symbol.for(%1);
     const url = (%2)[0];
     const sameOrigin = %5;
     const maxBytes = %4;
     const state = { done: false, text: '' };
-    Object.defineProperty(window, key, { value: state, configurable: true, enumerable: false, writable: true });
+    Object.defineProperty(globalThis, key, { value: state, configurable: true, enumerable: false, writable: true });
     try {
         const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
         const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, %3) : null;
@@ -1601,12 +1597,12 @@ void AuthReadService::pollCaptionTranscriptFetch(ActiveJob* job)
     QString const keyLiteral = QString::fromUtf8(QJsonDocument(QJsonArray { job->captionToken }).toJson(QJsonDocument::Compact)).mid(1).chopped(1);
     QString const pollScript = QStringLiteral(R"RAVEL_JS(
 (() => {
-    const key = %1;
-    const st = window[key];
+    const key = Symbol.for(%1);
+    const st = globalThis[key];
     if (!st) return JSON.stringify({ _kind: 'caption', done: true, text: '' });
     if (st.done) {
         const res = { _kind: 'caption', done: true, text: String(st.text || '') };
-        try { delete window[key]; } catch (_) {}
+        try { delete globalThis[key]; } catch (_) {}
         return JSON.stringify(res);
     }
     return JSON.stringify({ _kind: 'caption', done: false, text: '' });
