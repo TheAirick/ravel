@@ -1,4 +1,5 @@
-#!/usr/bin/env python3
+#!/usr/bin/env bash
+exec python3 - "$@" <<'PY'
 import argparse
 import os
 from pathlib import Path
@@ -22,3 +23,4 @@ if status.exists():
 status.write_text("INCOMPLETE_TIMEOUT\n")
 print("Mini Ravel build timed out after 900 seconds. See build-mini/check.status.", file=sys.stderr)
 sys.exit(124)
+PY

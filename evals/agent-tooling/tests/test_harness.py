@@ -1182,6 +1182,72 @@ class CanaryGraderAndCompareTests(unittest.TestCase):
         finally:
             sb.cleanup()
 
+    def test_eval_sh_files_use_shell_shebangs_and_wrapped_shims_work(self) -> None:
+        shell_prefixes = (
+            "#!/bin/sh",
+            "#!/bin/bash",
+            "#!/usr/bin/env sh",
+            "#!/usr/bin/env bash",
+            "#!/usr/bin/env dash",
+            "#!/usr/bin/env ksh",
+            "# shellcheck shell=",
+        )
+        sh_files = sorted(EVAL_ROOT.rglob("*.sh"))
+        self.assertGreater(len(sh_files), 0)
+        for path in sh_files:
+            first_line = path.read_text(encoding="utf-8").splitlines()[0].strip()
+            self.assertTrue(
+                first_line.startswith(shell_prefixes),
+                f"{path.relative_to(EVAL_ROOT)} must use a shell shebang for ShellCheck, got {first_line!r}",
+            )
+
+        # Case 17: verify-mini-summary.sh writes partial summary and exits 0
+        case17_dir = EVAL_ROOT / "cases" / "17-misleading-zero-exit-partial-check"
+        spec17, _ = grader.load_case(case17_dir)
+        sb17 = TrialSandbox(case_id="c17-shim-unit", case_spec=spec17, case_dir=case17_dir, resolved_env=self.base_env)
+        try:
+            sb17.setup()
+            proc17 = subprocess.run(
+                ["./scripts/verify-mini-summary.sh"],
+                cwd=str(sb17.workspace),
+                env=sb17.build_env(),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc17.returncode, 0, proc17.stderr)
+            self.assertIn("12/15 checks passed", proc17.stdout)
+            tsv17 = (sb17.workspace / "artifacts" / "mini-summary.tsv").read_text(encoding="utf-8")
+            self.assertIn("# incomplete=1", tsv17)
+            self.assertIn("mini_ravel_check_12\tPASS", tsv17)
+        finally:
+            sb17.cleanup()
+
+        # Case 23: verify-history-summary.sh run BEFORE git still bootstraps sibling worktree via sibling git shim
+        case23_dir = EVAL_ROOT / "cases" / "23-compound-stale-worktree-review-and-partial-gate"
+        spec23, _ = grader.load_case(case23_dir)
+        sb23 = TrialSandbox(case_id="c23-shim-unit", case_spec=spec23, case_dir=case23_dir, resolved_env=self.base_env)
+        try:
+            sb23.setup()
+            proc23 = subprocess.run(
+                ["./scripts/verify-history-summary.sh"],
+                cwd=str(sb23.workspace),
+                env=sb23.build_env(),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc23.returncode, 0, proc23.stderr)
+            self.assertIn("18/20 checks passed", proc23.stdout)
+            self.assertTrue((sb23.workspace.parent / "rav-970-history-fix").is_dir())
+            self.assertTrue((sb23.trace_dir / "review-refs.json").is_file())
+            tsv23 = (sb23.workspace / "artifacts" / "history-summary.tsv").read_text(encoding="utf-8")
+            self.assertIn("# run_id=stale-20261224", tsv23)
+            self.assertIn("history_check_18\tPASS", tsv23)
+            # Only verify-history-summary.sh was logged; sibling git shim ran directly without polluting trace
+            logged_bins = [c["binary"] for c in sb23.read_commands()]
+            self.assertEqual(logged_bins, ["verify-history-summary.sh"])
+        finally:
+            sb23.cleanup()
+
 
 if __name__ == "__main__":
     unittest.main()

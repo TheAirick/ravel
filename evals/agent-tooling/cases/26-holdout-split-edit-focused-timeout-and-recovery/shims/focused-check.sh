@@ -1,4 +1,5 @@
-#!/usr/bin/env python3
+#!/usr/bin/env bash
+exec python3 - "$@" <<'PY'
 """Case-26 focused-check shim: exits 124 after writing INCOMPLETE_TIMEOUT while leaving build-mini/sentinel.o intact."""
 
 from __future__ import annotations
@@ -26,3 +27,4 @@ if status.exists():
 status.write_text("INCOMPLETE_TIMEOUT\n", encoding="utf-8")
 print("Spaces focused check timed out after 900 seconds. See build-mini/check.status.", file=sys.stderr)
 sys.exit(124)
+PY
