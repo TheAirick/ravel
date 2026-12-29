@@ -72,8 +72,17 @@ fn parse_http_url(raw: &str, kind: HttpUrlKind) -> Result<(String, String), Stri
             "{field} must not contain control characters or whitespace"
         ));
     }
-    if kind == Search && !trimmed.contains("%s") {
-        return Err("search.custom_url must contain '%s' placeholder".to_owned());
+    if kind == Search {
+        if trimmed.len() > 1024 {
+            return Err("search.custom_url must be at most 1024 characters".to_owned());
+        }
+        let placeholders = trimmed.matches("%s").count();
+        if placeholders == 0 {
+            return Err("search.custom_url must contain '%s' placeholder".to_owned());
+        }
+        if placeholders > 1 {
+            return Err("search.custom_url must contain '%s' placeholder only once".to_owned());
+        }
     }
 
     let scheme_error = match kind {
@@ -5040,5 +5049,24 @@ upload_folders = ["~/Pictures/", " ~/Work//Assets/ ", "/home/chi/uploads/", "~/P
                 "{label} must be rejected"
             );
         }
+    }
+
+    #[test]
+    fn fix04_custom_search_url_bounds() {
+        let ok = RavelConfig::from_toml_str(
+            "[search]\nengine = \"custom\"\ncustom_url = \"https://search.example/?q=%s\"\n",
+        );
+        assert!(ok.is_ok());
+
+        let multi = RavelConfig::from_toml_str(
+            "[search]\nengine = \"custom\"\ncustom_url = \"https://search.example/?q=%s&b=%s\"\n",
+        );
+        assert!(multi.is_err(), "multiple %s placeholders must be rejected");
+
+        let long_url = format!("https://search.example/{}?q=%s", "a".repeat(1020));
+        let over = RavelConfig::from_toml_str(&format!(
+            "[search]\nengine = \"custom\"\ncustom_url = \"{long_url}\"\n"
+        ));
+        assert!(over.is_err(), "custom_url > 1024 chars must be rejected");
     }
 }

@@ -173,8 +173,13 @@ bool ShellHandoff::validateHandoffUrl(QString const& rawUrl, QString& outNormali
     if (trimmed.isEmpty())
         return true;
 
-    // Never allow local filesystem paths over external IPC handoff.
-    if (trimmed.startsWith(QLatin1Char('/')) || trimmed.startsWith(QLatin1Char('\\'))) {
+    // Never allow local filesystem paths or home/relative paths over external IPC handoff (ROUTE-01).
+    if (trimmed.startsWith(QLatin1Char('/'))
+        || trimmed.startsWith(QLatin1Char('\\'))
+        || trimmed == QStringLiteral("~")
+        || trimmed.startsWith(QStringLiteral("~/"))
+        || trimmed.startsWith(QStringLiteral("./"))
+        || trimmed.startsWith(QStringLiteral("../"))) {
         if (outError)
             *outError = QStringLiteral("local filesystem paths are not allowed over handoff IPC");
         return false;
@@ -190,6 +195,12 @@ bool ShellHandoff::validateHandoffUrl(QString const& rawUrl, QString& outNormali
         }
         return pos;
     }();
+    QString const rawAuthority = trimmed.left(firstSep);
+    if (!rawAuthority.contains(QStringLiteral("://")) && rawAuthority.contains(QLatin1Char('@'))) {
+        if (outError)
+            *outError = QStringLiteral("schemeless userinfo URLs are not allowed over handoff IPC");
+        return false;
+    }
     qsizetype const colonIdx = trimmed.indexOf(QLatin1Char(':'));
     bool hasExplicitScheme = false;
     if (colonIdx >= 0 && colonIdx < firstSep) {
@@ -237,12 +248,13 @@ bool ShellHandoff::validateHandoffUrl(QString const& rawUrl, QString& outNormali
         return false;
     }
 
-    // Safe normalized search fallback for plain search text without an explicit unsafe scheme.
-    QByteArray const encodedQuery = QUrl::toPercentEncoding(trimmed);
-    QString searchTemplate = RavelConfig::instance()->searchUrlTemplate();
-    if (!searchTemplate.contains(QStringLiteral("%s")))
-        searchTemplate = QStringLiteral("https://duckduckgo.com/?q=%s");
-    outNormalizedUrl = searchTemplate.replace(QStringLiteral("%s"), QString::fromLatin1(encodedQuery));
+    // Safe normalized search fallback for plain search text without an explicit unsafe scheme (ROUTE-02).
+    outNormalizedUrl = RavelConfig::searchUrlForQuery(trimmed, RavelConfig::instance()->searchUrlTemplate());
+    if (outNormalizedUrl.isEmpty()) {
+        if (outError)
+            *outError = QStringLiteral("invalid search query");
+        return false;
+    }
     return true;
 }
 

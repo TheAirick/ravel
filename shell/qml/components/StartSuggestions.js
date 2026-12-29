@@ -1,14 +1,18 @@
 .pragma library
 
-// file:, data:, ravel:, about: and javascript: text gets no Go to row: its single first row only names
-// what Enter does with the text as it is.
+// FIX-04 (ROUTE-01): Must match RavelConfig.judgeTypedText() InternalAddress rules exactly so
+// javascript: or arbitrary chrome:// URLs never display "Open website" while submitting to search.
 function opensAsWritten(q) {
-    if (!/^(file|data|ravel|about|javascript|chrome):/i.test(q))
-        return false
-    if (q.indexOf("://") >= 0 || q.indexOf("ravel:") === 0)
+    var lower = String(q || "").trim().toLowerCase()
+    if (lower.indexOf("file://") === 0 || lower.indexOf("file:/") === 0 || lower.indexOf("data:") === 0)
         return true
-    var dotIdx = q.indexOf(".")
-    return q.indexOf(" ") < 0 && dotIdx > 0 && dotIdx < q.length - 1
+    if (lower.indexOf(" ") >= 0)
+        return false
+    return lower.indexOf("ravel://") === 0
+        || lower.indexOf("about:") === 0
+        || lower === "chrome://settings"
+        || lower.indexOf("chrome://settings/") === 0
+        || lower.indexOf("chrome://settings#") === 0
 }
 
 // Go to and search rows for typed text, decided by the same rule as the address bar and the command
@@ -17,7 +21,24 @@ function directRows(q, paletteProvider, config) {
     var engineName = (config && config.searchEngineDisplayName) ? String(config.searchEngineDisplayName) : "Search"
     var goTo = (paletteProvider && paletteProvider.buildGoToItem) ? paletteProvider.buildGoToItem(q) : ({})
     var isAddress = Boolean(goTo.isAddress)
-    var rows = [{
+    var isInternal = Boolean(goTo.isInternal)
+    var isSensitive = Boolean(config && config.isSensitiveNonSearchInput && config.isSensitiveNonSearchInput(q))
+    if (isInternal || opensAsWritten(q)) {
+        return [{
+            id: "__direct__",
+            kind: "navigate",
+            title: q,
+            subtitle: qsTr("Open website"),
+            workspace: "",
+            workspaceAccent: "",
+            favicon: "",
+            rightHint: "",
+            shortcut: "",
+            badges: [],
+            commitTarget: q
+        }]
+    }
+    var rows = isSensitive ? [] : [{
         id: "__search__",
         kind: "search",
         title: q,
@@ -30,13 +51,8 @@ function directRows(q, paletteProvider, config) {
         badges: [],
         commitTarget: (isAddress && config) ? config.searchUrlForQuery(q) : q
     }]
-    if (!goTo.url) {
-        if (opensAsWritten(q)) {
-            rows[0].kind = "navigate"
-            rows[0].subtitle = qsTr("Open website")
-        }
+    if (!goTo.url)
         return rows
-    }
     goTo.subtitle = goTo.plainName ? qsTr("%1 \u00B7 Open website").arg(goTo.plainName) : qsTr("Open website")
     goTo.rightHint = ""
     goTo.commitTarget = String(goTo.url)

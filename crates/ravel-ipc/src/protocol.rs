@@ -1067,6 +1067,17 @@ pub struct UrlValidationError {
 /// hostnames such as `example.com` or `localhost:8080`. Rejects empty input,
 /// control characters, whitespace-only or malformed URLs, and unsupported schemes
 /// such as `javascript:`.
+fn has_disallowed_url_control_or_bidi(s: &str) -> bool {
+    s.chars().any(|c| {
+        let u = c as u32;
+        u < 0x20
+            || (0x7f..=0x9f).contains(&u)
+            || (0x202a..=0x202e).contains(&u)
+            || (0x2066..=0x2069).contains(&u)
+            || matches!(u, 0x200e | 0x200f | 0x061c | 0x2028 | 0x2029)
+    })
+}
+
 pub fn validate_url(raw: &str) -> Result<String, UrlValidationError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -1076,10 +1087,10 @@ pub fn validate_url(raw: &str) -> Result<String, UrlValidationError> {
         });
     }
 
-    if trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
+    if has_disallowed_url_control_or_bidi(trimmed) {
         return Err(UrlValidationError {
             url: raw.to_owned(),
-            reason: "URL must not contain control characters".to_owned(),
+            reason: "URL must not contain control or bidi formatting characters".to_owned(),
         });
     }
 
@@ -1102,11 +1113,18 @@ pub fn validate_url(raw: &str) -> Result<String, UrlValidationError> {
         return Ok(trimmed.to_owned());
     }
 
-    if lower.starts_with("about:") {
+    if let Some(about_rest) = lower.strip_prefix("about:") {
         if trimmed.len() <= 6 || trimmed.chars().any(char::is_whitespace) {
             return Err(UrlValidationError {
                 url: raw.to_owned(),
                 reason: "about: URL must specify a non-empty target without spaces".to_owned(),
+            });
+        }
+        let target = about_rest.split(['?', '#']).next().unwrap_or("");
+        if target != "blank" && target != "srcdoc" {
+            return Err(UrlValidationError {
+                url: raw.to_owned(),
+                reason: "only about:blank and about:srcdoc are allowed".to_owned(),
             });
         }
         return Ok(trimmed.to_owned());
@@ -1160,7 +1178,8 @@ pub fn validate_url(raw: &str) -> Result<String, UrlValidationError> {
         .map_or(host_part, |(host, _)| host);
     if host_only.eq_ignore_ascii_case("localhost")
         || host_only == "127.0.0.1"
-        || host_part.starts_with("[::1]")
+        || host_part == "[::1]"
+        || host_part.starts_with("[::1]:")
     {
         check_port(raw, host_part)?;
         return Ok(format!("http://{trimmed}"));
@@ -1707,5 +1726,27 @@ mod tests {
         let resp_raw = serde_json::to_string(&resp).expect("serialize resp");
         let resp_back: AgentResponse = serde_json::from_str(&resp_raw).expect("deserialize resp");
         assert_eq!(resp_back.crashes.as_ref().map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn fix04_validate_url_rejects_controls_bidi_ipv6_prefix_and_about_webui() {
+        // PREFIX-07: [::1] prefix confusion and non-blank about: WebUI rejected
+        assert!(validate_url("[::1]evil.com").is_err());
+        assert!(validate_url("[::1]@evil.com").is_err());
+        assert_eq!(
+            validate_url("[::1]:8080/ok").unwrap(),
+            "http://[::1]:8080/ok"
+        );
+        assert_eq!(validate_url("[::1]/ok").unwrap(), "http://[::1]/ok");
+        assert!(validate_url("about:settings").is_err());
+        assert!(validate_url("about:crashes").is_err());
+        assert!(validate_url("about:welcome").is_err());
+        assert_eq!(validate_url("about:blank").unwrap(), "about:blank");
+        assert_eq!(validate_url("about:srcdoc").unwrap(), "about:srcdoc");
+        // Control chars and BiDi overrides rejected outright
+        assert!(validate_url("https://example.com/\x1b[31m").is_err());
+        assert!(validate_url("https://example.com/\u{202E}fdp").is_err());
+        assert!(validate_url("https://example.com/\u{061C}x").is_err());
+        assert!(validate_url("https://example.com/\u{0085}x").is_err());
     }
 }
