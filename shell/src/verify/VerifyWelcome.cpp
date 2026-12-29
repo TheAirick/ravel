@@ -345,7 +345,7 @@ void Welcome::paths()
     check(ok, QStringLiteral("all.only-launchers-on-this-computer"));
     ok = click("welcomeBox_fuzzel") && !QFile::exists(hookupLog) && clickTo("welcomeNext", 4);
     disk = onDisk();
-    check(ok && disk->paletteProvider() == QStringLiteral("fuzzel") && read(hookupLog) == "--json launchers connect fuzzel\n", QStringLiteral("all.launcher-set-and-connected"),
+    check(ok && disk->paletteProvider() == QStringLiteral("fuzzel") && read(hookupLog) == "--json launchers connect -- fuzzel\n", QStringLiteral("all.launcher-set-and-connected"),
         QString::fromUtf8(read(hookupLog)).trimmed());
 
     check(chosen("welcomeAi_off") && !config->automationEnabled() && !item("welcomeAiNote"), QStringLiteral("all.ai-off-unless-picked"));
@@ -398,7 +398,7 @@ void Welcome::paths()
     ok = clickTo("welcomeBack", 2) && click("welcomeFrom_") && clickTo("welcomeNext", 3) && broughtFolders().isEmpty() && tabsAt(QStringLiteral("wiki.example")) == 0;
     check(ok, QStringLiteral("back.start-fresh-takes-the-copy-out-again"));
     ok = click("welcomeBox_walker") && clickTo("welcomeNext", 4);
-    check(ok && until([&] { return read(hookupLog) == "--json launchers connect fuzzel\n--json launchers disconnect fuzzel\n--json launchers connect walker\n"; }),
+    check(ok && until([&] { return read(hookupLog) == "--json launchers connect -- fuzzel\n--json launchers disconnect -- fuzzel\n--json launchers connect -- walker\n"; }),
         QStringLiteral("back.another-launcher-replaces-the-first"), QString::fromUtf8(read(hookupLog)).simplified());
     ok = clickTo("welcomeBack", 3) && clickTo("welcomeBack", 2) && clickTo("welcomeBack", 1) && clickTo("welcomeBack", 0) && until([&] { return !item("welcomePlace1"); });
     check(ok, QStringLiteral("back.all-the-way-to-the-first-screen"));
@@ -445,7 +445,7 @@ void Welcome::paths()
         ok = ok && open() && step() == at && until([&] { return !get("looking").toBool() && item("welcomePlace1"); }, 10000);
         check(ok && comesBack && answers() == before, QStringLiteral("halfway.step-%1-goes-on-there").arg(at), answers());
         if (at == 3)
-            check(clickTo("welcomeNext", 4) && read(hookupLog) == "--json launchers connect fuzzel\n", QStringLiteral("halfway.the-launcher-is-still-connected"));
+            check(clickTo("welcomeNext", 4) && read(hookupLog) == "--json launchers connect -- fuzzel\n", QStringLiteral("halfway.the-launcher-is-still-connected"));
         if (at == 4) {
             check(broughtFolders().size() == 1, QStringLiteral("halfway.bookmarks-stay"));
             check(click("welcomeNotNow") && ended() && !onDisk()->automationEnabled(), QStringLiteral("halfway.not-now-means-ravels-choice"));
@@ -777,7 +777,7 @@ void Welcome::mending()
     wait(400);
     restart();
     ok = ok && open() && step() == 4 && clickTo("welcomeBack", 3) && click("welcomeBox_walker") && clickTo("welcomeNext", 4);
-    check(ok && read(hookupLog) == "--json launchers connect fuzzel\n--json launchers disconnect fuzzel\n--json launchers connect walker\n",
+    check(ok && read(hookupLog) == "--json launchers connect -- fuzzel\n--json launchers disconnect -- fuzzel\n--json launchers connect -- walker\n",
         QStringLiteral("launcher.replaced-after-a-restart-too"), QString::fromUtf8(read(hookupLog)).simplified());
 
     // Enter held down is one press.

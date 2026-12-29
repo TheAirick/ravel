@@ -34,12 +34,18 @@ Window {
     readonly property string resumeState: mediaController !== null ? String(mediaController.pipResumeState) : ""
     readonly property bool resumeNotice: resumeState === "tap-to-resume" || resumeState === "waking"
     readonly property bool autoPipEnabled: mediaController !== null && mediaController.autoPipEnabled
-    readonly property bool controlsVisible: !pipTransitionExiting && (pipHovered || scrubDragging || forceControlsVisibleForTesting)
+    readonly property bool controlsVisible: !pipTransitionExiting && (pipHovered || scrubDragging
+    // #if RAVEL_BUILD_TESTS
+        || forceControlsVisibleForTesting
+    // #endif
+        )
 
     property bool pipHovered: false
     property bool scrubDragging: false
     property real scrubDragFraction: 0.0
+    // #if RAVEL_BUILD_TESTS
     property bool forceControlsVisibleForTesting: false
+    // #endif
     property bool pipTransitionExiting: false
     property int transitionPipTabId: -1
     property real cardOpacity: 1.0

@@ -72,6 +72,7 @@
 
 namespace Ravel {
 
+#if RAVEL_BUILD_TESTS
 QString defaultRenderCheckUrl(QString const& initialUrl, bool renderCheck, bool verifyHtmlFullscreen, bool verifyUnload, bool verifyMediaMpris)
 {
     QString renderCheckUrl = initialUrl;
@@ -170,7 +171,7 @@ QString defaultRenderCheckUrl(QString const& initialUrl, bool renderCheck, bool 
     }
     return renderCheckUrl;
 }
-
+#endif
 namespace {
 
 struct RenderCheckState final : std::enable_shared_from_this<RenderCheckState> {
@@ -277,11 +278,12 @@ struct RenderCheckState final : std::enable_shared_from_this<RenderCheckState> {
                 return false;
             }
 
+#if RAVEL_BUILD_TESTS
             QObject::connect(webView, &Ravel::RavelWebViewItem::presentationModeChanged, &app, [&, self]() {
                 if (hoverExerciseStarted)
                     ++hoverModeSwitches;
             });
-
+#endif
             finishRenderCheck = [&, self]() {
                 if (completed)
                     return;
@@ -341,6 +343,7 @@ struct RenderCheckState final : std::enable_shared_from_this<RenderCheckState> {
                     return;
                 }
 
+#if RAVEL_BUILD_TESTS
                 if (verifyRoundedCorners) {
                     QImage const grab = rootWindow->grabWindow();
                     auto* canvasItem = rootObj->findChild<QQuickItem*>(QStringLiteral("webCanvasFrame"));
@@ -398,7 +401,7 @@ struct RenderCheckState final : std::enable_shared_from_this<RenderCheckState> {
                                   << std::flush;
                     }
                 }
-
+#endif
                 std::cout << "ravel-shell: render-check OK (hasFrame=true, sceneGraphRendered=true"
                           << ", presentationMode=" << webView->presentationMode().toStdString()
                           << ", cornerRadius=" << webView->cornerRadius();
@@ -524,6 +527,7 @@ struct RenderCheckState final : std::enable_shared_from_this<RenderCheckState> {
                 }
                 std::cout << ", title=\"" << webView->title().toStdString() << "\")\n"
                           << std::flush;
+#if RAVEL_BUILD_TESTS
                 if (verifyMediaMpris) {
                     // Prove live Qt 6 main-window close lifecycle after a PiP cycle: closing Main.qml
                     // must allow PipWindow to accept close and terminate app.exec() cleanly with exit 0.
@@ -536,9 +540,11 @@ struct RenderCheckState final : std::enable_shared_from_this<RenderCheckState> {
                     });
                     return;
                 }
+#endif
                 QTimer::singleShot(0, &app, []() { QCoreApplication::exit(0); });
             };
 
+#if RAVEL_BUILD_TESTS
             hoverPill = rootObj->findChild<QQuickItem*>(QStringLiteral("hoverPreviewPill"));
             frostedBackdrop = rootObj->findChild<QQuickItem*>(QStringLiteral("frostedBackdrop"));
             tabMgr = rootObj->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
@@ -802,7 +808,7 @@ struct RenderCheckState final : std::enable_shared_from_this<RenderCheckState> {
                         advanceFrostedPeekExercise();
                 },
                 Qt::QueuedConnection);
-
+#endif
             tryFinish = [&, self]() {
                 if (completed || !engineReady || !webView->hasFrame() || !pageLoaded)
                     return;
@@ -825,6 +831,7 @@ struct RenderCheckState final : std::enable_shared_from_this<RenderCheckState> {
                     return;
                 }
 
+#if RAVEL_BUILD_TESTS
                 if (exerciseHoverOverlay) {
                     if (hoverExerciseStarted)
                         return;
@@ -2134,7 +2141,7 @@ struct RenderCheckState final : std::enable_shared_from_this<RenderCheckState> {
                                   << std::flush;
                     }
                 }
-
+#endif
                 if (renderCheckSettleMs > 0 && !renderCheckSettled && !verifyMediaMpris && !verifyHtmlFullscreen && !verifyUnload) {
                     if (!renderCheckSettleScheduled) {
                         renderCheckSettleScheduled = true;

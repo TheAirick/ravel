@@ -8,6 +8,11 @@ namespace Ravel {
 
 struct VerifyContext;
 
+// Return false to abort main() with exit code 1 before app.exec().
+bool runVerifySmoke(VerifyContext& ctx);
+bool runVerifyRenderCheck(VerifyContext& ctx);
+
+#if RAVEL_BUILD_TESTS
 QString defaultRenderCheckUrl(QString const& initialUrl, bool renderCheck, bool verifyHtmlFullscreen, bool verifyUnload, bool verifyMediaMpris);
 bool sessionCookiesRestartSandboxOk(QString* why = nullptr);
 bool agentLoginsSandboxOk(QString* why = nullptr);
@@ -18,9 +23,6 @@ int runVerifyMiniRavelStart();
 bool runVerifyMiniRavelStartChild(VerifyContext& ctx);
 void runVerifySessionCookiesPhase(QQmlApplicationEngine& engine, QString const& phase, QString const& fixtureBase);
 
-// Return false to abort main() with exit code 1 before app.exec().
-bool runVerifySmoke(VerifyContext& ctx);
-bool runVerifyRenderCheck(VerifyContext& ctx);
 bool runVerifyPeek(VerifyContext& ctx);
 bool runVerifyLinkRouting(VerifyContext& ctx);
 bool runVerifyMiniRavelMove(VerifyContext& ctx);
@@ -52,5 +54,6 @@ bool runVerifySessionCookies(VerifyContext& ctx);
 bool zoomRestartSandboxOk(QString* why = nullptr);
 void runVerifyZoomPhase(QQmlApplicationEngine& engine, QString const& phase, QString const& fixtureBase);
 bool runVerifyZoom(VerifyContext& ctx);
+#endif
 
 } // namespace Ravel

@@ -84,7 +84,9 @@ Rectangle {
     property bool quickActionsEnabled: true
     property bool startPageActive: false
     property bool siteControlsOpen: false
+    // #if RAVEL_BUILD_TESTS
     property bool forceRevealForTesting: false
+    // #endif
     property string readerState: "off"
 
     // AOT-safe cached state refreshed via Connections + refreshParts().
@@ -158,7 +160,10 @@ Rectangle {
             || pill._clickRevealed
             || pill.siteControlsOpen
             || pill.copyFeedbackActive
-            || pill.forceRevealForTesting)
+    // #if RAVEL_BUILD_TESTS
+            || pill.forceRevealForTesting
+    // #endif
+            )
 
     readonly property real _readerBadgeReserve: (pill.readerOn && pill.showMore) ? 26 : 0
     readonly property real restRightInset: ((!pill.quickActionsEnabled || !pill.showMore)

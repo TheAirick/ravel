@@ -11,14 +11,12 @@
 #include "config/RavelConfig.h"
 #include "config/SystemThemeBridge.h"
 #include "config/UiFont.h"
-#include "motion/MotionHarness.h"
 #include "config/UpdateWatcher.h"
 #include "importer/BrowserImportService.h"
 #include "importer/ImportSafety.h"
 #include "credentials/SecretServiceClient.h"
 #include "engine/AgentSessionGate.h"
 #include "engine/ContentBlockerBridge.h"
-#include "engine/ContentBlockerVerify.h"
 #include "engine/CrashDiagnostics.h"
 #include "engine/CrashLogStore.h"
 #include "engine/DmaBufTextureImporter.h"
@@ -31,16 +29,6 @@
 #include "engine/WaylandPageSurface.h"
 #include "ipc/ShellHandoff.h"
 #include "ipc/StuckRavelNotice.h"
-#include "lifecycle/SleepUiVerify.h"
-#include "media/MediaSpacesVerify.h"
-#include "verify/ReadmeShots.h"
-#include "lifecycle/SmartResumeVerify.h"
-#include "engine/DownloadFloodVerify.h"
-#include "engine/AddressRetryVerify.h"
-#include "engine/BeforeUnloadVerify.h"
-#include "engine/ExternalSchemeVerify.h"
-#include "engine/PageProblemVerify.h"
-#include "engine/SelectDropdownVerify.h"
 #include "lifecycle/TabLifecycleManager.h"
 #include "rules/RulesManager.h"
 #include "media/MediaController.h"
@@ -54,14 +42,29 @@
 #include "model/OpenFileLimit.h"
 #include "engine/HelperLauncherDir.h"
 #include "model/SitePrefsStore.h"
-#include "model/StartPageVerify.h"
 #include "model/TabManager.h"
 #include "palette/LauncherHookup.h"
 #include "palette/PaletteProvider.h"
 #include "palette/PaletteServer.h"
-#include "verify/LoopbackVerifyHttpServer.h"
 #include "verify/VerifyContext.h"
 #include "verify/VerifyGates.h"
+
+#if RAVEL_BUILD_TESTS
+#include "engine/AddressRetryVerify.h"
+#include "engine/BeforeUnloadVerify.h"
+#include "engine/ContentBlockerVerify.h"
+#include "engine/DownloadFloodVerify.h"
+#include "engine/ExternalSchemeVerify.h"
+#include "engine/PageProblemVerify.h"
+#include "engine/SelectDropdownVerify.h"
+#include "lifecycle/SleepUiVerify.h"
+#include "lifecycle/SmartResumeVerify.h"
+#include "media/MediaSpacesVerify.h"
+#include "model/StartPageVerify.h"
+#include "motion/MotionHarness.h"
+#include "verify/LoopbackVerifyHttpServer.h"
+#include "verify/ReadmeShots.h"
+#endif
 
 #include <AK/ScopeGuard.h>
 #include <LibCore/EventLoop.h>
@@ -308,6 +311,12 @@ int main(int argc, char* argv[])
         break;
     }
 
+#if !RAVEL_BUILD_TESTS
+    // Production always uses the profile's directories and default sockets.
+    for (auto name : { "RAVEL_DOWNLOADS_DIR", "RAVEL_BIN", "RAVEL_PALETTE_SOCKET", "RAVEL_AUTOMATION_SOCKET", "RAVEL_TEST_SANDBOX" })
+        qunsetenv(name);
+#endif
+
     // Never terminate the browser process on SIGPIPE when an external action or IPC peer closes early.
     ::signal(SIGPIPE, SIG_IGN);
     // RAV-224: before anything looks for a config, data, state or cache folder.
@@ -362,6 +371,7 @@ int main(int argc, char* argv[])
         break;
     }
 
+#if RAVEL_BUILD_TESTS
     // RAV-59: --verify-screen-share must never open a real "share your screen" dialog. libdbus reads
     // the bus address once, so this has to happen before Qt first connects.
     for (int i = 1; i < argc; ++i) {
@@ -391,11 +401,13 @@ int main(int argc, char* argv[])
         }
     }
 
+#endif
     // RAV-144: capture renderer crash/abort/panic lines from stderr in memory (passing all bytes
     // straight through to the original stderr) so "Copy details" on the crash card includes the
     // engine's VERIFY / panic message without touching disk or enabling telemetry.
     Ravel::CrashDiagnostics::installStderrCapture();
 
+#if RAVEL_BUILD_TESTS
     // RAV-53 §5.2/§5.3: the motion harness and --verify-welcome drive the animation clock, which needs the
     // basic (GUI-thread) render loop. Must be set before the application starts.
     for (int i = 1; i < argc; ++i) {
@@ -406,6 +418,7 @@ int main(int argc, char* argv[])
         }
     }
 
+#endif
     QApplication app(argc, argv);
     QString const rawLaunchArg0 = (argc > 0 && argv[0]) ? QFile::decodeName(argv[0]) : QString();
     QString const initialLaunchArg0 = (!rawLaunchArg0.isEmpty() && rawLaunchArg0.contains(QLatin1Char('/')))
@@ -448,6 +461,7 @@ int main(int argc, char* argv[])
     const QCommandLineOption printGraphicsInfoOption(
         QStringLiteral("print-graphics-info"),
         QStringLiteral("Print Wayland dma-buf, Vulkan GPU, and VA-API hardware video diagnostics and exit cleanly."));
+#if RAVEL_BUILD_TESTS
     const QCommandLineOption exerciseHoverOverlayOption(
         QStringLiteral("exercise-hover-overlay"),
         QStringLiteral("During --render-check, show, update, and hide the hover preview overlay and verify zero mode switches."));
@@ -654,6 +668,7 @@ int main(int argc, char* argv[])
         QStringLiteral("out"),
         QStringLiteral("Output directory for --record-motion."),
         QStringLiteral("dir"));
+#endif
     const QCommandLineOption showOnboardingOption(
         QStringLiteral("show-onboarding"),
         QStringLiteral("Show the welcome on launch."));
@@ -664,6 +679,7 @@ int main(int argc, char* argv[])
         QStringLiteral("rules"),
         QStringLiteral("Read site rules only from this file (instead of ~/.config/ravel/rules.toml and rules.d)."),
         QStringLiteral("file"));
+#if RAVEL_BUILD_TESTS
     const QCommandLineOption handoffSocketOption(
         QStringLiteral("handoff-socket"),
         QStringLiteral("Override the local single-instance handoff Unix socket path (primarily for isolated testing)."),
@@ -676,6 +692,7 @@ int main(int argc, char* argv[])
         QStringLiteral("automation-socket"),
         QStringLiteral("Override the local opt-in live automation Unix socket path (primarily for isolated testing)."),
         QStringLiteral("path"));
+#endif
     const QCommandLineOption temporaryProfileOption(
         QStringLiteral("temporary-profile"),
         QStringLiteral("Run with a temporary profile and disable loading/saving XDG session state."));
@@ -690,6 +707,7 @@ int main(int argc, char* argv[])
     parser.addOption(headlessPublicReadOption);
     parser.addOption(headlessSnapshotOption);
     parser.addOption(printGraphicsInfoOption);
+#if RAVEL_BUILD_TESTS
     parser.addOption(exerciseHoverOverlayOption);
     parser.addOption(verifyRoundedCornersOption);
     parser.addOption(verifyFrostedPeekOption);
@@ -754,12 +772,13 @@ int main(int argc, char* argv[])
     parser.addOption(verifyMotionOption);
     parser.addOption(recordMotionOption);
     parser.addOption(recordMotionOutOption);
-    parser.addOption(showOnboardingOption);
-    parser.addOption(peekOption);
     parser.addOption(handoffSocketOption);
-    parser.addOption(rulesFileOption);
     parser.addOption(paletteSocketOption);
     parser.addOption(automationSocketOption);
+#endif
+    parser.addOption(showOnboardingOption);
+    parser.addOption(peekOption);
+    parser.addOption(rulesFileOption);
     parser.addOption(temporaryProfileOption);
     parser.addOption(resetSessionOption);
     parser.addPositionalArgument(QStringLiteral("url"), QStringLiteral("Optional initial URL to open."));
@@ -785,6 +804,13 @@ int main(int argc, char* argv[])
     parser.process(normalizedArgs);
 
     const bool smokeTest = parser.isSet(smokeTestOption);
+    const bool showOnboarding = parser.isSet(showOnboardingOption);
+    const bool peekFlag = parser.isSet(peekOption);
+    const QString explicitRulesFile = parser.value(rulesFileOption).trimmed();
+    const bool printGraphicsInfo = parser.isSet(printGraphicsInfoOption);
+    const bool temporaryProfile = parser.isSet(temporaryProfileOption);
+    const bool resetSession = parser.isSet(resetSessionOption);
+#if RAVEL_BUILD_TESTS
     const bool verifyHtmlFullscreen = parser.isSet(verifyHtmlFullscreenOption);
     const bool verifyUnload = parser.isSet(verifyUnloadOption);
     const bool verifyMediaMpris = parser.isSet(verifyMediaMprisOption);
@@ -910,19 +936,13 @@ int main(int argc, char* argv[])
     const QString recordMotionScenario = parser.value(recordMotionOption).trimmed();
     const QString recordMotionOut = parser.value(recordMotionOutOption).trimmed();
     const bool motionHarness = verifyMotion || recordMotion;
-    const bool showOnboarding = parser.isSet(showOnboardingOption);
-    const bool peekFlag = parser.isSet(peekOption);
     const QString explicitHandoffSocket = parser.value(handoffSocketOption).trimmed();
-    const QString explicitRulesFile = parser.value(rulesFileOption).trimmed();
     const QString explicitPaletteSocket = parser.value(paletteSocketOption).trimmed();
     const QString explicitAutomationSocket = parser.value(automationSocketOption).trimmed();
     const bool renderCheck = parser.isSet(renderCheckOption) || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris;
-    const bool printGraphicsInfo = parser.isSet(printGraphicsInfoOption);
     const bool exerciseHoverOverlay = parser.isSet(exerciseHoverOverlayOption);
     const bool verifyRoundedCorners = parser.isSet(verifyRoundedCornersOption);
     const bool verifyFrostedPeek = parser.isSet(verifyFrostedPeekOption);
-    const bool temporaryProfile = parser.isSet(temporaryProfileOption);
-    const bool resetSession = parser.isSet(resetSessionOption);
     // Sandboxed verification gates that fail on any QML warning emitted during the event loop.
     const bool sandboxedQmlWarningVerify = verifySettings || verifyThemeSync || verifyLifecycle
         || verifySleepUi || verifyMediaSpaces || verifyPalette || verifyIcons
@@ -938,31 +958,45 @@ int main(int argc, char* argv[])
     // end-of-loop QML-warning exit gate (live/public pages or SmartResumeVerify self-gating).
     const bool sandboxedNonQmlGateVerify = verifyResume || verifyMediaWake || verifyResumeLive
         || readmeShots;
-    // Every mode that runs inside a temporary XDG config/state/data sandbox (verifyConfigSandboxDir).
-    // Intentionally excludes --smoke-test, --render-check (+ sub-flags), and --verify-peek (which
-    // manages its own verifyPeekTempDir with config persistence disabled).
-    const bool needsVerifySandbox = sandboxedQmlWarningVerify || sandboxedNonQmlGateVerify;
-    const bool anyVerifyFlag = exerciseHoverOverlay || verifyRoundedCorners || verifyFrostedPeek
-        || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris || verifyPeek
-        || needsVerifySandbox;
+    // Restart children use their parent's validated temporary profile.
+    const bool needsVerifySandbox = sandboxedQmlWarningVerify || sandboxedNonQmlGateVerify
+        || exerciseHoverOverlay || verifyRoundedCorners || verifyFrostedPeek
+        || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris || verifyPeek;
     // Modes that fail with exit code 1 if any QML warning occurred during the event loop.
     // Intentionally excludes sandboxedNonQmlGateVerify (--verify-resume, --verify-media-wake,
     // --verify-resume-live, --readme-shots).
     const bool failOnQmlWarnings = smokeTest || renderCheck || verifyPeek || sandboxedQmlWarningVerify;
+#else
+    const bool renderCheck = parser.isSet(renderCheckOption);
+    const bool failOnQmlWarnings = smokeTest || renderCheck;
+    constexpr bool needsVerifySandbox = false;
+    constexpr bool verifyPeek = false;
+#endif
     const bool sessionPersistenceEnabled = !temporaryProfile
         && !smokeTest
         && !renderCheck
         && !printGraphicsInfo
-        && !anyVerifyFlag
+        && !needsVerifySandbox
         && !Ravel::SessionStore::isSessionDisabledByEnvironment();
-    const QStringList positionalArgs = parser.positionalArguments();
+    const QStringList positionalArgs = parser.positionalArguments() + targets;
     QString peekUrl = !peekInlineUrl.isEmpty()
         ? peekInlineUrl
         : (positionalArgs.isEmpty() ? QString() : positionalArgs.first());
     QString renderCheckUrl = !renderCheckInlineUrl.isEmpty()
         ? renderCheckInlineUrl
         : (positionalArgs.isEmpty() ? QString() : positionalArgs.first());
+#if RAVEL_BUILD_TESTS
     renderCheckUrl = Ravel::defaultRenderCheckUrl(renderCheckUrl, renderCheck, verifyHtmlFullscreen, verifyUnload, verifyMediaMpris);
+#else
+    if (renderCheck) {
+        if (renderCheckUrl.isEmpty())
+            renderCheckUrl = QStringLiteral("data:text/html,<h1>Ravel render check</h1>");
+        if (!renderCheckUrl.startsWith(QStringLiteral("data:text/html,"))) {
+            std::cerr << "ravel-shell: --render-check requires a data:text/html, page\n";
+            return 2;
+        }
+    }
+#endif
     QString initialUrl = renderCheck
         ? renderCheckUrl
         : (positionalArgs.isEmpty() ? QString() : positionalArgs.first());
@@ -978,12 +1012,13 @@ int main(int argc, char* argv[])
         }
     }
 
+    std::optional<QTemporaryDir> verifyConfigSandboxDir;
+#if RAVEL_BUILD_TESTS
     Ravel::VerifyUserSnapshots const verifySnapshots = Ravel::VerifyUserSnapshots::capture(verifyImport);
 
     // Sandbox XDG dirs BEFORE RavelConfig::instance() is first touched for --verify-settings,
     // --verify-theme-sync, --verify-lifecycle, and --verify-palette so setters never touch
     // Erik's live ~/.config/ravel or $XDG_RUNTIME_DIR/ravel (RAV-33 §3.6).
-    std::optional<QTemporaryDir> verifyConfigSandboxDir;
     QString verifySandboxConfigPath;
     QString verifySandboxThemePath;
     QString verifySandboxSessionPath;
@@ -999,22 +1034,24 @@ int main(int argc, char* argv[])
         QString const dataHome = verifyConfigSandboxDir->filePath(QStringLiteral("data"));
         QString const sandboxHome = verifyConfigSandboxDir->filePath(QStringLiteral("home"));
         QString const sandboxCache = verifyConfigSandboxDir->filePath(QStringLiteral("cache"));
-        verifySandboxDownloadsDir = verifyConfigSandboxDir->filePath(QStringLiteral("downloads"));
-        QDir().mkpath(cfgHome);
-        QDir().mkpath(stateHome);
-        QDir().mkpath(dataHome);
-        QDir().mkpath(sandboxHome);
-        QDir().mkpath(sandboxCache);
-        QDir().mkpath(verifySandboxDownloadsDir);
-        qputenv("XDG_CONFIG_HOME", QFile::encodeName(cfgHome));
-        qputenv("XDG_STATE_HOME", QFile::encodeName(stateHome));
-        qputenv("XDG_DATA_HOME", QFile::encodeName(dataHome));
-        qputenv("RAVEL_DOWNLOADS_DIR", QFile::encodeName(verifySandboxDownloadsDir));
-        qputenv("RAVEL_TEST_SANDBOX", "1");
-        if (verifyImport || verifyWelcome) {
-            qputenv("HOME", QFile::encodeName(sandboxHome));
-            qputenv("XDG_CACHE_HOME", QFile::encodeName(sandboxCache));
+        verifySandboxDownloadsDir = QDir(sandboxHome).filePath(QStringLiteral("Downloads"));
+        QString const pictures = QDir(sandboxHome).filePath(QStringLiteral("Pictures"));
+        QString const documents = QDir(sandboxHome).filePath(QStringLiteral("Documents"));
+        for (auto const& dir : { cfgHome, stateHome, dataHome, sandboxCache, verifySandboxDownloadsDir, pictures, documents }) {
+            if (!QDir().mkpath(dir))
+                return 1;
         }
+        if (!qputenv("HOME", QFile::encodeName(sandboxHome))
+            || !qputenv("XDG_CONFIG_HOME", QFile::encodeName(cfgHome))
+            || !qputenv("XDG_STATE_HOME", QFile::encodeName(stateHome))
+            || !qputenv("XDG_DATA_HOME", QFile::encodeName(dataHome))
+            || !qputenv("XDG_CACHE_HOME", QFile::encodeName(sandboxCache))
+            || !qputenv("XDG_PICTURES_DIR", QFile::encodeName(pictures))
+            || !qputenv("XDG_DOCUMENTS_DIR", QFile::encodeName(documents))
+            || !qputenv("XDG_DOWNLOAD_DIR", QFile::encodeName(verifySandboxDownloadsDir))
+            || !qputenv("RAVEL_DOWNLOADS_DIR", QFile::encodeName(verifySandboxDownloadsDir))
+            || !qputenv("RAVEL_TEST_SANDBOX", "1"))
+            return 1;
         verifySandboxConfigPath = QDir(cfgHome).filePath(QStringLiteral("ravel/config.toml"));
         verifySandboxThemePath = QDir(cfgHome).filePath(QStringLiteral("ravel/theme.toml"));
         verifySandboxSessionPath = QDir(stateHome).filePath(QStringLiteral("ravel/session.json"));
@@ -1029,14 +1066,18 @@ int main(int argc, char* argv[])
         Ravel::BrowserImportService::instance()->setImportEnvForTesting(verifyImportEnv);
     }
 
+#endif
     if (sessionPersistenceEnabled)
         Ravel::makeMissingBaseFolders();
 
     auto* config = Ravel::RavelConfig::instance();
+#if RAVEL_BUILD_TESTS
     if (verifyConfigSandboxDir.has_value()) {
         config->loadFromPaths(verifySandboxConfigPath, verifySandboxThemePath, /*watchFiles=*/true);
         config->setPersistenceEnabled(true);
-    } else {
+    } else
+#endif
+    {
         config->setPersistenceEnabled(sessionPersistenceEnabled);
         if (sessionPersistenceEnabled)
             config->migrateAutomationSpaceLoginsOffOnce(Ravel::RavelConfig::defaultMigrationStatePath());
@@ -1088,8 +1129,10 @@ int main(int argc, char* argv[])
             ? QString()
             : QFileInfo(explicitRulesFile).absoluteFilePath();
         auto* rules = Ravel::RulesManager::instance();
+#if RAVEL_BUILD_TESTS
         if (verifyConfigSandboxDir.has_value())
             rules->setDesktopOpenSuppressedForTesting(true);
+#endif
         rules->configure(rulesOptions);
         auto* lifecycle = Ravel::TabLifecycleManager::instance();
         lifecycle->setSleepRuleProvider([](int tabId) {
@@ -1117,9 +1160,12 @@ int main(int argc, char* argv[])
     // --temporary-profile, --smoke-test, --render-check, --print-graphics-info, or --verify-*
     // unless explicitly overridden with `--handoff-socket <path>` (never touches user's live socket!).
     QString handoffSocketPath;
+#if RAVEL_BUILD_TESTS
     if (!explicitHandoffSocket.isEmpty()) {
         handoffSocketPath = explicitHandoffSocket;
-    } else if (sessionPersistenceEnabled) {
+    } else
+#endif
+    if (sessionPersistenceEnabled) {
         handoffSocketPath = Ravel::ShellHandoff::defaultSocketPath();
     }
 
@@ -1162,7 +1208,7 @@ int main(int argc, char* argv[])
     // up, so until then shell.lock says that it is starting, and this launch waits for it (RAV-252).
     // Whoever holds shell.lock is the one browser on this profile.
     static int instanceLockFd = -1;
-    bool const launchWantsOwnStart = resetSession || showOnboarding || exerciseHoverOverlay;
+    bool const launchWantsOwnStart = resetSession || showOnboarding;
     if (!smokeTest && !renderCheck && !printGraphicsInfo && !verifyPeek && !handoffSocketPath.isEmpty()) {
         using Outcome = Ravel::ShellHandoff::LaunchOutcome::Kind;
         Ravel::ShellHandoff::LaunchRequest request;
@@ -1205,8 +1251,7 @@ int main(int argc, char* argv[])
     bool const oneLinkFromAnotherApp = !peekFlag && positionalArgs.size() == 1 && !initialUrl.isEmpty()
         && !handoffSocketPath.isEmpty() && !launchWantsOwnStart;
     const bool startInPeekMode = !smokeTest && !renderCheck && !printGraphicsInfo
-        && !needsVerifySandbox
-        && ((linkGoesToMiniRavel && (peekFlag || oneLinkFromAnotherApp)) || verifyPeek);
+        && (verifyPeek || (!needsVerifySandbox && linkGoesToMiniRavel && (peekFlag || oneLinkFromAnotherApp)));
     Ravel::GlassBridge::configureAlphaBuffer(config->glassMode());
     config->setStartupAlphaBuffer(config->glassMode().compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0);
 
@@ -1593,6 +1638,9 @@ int main(int argc, char* argv[])
     int exitCode = 0;
     {
         QQmlApplicationEngine engine;
+#ifdef RAVEL_TEST_QML_SELECTOR
+        engine.setExtraFileSelectors({ QStringLiteral("raveltests") });
+#endif
         QList<QQmlError> qmlWarnings;
 
         QObject::connect(
@@ -1613,6 +1661,7 @@ int main(int argc, char* argv[])
             []() { QCoreApplication::exit(1); },
             Qt::QueuedConnection);
 
+#if RAVEL_BUILD_TESTS
         Ravel::LoopbackVerifyHttpServer verifyPeekHttpServer;
         Ravel::LoopbackVerifyHttpServer verifyLifecycleServerB;
         // RAV-48: two more sites (127.0.0.3 / 127.0.0.4) so the Essential and Doze tabs in the
@@ -1737,12 +1786,18 @@ int main(int argc, char* argv[])
             return 1;
         }
 
+#endif
         QVariantMap initialProps;
         if (startInPeekMode) {
             initialProps.insert(QStringLiteral("startInPeekMode"), true);
-            QString const effectivePeekUrl = verifyPeek ? peekPage1Url : (peekFlag ? peekUrl : initialUrl);
+            QString effectivePeekUrl = peekFlag ? peekUrl : initialUrl;
+#if RAVEL_BUILD_TESTS
+            if (verifyPeek)
+                effectivePeekUrl = peekPage1Url;
+#endif
             if (!effectivePeekUrl.isEmpty())
                 initialProps.insert(QStringLiteral("initialPeekUrl"), effectivePeekUrl);
+#if RAVEL_BUILD_TESTS
         } else if (verifyThemeSync) {
             initialProps.insert(QStringLiteral("initialUrl"), themeSyncUrl);
         } else if (verifyLifecycle) {
@@ -1757,13 +1812,16 @@ int main(int argc, char* argv[])
             initialProps.insert(QStringLiteral("initialUrl"), downloadFloodSiteA.baseUrl() + QStringLiteral("/flood?n=12&t=a"));
         } else if (verifyContentBlocker) {
             initialProps.insert(QStringLiteral("initialUrl"), contentBlockerServer.baseUrl() + QStringLiteral("/"));
+#endif
         } else if (!initialUrl.isEmpty()) {
             initialProps.insert(QStringLiteral("initialUrl"), initialUrl);
         }
         initialProps.insert(QStringLiteral("sessionPersistenceEnabled"), sessionPersistenceEnabled);
         initialProps.insert(QStringLiteral("resetSession"), resetSession);
         bool const welcomeIsDue = sessionPersistenceEnabled
+#if RAVEL_BUILD_TESTS
             && verifyZoomPhase.isEmpty()
+#endif
             && Ravel::OnboardingManager::instance()->shouldAutoShow();
         initialProps.insert(QStringLiteral("initialShowOnboarding"), showOnboarding || (welcomeIsDue && !startInPeekMode));
         if (welcomeIsDue && startInPeekMode) {
@@ -1873,14 +1931,16 @@ int main(int argc, char* argv[])
 
         // Start local single-instance ShellHandoff Unix socket listener when enabled
         // (or on an isolated temp socket during --verify-peek).
-        std::optional<QTemporaryDir> verifyPeekTempDir;
         QString activeHandoffSocketPath = handoffSocketPath;
+#if RAVEL_BUILD_TESTS
+        std::optional<QTemporaryDir> verifyPeekTempDir;
         if (verifyPeek) {
             verifyPeekTempDir.emplace(QStringLiteral("/tmp/rav-vp-XXXXXX"));
             if (activeHandoffSocketPath.isEmpty() && verifyPeekTempDir->isValid())
                 activeHandoffSocketPath = verifyPeekTempDir->filePath(QStringLiteral("ravel/shell-handoff.sock"));
         }
 
+#endif
         Ravel::ShellHandoff shellHandoff;
         if (!smokeTest && !activeHandoffSocketPath.isEmpty()) {
             QString listenErr;
@@ -1946,11 +2006,14 @@ int main(int argc, char* argv[])
         // STRICTLY DISABLED in tests, verify, smoke, and RAVEL_NO_SESSION unless an explicit
         // temp `--palette-socket <path>` is passed or isolated inside `--verify-palette`.
         QString activePaletteSocketPath;
+#if RAVEL_BUILD_TESTS
         if (!explicitPaletteSocket.isEmpty()) {
             activePaletteSocketPath = explicitPaletteSocket;
         } else if (verifyPalette && verifyConfigSandboxDir && verifyConfigSandboxDir->isValid()) {
             activePaletteSocketPath = verifyConfigSandboxDir->filePath(QStringLiteral("runtime/ravel/palette.sock"));
-        } else if (sessionPersistenceEnabled) {
+        } else
+#endif
+        if (sessionPersistenceEnabled) {
             activePaletteSocketPath = Ravel::PaletteServer::defaultSocketPath();
         }
 
@@ -1966,11 +2029,14 @@ int main(int argc, char* argv[])
         // and disabled in tests/verify/smoke/RAVEL_NO_SESSION unless `--automation-socket <path>`
         // is explicitly passed.
         QString activeAutomationSocketPath;
+#if RAVEL_BUILD_TESTS
         if (!explicitAutomationSocket.isEmpty()) {
             activeAutomationSocketPath = explicitAutomationSocket;
         } else if ((verifyAuthRead || verifyPrivateSession || verifyAgentBridge) && verifyConfigSandboxDir && verifyConfigSandboxDir->isValid()) {
             activeAutomationSocketPath = verifyConfigSandboxDir->filePath(QStringLiteral("runtime/ravel/automation.sock"));
-        } else if (sessionPersistenceEnabled) {
+        } else
+#endif
+        if (sessionPersistenceEnabled) {
             activeAutomationSocketPath = Ravel::AutomationServer::defaultSocketPath();
         }
 
@@ -2193,6 +2259,8 @@ int main(int argc, char* argv[])
         verifyCtx.engine = &engine;
         verifyCtx.qmlWarnings = &qmlWarnings;
         verifyCtx.config = config;
+        verifyCtx.renderCheckUrl = renderCheckUrl;
+#if RAVEL_BUILD_TESTS
         verifyCtx.shellHandoff = &shellHandoff;
         verifyCtx.paletteServer = &paletteServer;
         verifyCtx.automationServer = &automationServer;
@@ -2221,7 +2289,6 @@ int main(int argc, char* argv[])
         verifyCtx.activeHandoffSocketPath = activeHandoffSocketPath;
         verifyCtx.activePaletteSocketPath = activePaletteSocketPath;
         verifyCtx.activeAutomationSocketPath = activeAutomationSocketPath;
-        verifyCtx.renderCheckUrl = renderCheckUrl;
         verifyCtx.exerciseHoverOverlay = exerciseHoverOverlay;
         verifyCtx.verifyRoundedCorners = verifyRoundedCorners;
         verifyCtx.verifyFrostedPeek = verifyFrostedPeek;
@@ -2229,15 +2296,18 @@ int main(int argc, char* argv[])
         verifyCtx.verifyUnload = verifyUnload;
         verifyCtx.verifyMediaMpris = verifyMediaMpris;
         verifyCtx.snapshots = verifySnapshots;
+#endif
+        if ((smokeTest && !Ravel::runVerifySmoke(verifyCtx))
+            || (renderCheck && !Ravel::runVerifyRenderCheck(verifyCtx)))
+            return 1;
 
+#if RAVEL_BUILD_TESTS
         struct VerifyDispatchEntry {
             bool enabled { false };
             bool requireRootObject { false };
             std::function<bool(Ravel::VerifyContext&)> run;
         };
         std::vector<VerifyDispatchEntry> const verifyDispatch = {
-            { smokeTest, false, Ravel::runVerifySmoke },
-            { renderCheck, false, Ravel::runVerifyRenderCheck },
             { verifyPeek, false, Ravel::runVerifyPeek },
             { verifyThemeSync, false, Ravel::runVerifyThemeSync },
             { verifySettings, false, Ravel::runVerifySettings },
@@ -2399,13 +2469,16 @@ int main(int argc, char* argv[])
             }
         }
 
+#endif
         exitCode = app.exec();
         for (auto& cleanup : verifyCtx.afterExecCleanups)
             cleanup();
+#if RAVEL_BUILD_TESTS
         verifyPeekHttpServer.stop();
         verifyLifecycleServerB.stop();
         verifyLifecycleServerC.stop();
         verifyLifecycleServerD.stop();
+#endif
         automationServer.stop();
         agentBridgeService.cancelAll();
         authReadService.cancelAll();

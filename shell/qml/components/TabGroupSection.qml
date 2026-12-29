@@ -22,7 +22,9 @@ Item {
     // the slot closes on it at once, in the same frame the list moves it, so it stays still.
     property bool dragDisplacementSnap: false
     property bool suppressHoverHighlight: false
+    // #if RAVEL_BUILD_TESTS
     property bool forceHoverForTesting: false
+    // #endif
     property bool isBeingDragged: false
     property color accentOverride: "transparent"
     // RAV-53 items 5 and 6 (see TabRow): list motion and delegate reuse.
@@ -57,7 +59,11 @@ Item {
     readonly property int nameX: iconX + Theme.favicon + Theme.iconTextGap
     readonly property real pillX: depth > 0 ? Math.round(14 + (depth - 1) * Theme.indentStep) : 0
     readonly property real pillWidth: Math.max(0, width - pillX - (depth > 0 ? 6 : 0))
-    readonly property bool rowHovered: forceHoverForTesting || groupHover.hovered || viewToggle.hovered
+    readonly property bool rowHovered:
+    // #if RAVEL_BUILD_TESTS
+        forceHoverForTesting ||
+    // #endif
+        groupHover.hovered || viewToggle.hovered
 
     height: Theme.rowH
     activeFocusOnTab: !pooled

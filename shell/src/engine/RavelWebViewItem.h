@@ -211,7 +211,7 @@ public:
     Q_INVOKABLE void setMuted(bool muted);
     bool htmlFullscreen() const { return m_htmlFullscreen; }
     Q_INVOKABLE void exitHtmlFullscreen();
-    Q_INVOKABLE void setHtmlFullscreenForTesting(bool fullscreen);
+    void setHtmlFullscreenForTesting(bool fullscreen);
     bool isViewportFullscreenForTesting() const;
     void sendSyntheticClickForTesting(
         qreal logicalX,
@@ -428,8 +428,8 @@ public:
     Q_INVOKABLE void copySelection();
     Q_INVOKABLE void requestSelectedText(QJSValue callback);
     void requestSelectedText(std::function<void(QString)> callback, int timeoutMs = 200);
-    Q_INVOKABLE void setSelectedTextOverrideForTesting(QString const& text);
-    Q_INVOKABLE void clearSelectedTextOverrideForTesting();
+    void setSelectedTextOverrideForTesting(QString const& text);
+    void clearSelectedTextOverrideForTesting();
     Q_INVOKABLE void cutSelection();
     Q_INVOKABLE void pasteFromClipboard(bool plainTextOnly = false);
     Q_INVOKABLE void selectAll();
@@ -498,7 +498,7 @@ public:
         bool includeEmbedded = false);
     void extractReaderArticle(
         std::function<void(QString rawJson, quint64 navGen, QString url)> callback);
-    Q_INVOKABLE void triggerContextMenuForTesting(QVariantMap const& context);
+    void triggerContextMenuForTesting(QVariantMap const& context);
     // Looks for a login box: in the frame that has the focus, or (manualTrigger) in the page and all its frames.
     // The answer has the field's place in this item, the origin of the frame it is in, and a fieldToken that names
     // that very frame and document for fillCredentials(). If nothing can be filled, `reason` says why (with
@@ -524,8 +524,8 @@ public:
     // Simulates the pre-commit window after loadUrl() where m_url names a new origin
     // while the previous document is still active in WebContent (M1 navigation-race test).
     void setPendingUrlForNavigationRaceTesting(QString const& pendingUrl);
-    Q_INVOKABLE void setFilePickerOverrideForTesting(QStringList const& paths);
-    Q_INVOKABLE void clearFilePickerOverrideForTesting();
+    void setFilePickerOverrideForTesting(QStringList const& paths);
+    void clearFilePickerOverrideForTesting();
 
     // RAV-178: One-shot per-tab pre-armed file chooser for agent uploads, bound to navigation
     // generation and host, with immediate disarm callbacks and fd-verified delivery.

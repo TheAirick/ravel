@@ -234,7 +234,7 @@ public:
     void setTabManager(TabManager* manager);
 
     RavelConfig* effectiveConfig() const;
-    Q_INVOKABLE void setConfigForTesting(Ravel::RavelConfig* cfg);
+    void setConfigForTesting(Ravel::RavelConfig* cfg);
 
     bool hasMedia() const { return m_hasMedia; }
     bool visibleInTray() const;
@@ -395,7 +395,7 @@ public:
         return it != m_tabStates.constEnd() && it->autoPipEligible;
     }
     bool pipOpenedByAutoForTesting() const { return m_pipOpenedByAuto; }
-    Q_INVOKABLE void simulateAudioPlayStateForTesting(int tabId, bool audible);
+    void simulateAudioPlayStateForTesting(int tabId, bool audible);
     // RAV-55 finding 8: the poll only probes tabs that are playing, recently played or were
     // just controlled, the PiP tab, and never a frozen or unloaded tab. Test hooks:
     void setPollTreatsTabsAsLiveForTesting(bool live) { m_pollTreatsTabsAsLiveForTesting = live; }
@@ -407,8 +407,8 @@ public:
     // Probes the poll has started (not counting probes from audio events or commands).
     Q_INVOKABLE quint64 pollProbeCount() const { return m_pollProbeCount; }
     Q_INVOKABLE void probeTabNow(int tabId);
-    Q_INVOKABLE void setMediaStateForTesting(int tabId, QVariantMap const& state);
-    Q_INVOKABLE void clearMediaStateForTesting();
+    void setMediaStateForTesting(int tabId, QVariantMap const& state);
+    void clearMediaStateForTesting();
     qint64 playedMsForTesting(int tabId) const
     {
         auto it = m_tabStates.constFind(tabId);

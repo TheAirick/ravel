@@ -627,7 +627,7 @@ public:
     Q_INVOKABLE int reopenLastClosedTab();
     Q_INVOKABLE int reopenClosedTabAt(int closedIndex);
     Q_INVOKABLE QVariantList closedTabsForWorkspace(QString const& workspaceId = QString(), int limit = 4) const;
-    Q_INVOKABLE void clearClosedTabsForTesting();
+    void clearClosedTabsForTesting();
     Q_INVOKABLE void cycleNextTab();
     Q_INVOKABLE void cyclePreviousTab();
 
@@ -746,11 +746,11 @@ public:
     Q_INVOKABLE bool setTabMuted(int tabId, bool muted);
     Q_INVOKABLE void setTabInPip(int tabId, bool inPip);
     Q_INVOKABLE Ravel::RavelWebViewItem* webViewForTab(int tabId) const;
-    Q_INVOKABLE void setTabAudibleForTesting(int tabId, bool audible);
-    Q_INVOKABLE void setTabHtmlFullscreenForTesting(int tabId, bool fullscreen);
-    Q_INVOKABLE void setTabFaviconForTesting(int tabId, QString const& faviconSource, QColor const& themeColor = QColor());
-    Q_INVOKABLE void setTabLastActiveMsForTesting(int tabId, qint64 lastActiveMs);
-    Q_INVOKABLE void setTabLastActivatedMsForTesting(int tabId, qint64 lastActivatedMs);
+    void setTabAudibleForTesting(int tabId, bool audible);
+    void setTabHtmlFullscreenForTesting(int tabId, bool fullscreen);
+    void setTabFaviconForTesting(int tabId, QString const& faviconSource, QColor const& themeColor = QColor());
+    void setTabLastActiveMsForTesting(int tabId, qint64 lastActiveMs);
+    void setTabLastActivatedMsForTesting(int tabId, qint64 lastActivatedMs);
     void setDiscardBlockersHookForTesting(std::function<quint32(int tabId)> hook);
     struct CloseHooksForTesting {
         std::function<bool(int tabId)> isLiveWebTab;
@@ -762,7 +762,7 @@ public:
         std::function<void(int tabId, bool reloadNow)> restoreDrainedTab;
     };
     void setCloseHooksForTesting(CloseHooksForTesting hooks);
-    Q_INVOKABLE void setCloseTimeoutMsForTesting(int timeoutMs);
+    void setCloseTimeoutMsForTesting(int timeoutMs);
     void notifyBeforeUnloadRequestedForTesting(int tabId);
     void notifyEngineClosedForTesting(int tabId);
     void notifyPreflightCompletedForTesting(int tabId, bool approved);
@@ -781,7 +781,7 @@ public:
     // Asks the unloaded tab's smart resume to play its media at the saved time (or not). `seq` comes
     // back in the page's window.__ravelPlayResult. False when the tab has no resume point left.
     bool setResumePlaybackOnRestore(int tabId, bool play, quint64 seq = 0);
-    Q_INVOKABLE void setConfigForTesting(Ravel::RavelConfig* cfg);
+    void setConfigForTesting(Ravel::RavelConfig* cfg);
     int previousVisitedTabIdForTesting() const { return m_previousVisitedTabId; }
     int hoveredPaneTabIdForTesting() const { return m_hoveredPaneTabId; }
     void setHoveredPaneTabIdForTesting(int tabId) { m_hoveredPaneTabId = tabId; }
@@ -986,7 +986,7 @@ public:
     // Automatic XDG session persistence with lazy background restore (§RAV-4)
     QJsonObject serializeSessionToJson() const;
     bool restoreSessionFromJson(QJsonObject const& root, bool deferAllTabs = false, bool allowNewerVersion = false);
-    Q_INVOKABLE void setSessionPathForTesting(QString const& path);
+    void setSessionPathForTesting(QString const& path);
     Q_INVOKABLE QString sessionPath() const;
     Q_INVOKABLE bool loadSession(bool deferAllTabs = false);
     Q_INVOKABLE bool saveSessionNow();

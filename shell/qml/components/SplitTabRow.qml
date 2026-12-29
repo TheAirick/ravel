@@ -24,7 +24,9 @@ Item {
     // the slot closes on it at once, in the same frame the list moves it, so it stays still.
     property bool dragDisplacementSnap: false
     property bool suppressHoverHighlight: false
+    // #if RAVEL_BUILD_TESTS
     property bool forceHoverForTesting: false
+    // #endif
     // RAV-264: a half dragged sideways moves past the others, as the pages do. Where it started and
     // where it would land now, or -1.
     property int intraDragPaneIndex: -1
@@ -86,7 +88,11 @@ Item {
     readonly property int pillRightInset: depth > 0 ? 6 : 0
     readonly property real pillX: pillLeftInset
     readonly property real pillWidth: Math.max(0, width - pillLeftInset - pillRightInset)
-    readonly property bool rowHovered: forceHoverForTesting || splitRowHover.hovered
+    readonly property bool rowHovered:
+    // #if RAVEL_BUILD_TESTS
+        forceHoverForTesting ||
+    // #endif
+        splitRowHover.hovered
 
     height: Theme.splitRowH(isPeek ? Math.max(24, Theme.rowH - 3) : Theme.rowH, stacked)
     visible: !pooled || holdingDrag

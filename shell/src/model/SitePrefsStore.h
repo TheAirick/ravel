@@ -53,7 +53,7 @@ public:
     void setYoutubeTheater(bool enabled);
 
     Q_INVOKABLE QString prefsPath() const;
-    Q_INVOKABLE void setPrefsPathForTesting(QString const& path);
+    void setPrefsPathForTesting(QString const& path);
     Q_INVOKABLE bool load();
     Q_INVOKABLE bool saveNow();
     Q_INVOKABLE QVariant sitePref(QString const& siteKey, QString const& key, QVariant const& defaultValue = QVariant()) const;

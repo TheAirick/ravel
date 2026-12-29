@@ -24,7 +24,6 @@ class UpdateWatcher : public QObject {
 
     Q_PROPERTY(bool updateAvailable READ updateAvailable NOTIFY updateAvailableChanged)
     Q_PROPERTY(QString updateSummary READ updateSummary NOTIFY updateAvailableChanged)
-    Q_PROPERTY(bool restartRequestedForTesting READ restartRequestedForTesting NOTIFY restartRequestedForTestingChanged)
 
 public:
     struct BinaryStamp {
@@ -108,7 +107,6 @@ signals:
     void updateAvailableChanged();
     void beforeRestartRequested();
     void restartFailed(QString const& message);
-    void restartRequestedForTestingChanged();
 
 private:
     void startWatchingSymlinkInternal(

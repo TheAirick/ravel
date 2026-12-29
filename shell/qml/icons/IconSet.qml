@@ -99,13 +99,17 @@ QtObject {
         return map.hasOwnProperty(k) ? map[k] : k
     }
 
+    // #if RAVEL_BUILD_TESTS
     function setOverrideForTesting(meaning, glyph) {
         var next = Object.assign({}, _overrides || {})
         next[String(meaning)] = String(glyph)
         _overrides = next
     }
+    // #endif
 
+    // #if RAVEL_BUILD_TESTS
     function clearOverridesForTesting() {
         _overrides = ({})
     }
+    // #endif
 }

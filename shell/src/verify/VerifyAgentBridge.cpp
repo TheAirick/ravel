@@ -6536,17 +6536,26 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                 // multiple input, accept warning, all refusals, arm expiry, and user-click isolation).
                 {
                     QString const uploadUrl = baseUrl + QStringLiteral("/agent-upload");
-                    QString const homePath = QString::fromLocal8Bit(qgetenv("HOME")).trimmed();
+                    QString const homePath = verifyConfigSandboxDir->filePath(QStringLiteral("home"));
+                    if (!verifyConfigSandboxDir->isValid() || qEnvironmentVariable("HOME") != homePath
+                        || QFileInfo(homePath).canonicalFilePath() != homePath) {
+                        std::cerr << "ravel-shell: refusing upload fixtures outside the temporary home\n";
+                        QCoreApplication::exit(1);
+                        return;
+                    }
                     QString const picDir = QDir(homePath).filePath(QStringLiteral("Pictures"));
                     QString const dlDir = QDir(homePath).filePath(QStringLiteral("Downloads"));
                     QString const outsideDir = QDir(homePath).filePath(QStringLiteral("Documents"));
-                    QDir().mkpath(picDir);
-                    QDir().mkpath(dlDir);
-                    QDir().mkpath(outsideDir);
+                    for (auto const& dir : { picDir, dlDir, outsideDir }) {
+                        if (QFileInfo(dir).canonicalFilePath() != dir) {
+                            QCoreApplication::exit(1);
+                            return;
+                        }
+                    }
 
                     auto writeTestFile = [](QString const& path, QByteArray const& data) -> bool {
                         QFile f(path);
-                        return f.open(QIODevice::WriteOnly | QIODevice::Truncate) && f.write(data) == data.size();
+                        return f.open(QIODevice::WriteOnly | QIODevice::NewOnly) && f.write(data) == data.size();
                     };
 
                     QString const pngFile = QDir(picDir).filePath(QStringLiteral("logo.png"));

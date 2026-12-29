@@ -53,7 +53,9 @@ Item {
     // RAV-53: dragged over its grid, the tile's place is the grid's ghost slot, so it isn't drawn.
     property bool liftedOut: false
     property bool suppressHoverHighlight: false
+    // #if RAVEL_BUILD_TESTS
     property bool forceHoverForTesting: false
+    // #endif
     property bool animateEntrance: false
     property int entranceDelayMs: 0
     // The list's record of what is held down (RAV-263).
@@ -78,8 +80,11 @@ Item {
     signal hoverStateChanged(bool hovered)
     signal pressedForHoverCard()
 
-    readonly property bool isHovered: forceHoverForTesting
-        || tileHover.hovered
+    readonly property bool isHovered:
+    // #if RAVEL_BUILD_TESTS
+        forceHoverForTesting ||
+    // #endif
+        tileHover.hovered
         || closeMouse.containsMouse
         || audioMouse.containsMouse
         || badgeMouse.containsMouse

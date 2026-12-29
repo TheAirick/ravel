@@ -272,7 +272,7 @@ run_shell_gates() {
   for g in "${gates[@]}"; do
     RETRY_TIMING=${GATE_RETRY_TIMING:-0} EXTRA_ENV="$SHELL_ENV RAVEL_CLI_BIN=$ravel/bin/ravel" STEP_TIMEOUT=600 \
       step "--verify-$g" "$logs/verify-$g.log" \
-      sandbox_run "$logs/verify-$g.log" "$ravel/bin/ravel-shell" "--verify-$g"
+      sandbox_run "$logs/verify-$g.log" "$tests/bin/ravel-shell" "--verify-$g"
   done
   EXTRA_ENV="$SHELL_ENV" STEP_TIMEOUT=600 step "--verify-resume (tests-on shell)" "$logs/verify-resume.log" \
     sandbox_run "$logs/verify-resume.log" "$tests/bin/ravel-shell" --verify-resume

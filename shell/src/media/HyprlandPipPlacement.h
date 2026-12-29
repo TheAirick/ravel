@@ -173,9 +173,9 @@ public:
     Q_INVOKABLE bool captureGeometryBeforeHide(bool saveImmediately);
 
     // Deterministic test hooks
-    Q_INVOKABLE void setSocketPathOverrideForTesting(QString const& socketPath);
-    Q_INVOKABLE void setSimulateWaylandForTesting(bool simulated);
-    Q_INVOKABLE void setExpectedPidForTesting(qint64 pid);
+    void setSocketPathOverrideForTesting(QString const& socketPath);
+    void setSimulateWaylandForTesting(bool simulated);
+    void setExpectedPidForTesting(qint64 pid);
     bool pollActiveForTesting() const { return m_pollTimer.isActive() || m_pollQueryInFlight || m_placementDispatchInFlight; }
 
 signals:

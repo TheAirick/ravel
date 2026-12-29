@@ -41,7 +41,7 @@ public:
     void setMediaController(MediaController* controller);
 
     RavelConfig* effectiveConfig() const;
-    Q_INVOKABLE void setConfigForTesting(Ravel::RavelConfig* cfg);
+    void setConfigForTesting(Ravel::RavelConfig* cfg);
 
     bool active() const { return m_active; }
     QString serviceName() const { return m_serviceName; }

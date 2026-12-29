@@ -752,6 +752,10 @@ EOF
           checkShellIsolation = tests: ''
             ${pkgs.binutils}/bin/nm -C --defined-only ravel-shell > shell-symbols
             ${pkgs.binutils}/bin/strings ravel-shell > shell-strings
+            # QCommandLineOption stores the option name without its leading
+            # dashes. QStringLiteral uses UTF-16, which plain strings misses.
+            ${pkgs.binutils}/bin/strings -el ravel-shell > shell-wide-strings
+            test -s shell-wide-strings
             test -s compile_commands.json
             test -s shell-symbols
             test -s shell-strings
@@ -760,6 +764,21 @@ EOF
                           RAVEL_TEST_SPACE_SWITCH_WORK_MS RAVEL_TEST_PALETTE_DELAY_MS \
                           setExtraYouTubeHostForTesting qInitResources_ravel_verify_fixtures; do
               if grep -Fq -- "$marker" compile_commands.json shell-symbols shell-strings; then
+                present=yes
+              else
+                test "$?" = 1
+                present=no
+              fi
+              echo "shell isolation: $marker present=$present"
+              test "$present" = ${if tests then "yes" else "no"}
+            done
+            for marker in --verify- --verify-agent-bridge --record-motion --readme-shots MotionHarness ForTesting; do
+              needle="$marker"
+              case "$marker" in
+                --verify-) ;;
+                --*) needle="''${marker#--}" ;;
+              esac
+              if grep -Fq -- "$needle" shell-symbols shell-strings shell-wide-strings; then
                 present=yes
               else
                 test "$?" = 1

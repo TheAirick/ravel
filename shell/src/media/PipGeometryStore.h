@@ -57,7 +57,7 @@ public:
     }
 
     Q_INVOKABLE QString geometryPath() const;
-    Q_INVOKABLE void setGeometryPathForTesting(QString const& path);
+    void setGeometryPathForTesting(QString const& path);
     Q_INVOKABLE bool load();
     Q_INVOKABLE bool saveNow();
     Q_INVOKABLE void recordGeometry(

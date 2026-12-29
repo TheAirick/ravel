@@ -468,15 +468,19 @@ inline bool startReplacement(QString const& program, QProcessEnvironment const& 
 // xdg-open, else a browser it starts itself). Only openUrl() calls this, and only then.
 // Counts its calls so the tests can check openUrl() never reaches it while Ravel's variables are
 // set (headless, Qt's offscreen platform has no launcher, so a browser stub can't show it).
+#ifdef RAVEL_COUNT_QT_LAUNCHES
 inline int& qtLauncherCallsForTesting()
 {
     static int calls = 0;
     return calls;
 }
+#endif
 
 inline bool openUrlUnchanged(QUrl const& url)
 {
+#ifdef RAVEL_COUNT_QT_LAUNCHES
     ++qtLauncherCallsForTesting();
+#endif
     return QDesktopServices::openUrl(url);
 }
 

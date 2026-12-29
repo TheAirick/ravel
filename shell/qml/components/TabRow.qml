@@ -50,7 +50,9 @@ Item {
     // the slot closes on it at once, in the same frame the list moves it, so it stays still.
     property bool dragDisplacementSnap: false
     property bool suppressHoverHighlight: false
+    // #if RAVEL_BUILD_TESTS
     property bool forceHoverForTesting: false
+    // #endif
     // RAV-53 item 8: the tab travelling to this row right now (TravelGhost) and how much of the row
     // shows meanwhile (0 while the ghost flies, fades 0 -> 1 under Reduced). Set by SidebarList.
     property int travelHiddenTabId: -1
@@ -113,7 +115,11 @@ Item {
             tabRow.scale = 1.0
     }
 
-    readonly property bool rowHovered: forceHoverForTesting || rowHover.hovered || closeMouse.containsMouse || (audioBtnLoader.item ? audioBtnLoader.item.audioHovered : false) || (leftForYouLoader.item ? leftForYouLoader.item.markerHovered : false)
+    readonly property bool rowHovered:
+    // #if RAVEL_BUILD_TESTS
+        forceHoverForTesting ||
+    // #endif
+        rowHover.hovered || closeMouse.containsMouse || (audioBtnLoader.item ? audioBtnLoader.item.audioHovered : false) || (leftForYouLoader.item ? leftForYouLoader.item.markerHovered : false)
     readonly property bool showClose: tabRow.rowHovered || (RavelConfig.showCloseOnActive && tabRow.isActive)
     readonly property bool unloadActionActive: !tabRow.isStack && tabRow.isLoaded && tabRow.canUnload
         && RavelConfig.closeButtonBehavior === "unload-then-close"

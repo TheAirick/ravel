@@ -365,10 +365,12 @@ Item {
         return mins + ":" + pad2(secs)
     }
 
+    // #if RAVEL_BUILD_TESTS
     function setExpandedForTesting(expand) {
         collapseDelayTimer.stop()
         playerRoot.expanded = Boolean(expand)
     }
+    // #endif
 
     function openAutoPipMenu() {
         var targetParent = Overlay.overlay

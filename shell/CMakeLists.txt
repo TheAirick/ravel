@@ -16,6 +16,8 @@ option(RAVEL_BUILD_TESTS
     "Build Ravel shell unit test executables"
     ON)
 
+set(RAVEL_SHELL_ARCHIVE "" CACHE FILEPATH "Production shell archive for the matching Nix test build")
+
 option(RAVEL_EMBED_DEV_QT_PATHS
     "Embed build-time Qt plugin and QML import fallback paths when runtime env vars are unset (for direct runs outside nix develop)"
     ON)
@@ -471,6 +473,49 @@ set(RAVEL_QML_COMPONENT_FILES
 )
 list(FILTER RAVEL_QML_COMPONENT_FILES INCLUDE REGEX "[.]qml$")
 list(TRANSFORM RAVEL_QML_COMPONENT_FILES PREPEND "qml/components/")
+# QML has no preprocessor. Keep the files directly usable by standalone Qt
+# tests, but omit marked hooks from both the release resource and its AOT code.
+# An archive consumer supplies only these files via Qt's file selector, so
+# the rest of the compiled module and all QObject metadata stay shared.
+set(_ravel_hook_qml
+    qml/icons/IconSet.qml
+    qml/components/BottomStrip.qml
+    qml/components/FolderTile.qml
+    qml/components/MiniMediaPlayer.qml
+    qml/components/PipWindow.qml
+    qml/components/SplitTabRow.qml
+    qml/components/TabGroupSection.qml
+    qml/components/TabRow.qml
+    qml/components/UrlPill.qml
+)
+list(APPEND RAVEL_QML_COMPONENT_FILES qml/icons/IconSet.qml)
+foreach(_file IN LISTS _ravel_hook_qml)
+    get_source_file_property(_alias "${_file}" QT_RESOURCE_ALIAS)
+    if(RAVEL_SHELL_ARCHIVE)
+        get_filename_component(_dir "${_alias}" DIRECTORY)
+        get_filename_component(_name "${_alias}" NAME)
+        if(_dir)
+            string(APPEND _dir "/")
+        endif()
+        set_source_files_properties("${_file}" PROPERTIES QT_RESOURCE_ALIAS "${_dir}+raveltests/${_name}")
+    elseif(NOT RAVEL_BUILD_TESTS)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${_file}")
+        file(READ "${CMAKE_CURRENT_SOURCE_DIR}/${_file}" _source)
+        string(REGEX REPLACE "// #if RAVEL_BUILD_TESTS[^#]*// #endif" "" _public "${_source}")
+        if(_public MATCHES "ForTesting|#if RAVEL_BUILD_TESTS")
+            message(FATAL_ERROR "Unguarded QML test hook in ${_file}")
+        endif()
+        set(_generated "${CMAKE_CURRENT_BINARY_DIR}/public/${_file}")
+        file(CONFIGURE OUTPUT "${_generated}" CONTENT "${_public}" @ONLY)
+        set_source_files_properties("${_generated}" PROPERTIES QT_RESOURCE_ALIAS "${_alias}")
+        if(_alias STREQUAL "IconSet.qml")
+            set_source_files_properties("${_generated}" PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+        endif()
+        list(REMOVE_ITEM RAVEL_QML_COMPONENT_FILES "${_file}")
+        list(APPEND RAVEL_QML_COMPONENT_FILES "${_generated}")
+    endif()
+endforeach()
+
 set(RAVEL_JS_COMPONENT_FILES
     ${_ravel_popout_js} ${_ravel_reader_js} ${_ravel_shortcuts_js} ${_ravel_settings_index_js}
     ${_ravel_sleep_js} ${_ravel_start_js} ${_ravel_tile_js} ${_ravel_split_js}
@@ -523,8 +568,8 @@ set_source_files_properties(qml/icons/wonder/WonderPaths.js
         QT_RESOURCE_ALIAS icons/wonder/WonderPaths.js
 )
 
-# RAV-77: extracted built-in --verify-* / --smoke-test harness sources (kept in one block
-# to avoid merge friction with feature branches editing QML or src/motion/).
+# The smoke and basic render checks are public CLI modes. Only the test shell
+# can drive the interactive scenarios and record animations.
 set(RAVEL_VERIFY_SOURCES
     src/verify/LoopbackVerifyHttpServer.h
     src/verify/RowHighlightCheck.h
@@ -536,8 +581,6 @@ set(RAVEL_VERIFY_SOURCES
     src/verify/FakeSecretService.cpp
     src/verify/VerifyAutofill.cpp
     src/verify/VerifyClipboard.cpp
-    src/verify/VerifyContext.h
-    src/verify/VerifyContext.cpp
     src/verify/VerifyContextActions.cpp
     src/verify/VerifyEssentials.cpp
     src/verify/VerifyGates.h
@@ -555,12 +598,10 @@ set(RAVEL_VERIFY_SOURCES
     src/verify/VerifyPrivateSession.cpp
     src/verify/VerifyScreenShare.cpp
     src/verify/VerifyReader.cpp
-    src/verify/VerifyRenderCheck.cpp
     src/verify/VerifyRicingOnboarding.cpp
     src/verify/VerifyMiniRavelStart.cpp
     src/verify/VerifySessionCookies.cpp
     src/verify/VerifySettings.cpp
-    src/verify/VerifySmoke.cpp
     src/verify/VerifySpaceOrganizer.cpp
     src/verify/VerifyTabDrag.cpp
     src/verify/VerifySplitView.cpp
@@ -570,6 +611,38 @@ set(RAVEL_VERIFY_SOURCES
     src/verify/VerifyZoom.cpp
     src/verify/ReadmeShots.h
     src/verify/ReadmeShots.cpp
+)
+
+set(RAVEL_TEST_HARNESS_SOURCES
+    ${RAVEL_VERIFY_SOURCES}
+    src/verify/VerifyRenderCheck.cpp
+    src/motion/FixedStepAnimationDriver.h
+    src/motion/FixedStepAnimationDriver.cpp
+    src/motion/MotionHarness.h
+    src/motion/MotionHarness.cpp
+    src/lifecycle/SleepUiVerify.h
+    src/lifecycle/SleepUiVerify.cpp
+    src/media/MediaSpacesVerify.cpp
+    src/lifecycle/SmartResumeVerify.h
+    src/lifecycle/SmartResumeVerify.cpp
+    src/engine/PageProblemVerify.h
+    src/engine/PageProblemVerify.cpp
+    src/engine/SelectDropdownVerify.h
+    src/engine/SelectDropdownVerify.cpp
+    src/engine/ContentBlockerVerify.h
+    src/engine/ContentBlockerVerify.cpp
+    src/engine/DownloadFloodVerify.h
+    src/engine/DownloadFloodVerify.cpp
+    src/engine/AddressRetryVerify.h
+    src/engine/AddressRetryVerify.cpp
+    src/engine/LoginFrameVerify.h
+    src/engine/LoginFrameVerify.cpp
+    src/engine/BeforeUnloadVerify.h
+    src/engine/BeforeUnloadVerify.cpp
+    src/engine/ExternalSchemeVerify.h
+    src/engine/ExternalSchemeVerify.cpp
+    src/model/StartPageVerify.h
+    src/model/StartPageVerify.cpp
 )
 
 # RAV-77: TabManager partial implementation files (shared by ravel-shell and test targets).
@@ -637,20 +710,20 @@ set(RAVEL_CONFIG_SOURCES
     src/config/RavelConfigTabs.cpp
 )
 
-# RAV-484: Nix can give the tests the production shell's objects. Keep the
-# sources that get per-file test definitions in one place. VerifyGlass also
-# reads a source path, which can differ between packaging environments.
+# RAV-484: all shared objects, including Qt metadata and QML, come from
+# production. Recompile only the entry point and per-build hook users.
 set(_ravel_timing_sources src/main.cpp src/palette/PaletteServer.cpp)
 set(_ravel_media_wake_sources src/lifecycle/DiscardSnapshot.cpp src/lifecycle/SmartResumeVerify.cpp)
-set(_ravel_variant_sources ${_ravel_timing_sources} ${_ravel_media_wake_sources} src/verify/VerifyGlass.cpp)
+set(_ravel_variant_sources ${_ravel_timing_sources} src/lifecycle/DiscardSnapshot.cpp src/palette/LauncherHookup.cpp)
 
 option(RAVEL_EXPORT_SHELL_OBJECTS "Archive production objects for a separate test build" OFF)
-set(RAVEL_SHELL_ARCHIVE "" CACHE FILEPATH "Production shell archive for the matching Nix test build")
 if(RAVEL_SHELL_ARCHIVE)
     if(NOT RAVEL_BUILD_TESTS OR NOT EXISTS "${RAVEL_SHELL_ARCHIVE}")
         message(FATAL_ERROR "Only a test build can import an existing production shell archive")
     endif()
     qt_add_executable(ravel-shell ${_ravel_variant_sources})
+    qt_add_resources(ravel-shell "ravel_test_qml" PREFIX "/qt/qml/Ravel/Shell" FILES ${_ravel_hook_qml})
+    target_compile_definitions(ravel-shell PRIVATE RAVEL_TEST_QML_SELECTOR=1)
     # The archive owns AUTOMOC, QML registration, compiled QML and resources.
     # Keep even the objects whose only job is a static initializer.
     set_target_properties(ravel-shell PROPERTIES AUTOMOC OFF)
@@ -659,7 +732,9 @@ if(RAVEL_SHELL_ARCHIVE)
 else()
 qt_add_executable(ravel-shell
     src/main.cpp
-    ${RAVEL_VERIFY_SOURCES}
+    src/verify/VerifyContext.h
+    src/verify/VerifyContext.cpp
+    src/verify/VerifySmoke.cpp
     src/automation/AgentBridgeService.h
     src/automation/AgentBridgeService.cpp
     src/automation/AuthReadPolicy.h
@@ -708,10 +783,6 @@ qt_add_executable(ravel-shell
     src/ipc/ShellHandoff.cpp
     src/ipc/StuckRavelNotice.h
     src/ipc/StuckRavelNotice.cpp
-    src/motion/FixedStepAnimationDriver.h
-    src/motion/FixedStepAnimationDriver.cpp
-    src/motion/MotionHarness.h
-    src/motion/MotionHarness.cpp
 )
 
 qt_add_qml_module(ravel-shell
@@ -794,29 +865,8 @@ qt_add_qml_module(ravel-shell
         src/lifecycle/DiscardSnapshot.cpp
         src/lifecycle/DiscardBridge.h
         src/lifecycle/DiscardBridge.cpp
-        src/lifecycle/SleepUiVerify.h
-        src/lifecycle/SleepUiVerify.cpp
-        src/media/MediaSpacesVerify.cpp
-        src/lifecycle/SmartResumeVerify.h
-        src/lifecycle/SmartResumeVerify.cpp
-        src/engine/PageProblemVerify.h
-        src/engine/PageProblemVerify.cpp
-        src/engine/SelectDropdownVerify.h
-        src/engine/SelectDropdownVerify.cpp
-        src/engine/ContentBlockerVerify.h
-        src/engine/ContentBlockerVerify.cpp
-        src/engine/DownloadFloodVerify.h
-        src/engine/DownloadFloodVerify.cpp
-        src/engine/AddressRetryVerify.h
-        src/engine/AddressRetryVerify.cpp
-        src/engine/LoginFrameVerify.h
-        src/engine/LoginFrameVerify.cpp
         src/engine/FailedHostLookups.h
         src/engine/FailedHostLookups.cpp
-        src/engine/BeforeUnloadVerify.h
-        src/engine/BeforeUnloadVerify.cpp
-        src/engine/ExternalSchemeVerify.h
-        src/engine/ExternalSchemeVerify.cpp
         src/lifecycle/SleepPolicy.h
         src/lifecycle/SleepPolicy.cpp
         src/lifecycle/PsiMemoryMonitor.h
@@ -859,8 +909,6 @@ qt_add_qml_module(ravel-shell
         src/model/SitePrefsStore.cpp
         src/model/StartPageController.h
         src/model/StartPageController.cpp
-        src/model/StartPageVerify.h
-        src/model/StartPageVerify.cpp
         src/engine/StartPageWashItem.h
         src/engine/StartPageWashItem.cpp
         src/model/TabManager.h
@@ -905,7 +953,6 @@ qt_add_qml_module(ravel-shell
         qml/Theme.qml
         qml/Motion.qml
         qml/RavelToolTipStyle.qml
-        qml/icons/IconSet.qml
         qml/CoreShortcuts.qml
         qml/Main.qml
         ${RAVEL_QML_COMPONENT_FILES}
@@ -956,6 +1003,15 @@ qt_add_resources(ravel-shell "ravel_rules_starter"
     FILES
         src/rules/rules-starter.toml
 )
+endif()
+
+if(NOT RAVEL_BUILD_TESTS)
+    target_sources(ravel-shell PRIVATE src/verify/VerifyRenderCheck.cpp)
+    list(APPEND _ravel_variant_sources src/verify/VerifyRenderCheck.cpp)
+    # Discard unused C++ test helpers from the executable, keeping the
+    # original objects available for the test shell's direct C++ calls.
+    target_compile_options(ravel-shell PRIVATE -ffunction-sections -fdata-sections)
+    target_link_options(ravel-shell PRIVATE -Wl,--gc-sections)
 endif()
 
 if(RAVEL_EXPORT_SHELL_OBJECTS)
@@ -1058,6 +1114,7 @@ set(_ravel_build_info_defs
 )
 
 target_compile_definitions(ravel-shell PRIVATE
+    RAVEL_BUILD_TESTS=$<BOOL:${RAVEL_BUILD_TESTS}>
     ${_ravel_build_info_defs}
     "RAVEL_PIN_FILE_FOR_VERIFY=\"${RAVEL_PIN_FILE_FOR_VERIFY}\""
 )
@@ -1079,7 +1136,7 @@ target_compile_options(ravel-shell PRIVATE
     -Wextra
 )
 
-target_link_libraries(ravel-shell PRIVATE
+set(_ravel_shell_libraries
     OpenSSL::Crypto
     OpenSSL::SSL
     Qt6::Core
@@ -1097,10 +1154,11 @@ target_link_libraries(ravel-shell PRIVATE
 )
 
 if(Qt6DBus_FOUND)
-    target_link_libraries(ravel-shell PRIVATE Qt6::DBus)
+    list(APPEND _ravel_shell_libraries Qt6::DBus)
     target_compile_definitions(ravel-shell PRIVATE RAVEL_HAS_QT_DBUS=1)
 endif()
 
+target_link_libraries(ravel-shell PRIVATE ${_ravel_shell_libraries})
 target_compile_definitions(ravel-shell PRIVATE RAVEL_SHELL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 
 if(Qt6WaylandClient_FOUND)
@@ -1150,6 +1208,17 @@ install(TARGETS ravel-helper-launcher
 
 if(RAVEL_BUILD_TESTS)
 enable_testing()
+
+# The importing executable has AUTOMOC OFF. Build the harness's QObject
+# metadata separately in both dev and Nix builds, never in the shared archive.
+add_library(ravel-test-harness STATIC ${RAVEL_TEST_HARNESS_SOURCES})
+set_target_properties(ravel-test-harness PROPERTIES AUTOMOC ON)
+add_dependencies(ravel-test-harness ravel-build-stamp)
+target_include_directories(ravel-test-harness PRIVATE "$<TARGET_PROPERTY:ravel-shell,INCLUDE_DIRECTORIES>")
+target_compile_definitions(ravel-test-harness PRIVATE "$<TARGET_PROPERTY:ravel-shell,COMPILE_DEFINITIONS>")
+target_compile_options(ravel-test-harness PRIVATE -Wall -Wextra)
+target_link_libraries(ravel-test-harness PRIVATE ${_ravel_shell_libraries})
+target_link_libraries(ravel-shell PRIVATE ravel-test-harness)
 
 # RAV-101: test-only slowdown hooks so --verify-motion and --verify-palette can prove that real
 # slowdowns still fail their budgets. Compiled only into test builds (off in shipped .#ravel) and
@@ -1207,6 +1276,9 @@ endfunction()
 # Engine-only tests exercise Wayland DMA-BUF, config tests the background
 # effect, and full shell tests both plus EGL.
 function(_ravel_test_wayland target profile)
+    # The shortcut through Qt's desktop launcher is counted only by standalone
+    # unit tests. Keep inline host helpers identical in both shell variants.
+    target_compile_definitions(${target} PRIVATE RAVEL_COUNT_QT_LAUNCHES=1)
     if(Qt6WaylandClient_FOUND)
         target_compile_definitions(${target} PRIVATE RAVEL_HAS_QT_WAYLAND=1)
     endif()

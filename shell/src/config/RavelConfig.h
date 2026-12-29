@@ -720,8 +720,8 @@ public:
     Q_INVOKABLE bool openThemeFile();
     // Verify modes: record "open this file/folder" requests instead of launching an app.
     void setDesktopOpenSuppressedForTesting(bool suppressed) { m_desktopOpenSuppressed = suppressed; }
-    Q_INVOKABLE int desktopOpenRequestCountForTesting() const { return m_desktopOpenRequests; }
-    Q_INVOKABLE QString lastDesktopOpenTargetForTesting() const { return m_lastDesktopOpenTarget; }
+    int desktopOpenRequestCountForTesting() const { return m_desktopOpenRequests; }
+    QString lastDesktopOpenTargetForTesting() const { return m_lastDesktopOpenTarget; }
     Q_INVOKABLE QString pendingTomlSnippet() const;
 
     Q_INVOKABLE void reload();

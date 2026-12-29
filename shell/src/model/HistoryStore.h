@@ -85,7 +85,7 @@ public:
     bool writeProtectedForNewerVersion() const { return m_writeProtectedForNewerVersion; }
 
     Q_INVOKABLE QString historyPath() const;
-    Q_INVOKABLE void setHistoryPathForTesting(QString const& path);
+    void setHistoryPathForTesting(QString const& path);
     Q_INVOKABLE bool load();
     Q_INVOKABLE bool saveNow();
     void saveInBackground();

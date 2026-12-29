@@ -703,10 +703,7 @@ bool UpdateWatcher::finishRestartToUpdate()
 
     if (m_testMode) {
         m_lastRestartProgramForTesting = exePath;
-        if (!m_restartRequestedForTesting) {
-            m_restartRequestedForTesting = true;
-            emit restartRequestedForTestingChanged();
-        }
+        m_restartRequestedForTesting = true;
         return true;
     }
 
@@ -782,10 +779,7 @@ void UpdateWatcher::resetForTesting()
     m_preRestartCallback = {};
     m_prepareRestartCallback = {};
     m_lastRestartProgramForTesting.clear();
-    if (m_restartRequestedForTesting) {
-        m_restartRequestedForTesting = false;
-        emit restartRequestedForTestingChanged();
-    }
+    m_restartRequestedForTesting = false;
     setUpdateAvailable(false, QStringLiteral("Update ready"));
 }
 

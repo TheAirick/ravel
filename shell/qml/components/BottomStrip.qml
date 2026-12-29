@@ -88,7 +88,9 @@ Item {
     property var tabManager: null
     property Item backdropSourceItem: null
     property bool hasUntouchedDownloads: DownloadsManager.hasUntouched || DownloadsManager.activeCount > 0
+    // #if RAVEL_BUILD_TESTS
     property bool hoveredForTesting: false
+    // #endif
     property string spaceDropTargetWorkspaceId: ""
     property string spaceDropState: ""
     property string spaceDropBlockedReason: ""
@@ -112,7 +114,10 @@ Item {
     readonly property bool showOrganizerToggle: Boolean(tabManager && tabManager.workspaceCount >= 1)
     // Always room for two buttons on each side (Mini Ravel's and Downloads'), so the dots never move.
     readonly property int sideSlotWidth: 2 * Theme.utilityBtn + 4
-    readonly property bool stripHovered: bottomStripHover.hovered || dlMouse.containsMouse || miniRavelButton.hovered || addWsMouse.containsMouse || orgMouse.containsMouse || hoveredForTesting
+    readonly property bool stripHovered: bottomStripHover.hovered || dlMouse.containsMouse || miniRavelButton.hovered || addWsMouse.containsMouse || orgMouse.containsMouse
+    // #if RAVEL_BUILD_TESTS
+        || hoveredForTesting
+    // #endif
     readonly property bool downloadsRevealed: hasUntouchedDownloads || stripHovered || downloadsPopup.visible
     readonly property bool newWorkspaceRevealed: stripHovered || workspaceEditorPopup.visible
     readonly property bool organizerRevealed: showOrganizerToggle && (stripHovered || organizerOpen || workspaceEditorPopup.visible)
