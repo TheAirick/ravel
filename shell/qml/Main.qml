@@ -720,9 +720,23 @@ Window {
         var focused = root.activeFocusItem
         if (!focused || !focused.visible || !focused.enabled
                 || focused === root.contentItem
+                || (tabManager.activeTabId < 0 && (focused === webCanvas || focused === webCanvas.startPageItem))
                 || (checkSidebar && root.isFocusInSidebar())) {
             root.focusActivePageOrStartPage()
         }
+    }
+
+    function restoreFocusAfterOverlayClosed(fromSidebarBackdrop) {
+        if (!root || !tabManager || root.mainWindowClosing || !root.visible || !root.active)
+            return
+        if (root.hasBlockingOverlayForPageFocus())
+            return
+        if (tabManager.activeTabId >= 0) {
+            if (!root.isTextInputFocused() || (Boolean(fromSidebarBackdrop) && root.isFocusInSidebar()))
+                tabManager.focusActiveWebView()
+            return
+        }
+        Qt.callLater(root.restorePageFocusIfIdle)
     }
 
     function canRenameFocusedSidebarGroup() {
@@ -889,12 +903,12 @@ Window {
         }
         if (root.sidebarCollapsed && root.sidebarPeeking) {
             root.dismissSidebarPeek()
-            root.focusActivePageOrStartPage()
+            root.restoreFocusAfterOverlayClosed()
             return
         }
         if (root.isFocusInSidebar() && !root.isTextInputFocused()
                 && (tabManager.activeTabId >= 0 || tabManager.startPageState !== "none")) {
-            root.focusActivePageOrStartPage()
+            root.restoreFocusAfterOverlayClosed()
         }
     }
 
@@ -1804,7 +1818,7 @@ Window {
             var skipFocus = commandPalette.openedPeekThisRun
             commandPalette.openedPeekThisRun = false
             if (!skipFocus)
-                root.focusActivePageOrStartPage()
+                root.restoreFocusAfterOverlayClosed()
         }
     }
 
@@ -1815,7 +1829,7 @@ Window {
         parent: root.contentItem
         tabManager: tabManager
         backdropSourceItem: windowContentLayer
-        onClosed: root.focusActivePageOrStartPage()
+        onClosed: root.restoreFocusAfterOverlayClosed()
     }
 
     // The welcome (RAV-182): over everything on a first run, and from Settings.
@@ -1828,7 +1842,7 @@ Window {
                 setSource("components/Welcome.qml", { tabManager: tabManager, targetWindow: root, startPage: webCanvas.startPageItem })
             } else {
                 source = ""
-                root.focusActivePageOrStartPage()
+                root.restoreFocusAfterOverlayClosed()
             }
         }
     }

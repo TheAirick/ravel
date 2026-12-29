@@ -1672,6 +1672,7 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
         QString const prevMotion = config->motionMode();
         QString const prevNewTab = config->newTabPage();
         QString const prevNewTabPos = config->newTabPosition();
+        QString const prevShortcuts = config->startPageShortcuts();
         bool const prevHoverCards = config->tabHoverCards();
 
         auto* chromeHost = rootObj->property("chromeHost").value<QObject*>();
@@ -1679,6 +1680,8 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
         auto* spSearchInput = spRoot ? findItem(spRoot, QStringLiteral("startPageSearchInput")) : nullptr;
         auto* palette = rootObj->findChild<QObject*>(QStringLiteral("commandPalette"));
         auto* paletteInput = palette ? findInPopup(palette, QStringLiteral("commandPaletteInput")) : nullptr;
+        auto* historyPop = rootObj->findChild<QObject*>(QStringLiteral("historyPopover"));
+        auto* historyInput = historyPop ? findInPopup(historyPop, QStringLiteral("historySearchInput")) : nullptr;
         QVariant const prevWinActiveOverride = chromeHost ? chromeHost->property("windowActiveOverride") : QVariant();
 
         window->resize(1280, 800);
@@ -1698,14 +1701,22 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
             QMouseEvent ev(type, at, window->mapToGlobal(at), button, held, Qt::NoModifier);
             QCoreApplication::sendEvent(window, &ev);
         };
+        auto sendKey = [&](int key, Qt::KeyboardModifiers mods = Qt::NoModifier, QString const& text = QString()) {
+            QKeyEvent down(QEvent::KeyPress, key, mods, text);
+            QKeyEvent up(QEvent::KeyRelease, key, mods, text);
+            QCoreApplication::sendEvent(window, &down);
+            QCoreApplication::sendEvent(window, &up);
+        };
+        auto sendCtrlT = [&]() {
+            sendKey(Qt::Key_T, Qt::ControlModifier, QStringLiteral("t"));
+        };
+        auto typeCharImmediate = [&](QChar ch) {
+            int const key = Qt::Key_A + (ch.toUpper().unicode() - u'A');
+            sendKey(key, Qt::NoModifier, QString(ch));
+        };
         auto typeWord = [&](QString const& word) {
-            for (QChar const ch : word) {
-                int const key = Qt::Key_A + (ch.toUpper().unicode() - u'A');
-                QKeyEvent down(QEvent::KeyPress, key, Qt::NoModifier, QString(ch));
-                QKeyEvent up(QEvent::KeyRelease, key, Qt::NoModifier, QString(ch));
-                QCoreApplication::sendEvent(window, &down);
-                QCoreApplication::sendEvent(window, &up);
-            }
+            for (QChar const ch : word)
+                typeCharImmediate(ch);
             pumpMs(30);
         };
         auto focusDesc = [&]() -> QString {
@@ -1722,8 +1733,23 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
             sendMouse(QEvent::MouseButtonRelease, pt, Qt::LeftButton, Qt::NoButton);
             return pt;
         };
+        auto moveAway = [&]() {
+            sendMouse(QEvent::MouseMove, QPointF(720.0, 520.0));
+            pumpMs(25);
+        };
+        auto openFloatingPeek = [&]() -> bool {
+            QMetaObject::invokeMethod(rootObj, "openSidebarPeek", Q_ARG(QVariant, false));
+            bool const opened = pumpUntil([&]() {
+                auto* sc = findItem(content, QStringLiteral("sidebarContainer"));
+                return rootObj->property("sidebarPeeking").toBool()
+                    && chromeHost && !chromeHost->property("peekAnimating").toBool()
+                    && sc && sc->isVisible() && sceneRectOf(sc).left() >= 0.0;
+            }, 1200);
+            pumpMs(40);
+            return opened;
+        };
 
-        // 9a. Docked sidebar: real click on "+ New Tab" (bottom inline & top), pointer stays on sidebar, type immediately.
+        // 9a. Docked sidebar: real click on "+ New Tab" (bottom inline), pointer stays on sidebar, immediate first key + rest.
         int const tab1 = tabs->createTab(dataUrl(QStringLiteral("Work Tab")), true);
         pumpUntil([&]() { return tabs->activeTabId() == tab1 && tabs->webViewForTab(tab1) != nullptr; }, 1200);
         pumpMs(60);
@@ -1731,75 +1757,125 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
         QPointF inlinePt;
         if (newTabInline)
             inlinePt = clickItem(newTabInline);
-        pumpMs(60);
         bool const focus9a = spSearchInput && spSearchInput->hasActiveFocus();
-        typeWord(QStringLiteral("ravel"));
+        typeCharImmediate(u'r');
+        QString const first9a = spSearchInput ? spSearchInput->property("text").toString() : QString();
+        typeWord(QStringLiteral("avel"));
         QString const typed9a = spSearchInput ? spSearchInput->property("text").toString() : QString();
         c.step(QStringLiteral("9a.docked-click-new-tab-bottom"),
-            newTabInline != nullptr && focus9a && typed9a == QStringLiteral("ravel"),
-            QStringLiteral("btn=%1 focus=%2 af=%3 typed='%4' at=(%5,%6)")
-                .arg(newTabInline != nullptr).arg(focus9a).arg(focusDesc(), typed9a)
+            newTabInline != nullptr && focus9a && first9a == QStringLiteral("r") && typed9a == QStringLiteral("ravel"),
+            QStringLiteral("btn=%1 focus=%2 af=%3 first='%4' typed='%5' at=(%6,%7)")
+                .arg(newTabInline != nullptr).arg(focus9a).arg(focusDesc(), first9a, typed9a)
                 .arg(inlinePt.x(), 0, 'f', 0).arg(inlinePt.y(), 0, 'f', 0));
         if (spSearchInput)
             spSearchInput->setProperty("text", QString());
         tabs->cancelDraft();
         pumpMs(40);
 
-        // 9b. Docked sidebar with newTabPosition="top": click newTabRowTop, keep pointer on sidebar, type.
+        // 9b. Docked sidebar with newTabPosition="top": click newTabRowTop, keep pointer on sidebar, immediate typing.
         config->setNewTabPosition(QStringLiteral("top"));
         pumpMs(60);
         auto* newTabTop = findVisibleItem(content, QStringLiteral("newTabRowTop"));
         if (newTabTop)
             clickItem(newTabTop);
-        pumpMs(60);
         bool const focus9b = spSearchInput && spSearchInput->hasActiveFocus();
-        typeWord(QStringLiteral("top"));
+        typeCharImmediate(u't');
+        QString const first9b = spSearchInput ? spSearchInput->property("text").toString() : QString();
+        typeWord(QStringLiteral("op"));
         QString const typed9b = spSearchInput ? spSearchInput->property("text").toString() : QString();
         c.step(QStringLiteral("9b.docked-click-new-tab-top"),
-            newTabTop != nullptr && focus9b && typed9b == QStringLiteral("top"),
-            QStringLiteral("btn=%1 focus=%2 af=%3 typed='%4'")
-                .arg(newTabTop != nullptr).arg(focus9b).arg(focusDesc(), typed9b));
+            newTabTop != nullptr && focus9b && first9b == QStringLiteral("t") && typed9b == QStringLiteral("top"),
+            QStringLiteral("btn=%1 focus=%2 af=%3 first='%4' typed='%5'")
+                .arg(newTabTop != nullptr).arg(focus9b).arg(focusDesc(), first9b, typed9b));
         if (spSearchInput)
             spSearchInput->setProperty("text", QString());
         tabs->cancelDraft();
         config->setNewTabPosition(QStringLiteral("bottom"));
         pumpMs(40);
 
-        // 9c. Hovering a sidebar TabRow (arming AND open TabHoverPopover) then opening a new tab:
-        // pointer stays on TabRow, hover card is dismissed and stays closed, typing lands in Start Page search.
+        // 9c. Docked sidebar: real Ctrl+T key event with pointer on an actual tab row in BOTH
+        // positive arming and positive open hover-card preconditions; verify immediate first & subsequent keys
+        // without moving pointer and card staying dismissed past dwell.
         auto* liveSidebar = chromeHost ? chromeHost->property("sidebarItem").value<QQuickItem*>() : nullptr;
         auto* sidebarList = liveSidebar ? liveSidebar->findChild<QQuickItem*>(QStringLiteral("sidebarList")) : nullptr;
         auto* tabHoverCard = liveSidebar ? liveSidebar->findChild<QObject*>(QStringLiteral("tabHoverPopover")) : nullptr;
-        QVariant rowVar;
-        if (sidebarList)
-            QMetaObject::invokeMethod(sidebarList, "rowItemForTab", Q_RETURN_ARG(QVariant, rowVar), Q_ARG(QVariant, tab1));
-        auto* tab1Row = qobject_cast<QQuickItem*>(rowVar.value<QObject*>());
-        bool openCardDismissed = false;
+        auto rowForTab = [&](int tid) -> QQuickItem* {
+            if (!sidebarList)
+                return nullptr;
+            QVariant rv;
+            QMetaObject::invokeMethod(sidebarList, "rowItemForTab", Q_RETURN_ARG(QVariant, rv), Q_ARG(QVariant, tid));
+            return qobject_cast<QQuickItem*>(rv.value<QObject*>());
+        };
+        auto* tab1Row = rowForTab(tab1);
+        bool armPreOk = false;
+        bool armDraftOk = false;
+        bool armFocusOk = false;
+        QString armFirst, armTyped;
+        bool armStayDismissed = false;
+        bool openPreOk = false;
+        bool openDraftOk = false;
+        bool openFocusOk = false;
+        QString openFirst, openTyped;
+        bool openStayDismissed = false;
+
         if (tab1Row && tabHoverCard) {
+            QMetaObject::invokeMethod(tabHoverCard, "dismiss", Q_ARG(bool, true));
+            moveAway();
             QPointF const rowPt = sceneRectOf(tab1Row).center();
             sendMouse(QEvent::MouseMove, rowPt);
-            QMetaObject::invokeMethod(tabHoverCard, "openForRow", Q_ARG(QVariant, QVariant::fromValue(tab1Row)));
-            bool const openedBefore = pumpUntil([&]() { return tabHoverCard->property("visible").toBool(); }, 600);
-            QMetaObject::invokeMethod(rootObj, "openNewTabAndFocusUrl");
-            pumpMs(60);
-            openCardDismissed = openedBefore && !tabHoverCard->property("visible").toBool();
+            armPreOk = pumpUntil([&]() {
+                return tabHoverCard->property("stateName").toString() == QStringLiteral("arming")
+                    && !tabHoverCard->property("visible").toBool();
+            }, 300);
+
+            sendCtrlT();
+            armDraftOk = (tabs->startPageState() == QStringLiteral("draft"));
+            armFocusOk = spSearchInput && spSearchInput->hasActiveFocus();
+            typeCharImmediate(u'q');
+            armFirst = spSearchInput ? spSearchInput->property("text").toString() : QString();
+            typeWord(QStringLiteral("uick"));
+            armTyped = spSearchInput ? spSearchInput->property("text").toString() : QString();
+            pumpMs(500); // beyond 420ms dwell with pointer unchanged on tab1Row
+            armStayDismissed = !tabHoverCard->property("visible").toBool()
+                && tabHoverCard->property("stateName").toString() == QStringLiteral("idle");
+
             if (spSearchInput)
                 spSearchInput->setProperty("text", QString());
             tabs->cancelDraft();
+            QMetaObject::invokeMethod(tabHoverCard, "dismiss", Q_ARG(bool, true));
             pumpMs(40);
-            // Now test arming state (< 420ms dwell) followed by opening a new tab while pointer remains on TabRow.
-            QMetaObject::invokeMethod(tabHoverCard, "hoverRow", Q_ARG(QVariant, QVariant::fromValue(tab1Row)));
-            pumpMs(80);
+
+            // Real hover dwell until card opens naturally, then real Ctrl+T without moving pointer.
+            moveAway();
+            tab1Row = rowForTab(tab1);
+            if (tab1Row) {
+                QPointF const openPt = sceneRectOf(tab1Row).center();
+                sendMouse(QEvent::MouseMove, openPt);
+                openPreOk = pumpUntil([&]() {
+                    return tabHoverCard->property("visible").toBool()
+                        && tabHoverCard->property("stateName").toString() == QStringLiteral("open");
+                }, 900);
+                sendCtrlT();
+                openDraftOk = (tabs->startPageState() == QStringLiteral("draft"));
+                openFocusOk = spSearchInput && spSearchInput->hasActiveFocus();
+                typeCharImmediate(u'o');
+                openFirst = spSearchInput ? spSearchInput->property("text").toString() : QString();
+                typeWord(QStringLiteral("pen"));
+                openTyped = spSearchInput ? spSearchInput->property("text").toString() : QString();
+                pumpMs(500);
+                openStayDismissed = !tabHoverCard->property("visible").toBool()
+                    && tabHoverCard->property("stateName").toString() == QStringLiteral("idle");
+            }
         }
-        QMetaObject::invokeMethod(rootObj, "openNewTabAndFocusUrl");
-        pumpMs(500); // exceed 420ms dwell to prove arming timer was cancelled
-        bool const hoverPopped9c = tabHoverCard && tabHoverCard->property("visible").toBool();
-        typeWord(QStringLiteral("hover"));
-        QString const typed9c = spSearchInput ? spSearchInput->property("text").toString() : QString();
-        c.step(QStringLiteral("9c.hover-card-new-tab-focus"),
-            tab1Row != nullptr && openCardDismissed && !hoverPopped9c && typed9c == QStringLiteral("hover"),
-            QStringLiteral("row=%1 openDismissed=%2 hoverPopped=%3 af=%4 typed='%5'")
-                .arg(tab1Row != nullptr).arg(openCardDismissed).arg(hoverPopped9c).arg(focusDesc(), typed9c));
+        bool const ok9c = tab1Row != nullptr
+            && armPreOk && armDraftOk && armFocusOk
+            && armFirst == QStringLiteral("q") && armTyped == QStringLiteral("quick") && armStayDismissed
+            && openPreOk && openDraftOk && openFocusOk
+            && openFirst == QStringLiteral("o") && openTyped == QStringLiteral("open") && openStayDismissed;
+        c.step(QStringLiteral("9c.docked-ctrl-t-hover-arming-and-open"), ok9c,
+            QStringLiteral("arm=(pre=%1 draft=%2 focus=%3 first='%4' typed='%5' dismissed=%6) open=(pre=%7 draft=%8 focus=%9 first='%10' typed='%11' dismissed=%12)")
+                .arg(armPreOk).arg(armDraftOk).arg(armFocusOk).arg(armFirst, armTyped).arg(armStayDismissed)
+                .arg(openPreOk).arg(openDraftOk).arg(openFocusOk).arg(openFirst, openTyped).arg(openStayDismissed));
         if (spSearchInput)
             spSearchInput->setProperty("text", QString());
         tabs->cancelDraft();
@@ -1807,40 +1883,129 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
             QMetaObject::invokeMethod(tabHoverCard, "dismiss", Q_ARG(bool, true));
         pumpMs(40);
 
-        // 9d. Auto-hide / collapsed sidebar: hover-peek opens, click "+ New Tab" in floating sidebar, leave pointer on sidebar, type.
+        // 9d. Typing while a hover card is arming WITHOUT opening a new tab cancels the arming timer
+        // past dwell, and moving onto a row again recovers ordinary hover preview.
+        bool armCancelPre = false;
+        bool armCancelledNow = false;
+        bool armStayedCancelled = false;
+        bool hoverRecovered = false;
+        tab1Row = rowForTab(tab1);
+        if (tab1Row && tabHoverCard) {
+            QMetaObject::invokeMethod(tabHoverCard, "dismiss", Q_ARG(bool, true));
+            moveAway();
+            QPointF const rowPt = sceneRectOf(tab1Row).center();
+            sendMouse(QEvent::MouseMove, rowPt);
+            armCancelPre = pumpUntil([&]() {
+                return tabHoverCard->property("stateName").toString() == QStringLiteral("arming")
+                    && !tabHoverCard->property("visible").toBool();
+            }, 300);
+            typeCharImmediate(u'x');
+            armCancelledNow = (tabHoverCard->property("stateName").toString() == QStringLiteral("idle"))
+                && !tabHoverCard->property("visible").toBool();
+            pumpMs(500);
+            armStayedCancelled = (tabHoverCard->property("stateName").toString() == QStringLiteral("idle"))
+                && !tabHoverCard->property("visible").toBool()
+                && tabs->startPageState() == QStringLiteral("none");
+
+            // Move off row and back onto row -> ordinary hover preview arms and opens after dwell.
+            moveAway();
+            sendMouse(QEvent::MouseMove, rowPt);
+            bool const reArmed = pumpUntil([&]() {
+                return tabHoverCard->property("stateName").toString() == QStringLiteral("arming");
+            }, 300);
+            bool const reOpened = pumpUntil([&]() {
+                return tabHoverCard->property("visible").toBool()
+                    && tabHoverCard->property("stateName").toString() == QStringLiteral("open");
+            }, 900);
+            hoverRecovered = reArmed && reOpened;
+            QMetaObject::invokeMethod(tabHoverCard, "dismiss", Q_ARG(bool, true));
+        }
+        c.step(QStringLiteral("9d.arming-key-cancel-and-hover-recovery"),
+            tab1Row != nullptr && armCancelPre && armCancelledNow && armStayedCancelled && hoverRecovered,
+            QStringLiteral("pre=%1 cancelled=%2 stayed=%3 recovered=%4")
+                .arg(armCancelPre).arg(armCancelledNow).arg(armStayedCancelled).arg(hoverRecovered));
+        pumpMs(40);
+
+        // 9e. Floating (collapsed peek) sidebar: assert peek actually opened, test BOTH real Ctrl+T
+        // with an actual tab row under the pointer (positive arming precondition, immediate typing,
+        // card + floating sidebar stay dismissed past dwell) AND clicking "+ New Tab" in floating sidebar.
         config->setSidebarCollapsed(true);
-        pumpMs(80);
-        QMetaObject::invokeMethod(rootObj, "openSidebarPeek", Q_ARG(QVariant, false));
-        pumpUntil([&]() { return rootObj->property("sidebarPeeking").toBool(); }, 800);
-        pumpMs(250);
+        pumpMs(260);
+        bool const peekOpenedCtrlT = openFloatingPeek();
+        bool floatArmPre = false;
+        bool floatCtrlTDraft = false;
+        bool floatCtrlTFocus = false;
+        bool floatCtrlTDismissed = false;
+        QString floatCtrlTFirst, floatCtrlTTyped;
+        bool floatCtrlTStayed = false;
+        auto* peekRow1 = rowForTab(tab1);
+        auto* peekNeutral = findVisibleItem(content, QStringLiteral("newTabRowInline"));
+        if (peekOpenedCtrlT && peekRow1 && tabHoverCard) {
+            QMetaObject::invokeMethod(tabHoverCard, "dismiss", Q_ARG(bool, true));
+            if (peekNeutral) {
+                sendMouse(QEvent::MouseMove, sceneRectOf(peekNeutral).center());
+                pumpMs(25);
+            }
+            QPointF const floatRowPt = sceneRectOf(peekRow1).center();
+            sendMouse(QEvent::MouseMove, floatRowPt);
+            floatArmPre = pumpUntil([&]() {
+                return rootObj->property("sidebarPeeking").toBool()
+                    && tabHoverCard->property("stateName").toString() == QStringLiteral("arming")
+                    && !tabHoverCard->property("visible").toBool();
+            }, 300);
+            sendCtrlT();
+            floatCtrlTDraft = (tabs->startPageState() == QStringLiteral("draft"));
+            floatCtrlTFocus = spSearchInput && spSearchInput->hasActiveFocus();
+            floatCtrlTDismissed = !rootObj->property("sidebarPeeking").toBool()
+                && !tabHoverCard->property("visible").toBool();
+            typeCharImmediate(u'f');
+            floatCtrlTFirst = spSearchInput ? spSearchInput->property("text").toString() : QString();
+            typeWord(QStringLiteral("loat"));
+            floatCtrlTTyped = spSearchInput ? spSearchInput->property("text").toString() : QString();
+            pumpMs(500);
+            floatCtrlTStayed = !rootObj->property("sidebarPeeking").toBool()
+                && !tabHoverCard->property("visible").toBool()
+                && tabHoverCard->property("stateName").toString() == QStringLiteral("idle");
+        }
+        if (spSearchInput)
+            spSearchInput->setProperty("text", QString());
+        tabs->cancelDraft();
+        if (tabHoverCard)
+            QMetaObject::invokeMethod(tabHoverCard, "dismiss", Q_ARG(bool, true));
+        pumpMs(40);
+
+        bool const peekOpenedClick = openFloatingPeek();
         auto* peekNewTab = findVisibleItem(content, QStringLiteral("newTabRowInline"));
-        if (peekNewTab)
+        if (peekOpenedClick && peekNewTab)
             clickItem(peekNewTab);
-        pumpMs(160);
-        bool const peekingAfterNewTab = rootObj->property("sidebarPeeking").toBool();
-        bool const focus9d = spSearchInput && spSearchInput->hasActiveFocus();
-        typeWord(QStringLiteral("peek"));
-        QString const typed9d = spSearchInput ? spSearchInput->property("text").toString() : QString();
-        c.step(QStringLiteral("9d.collapsed-peek-click-new-tab"),
-            peekNewTab != nullptr && !peekingAfterNewTab && focus9d && typed9d == QStringLiteral("peek"),
-            QStringLiteral("btn=%1 peekingAfter=%2 focus=%3 af=%4 typed='%5'")
-                .arg(peekNewTab != nullptr).arg(peekingAfterNewTab).arg(focus9d).arg(focusDesc(), typed9d));
+        bool const peekingAfterClick = rootObj->property("sidebarPeeking").toBool();
+        bool const focusClick = spSearchInput && spSearchInput->hasActiveFocus();
+        typeCharImmediate(u'p');
+        QString const firstClick = spSearchInput ? spSearchInput->property("text").toString() : QString();
+        typeWord(QStringLiteral("eek"));
+        QString const typedClick = spSearchInput ? spSearchInput->property("text").toString() : QString();
+        bool const ok9e = peekOpenedCtrlT && peekRow1 != nullptr
+            && floatArmPre && floatCtrlTDraft && floatCtrlTFocus && floatCtrlTDismissed
+            && floatCtrlTFirst == QStringLiteral("f") && floatCtrlTTyped == QStringLiteral("float") && floatCtrlTStayed
+            && peekOpenedClick && peekNewTab != nullptr && !peekingAfterClick && focusClick
+            && firstClick == QStringLiteral("p") && typedClick == QStringLiteral("peek");
+        c.step(QStringLiteral("9e.floating-ctrl-t-hover-and-click-new-tab"), ok9e,
+            QStringLiteral("ctrlT=(opened=%1 pre=%2 draft=%3 focus=%4 dism=%5 first='%6' typed='%7' stayed=%8) click=(opened=%9 btn=%10 peekAfter=%11 focus=%12 first='%13' typed='%14')")
+                .arg(peekOpenedCtrlT).arg(floatArmPre).arg(floatCtrlTDraft).arg(floatCtrlTFocus)
+                .arg(floatCtrlTDismissed).arg(floatCtrlTFirst, floatCtrlTTyped).arg(floatCtrlTStayed)
+                .arg(peekOpenedClick).arg(peekNewTab != nullptr).arg(peekingAfterClick)
+                .arg(focusClick).arg(firstClick, typedClick));
         if (spSearchInput)
             spSearchInput->setProperty("text", QString());
         tabs->cancelDraft();
         config->setSidebarCollapsed(false);
         pumpMs(80);
 
-        // 9e. Closing the last tab from the sidebar (resting StartPage): pointer stays on sidebar, type immediately.
+        // 9f. Closing the last tab from the sidebar (resting StartPage): pointer stays on sidebar, type immediately.
         QString const prevCloseBehavior = config->closeButtonBehavior();
         config->setCloseButtonBehavior(QStringLiteral("close"));
         pumpMs(280); // let docked sidebar expand settle before locating the tab row
-        QQuickItem* tab1RowForClose = nullptr;
-        if (sidebarList) {
-            QVariant closeRowVar;
-            QMetaObject::invokeMethod(sidebarList, "rowItemForTab", Q_RETURN_ARG(QVariant, closeRowVar), Q_ARG(QVariant, tab1));
-            tab1RowForClose = qobject_cast<QQuickItem*>(closeRowVar.value<QObject*>());
-        }
+        QQuickItem* tab1RowForClose = rowForTab(tab1);
         if (tab1RowForClose) {
             sendMouse(QEvent::MouseMove, sceneRectOf(tab1RowForClose).center());
             pumpMs(30);
@@ -1856,14 +2021,14 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
         bool const enteredResting = pumpUntil([&]() {
             return tabs->startPageState() == QStringLiteral("resting") && tabs->activeTabId() == -1;
         }, 800);
-        bool const focus9e = pumpUntil([&]() { return spSearchInput && spSearchInput->hasActiveFocus(); }, 600);
+        bool const focus9f = pumpUntil([&]() { return spSearchInput && spSearchInput->hasActiveFocus(); }, 600);
         typeWord(QStringLiteral("rest"));
-        QString const typed9e = spSearchInput ? spSearchInput->property("text").toString() : QString();
+        QString const typed9f = spSearchInput ? spSearchInput->property("text").toString() : QString();
         bool const promotedDraft = tabs->startPageState() == QStringLiteral("draft");
-        c.step(QStringLiteral("9e.close-last-tab-resting-focus"),
-            closeMouse != nullptr && enteredResting && focus9e && typed9e == QStringLiteral("rest") && promotedDraft,
+        c.step(QStringLiteral("9f.close-last-tab-resting-focus"),
+            closeMouse != nullptr && enteredResting && focus9f && typed9f == QStringLiteral("rest") && promotedDraft,
             QStringLiteral("closeBtn=%1 resting=%2 focus=%3 af=%4 typed='%5' state=%6")
-                .arg(closeMouse != nullptr).arg(enteredResting).arg(focus9e).arg(focusDesc(), typed9e, tabs->startPageState()));
+                .arg(closeMouse != nullptr).arg(enteredResting).arg(focus9f).arg(focusDesc(), typed9f, tabs->startPageState()));
         config->setCloseButtonBehavior(prevCloseBehavior);
         if (spSearchInput)
             spSearchInput->setProperty("text", QString());
@@ -1871,38 +2036,41 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
         tabs->clearClosedTabsForTesting();
         pumpMs(40);
 
-        // 9f. Search-box mode in collapsed peek sidebar: click "+ New Tab", leave pointer on sidebar, type.
+        // 9g. Search-box mode in collapsed peek sidebar: assert peek opened, click "+ New Tab", leave pointer on sidebar, type.
         config->setNewTabPage(QStringLiteral("search-box"));
         config->setSidebarCollapsed(true);
-        pumpMs(80);
-        QMetaObject::invokeMethod(rootObj, "openSidebarPeek", Q_ARG(QVariant, false));
-        pumpUntil([&]() { return rootObj->property("sidebarPeeking").toBool(); }, 800);
-        pumpMs(250);
+        pumpMs(260);
+        bool const peekOpenedSb = openFloatingPeek();
         auto* peekNewTabSb = findVisibleItem(content, QStringLiteral("newTabRowInline"));
-        if (peekNewTabSb)
+        if (peekOpenedSb && peekNewTabSb)
             clickItem(peekNewTabSb);
-        pumpUntil([&]() { return palette && palette->property("isOpen").toBool(); }, 800);
+        bool const sbOpened = pumpUntil([&]() { return palette && palette->property("isOpen").toBool(); }, 800);
         pumpMs(160);
         bool const peekingAfterSb = rootObj->property("sidebarPeeking").toBool();
         typeWord(QStringLiteral("box"));
-        QString const typed9f = paletteInput ? paletteInput->property("text").toString() : QString();
-        c.step(QStringLiteral("9f.search-box-peek-click-new-tab"),
-            peekNewTabSb != nullptr && !peekingAfterSb && typed9f == QStringLiteral("box"),
-            QStringLiteral("btn=%1 peekingAfter=%2 af=%3 typed='%4'")
-                .arg(peekNewTabSb != nullptr).arg(peekingAfterSb).arg(focusDesc(), typed9f));
+        QString const typed9g = paletteInput ? paletteInput->property("text").toString() : QString();
+        c.step(QStringLiteral("9g.search-box-peek-click-new-tab"),
+            peekOpenedSb && peekNewTabSb != nullptr && sbOpened && !peekingAfterSb && typed9g == QStringLiteral("box"),
+            QStringLiteral("opened=%1 btn=%2 sbOpen=%3 peekingAfter=%4 af=%5 typed='%6'")
+                .arg(peekOpenedSb).arg(peekNewTabSb != nullptr).arg(sbOpened).arg(peekingAfterSb).arg(focusDesc(), typed9g));
         if (palette)
             QMetaObject::invokeMethod(palette, "closePalette");
+        pumpUntil([&]() { return !palette || !palette->property("visible").toBool(); }, 600);
         pumpMs(40);
 
-        // 9g. Preserved focus flows: Escape from Command Palette returns focus to Start Page search,
+        // 9h. Preserved focus flows: Escape from Command Palette returns focus to Start Page search,
         // and Ctrl+L (focusUrlBarAndReveal) on a real tab still focuses UrlPill without being stolen.
         config->setNewTabPage(QStringLiteral("start-page"));
         config->setSidebarCollapsed(false);
-        pumpMs(60);
+        pumpMs(80);
         QMetaObject::invokeMethod(rootObj, "openCommandPalette");
-        pumpUntil([&]() { return palette && palette->property("isOpen").toBool(); }, 600);
+        bool const palOpened9h = pumpUntil([&]() {
+            return palette && palette->property("isOpen").toBool() && palette->property("visible").toBool();
+        }, 600);
         QMetaObject::invokeMethod(rootObj, "handleEscapeAction");
-        bool const palClosed = pumpUntil([&]() { return palette && !palette->property("isOpen").toBool(); }, 600);
+        bool const palClosed9h = pumpUntil([&]() {
+            return palette && !palette->property("isOpen").toBool() && !palette->property("visible").toBool();
+        }, 800);
         bool const focusBackSp = pumpUntil([&]() { return spSearchInput && spSearchInput->hasActiveFocus(); }, 600);
         typeWord(QStringLiteral("back"));
         QString const typedBack = spSearchInput ? spSearchInput->property("text").toString() : QString();
@@ -1918,10 +2086,92 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
         auto* urlInput = findItem(content, QStringLiteral("urlInput"));
         bool const urlFocused = urlInput && urlInput->hasActiveFocus();
         tabs->closeTab(tabUrl);
-        c.step(QStringLiteral("9g.preserved-palette-and-url-focus"),
-            palClosed && focusBackSp && typedBack == QStringLiteral("back") && urlFocused,
-            QStringLiteral("palClosed=%1 focusBack=%2 typed='%3' urlFocused=%4")
-                .arg(palClosed).arg(focusBackSp).arg(typedBack).arg(urlFocused));
+        pumpUntil([&]() { return tabs->activeTabId() == -1 && tabs->startPageState() == QStringLiteral("resting"); }, 600);
+        c.step(QStringLiteral("9h.preserved-palette-and-url-focus"),
+            palOpened9h && palClosed9h && focusBackSp && typedBack == QStringLiteral("back") && urlFocused,
+            QStringLiteral("palOpen=%1 palClosed=%2 focusBack=%3 typed='%4' urlFocused=%5")
+                .arg(palOpened9h).arg(palClosed9h).arg(focusBackSp).arg(typedBack).arg(urlFocused));
+
+        // 9i. RAV-489 review finding 1: Command Palette -> openHistoryPopover() mid-exit with motion enabled
+        // must keep focus and all typed characters in History after the palette's full exit animation finishes,
+        // leaving Start Page search text unchanged.
+        if (spSearchInput)
+            spSearchInput->setProperty("text", QString());
+        pumpMs(40);
+        QMetaObject::invokeMethod(rootObj, "openCommandPalette");
+        bool const palOpened9i = pumpUntil([&]() {
+            return palette && palette->property("isOpen").toBool() && palette->property("visible").toBool();
+        }, 600);
+        QMetaObject::invokeMethod(rootObj, "openHistoryPopover");
+        bool const histOpened9i = pumpUntil([&]() {
+            return historyPop && historyPop->property("isOpen").toBool()
+                && historyInput && historyInput->hasActiveFocus();
+        }, 600);
+        bool const palExited9i = pumpUntil([&]() {
+            return palette && !palette->property("visible").toBool();
+        }, 800);
+        pumpMs(60); // let any Qt.callLater from palette onClosed settle
+        typeWord(QStringLiteral("hist"));
+        bool const histKeptFocus9i = historyPop && historyPop->property("isOpen").toBool()
+            && historyInput && historyInput->hasActiveFocus();
+        QString const histTyped9i = historyInput ? historyInput->property("text").toString() : QString();
+        QString const spText9i = spSearchInput ? spSearchInput->property("text").toString() : QStringLiteral("<null>");
+        c.step(QStringLiteral("9i.palette-to-history-mid-exit-focus"),
+            palOpened9i && histOpened9i && palExited9i && histKeptFocus9i
+                && histTyped9i == QStringLiteral("hist") && spText9i.isEmpty(),
+            QStringLiteral("palOpen=%1 histOpen=%2 palExit=%3 histFocus=%4 histText='%5' spText='%6' af=%7")
+                .arg(palOpened9i).arg(histOpened9i).arg(palExited9i).arg(histKeptFocus9i)
+                .arg(histTyped9i, spText9i, focusDesc()));
+        QMetaObject::invokeMethod(rootObj, "closeHistoryPopover");
+        pumpUntil([&]() { return !historyPop || !historyPop->property("visible").toBool(); }, 800);
+        pumpMs(40);
+
+        // 9j. RAV-489 review finding 1: Non-modal outside press closing History into Start Page Add-shortcut
+        // dialog during the fade must keep focus and all typed characters in Add-shortcut's URL field,
+        // leaving Start Page search text unchanged.
+        config->setStartPageShortcuts(QStringLiteral("custom"));
+        if (auto* history = HistoryStore::instance())
+            history->clearHistory();
+        if (spSearchInput)
+            spSearchInput->setProperty("text", QString());
+        pumpMs(60);
+        auto* addBtn = findVisibleItem(content, QStringLiteral("startPageAddShortcutBtn"));
+        auto* addPopup = spRoot ? spRoot->findChild<QObject*>(QStringLiteral("startPageAddShortcutPopup")) : nullptr;
+        auto* addUrlInput = addPopup ? findInPopup(addPopup, QStringLiteral("startPageAddUrlInput")) : nullptr;
+        QMetaObject::invokeMethod(rootObj, "openHistoryPopover");
+        bool const histOpened9j = pumpUntil([&]() {
+            return historyPop && historyPop->property("isOpen").toBool()
+                && historyPop->property("visible").toBool();
+        }, 600);
+        pumpMs(180); // let History open transition settle so its scene rect is final
+        auto* histContent = historyPop ? historyPop->property("contentItem").value<QQuickItem*>() : nullptr;
+        QRectF const histRect = sceneRectOf(histContent);
+        QPointF const addPt = addBtn ? sceneRectOf(addBtn).center() : QPointF();
+        bool const clickOutsideHist = addBtn != nullptr && histContent != nullptr && !histRect.contains(addPt);
+        if (clickOutsideHist)
+            clickItem(addBtn);
+        bool const addOpened9j = pumpUntil([&]() {
+            return addPopup && addPopup->property("visible").toBool()
+                && addUrlInput && addUrlInput->hasActiveFocus();
+        }, 600);
+        bool const histExited9j = pumpUntil([&]() {
+            return historyPop && !historyPop->property("visible").toBool();
+        }, 800);
+        pumpMs(60); // let any Qt.callLater from History onClosed settle
+        typeWord(QStringLiteral("kagi"));
+        bool const addKeptFocus9j = addPopup && addPopup->property("visible").toBool()
+            && addUrlInput && addUrlInput->hasActiveFocus();
+        QString const addTyped9j = addUrlInput ? addUrlInput->property("text").toString() : QString();
+        QString const spText9j = spSearchInput ? spSearchInput->property("text").toString() : QStringLiteral("<null>");
+        c.step(QStringLiteral("9j.outside-press-history-to-add-shortcut-focus"),
+            histOpened9j && clickOutsideHist && addOpened9j && histExited9j && addKeptFocus9j
+                && addTyped9j == QStringLiteral("kagi") && spText9j.isEmpty(),
+            QStringLiteral("histOpen=%1 outside=%2 addOpen=%3 histExit=%4 addFocus=%5 addText='%6' spText='%7' af=%8")
+                .arg(histOpened9j).arg(clickOutsideHist).arg(addOpened9j).arg(histExited9j)
+                .arg(addKeptFocus9j).arg(addTyped9j, spText9j, focusDesc()));
+        if (addPopup)
+            QMetaObject::invokeMethod(addPopup, "close");
+        pumpMs(40);
 
         // Restore state
         config->setSidebarSide(prevSide);
@@ -1929,6 +2179,7 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
         config->setMotionMode(prevMotion);
         config->setNewTabPage(prevNewTab);
         config->setNewTabPosition(prevNewTabPos);
+        config->setStartPageShortcuts(prevShortcuts);
         config->setTabHoverCards(prevHoverCards);
         if (chromeHost)
             chromeHost->setProperty("windowActiveOverride", prevWinActiveOverride);

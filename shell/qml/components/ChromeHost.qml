@@ -908,8 +908,8 @@ Item {
         acceptedButtons: Qt.AllButtons
         onPressed: {
             host.dismissSidebarPeek()
-            if (host.targetWindow && host.targetWindow.focusActivePageOrStartPage)
-                host.targetWindow.focusActivePageOrStartPage()
+            if (host.targetWindow && host.targetWindow.restoreFocusAfterOverlayClosed)
+                host.targetWindow.restoreFocusAfterOverlayClosed(true)
             else if (host.tabManager)
                 host.tabManager.focusActiveWebView()
         }
