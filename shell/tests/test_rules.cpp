@@ -717,6 +717,41 @@ void testBigFileParsesOffTheGuiThread()
         QStringLiteral("big file: the GUI thread is busy only a few ms (%1 + %2 ms)").arg(kickoffMs).arg(rm.lastApplyMs()));
 }
 
+void testEditorPathConfinement()
+{
+    QTemporaryDir tmp;
+    QDir profile(tmp.filePath(QStringLiteral("ravel")));
+    if (!tmp.isValid() || !profile.mkpath(QStringLiteral("rules.d/nested"))) {
+        expect(false, QStringLiteral("editor fixture directory"));
+        return;
+    }
+    QString const outside = tmp.filePath(QStringLiteral("rules.toml"));
+    QString const allowed = profile.filePath(QStringLiteral("rules.d/work.toml"));
+    QString const unrelated = profile.filePath(QStringLiteral("config.toml"));
+    QString const nested = profile.filePath(QStringLiteral("rules.d/nested/work.toml"));
+    QString const otherType = profile.filePath(QStringLiteral("rules.d/work.txt"));
+    for (auto const& path : { outside, allowed, unrelated, nested, otherType }) {
+        saveInPlace(path, "# test\n");
+        expect(QFileInfo(path).isFile(), QStringLiteral("created editor fixture %1").arg(path));
+    }
+
+    RulesManager rm(true);
+    rm.setDesktopOpenSuppressedForTesting(true);
+    rm.configure({ false, QString(), profile.path() });
+    expect(rm.openInEditor(allowed), QStringLiteral("editor opens a direct rules drop-in"));
+    for (auto const& path : { outside, unrelated, nested, otherType })
+        expect(!rm.openInEditor(path), QStringLiteral("editor refuses %1").arg(path));
+    QString const main = profile.filePath(QStringLiteral("rules.toml"));
+    QString const link = profile.filePath(QStringLiteral("rules.d/link.toml"));
+    expect(QFile::link(outside, main) && !rm.openInEditor(main), QStringLiteral("editor refuses a linked main file"));
+    expect(QFile::link(allowed, link) && !rm.openInEditor(link), QStringLiteral("editor refuses a link even within rules.d"));
+    QString const drops = profile.filePath(QStringLiteral("rules.d"));
+    expect(profile.rename(QStringLiteral("rules.d"), QStringLiteral("old"))
+            && QFile::link(tmp.path(), drops) && !rm.openInEditor(profile.filePath(QStringLiteral("rules.d/rules.toml"))),
+        QStringLiteral("editor refuses a linked rules.d directory"));
+    expect(rm.desktopOpenRequests() == 1, QStringLiteral("only the allowed file reached the desktop"));
+}
+
 int main(int argc, char** argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -741,6 +776,7 @@ int main(int argc, char** argv)
     testUnnamedRuleLabel();
     testRunApprovals();
     testBigFileParsesOffTheGuiThread();
+    testEditorPathConfinement();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " rules test(s) failed, " << g_passes << " passed\n";

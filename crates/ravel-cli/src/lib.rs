@@ -3684,10 +3684,11 @@ mod tests {
                 },
             })
             .unwrap_or_else(|e| panic!("adapter for {launcher} failed: {e}"));
-            assert!(
-                snippet.contains("ravel palette"),
-                "adapter snippet for {launcher} must invoke ravel palette"
-            );
+            let expected = match launcher {
+                "runic" | "krunner" => "ravel palette list --json".to_owned(),
+                _ => format!("ravel launchers connect -- {launcher}"),
+            };
+            assert!(snippet.lines().any(|line| line == expected), "{snippet}");
         }
 
         let err = run(CliArgs {
