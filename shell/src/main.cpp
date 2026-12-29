@@ -153,6 +153,7 @@ HeadlessCliMode find_headless_arg(int argc, char* argv[], QString& outUrl)
     return HeadlessCliMode::None;
 }
 
+#if defined(RAVEL_DEFAULT_QT_PLUGIN_PATH) || defined(RAVEL_DEFAULT_QML_IMPORT_PATH)
 QByteArray filter_existing_colon_paths(char const* raw)
 {
     if (!raw || raw[0] == '\0')
@@ -164,6 +165,7 @@ QByteArray filter_existing_colon_paths(char const* raw)
     }
     return kept.join(QLatin1Char(':')).toUtf8();
 }
+#endif
 
 // Where Ravel's GL/EGL, Vulkan and VA-API drivers come from (RAV-58 bug 1), for
 // --print-graphics-info: "system", "bundled", "user (...)" or "none".
