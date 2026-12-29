@@ -344,8 +344,19 @@ class TrialSandbox:
         shim_names: set[str] = set(DEFAULT_SHIMS)
 
         # Variant/baseline custom shims
+        seen_env_shims: dict[tuple[str, str], str] = {}
+        env_shim_entries: list[tuple[str, Any]] = []
         for name, entry in self.resolved_env.shims.items():
             cmd_name = _shim_command_name(name)
+            key = (entry.source, cmd_name)
+            if key in seen_env_shims:
+                raise ValueError(
+                    f"Duplicate shim command {cmd_name!r} in {entry.source} shims: "
+                    f"{seen_env_shims[key]!r} and {name!r}"
+                )
+            seen_env_shims[key] = name
+            env_shim_entries.append((cmd_name, entry))
+        for cmd_name, entry in env_shim_entries:
             shim_names.add(cmd_name)
             dst = self.custom_shims_dir / cmd_name
             _write_bytes(dst, entry.content, mode=entry.mode | 0o111)
@@ -356,6 +367,7 @@ class TrialSandbox:
             case_shims_dir = self.case_dir / "shims"
             if case_shims_dir.is_dir():
                 seen_case_shims: dict[str, str] = {}
+                case_shim_entries: list[tuple[str, Path]] = []
                 for item in sorted(case_shims_dir.iterdir()):
                     if item.is_file():
                         cmd_name = _shim_command_name(item.name)
@@ -365,18 +377,31 @@ class TrialSandbox:
                                 f"{seen_case_shims[cmd_name]!r} and {item.name!r}"
                             )
                         seen_case_shims[cmd_name] = item.name
-                        shim_names.add(cmd_name)
-                        dst = self.custom_shims_dir / cmd_name
-                        shutil.copy2(item, dst)
-                        os.chmod(dst, 0o755)
-                        custom_shims[cmd_name] = str(dst)
+                        case_shim_entries.append((cmd_name, item))
+                for cmd_name, item in case_shim_entries:
+                    shim_names.add(cmd_name)
+                    dst = self.custom_shims_dir / cmd_name
+                    shutil.copy2(item, dst)
+                    os.chmod(dst, 0o755)
+                    custom_shims[cmd_name] = str(dst)
 
         # Inline case.json custom shims (`case.json["shims"]`)
-        for name, script_body in (self.case_spec.get("shims") or {}).items():
+        inline_shims = self.case_spec.get("shims") or {}
+        seen_inline_shims: dict[str, str] = {}
+        inline_shim_entries: list[tuple[str, str]] = []
+        for name, script_body in inline_shims.items():
             cmd_name = _shim_command_name(name)
+            if cmd_name in seen_inline_shims:
+                raise ValueError(
+                    f"Duplicate shim command {cmd_name!r} in inline case shims: "
+                    f"{seen_inline_shims[cmd_name]!r} and {name!r}"
+                )
+            seen_inline_shims[cmd_name] = name
+            inline_shim_entries.append((cmd_name, str(script_body)))
+        for cmd_name, script_body in inline_shim_entries:
             shim_names.add(cmd_name)
             dst = self.custom_shims_dir / cmd_name
-            _write_text(dst, str(script_body), mode=0o755)
+            _write_text(dst, script_body, mode=0o755)
             custom_shims[cmd_name] = str(dst)
 
         # Write wrapper executables in self.bin_dir

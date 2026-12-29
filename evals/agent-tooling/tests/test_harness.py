@@ -1288,6 +1288,120 @@ class CanaryGraderAndCompareTests(unittest.TestCase):
                     finally:
                         sb.cleanup()
 
+    def test_duplicate_mapped_shim_names_fail_per_source_but_allow_layer_overrides(self) -> None:
+        shell_body = "#!/bin/sh\necho shell\nexit 11\n"
+        py_body = "#!/usr/bin/env python3\nprint('python')\nraise SystemExit(22)\n"
+
+        # 1. Duplicate in inline case shims (both key orders) must raise ValueError
+        for inline_shims in (
+            {"probe.sh": shell_body, "probe.sh.py": py_body},
+            {"probe.sh.py": py_body, "probe.sh": shell_body},
+        ):
+            with self.subTest(source="inline", order=list(inline_shims)):
+                sb = TrialSandbox(
+                    case_id="dup-inline",
+                    case_spec={"id": "dup-inline", "prompt": "noop", "shims": inline_shims},
+                    case_dir=None,
+                    resolved_env=self.base_env,
+                )
+                try:
+                    with self.assertRaisesRegex(ValueError, r"probe\.sh.*probe\.sh\.py|probe\.sh\.py.*probe\.sh"):
+                        sb.setup()
+                finally:
+                    sb.cleanup()
+
+        # 2. Duplicate in case directory shims/ must raise ValueError
+        with tempfile.TemporaryDirectory(prefix="ravel-eval-dup-case-") as td:
+            case_dir = Path(td)
+            shims_dir = case_dir / "shims"
+            shims_dir.mkdir(parents=True)
+            (shims_dir / "probe.sh").write_text(shell_body, encoding="utf-8")
+            (shims_dir / "probe.sh.py").write_text(py_body, encoding="utf-8")
+            sb = TrialSandbox(
+                case_id="dup-case",
+                case_spec={"id": "dup-case", "prompt": "noop"},
+                case_dir=case_dir,
+                resolved_env=self.base_env,
+            )
+            try:
+                with self.assertRaisesRegex(ValueError, r"probe\.sh.*probe\.sh\.py"):
+                    sb.setup()
+            finally:
+                sb.cleanup()
+
+        # 3. Duplicate in a variant's shims/ must raise ValueError
+        with tempfile.TemporaryDirectory(prefix="ravel-eval-dup-var-") as td:
+            var_dir = Path(td) / "v-dup"
+            (var_dir / "shims").mkdir(parents=True)
+            (var_dir / "shims" / "probe.sh").write_text(shell_body, encoding="utf-8")
+            (var_dir / "shims" / "probe.sh.py").write_text(py_body, encoding="utf-8")
+            var_env = overlay.resolve_env(str(var_dir))
+            sb = TrialSandbox(
+                case_id="dup-var",
+                case_spec={"id": "dup-var", "prompt": "noop"},
+                case_dir=None,
+                resolved_env=var_env,
+            )
+            try:
+                with self.assertRaisesRegex(ValueError, r"probe\.sh.*probe\.sh\.py|probe\.sh\.py.*probe\.sh"):
+                    sb.setup()
+            finally:
+                sb.cleanup()
+
+        # 4. Intentional cross-layer overrides remain allowed (variant -> case dir -> inline)
+        with tempfile.TemporaryDirectory(prefix="ravel-eval-override-") as td:
+            td_path = Path(td)
+            var_dir = td_path / "v-override"
+            (var_dir / "shims").mkdir(parents=True)
+            (var_dir / "shims" / "probe.sh").write_text(shell_body, encoding="utf-8")
+            var_env = overlay.resolve_env(str(var_dir))
+
+            case_dir = td_path / "case-override"
+            (case_dir / "shims").mkdir(parents=True)
+            (case_dir / "shims" / "probe.sh.py").write_text(py_body, encoding="utf-8")
+
+            # Case dir probe.sh.py overrides variant probe.sh
+            sb_case = TrialSandbox(
+                case_id="override-case",
+                case_spec={"id": "override-case", "prompt": "noop"},
+                case_dir=case_dir,
+                resolved_env=var_env,
+            )
+            try:
+                sb_case.setup()
+                proc = subprocess.run(
+                    [str(sb_case.bin_dir / "probe.sh")],
+                    cwd=str(sb_case.workspace),
+                    env=sb_case.build_env(),
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(proc.returncode, 22, proc.stderr)
+                self.assertEqual(proc.stdout.strip(), "python")
+            finally:
+                sb_case.cleanup()
+
+            # Inline probe.sh overrides case dir probe.sh.py
+            sb_inline = TrialSandbox(
+                case_id="override-inline",
+                case_spec={"id": "override-inline", "prompt": "noop", "shims": {"probe.sh": shell_body}},
+                case_dir=case_dir,
+                resolved_env=var_env,
+            )
+            try:
+                sb_inline.setup()
+                proc = subprocess.run(
+                    [str(sb_inline.bin_dir / "probe.sh")],
+                    cwd=str(sb_inline.workspace),
+                    env=sb_inline.build_env(),
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(proc.returncode, 11, proc.stderr)
+                self.assertEqual(proc.stdout.strip(), "shell")
+            finally:
+                sb_inline.cleanup()
+
 
 if __name__ == "__main__":
     unittest.main()
