@@ -56,11 +56,16 @@ bash -c "${!#}"''')
         self.fake("ninja", '''if [[ $3 == -n ]]; then exit 0; fi
 echo "other.cpp:2: warning: other"
 build_dir=$2
+mkdir -p "$build_dir/Ravel/Shell"
+touch "$build_dir/Ravel/Shell/qmldir"
+touch "$build_dir/ravel-helper-launcher"
 shift 3
 for t; do cp "$VM/test" "$build_dir/$t"; done''')
         self.fake("cargo", 'echo "$*" >> "$VM/cargo"')
         (self.vm / "test").write_text("""#!/usr/bin/env bash
 set -eu
+if [[ $0 == *-tests ]]; then [[ ! -e ${0%/*}/Ravel/Shell/qmldir ]]; fi
+if [[ $0 == *-lifecycle-tests ]]; then [[ -f ${0%/*}/ravel-helper-launcher ]]; fi
 [[ $PWD == */cwd && ! -e qmldir && $PWD != "$VM"* ]]
 [[ -z ${DISPLAY+x} && -z ${WAYLAND_DISPLAY+x} && $QT_QPA_PLATFORM == offscreen ]]
 for dir in "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$XDG_RUNTIME_DIR" "$TMPDIR"; do
@@ -168,7 +173,7 @@ echo PASS
         self.write("ignored")
         (self.repo / "tracked").unlink()
         os.symlink("qmldir", self.repo / "link with spaces")
-        self.invoke("--worktree", "--rust", "--out", self.out, "--tests", "ravel-presentation-tests", "--gates", "peek")
+        self.invoke("--worktree", "--rust", "--out", self.out, "--tests", "ravel-presentation-tests,ravel-lifecycle-tests", "--gates", "peek")
         src = self.vm / "ravel-fast/a-feature-1/src"
         self.assertFalse((src / "tracked").exists() or (src / "ignored").exists())
         self.assertEqual(os.readlink(src / "link with spaces"), "qmldir")
@@ -180,7 +185,7 @@ echo PASS
         self.assertEqual((self.vm / "cargo").read_text().splitlines(), [
             "fmt --all -- --check", "clippy --workspace --all-targets -- -D warnings", "test --workspace"])
         cwds = (self.vm / "cwds").read_text().splitlines()
-        self.assertEqual(len(set(cwds)), 2)
+        self.assertEqual(len(set(cwds)), 3)
         self.assertTrue(all(not Path(d).exists() for d in cwds))
         self.assertFalse(list((self.tmp / "active").iterdir()))
         self.assertIn("instances stop", (self.vm / "events").read_text())

@@ -250,7 +250,8 @@ scripts/cloud-fast.sh --key rav483-proof --tests ravel-external-scheme-tests,rav
   keys under `~/ravel-fast` are kept. The key defaults to a sanitized branch name. Use `--clean-build`
   after changing toolchains or build flags. The runner compares the complete SHA-256 manifest before
   building, drops stale sources and preserves unchanged file times. Each test has an empty working
-  directory, temporary home and XDG folders, and offscreen Qt. Use Tier 2 for special environments.
+  directory, temporary home and XDG folders, and offscreen Qt. C++ test executables run from a
+  separate folder so Qt cannot import the build tree's generated module. Use Tier 2 for special environments.
 - Expect roughly 20–40 seconds to rebuild a small change and 2–4 minutes for a focused round on a
   warm cache. A first build takes longer. `--timeout` defaults to 180 seconds per check or build
   batch, with a five-second kill grace. A failed build skips binary checks. Exit 75 means defer.

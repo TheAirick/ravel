@@ -52,12 +52,22 @@ isolated() (
   set -e
   temp=$(mktemp -d) || exit 70
   trap 'rm -rf -- "$temp"' EXIT
-  mkdir -m 700 "$temp"/{cwd,home,config,data,state,cache,run,tmp} || exit 70
+  mkdir -m 700 "$temp"/{bin,cwd,home,config,data,state,cache,run,tmp} || exit 70
   cd "$temp/cwd" || exit 70
   # Keep mock sockets available to the C++ tests. Only the browser gets
   # integration kill switches.
   if [[ $1 == */ravel-shell ]]; then
     export RAVEL_DISABLE_MPRIS=1 RAVEL_DISABLE_HYPRLAND_PIP_IPC=1
+  else
+    # Qt searches beside the executable as well as in cwd. The generated
+    # Ravel/Shell/qmldir points at resources only the shell embeds (RAV-482).
+    local binary=$temp/bin/${1##*/}
+    cp -- "$1" "$binary" || exit 70
+    if [[ $1 == */ravel-lifecycle-tests ]]; then
+      cp -- "$build/ravel-helper-launcher" "$temp/bin/" || exit 70
+    fi
+    shift
+    set -- "$binary" "$@"
   fi
   env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u XAUTHORITY \
     HOME="$temp/home" XDG_CONFIG_HOME="$temp/config" XDG_DATA_HOME="$temp/data" \
@@ -73,7 +83,7 @@ step() {
   echo "Running $name"
   "$@" 3>&1 > "$log" 2>&1 || rc=$?
   if [[ $1 == isolated ]]; then
-    qml=$(grep -acE '\.qml:[0-9]+|QQml[A-Za-z]*|qt\.qml\.|ReferenceError|TypeError|Binding loop|Unable to assign' "$log" || :)
+    qml=$(grep -acE '^QML warning|\.qml:[0-9]+|QQml[A-Za-z]*|qt\.qml\.|ReferenceError|TypeError|Binding loop|Unable to assign' "$log" || :)
     if [[ $name == verify-* ]]; then
       reported=$(grep -aoE 'warnings=[0-9]+' "$log" | tail -1 | cut -d= -f2 || :)
     fi
