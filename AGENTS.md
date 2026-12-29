@@ -488,7 +488,8 @@ contains, is left out and its regression test is run (offscreen, throwaway HOME,
 build is, see above; the test itself never uses the cloud, since the shared lock is held meanwhile) on the engine
 built without it: if it passes the patch is dropped automatically; if it still fails, or can't run
 (exit 77), the run stops with `build-broke`. A patch header without `Why:`, `Test:` or `Drop-when:`
-stops it too.
+stops it too. Use exactly `Test: tests/ladybird-regressions/<name>/run.sh`. Put any
+arguments and logic in the reviewed script. Shell commands in headers are refused.
 
 Engine dependency packaging (`flake.nix`, outside `pins/ladybird-patches/`): upstream Ladybird uses
 vcpkg overlay ports for a few dependencies that need patches beyond stock nixpkgs:

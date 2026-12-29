@@ -132,7 +132,7 @@ int main(int argc, char** argv)
     // 2. Verify zero forbidden references (chios, /home/, absolute paths) under qml/icons and qml/components.
     {
         static QRegularExpression const forbiddenRe(
-            QStringLiteral("chios|/home/user|/Users/"),
+            QStringLiteral("chios|/home/|/Users/"),
             QRegularExpression::CaseInsensitiveOption);
         for (QString const& sub : { QStringLiteral("/qml/icons"), QStringLiteral("/qml/components") }) {
             QDirIterator it(shellDir + sub, QDir::Files, QDirIterator::Subdirectories);
