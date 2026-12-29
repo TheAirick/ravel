@@ -3065,22 +3065,58 @@ bool runVerifySettings(VerifyContext& ctx)
                                 unloadPage = findQuickItem(rootWindow->contentItem(), QStringLiteral("settingsPage_%1").arg(unloadTab));
                                 return unloadPage && unloadPage->isVisible();
                             }, 800);
+                            bool activatedOk = false;
+                            bool selectedAppearance = false;
+                            bool immediatePending = false;
+                            bool loaderMatched = false;
+                            bool loaderReleased = false;
+                            bool pageDetachedOrGone = false;
+                            bool pageDestroyed = false;
                             if (unloadPage) {
                                 QMetaObject::invokeMethod(unloadPage, "selectCategory", Q_ARG(QVariant, QStringLiteral("appearance")));
+                                pumpUntil([&]() { return unloadPage->property("currentPath").toString() == QStringLiteral("appearance"); }, 600);
                                 pumpMs(80);
                                 QMetaObject::invokeMethod(unloadPage, "selectCategory", Q_ARG(QVariant, QStringLiteral("general")));
+                                pumpUntil([&]() { return unloadPage->property("currentPath").toString() == QStringLiteral("general"); }, 600);
                                 pumpMs(80);
                                 QMetaObject::invokeMethod(unloadPage, "setSearchText", Q_ARG(QVariant, QStringLiteral("motion")));
                                 pumpMs(40);
-                                // Queue Qt.callLater(_runImmediateSettle) and unload the host in the exact same turn.
-                                QMetaObject::invokeMethod(unloadPage, "activateResult", Q_ARG(QVariant, 0));
-                                tabMgr->closeTab(unloadTab);
+                                // Queue Qt.callLater(_runImmediateSettle) and deactivate the parent Loader synchronously
+                                // before pumping any events so the queued callback faces an unloaded/detached page.
+                                QVariant activatedRet;
+                                bool const invoked = QMetaObject::invokeMethod(
+                                    unloadPage, "activateResult", Q_RETURN_ARG(QVariant, activatedRet), Q_ARG(QVariant, 0));
+                                activatedOk = invoked && activatedRet.toBool();
+                                selectedAppearance = unloadPage->property("activeCategory").toString() == QStringLiteral("appearance");
+                                immediatePending = unloadPage->property("_settleImmediatePending").toBool();
+                                QPointer<QQuickItem> guardedPage(unloadPage);
+                                QPointer<QQuickItem> parentLoader(unloadPage->parentItem());
+                                loaderMatched = parentLoader
+                                    && parentLoader->property("item").value<QObject*>() == unloadPage
+                                    && parentLoader->property("active").toBool();
+                                if (parentLoader) {
+                                    parentLoader->setProperty("active", false);
+                                    loaderReleased = parentLoader->property("item").value<QObject*>() == nullptr;
+                                }
+                                pageDetachedOrGone = guardedPage.isNull() || guardedPage->parentItem() == nullptr;
                                 pumpMs(100);
-                            } else {
-                                tabMgr->closeTab(unloadTab);
+                                // QCoreApplication::processEvents() inside the QTimer::singleShot callback runs at
+                                // a deeper loop level, so flush DeferredDelete explicitly to verify destruction.
+                                QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+                                pumpMs(20);
+                                pageDestroyed = guardedPage.isNull();
                             }
+                            tabMgr->closeTab(unloadTab);
                             int const unloadWarnings = qmlWarnings.size() - warnBeforeUnload;
-                            bool const unloadOk = (unloadPage != nullptr) && (unloadWarnings == 0);
+                            bool const unloadOk = (unloadPage != nullptr)
+                                && activatedOk
+                                && selectedAppearance
+                                && immediatePending
+                                && loaderMatched
+                                && loaderReleased
+                                && pageDetachedOrGone
+                                && pageDestroyed
+                                && (unloadWarnings == 0);
 
                             tabMgr->activateTab(searchTab);
                             pumpUntil([&]() {
@@ -3090,13 +3126,19 @@ bool runVerifySettings(VerifyContext& ctx)
                             pumpMs(40);
 
                             if (!(backOk && switchOk && unloadOk)) {
-                                fail19(QStringLiteral("RAV-477 interruptions backOk=%1(y=%2) switchOk=%3(y=%4) unloadOk=%5(warnings=%6)")
+                                fail19(QStringLiteral("RAV-477 interruptions backOk=%1(y=%2) switchOk=%3(y=%4) unloadOk=%5(act=%6 app=%7 pend=%8 ldr=%9 rel=%10 det=%11 dst=%12 warn=%13)")
                                            .arg(backOk).arg(backFinalY).arg(switchOk).arg(switchFinalY)
-                                           .arg(unloadOk).arg(unloadWarnings));
+                                           .arg(unloadOk).arg(activatedOk).arg(selectedAppearance)
+                                           .arg(immediatePending).arg(loaderMatched).arg(loaderReleased)
+                                           .arg(pageDetachedOrGone).arg(pageDestroyed).arg(unloadWarnings));
                             } else {
                                 std::cout << "  step19: RAV-477 interrupted-jump (backY=" << backFinalY
                                           << ", switchY=" << switchFinalY
-                                          << ") and same-turn-unload (warnings=" << unloadWarnings << ") OK\n";
+                                          << ") and same-turn-unload (pending=" << immediatePending
+                                          << ", released=" << loaderReleased
+                                          << ", detached=" << pageDetachedOrGone
+                                          << ", destroyed=" << pageDestroyed
+                                          << ", warnings=" << unloadWarnings << ") OK\n";
                             }
                         }
 
