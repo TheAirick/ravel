@@ -499,7 +499,8 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                 QJsonObject const resumedFill = sendAutomationJson(QJsonObject {
                     { QStringLiteral("type"), QStringLiteral("fill") },
                     { QStringLiteral("tab_id"), fullTabId },
-                    { QStringLiteral("ref"), usernameRef },
+                    // The filled field no longer shows its original placeholder.
+                    { QStringLiteral("selector"), QStringLiteral("#username") },
                     { QStringLiteral("value"), QStringLiteral("Resumed") },
                 });
 
@@ -690,14 +691,14 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                 int const sensTabId = tabMgr->createTabInWorkspace(fullSpaceId, sensitiveUrl, true);
                 waitTabReady(sensTabId, QStringLiteral("/agent-sensitive"));
                 waitUntil([]() { return false; }, 100);
-                QJsonObject const sensSnap1 = sendAutomationJson(QJsonObject {
-                    { QStringLiteral("type"), QStringLiteral("snapshot") },
-                    { QStringLiteral("tab_id"), sensTabId },
-                });
                 QJsonObject const toggleClick = sendAutomationJson(QJsonObject {
                     { QStringLiteral("type"), QStringLiteral("click") },
                     { QStringLiteral("tab_id"), sensTabId },
                     { QStringLiteral("selector"), QStringLiteral("#toggle-show-pw") },
+                });
+                QJsonObject const sensSnap1 = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("snapshot") },
+                    { QStringLiteral("tab_id"), sensTabId },
                 });
                 QJsonObject const sensSnap2 = sendAutomationJson(QJsonObject {
                     { QStringLiteral("type"), QStringLiteral("snapshot") },
@@ -732,13 +733,14 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     { QStringLiteral("selector"), QStringLiteral("#otp-code") },
                     { QStringLiteral("value"), QStringLiteral("999999") },
                 });
-                bool const m3Ok = sensSnap1.value(QStringLiteral("ok")).toBool(false)
+                bool const m3Ok = !QJsonDocument(sensSnap1).toJson().contains("ToggledPwSecret77")
+                    && sensSnap1.value(QStringLiteral("ok")).toBool(false)
                     && toggleClick.value(QStringLiteral("ok")).toBool(false)
                     && sensSnap2.value(QStringLiteral("ok")).toBool(false)
                     && m3NoSecretLeak
                     && redactedInputCount == 8
                     && !anySensitiveHasLength
-                    && sensFillDenied.value(QStringLiteral("reason")).toString() == QStringLiteral("sensitive_field_blocked");
+                    && sensFillDenied.value(QStringLiteral("reason")).toString() == QStringLiteral("element_not_found");
 
                 // S2: hostile JS overriding String / String.prototype.toLowerCase still works via strict location.hostname check
                 int const hostileTabId = tabMgr->createTabInWorkspace(fullSpaceId, hostileUrl, true);
@@ -750,6 +752,92 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                 });
                 bool const s2Ok = hostileSnap.value(QStringLiteral("ok")).toBool(false)
                     && !hostileSnap.value(QStringLiteral("elements")).toArray().isEmpty();
+
+                // Isolated-world regression checks. Only the fixture setup runs in the page.
+                auto fixture = [&](QString const& code) {
+                    auto* view = tabMgr->webViewForTab(hostileTabId);
+                    if (!view)
+                        return false;
+                    auto done = std::make_shared<QString>();
+                    view->evaluateJavaScript(QStringLiteral("(() => {") + code + QStringLiteral(";return 'ok';})()"),
+                        [done](QString const& result) { *done = result; }, 2000);
+                    return waitUntil([done] { return !done->isEmpty(); }, 2500) && *done == QStringLiteral("ok");
+                };
+                auto probe = [&](QString const& action, QJsonObject args = {}) {
+                    args.insert(QStringLiteral("type"), action);
+                    args.insert(QStringLiteral("tab_id"), hostileTabId);
+                    return sendAutomationJson(args);
+                };
+                auto reasonIs = [](QJsonObject const& reply, char const* reason) {
+                    return !reply.value(QStringLiteral("ok")).toBool()
+                        && reply.value(QStringLiteral("reason")).toString() == QString::fromLatin1(reason);
+                };
+                bool const prepared = fixture(QStringLiteral(R"JS(
+                    document.body.innerHTML = '<main><button id="safe">Visible button</button>'
+                        + '<form name="body"><input name="nodeType"><input name="tagName"></form>'
+                        + '<img name="createTreeWalker"><img name="getElementById"><form name="createElement"></form>'
+                        + '<label for="n">Password</label><input id="n" value="private-label">'
+                        + '<textarea autocomplete="one-time-code">private-area</textarea>'
+                        + '<div id="edit" contenteditable="true" aria-label="Password">private-edit</div>'
+                        + '<input style="-webkit-text-security:disc" value="private-mask">'
+                        + '<div id="host"></div><input id="normal">'
+                        + '<a href="mailto:example@example.org" id="mail">Mail</a>'
+                        + '<details><summary>Open</summary><button>private-details</button></details>'
+                        + '<input value="shown" placeholder="private-placeholder">'
+                        + '<img width="1" height="1" alt="private-pixel">'
+                        + '<select><option>Visible</option><option>private-option</option></select>'
+                        + '<span style="background:white;color:white">private-white</span>'
+                        + '<span hidden id="decoy">private-hidden</span><button aria-labelledby="decoy">Visible choice</button>'
+                        + '<a href="/path?q=private-query">Visible link</a></main>';
+                    if (Object.getOwnPropertyNames(window).some(k => /^__ravel(?:Agent|Vim)/.test(k))) throw Error();
+                    const root = document.querySelector('#host').attachShadow({mode:'open'});
+                    root.innerHTML = '<input type="password" value="private-shadow">';
+                    root.querySelector('input').focus();
+                    Node.prototype.appendChild = () => { throw Error(); };
+                    Element.prototype.getBoundingClientRect = () => ({width:0,height:0});
+                    window.getComputedStyle = () => ({display:'none'});
+                )JS"));
+                auto const secureSnap = probe(QStringLiteral("snapshot"));
+                auto const secureRead = probe(QStringLiteral("read"));
+                auto const bytes = QJsonDocument(secureSnap).toJson() + QJsonDocument(secureRead).toJson();
+                QString safeRef;
+                QString editRef;
+                for (auto const& value : secureSnap.value(QStringLiteral("elements")).toArray()) {
+                    auto const item = value.toObject();
+                    if (item.value(QStringLiteral("name")) == QStringLiteral("Visible button"))
+                        safeRef = item.value(QStringLiteral("ref")).toString();
+                    if (item.value(QStringLiteral("tag")) == QStringLiteral("div") && item.value(QStringLiteral("redacted")).toBool())
+                        editRef = item.value(QStringLiteral("ref")).toString();
+                }
+                bool const clean = prepared && !safeRef.isEmpty() && !bytes.contains("private-")
+                    && secureRead.value(QStringLiteral("markdown")).toString().contains(QStringLiteral("Visible button"));
+                bool const sensitiveKey = reasonIs(probe(QStringLiteral("key"), { { "key", "Enter" } }), "sensitive_field_blocked");
+                bool const blockedEdit = !editRef.isEmpty()
+                    && reasonIs(probe(QStringLiteral("fill"), { { "ref", editRef }, { "value", "x" } }), "sensitive_field_blocked")
+                    && reasonIs(probe(QStringLiteral("fill"), { { "selector", "#edit" }, { "value", "x" } }), "element_not_found")
+                    && fixture(QStringLiteral("document.querySelector('#edit').focus()"))
+                    && reasonIs(probe(QStringLiteral("type"), { { "text", "x" } }), "sensitive_field_blocked");
+                bool const synthetic = fixture(QStringLiteral("const n=document.querySelector('#normal'); n.focus(); n.onkeydown=e=>document.title=(e.isTrusted || navigator.userActivation?.isActive)?'trusted':'synthetic'"))
+                    && probe(QStringLiteral("key"), { { "key", "ArrowDown" } }).value(QStringLiteral("ok")).toBool()
+                    && fixture(QStringLiteral("if(document.title!=='synthetic') throw Error()"));
+                bool const external = reasonIs(probe(QStringLiteral("click"), { { "selector", "#mail" } }), "external_protocol");
+                bool selectors = true;
+                for (auto const* action : { "click", "fill", "wait", "upload" }) {
+                    for (auto const* pattern : { "input[value^=p]", "input[value^=z]", "form:has(input[value])",
+                             "input[type=password] + button", "[data-pin]", "input:valid", "div >>> input" }) {
+                        auto const result = probe(QString::fromLatin1(action), { { "selector", pattern }, { "value", "x" } });
+                        selectors &= reasonIs(result, "invalid_selector");
+                    }
+                }
+                bool const obscured = fixture(QStringLiteral("const o=Document.prototype.createElement.call(document,'div');o.id='cover';o.style='position:fixed;inset:0;z-index:100;opacity:0';document.querySelector('main').prepend(o)"))
+                    && reasonIs(probe(QStringLiteral("click"), { { "ref", safeRef } }), "element_obscured");
+                bool const changed = fixture(QStringLiteral("document.querySelector('#cover').remove();document.querySelector('#safe').textContent='Changed'"))
+                    && reasonIs(probe(QStringLiteral("click"), { { "ref", safeRef } }), "element_changed");
+                bool const pathChanged = fixture(QStringLiteral("document.querySelector('#safe').textContent='Visible button'; history.pushState({},'', '/changed')"))
+                    && reasonIs(probe(QStringLiteral("click"), { { "ref", safeRef } }), "element_changed");
+                reportStep(QStringLiteral("6.isolated-actions"), clean && sensitiveKey && synthetic && external && selectors && obscured && changed && pathChanged && blockedEdit,
+                    QStringLiteral("clean=%1 sensitive=%2 synthetic=%3 external=%4 selectors=%5 overlay=%6 changed=%7 path=%8 edit=%9")
+                        .arg(clean).arg(sensitiveKey).arg(synthetic).arg(external).arg(selectors).arg(obscured).arg(changed).arg(pathChanged).arg(blockedEdit));
 
                 // Quick Nit: split must validate allowlist BEFORE switching workspace
                 tabMgr->switchWorkspace(roSpaceId);
@@ -1527,15 +1615,15 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     .value(QStringLiteral("hidden_text_filtered")).toInt(0);
                 bool const hiddenCountOk = snapHiddenFiltered >= 11 && readHiddenFiltered >= 11;
 
-                bool legitSrLabelKept = false;
+                bool visibleButtonNamed = false;
                 bool secretHrefStripped = false;
                 bool gradientHeadingInSnap = false;
                 for (QJsonValue const& v : trapSnap.value(QStringLiteral("elements")).toArray()) {
                     QJsonObject const el = v.toObject();
                     if (el.value(QStringLiteral("tag")).toString() == QStringLiteral("button")
-                        && el.value(QStringLiteral("name")).toString() == QStringLiteral("Legit SR Label")
-                        && el.value(QStringLiteral("name_source")).toString() == QStringLiteral("aria")) {
-                        legitSrLabelKept = true;
+                        && el.value(QStringLiteral("name")).toString() == QStringLiteral("Go")
+                        && !el.contains(QStringLiteral("name_source"))) {
+                        visibleButtonNamed = true;
                     }
                     if (el.value(QStringLiteral("tag")).toString() == QStringLiteral("h2")
                         && el.value(QStringLiteral("name")).toString() == QStringLiteral("Visible Gradient Heading")) {
@@ -1543,7 +1631,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     }
                     if (el.value(QStringLiteral("tag")).toString() == QStringLiteral("a")) {
                         QString const h = el.value(QStringLiteral("href")).toString();
-                        if (h.endsWith(QStringLiteral("/agent-split?x=1"))
+                        if (h.endsWith(QStringLiteral("/agent-split"))
                             && !h.contains(QStringLiteral("SECRET"))
                             && !h.contains(QStringLiteral("token="))) {
                             secretHrefStripped = true;
@@ -1600,17 +1688,17 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                 });
 
                 bool const step11Ok = noInjectInSnap && noInjectInRead && hiddenCountOk
-                    && legitSrLabelKept && gradientHeadingKept && secretHrefStripped
+                    && visibleButtonNamed && gradientHeadingKept && secretHrefStripped
                     && invisibleCharsStripped && waitGuardrailsOk && consoleUntrustedOk;
                 reportStep(
                     QStringLiteral("11.prompt-injection-guardrails"),
                     step11Ok,
-                    QStringLiteral("noInjSnap=%1 noInjRead=%2 filtered=%3/%4 srLabel=%5 gradText=%6 hrefClean=%7 invisClean=%8 waitSafe=%9 console=%10")
+                    QStringLiteral("noInjSnap=%1 noInjRead=%2 filtered=%3/%4 visibleName=%5 gradText=%6 hrefClean=%7 invisClean=%8 waitSafe=%9 console=%10")
                         .arg(noInjectInSnap ? "true" : "false")
                         .arg(noInjectInRead ? "true" : "false")
                         .arg(snapHiddenFiltered)
                         .arg(readHiddenFiltered)
-                        .arg(legitSrLabelKept ? "true" : "false")
+                        .arg(visibleButtonNamed ? "true" : "false")
                         .arg(gradientHeadingKept ? "true" : "false")
                         .arg(secretHrefStripped ? "true" : "false")
                         .arg(invisibleCharsStripped ? "true" : "false")
@@ -2027,10 +2115,10 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         + QJsonDocument(clickCc).toJson(QJsonDocument::Compact)
                         + QJsonDocument(clickOtp).toJson(QJsonDocument::Compact)
                         + QJsonDocument(clickCsc).toJson(QJsonDocument::Compact);
-                    bool const sensitiveNoName = clickPw.value(QStringLiteral("ok")).toBool(false)
-                        && clickCc.value(QStringLiteral("ok")).toBool(false)
-                        && clickOtp.value(QStringLiteral("ok")).toBool(false)
-                        && clickCsc.value(QStringLiteral("ok")).toBool(false)
+                    bool const sensitiveNoName = clickPw.value(QStringLiteral("reason")).toString() == QStringLiteral("element_not_found")
+                        && clickCc.value(QStringLiteral("reason")).toString() == QStringLiteral("element_not_found")
+                        && clickOtp.value(QStringLiteral("reason")).toString() == QStringLiteral("element_not_found")
+                        && clickCsc.value(QStringLiteral("reason")).toString() == QStringLiteral("element_not_found")
                         && !clickPw.contains(QStringLiteral("name"))
                         && !clickCc.contains(QStringLiteral("name"))
                         && !clickOtp.contains(QStringLiteral("name"))
@@ -3646,16 +3734,16 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     QString const khTitle = khView ? khView->title() : QString();
                     bool const khOk = khFocused && isWidgetNoticeOk(khSnap) && isCaptchaBlocked(khKey) && khTitle == QStringLiteral("Key form");
 
-                    // 10. Tampered document.createElement -> fail closed as needs_attention/captcha
+                    // 10. Page overrides cannot disable checks in the isolated world.
                     int const tmpTab = openFixture(QStringLiteral("/captcha-classifier-tamper"));
                     QJsonObject const tmpSnap = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("snapshot") }, { QStringLiteral("tab_id"), tmpTab } });
                     QJsonObject const tmpFill = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("fill") }, { QStringLiteral("tab_id"), tmpTab }, { QStringLiteral("selector"), QStringLiteral("#t-name") }, { QStringLiteral("value"), QStringLiteral("x") } });
                     QJsonObject const tmpClick = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("click") }, { QStringLiteral("tab_id"), tmpTab }, { QStringLiteral("selector"), QStringLiteral("#t-go") } });
                     QJsonObject const tmpShot = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("screenshot") }, { QStringLiteral("tab_id"), tmpTab } });
-                    bool const tamperOk = isCaptchaBlocked(tmpSnap) && isCaptchaBlocked(tmpFill)
-                        && isCaptchaBlocked(tmpClick) && isCaptchaBlocked(tmpShot);
+                    bool const tamperOk = isCleanOk(tmpSnap) && isCleanOk(tmpFill)
+                        && isCleanOk(tmpClick) && isCleanOk(tmpShot) && tmpShot.contains(QStringLiteral("untrusted"));
 
-                    // 11. Poisoned helper realm via Node.prototype.appendChild (/rv2poison) -> fail closed, checkbox never ticked
+                    // 11. Page appendChild hooks must not blind the challenge guard.
                     int const psTab = openFixture(QStringLiteral("/rv2poison"));
                     bool const psFocused = waitFocusId(psTab, QStringLiteral("rc-iframe"));
                     QJsonObject const psSnap = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("snapshot") }, { QStringLiteral("tab_id"), psTab } });
@@ -3663,7 +3751,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     waitUntil([]() { return false; }, 500);
                     auto* psView = tabMgr->webViewForTab(psTab);
                     QString const psTitle = psView ? psView->title() : QString();
-                    bool const poisonOk = psFocused && isCaptchaBlocked(psSnap) && isCaptchaBlocked(psKey) && psTitle == QStringLiteral("Key form");
+                    bool const poisonOk = psFocused && isWidgetNoticeOk(psSnap) && isCaptchaBlocked(psKey) && psTitle == QStringLiteral("Key form");
 
                     // 12. CAPTCHA iframe inside closed shadow root (/rv2shadow) -> Space cannot tick checkbox
                     int const shTab = openFixture(QStringLiteral("/rv2shadow"));
@@ -3920,7 +4008,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     int const tampered = open(QStringLiteral("/captcha-classifier-tamper"));
                     QJsonObject const unknown = ask(tampered, QStringLiteral("click"), QStringLiteral("selector"), QStringLiteral("#t-go"));
                     QString const unknownSays = unknown.value(QStringLiteral("message")).toString();
-                    bool const unknownOk = refused(unknown) && unknownSays.contains(QStringLiteral("couldn't check"));
+                    bool const unknownOk = fine(unknown);
 
                     for (int tid : std::as_const(tabs))
                         sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("close_tab") }, { QStringLiteral("tab_id"), tid } });
@@ -4309,7 +4397,9 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     for (QJsonValue const& v : names.json.value(QStringLiteral("elements")).toArray())
                         called += v.toObject().value(QStringLiteral("name")).toString() == QStringLiteral("Verify you are human");
                     asked.append(QStringLiteral("names=%1,%2").arg(word(names)).arg(called));
-                    sentNone = sentNone && names.code == 0 && called == 5;
+                    // The button whose visible text is Go keeps that name. Its
+                    // challenge label still blocks clicks, just like the other four.
+                    sentNone = sentNone && names.code == 0 && called == 4 && !refOf(names, QStringLiteral("Go")).isEmpty();
                     for (char const* id : { "inlabel", "forlabel", "labelledby", "buttonby", "picture", "robot", "noname" }) {
                         Ran const press = ravel({ j, QStringLiteral("click"), QStringLiteral("--selector"), QLatin1Char('#') + QString::fromLatin1(id), t, namedId });
                         sentNone = sentNone && refusedFor(press, "captcha");
@@ -5326,6 +5416,21 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         }, 4000);
                     // Keep the tab frozen for 450 ms so post-thaw gap > 220 ms triggers the 2.3 s busy work.
                     waitUntil([]() { return false; }, 450);
+                    // Queue work ahead of the read while frozen. An isolated read no
+                    // longer invokes the page's document.body getter on thaw.
+                    if (busyFrozen) {
+                        if (auto* busyView = tabMgr->webViewForTab(busyTabId)) {
+                            busyView->evaluateJavaScriptIsolated(QStringLiteral(R"JS(
+                                (() => {
+                                    const end = Date.now() + 2300;
+                                    while (Date.now() < end) {}
+                                    const status = Document.prototype.getElementById.call(document, 'busy-status');
+                                    status.textContent = 'thaw-busy-done';
+                                    return 'done';
+                                })()
+                            )JS"), [](QString const&) {}, 8000);
+                        }
+                    }
                     QJsonObject const busyFrozenRead = sendAutomationJson(QJsonObject {
                         { QStringLiteral("type"), QStringLiteral("read") },
                         { QStringLiteral("tab_id"), busyTabId },
@@ -6620,6 +6725,25 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         return d.isArray() ? d.array() : QJsonArray {};
                     };
 
+                    // The page must not be able to redirect an upload click by lying about geometry.
+                    auto spoofed = std::make_shared<bool>(false);
+                    if (upView) {
+                        upView->evaluateJavaScript(QStringLiteral(R"JS(
+                            (() => {
+                                const rect = Element.prototype.getBoundingClientRect;
+                                const style = window.getComputedStyle;
+                                window.restoreGeometry = () => {
+                                    Element.prototype.getBoundingClientRect = rect;
+                                    window.getComputedStyle = style;
+                                };
+                                Element.prototype.getBoundingClientRect = () => ({x:220,y:220,left:220,top:220,width:120,height:30});
+                                window.getComputedStyle = () => ({display:'none',opacity:'0'});
+                                return 'installed';
+                            })()
+                        )JS"), [spoofed](QString const& value) { *spoofed = value == QStringLiteral("installed"); });
+                    }
+                    bool const patchedGeometry = waitUntil([spoofed] { return *spoofed; }, 2500);
+
                     // (a) Plain <input type=file> via --selector (with non-matching extension warning test too).
                     QJsonObject const plainRes = sendAutomationJson(QJsonObject {
                         { QStringLiteral("type"), QStringLiteral("upload") },
@@ -6632,7 +6756,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         return !evalUploadEvents(upTabId, QStringLiteral("plain")).isEmpty();
                     }, 4000);
                     QJsonArray const plainArr = evalUploadEvents(upTabId, QStringLiteral("plain"));
-                    bool const plainOk = plainRes.value(QStringLiteral("ok")).toBool(false)
+                    bool const plainOk = patchedGeometry && plainRes.value(QStringLiteral("ok")).toBool(false)
                         && plainRes.value(QStringLiteral("host")).toString() == QStringLiteral("127.0.0.1")
                         && plainRes.value(QStringLiteral("files")).toArray().size() == 1
                         && plainRes.value(QStringLiteral("files")).toArray().at(0).toObject().value(QStringLiteral("name")).toString() == QStringLiteral("logo.png")
@@ -6642,6 +6766,8 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         && plainArr.at(0).toObject().value(QStringLiteral("size")).toInteger() == 17
                         && plainArr.at(0).toObject().value(QStringLiteral("text")).toString() == QStringLiteral("RAVEL-PNG-BYTES-1");
 
+                    if (upView)
+                        upView->evaluateJavaScript(QStringLiteral("window.restoreGeometry()"), [](QString const&) {});
                     // Non-matching accept extension warns without blocking.
                     QJsonObject const warnRes = sendAutomationJson(QJsonObject {
                         { QStringLiteral("type"), QStringLiteral("upload") },
@@ -6653,7 +6779,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     bool const warnOk = warnRes.value(QStringLiteral("ok")).toBool(false)
                         && !warnRes.value(QStringLiteral("warnings")).toArray().isEmpty();
 
-                    // (b) Open shadow root behind "browse" button/drop zone — via snapshot @eN ref AND via --selector!
+                    // (b) Open shadow root behind "browse" button/drop zone — via snapshot ref only.
                     QJsonObject const snapUpload = sendAutomationJson(QJsonObject {
                         { QStringLiteral("type"), QStringLiteral("snapshot") },
                         { QStringLiteral("space"), QStringLiteral("UploadFull") },
@@ -6688,24 +6814,20 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         QJsonArray const a = evalUploadEvents(upTabId, QStringLiteral("shadow"));
                         return a.size() == 1 && a.at(0).toObject().value(QStringLiteral("text")).toString() == QStringLiteral("RAVEL-PNG-BYTES-1");
                     }, 4000);
-                    // Now test shadow-piercing --selector too (delivering dlFile from ~/Downloads)!
+                    // A raw selector cannot cross a shadow root or deliver a second file.
                     QJsonObject const shadowSelRes = sendAutomationJson(QJsonObject {
                         { QStringLiteral("type"), QStringLiteral("upload") },
                         { QStringLiteral("space"), QStringLiteral("UploadFull") },
                         { QStringLiteral("tab_id"), upTabId },
-                        { QStringLiteral("selector"), QStringLiteral("#shadow-drop-zone") },
+                        { QStringLiteral("selector"), QStringLiteral("#shadow-upload-host >>> #shadow-drop-zone") },
                         { QStringLiteral("paths"), QJsonArray { dlFile } },
                     });
-                    bool const shadowSelEvent = waitUntil([&]() {
-                        QJsonArray const a = evalUploadEvents(upTabId, QStringLiteral("shadow"));
-                        return a.size() == 1
-                            && a.at(0).toObject().value(QStringLiteral("name")).toString() == QStringLiteral("icon2.png")
-                            && a.at(0).toObject().value(QStringLiteral("size")).toInteger() == 16
-                            && a.at(0).toObject().value(QStringLiteral("text")).toString() == QStringLiteral("RAVEL-DL-BYTES-3");
-                    }, 4000);
+                    QJsonArray const afterRefusal = evalUploadEvents(upTabId, QStringLiteral("shadow"));
                     bool const shadowOk = !shadowZoneRef.isEmpty()
                         && shadowRefRes.value(QStringLiteral("ok")).toBool(false) && shadowRefEvent
-                        && shadowSelRes.value(QStringLiteral("ok")).toBool(false) && shadowSelEvent;
+                        && shadowSelRes.value(QStringLiteral("reason")).toString() == QStringLiteral("invalid_selector")
+                        && afterRefusal.size() == 1
+                        && afterRefusal.first().toObject().value(QStringLiteral("text")).toString() == QStringLiteral("RAVEL-PNG-BYTES-1");
 
                     // (c) Multiple file input delivers 2 files cleanly.
                     QJsonObject const multiRes = sendAutomationJson(QJsonObject {
@@ -6830,8 +6952,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     agentBridgeService.setUploadArmTimeoutMsForTesting(-1);
                     bool const disarmedAfterExpiry = !upView || !upView->hasArmedAgentFilePicker();
 
-                    // 11. Must-fix 4: hidden <input type=file> without a label fails immediately (not after 3.5s)
-                    // with a clear message telling the agent to target the visible button/drop zone.
+                    // A hidden file input is indistinguishable from a missing selector.
                     QElapsedTimer hiddenTimer;
                     hiddenTimer.start();
                     QJsonObject const rHiddenInput = sendAutomationJson(QJsonObject {
@@ -6841,8 +6962,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         { QStringLiteral("paths"), QJsonArray { pngFile } },
                     });
                     bool const hiddenInputFastFail = (hiddenTimer.elapsed() < 1500)
-                        && rHiddenInput.value(QStringLiteral("reason")).toString() == QStringLiteral("hidden_file_input")
-                        && rHiddenInput.value(QStringLiteral("message")).toString().contains(QStringLiteral("hidden"), Qt::CaseInsensitive);
+                        && rHiddenInput.value(QStringLiteral("reason")).toString() == QStringLiteral("element_not_found");
 
                     // 12. Must-fix 3: live TOCTOU symlink swap between arm and delivery is refused with zero files delivered.
                     bool toctouSwapBlocked = false;
@@ -7061,6 +7181,43 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     if (!disarmedAfterExpiry)
                         badRefusals.append(QStringLiteral("stillArmed"));
                     bool const refusalsOk = badRefusals.isEmpty();
+
+                    // A saved address can redirect to sign-in after discard. Recheck
+                    // the woken document before sending any input or arming a picker.
+                    QStringList loginResults;
+                    for (QString const& op : { QStringLiteral("click"), QStringLiteral("fill"), QStringLiteral("type"), QStringLiteral("upload") }) {
+                        int const sleeping = tabMgr->createAgentTab(wsUpFull, uploadUrl);
+                        bool const loaded = waitTabReady(sleeping, QStringLiteral("/agent-upload"));
+                        // Use same-document history to save an address that requires
+                        // a login when fetched after the tab has been discarded.
+                        if (auto* page = tabMgr->webViewForTab(sleeping)) {
+                            page->evaluateJavaScript(QStringLiteral("history.replaceState({}, '', '/auth-dashboard')"), [](QString const&) {});
+                        }
+                        bool const saved = loaded && waitUntil([&]() {
+                            auto const* entry = tabMgr->tabById(sleeping);
+                            return entry && entry->url.endsWith(QStringLiteral("/auth-dashboard"));
+                        }, 2000);
+                        tabMgr->setTabAgentActive(sleeping, false);
+                        bool const unloaded = saved && tabMgr->unloadTab(sleeping);
+                        QJsonObject cmd { { "type", op }, { "tab_id", sleeping } };
+                        if (op != QStringLiteral("type"))
+                            cmd.insert(QStringLiteral("selector"), QStringLiteral("input"));
+                        if (op == QStringLiteral("fill"))
+                            cmd.insert(QStringLiteral("value"), QStringLiteral("test"));
+                        if (op == QStringLiteral("type"))
+                            cmd.insert(QStringLiteral("text"), QStringLiteral("test"));
+                        if (op == QStringLiteral("upload"))
+                            cmd.insert(QStringLiteral("paths"), QJsonArray { pngFile });
+                        auto const reply = sendAutomationJson(cmd, 12000);
+                        auto const* live = tabMgr->webViewForTab(sleeping);
+                        if (!unloaded || !live || !live->url().contains(QStringLiteral("/login"))
+                            || live->hasArmedAgentFilePicker() || reply.value(QStringLiteral("ok")).toBool(true)
+                            || reply.value(QStringLiteral("reason")).toString() != QStringLiteral("login_required"))
+                            loginResults << QStringLiteral("%1 saved=%2 discarded=%3 login=%4 reason=%5").arg(op).arg(saved).arg(unloaded)
+                                .arg(live && live->url().contains(QStringLiteral("/login"))).arg(reply.value(QStringLiteral("reason")).toString());
+                        tabMgr->closeTab(sleeping);
+                    }
+                    reportStep(QStringLiteral("25.wake-login"), loginResults.isEmpty(), loginResults.join(QLatin1Char(' ')));
 
                     for (QString const& ws : { wsUpFull, wsUpRo, wsUpOff })
                         tabMgr->deleteWorkspace(ws);
