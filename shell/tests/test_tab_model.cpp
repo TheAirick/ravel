@@ -13054,6 +13054,92 @@ void test_rav74_cross_site_favicon_clearing()
         "RAV-74 #5: headless navigateActive keeps favicon on same-site navigation and drops it on cross-site navigation");
 }
 
+void test_rav490_space_switch_loaded_tab()
+{
+    Ravel::TabManager tabs;
+    tabs.setAutoSaveEnabled(false);
+    QString const home = tabs.activeWorkspaceId();
+    QString const work = tabs.createWorkspace(QStringLiteral("Work"));
+    auto showing = [&](int id) {
+        return id >= 0 && tabs.activeTabId() == id && tabs.startPageState() == QStringLiteral("none");
+    };
+
+    int const today = tabs.createTab(QStringLiteral("https://today.example/"), true);
+    tabs.nextWorkspace();
+    check(tabs.activeWorkspaceId() == work && tabs.activeTabId() == -1 && tabs.quietResting()
+            && tabs.startPageState() == QStringLiteral("resting") && tabs.rowCount() == 1,
+        "RAV-490: an empty Space rests without creating a tab");
+    int const report = tabs.createTab(QStringLiteral("https://report.example/"), true);
+    tabs.previousWorkspace();
+    check(tabs.activeWorkspaceId() == home && showing(today),
+        "RAV-490: cycling Spaces returns directly to the Today tab");
+
+    QString const parent = tabs.createGroup(QStringLiteral("Projects"), true);
+    QString const folder = tabs.createGroup(QStringLiteral("Reading"), true, QColor(), parent);
+    int const pinned = tabs.createTabInGroup(folder, QStringLiteral("https://reading.example/"), true);
+    tabs.setGroupExpanded(parent, false);
+    check(tabs.switchWorkspaceByIndex(1) && showing(report) && tabs.workspaceLastActiveTabId(home) == pinned
+            && tabs.switchWorkspaceByIndex(0) && showing(pinned) && tabs.isTabInCollapsedFolder(pinned),
+        "RAV-490: return to the pinned page inside a folded ancestor without expanding it");
+
+    int const second = tabs.createTabInGroup(folder, QStringLiteral("https://second.example/"), true);
+    QString const split = tabs.splitTabs(pinned, second);
+    tabs.activateTab(pinned);
+    check(!split.isEmpty() && tabs.switchWorkspace(work) && tabs.switchWorkspace(home)
+            && showing(pinned) && tabs.activeSplitGroupId() == split && tabs.isTabInActiveSplit(second),
+        "RAV-490: a folded Split View returns with the same pane focused");
+
+    int const essential = tabs.createTab(QStringLiteral("https://mail.example/"), false);
+    tabs.setTabEssential(essential, true);
+    tabs.activateTab(essential);
+    check(tabs.switchWorkspace(work) && showing(report) && tabs.switchWorkspace(home) && showing(pinned),
+        "RAV-490: leaving an Essential uses each Space's own last page");
+    tabs.beginDraft();
+    check(tabs.switchWorkspace(work) && tabs.switchWorkspace(home) && showing(pinned),
+        "RAV-490: an untouched New Tab does not replace the last page");
+
+    tabs.activateTab(today);
+    tabs.switchWorkspace(work);
+    tabs.setTabLifecycleState(today, Ravel::LifecycleState::Frozen);
+    check(!tabs.isTabUnloaded(today) && tabs.switchWorkspace(home) && showing(today)
+            && tabs.tabLifecycleState(today) == QStringLiteral("active"),
+        "RAV-490: a frozen page is still loaded and resumes on return");
+
+    tabs.beginDraft();
+    int const loading = tabs.commitDraft(QStringLiteral("https://opening.example/"));
+    check(tabs.startPageState() == QStringLiteral("handoff") && tabs.switchWorkspace(work)
+            && tabs.switchWorkspace(home) && showing(loading),
+        "RAV-490: a newly committed page returns directly during Start Page handoff");
+
+    Ravel::TabManager fallback;
+    fallback.setAutoSaveEnabled(false);
+    QString const origin = fallback.activeWorkspaceId();
+    QString const away = fallback.createWorkspace(QStringLiteral("Away"));
+    int const pin = fallback.createTab(QStringLiteral("https://pin.example/"), true);
+    fallback.setTabPinned(pin, true);
+    int const last = fallback.createTab(QStringLiteral("https://last.example/"), true);
+    int const background = fallback.createTab(QStringLiteral("https://background.example/"), false);
+    fallback.switchWorkspace(away);
+    fallback.unloadTab(last);
+    check(fallback.switchWorkspace(origin) && fallback.activeTabId() == pin && fallback.isTabUnloaded(last),
+        "RAV-490: an unloaded last tab yields to the most recently used loaded pin");
+    fallback.switchWorkspace(away);
+    fallback.closeTab(pin);
+    check(fallback.switchWorkspace(origin) && fallback.activeTabId() == background,
+        "RAV-490: a closed last tab leaves a loaded background page available");
+    fallback.switchWorkspace(away);
+    fallback.registerWindowActiveTab(QStringLiteral("other"), background);
+    check(fallback.switchWorkspace(origin) && fallback.activeTabId() == -1 && fallback.quietResting(),
+        "RAV-490: switching Spaces never takes a page from another window");
+    fallback.unregisterWindowActiveTab(QStringLiteral("other"));
+    fallback.switchWorkspace(away);
+    fallback.unloadTab(background);
+    check(fallback.switchWorkspace(origin) && fallback.activeTabId() == -1 && fallback.quietResting()
+            && fallback.startPageState() == QStringLiteral("resting")
+            && fallback.isTabUnloaded(last) && fallback.isTabUnloaded(background),
+        "RAV-490: returning to an entirely unloaded Space leaves its tabs unloaded");
+}
+
 void test_rav76_workspace_last_active_tab_id()
 {
     Ravel::TabManager mgr;
@@ -15402,6 +15488,7 @@ int main(int argc, char* argv[])
     test_rav74_manual_vs_auto_pip_return();
     test_rav74_auto_pip_just_paused_video();
     test_rav74_cross_site_favicon_clearing();
+    test_rav490_space_switch_loaded_tab();
     test_rav76_workspace_last_active_tab_id();
     test_rav88_space_switch_replaces_rows_cleanly();
     test_workspace_reordering();
