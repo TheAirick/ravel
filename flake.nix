@@ -160,7 +160,7 @@
           # Use the compiler wrapper's target-specific flags, including canaries
           # for the tiny putenv/execv wrappers without local arrays.
           wrapperHardening = ''
-            export NIX_CFLAGS_COMPILE_${builtins.replaceStrings [ "-" ] [ "_" ] pkgs.stdenv.hostPlatform.config}="''${NIX_CFLAGS_COMPILE:-} -fstack-protector-all -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fPIE -pie"
+            export NIX_CFLAGS_COMPILE_${builtins.replaceStrings [ "-" ] [ "_" ] pkgs.stdenv.hostPlatform.config}="''${NIX_CFLAGS_COMPILE:-} -fstack-protector-all -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fPIE -pie -Wl,-z,relro,-z,now,-z,noexecstack"
             export NIX_LDFLAGS="''${NIX_LDFLAGS:-} -z relro -z now -z noexecstack"
           '';
 
