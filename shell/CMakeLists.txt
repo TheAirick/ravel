@@ -56,7 +56,7 @@ endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Qml Quick QuickControls2 ShaderTools Sql Svg)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Network Qml Quick QuickControls2 ShaderTools Sql Svg)
 find_package(Qt6 QUIET COMPONENTS DBus WaylandClient)
 find_package(PkgConfig QUIET)
 find_package(Vulkan QUIET)
@@ -762,6 +762,8 @@ qt_add_executable(ravel-shell
     src/engine/EventLoopManagerQt.cpp
     src/engine/FaviconPalette.h
     src/engine/FaviconPalette.cpp
+    src/engine/ShellNetworkBlock.h
+    src/engine/ShellNetworkBlock.cpp
     src/engine/GlassBridge.h
     src/engine/GlassBridge.cpp
     src/engine/HeadlessRunner.h
@@ -1030,6 +1032,7 @@ if(RAVEL_EXPORT_SHELL_OBJECTS)
     string(REPLACE "." "[.]" _variants "${_variants}")
     set(_objects "$<FILTER:$<TARGET_OBJECTS:ravel-shell>,INCLUDE,[.]o$>")
     add_library(ravel-shell-common STATIC "$<FILTER:${_objects},EXCLUDE,/(${_variants})[.]o$>")
+    target_link_libraries(ravel-shell-common PRIVATE Qt6::Network)
     set_target_properties(ravel-shell-common PROPERTIES AUTOMOC OFF LINKER_LANGUAGE CXX)
 endif()
 
@@ -1162,6 +1165,7 @@ set(_ravel_shell_libraries
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
+    Qt6::Network
     Qt6::Qml
     Qt6::Quick
     Qt6::QuickControls2
@@ -2075,11 +2079,18 @@ target_link_libraries(ravel-wheel-input-tests PRIVATE ravel-test-engine-base-obj
 _ravel_configure_engine_test(ravel-wheel-input-tests)
 add_test(NAME ravel-wheel-input-tests COMMAND ravel-wheel-input-tests)
 
+add_executable(ravel-qml-network-block-tests tests/test_qml_network_block.cpp src/engine/ShellNetworkBlock.cpp)
+target_include_directories(ravel-qml-network-block-tests PRIVATE src)
+target_compile_options(ravel-qml-network-block-tests PRIVATE -Wall -Wextra)
+target_link_libraries(ravel-qml-network-block-tests PRIVATE Qt6::Quick Qt6::Qml Qt6::Network)
+qt_add_resources(ravel-qml-network-block-tests "network_block_fixture" PREFIX "/" FILES qml/icons/ravel-64.png)
+add_test(NAME ravel-qml-network-block-tests COMMAND ravel-qml-network-block-tests)
+
 # RAV-69: MediaController probe early-out (skip whole-page '*' walk when light-DOM media exists).
 add_executable(ravel-media-probe-tests tests/test_media_probe.cpp src/media/MediaProbeScript.h)
-target_include_directories(ravel-media-probe-tests PRIVATE src src/media)
-target_compile_options(ravel-media-probe-tests PRIVATE -Wall -Wextra)
-target_link_libraries(ravel-media-probe-tests PRIVATE Qt6::Core Qt6::Qml)
+target_include_directories(ravel-media-probe-tests PRIVATE ${_ravel_full_test_dirs})
+target_link_libraries(ravel-media-probe-tests PRIVATE ${_ravel_test_tabmodel_objs} OpenSSL::Crypto)
+_ravel_configure_full_test(ravel-media-probe-tests)
 add_test(NAME ravel-media-probe-tests COMMAND ravel-media-probe-tests)
 
 # RAV-84: SettingsIndex search flat indices, plain value labels, and no internal keys in details.

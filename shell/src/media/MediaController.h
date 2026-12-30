@@ -481,7 +481,7 @@ private:
         QString mediaArtist;
         QString mediaArtworkUrl;
         qint64 lastActiveStamp { 0 };
-        bool probeInFlight { false };
+        quint64 probeInFlight { 0 }; // Sequence, or zero after completion or navigation.
         bool reprobeRequested { false };
         bool injectedForTesting { false };
         // RAV-55: keep polling until this time (ms on m_clock) even when paused: set while the

@@ -6,6 +6,7 @@
 #include "engine/FaviconPalette.h"
 #include "engine/GlassBridge.h"
 #include "engine/HoverOverlayRenderer.h"
+#include "engine/RavelWebApplication.h"
 #include "engine/RavelWebViewItem.h"
 #include "engine/StringUtils.h"
 #include "model/DownloadsManager.h"
@@ -27,6 +28,8 @@
 #include "model/WorkspacesModel.h"
 
 #include <QBuffer>
+#include <QClipboard>
+#include <QMimeData>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
@@ -1034,8 +1037,94 @@ QString encode_test_png_data_url(QImage const& img)
     return QStringLiteral("data:image/png;base64,") + QString::fromLatin1(bytes.toBase64());
 }
 
+QString const testPng = QStringLiteral("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP438AAAAQBAYDFKhhdAAAAAElFTkSuQmCC");
+
+void test_clipboard_formats()
+{
+    auto* clipboard = QGuiApplication::clipboard();
+    auto write = [](QString const& type, QByteArray const& bytes) {
+        Web::Clipboard::SystemClipboardItem item;
+        item.system_clipboard_representations.append(Web::Clipboard::SystemClipboardRepresentation {
+            .name = Ravel::ak_string_from_qstring(type),
+            .data = ByteString(bytes.constData(), static_cast<size_t>(bytes.size())),
+        });
+        Ravel::RavelWebApplication::write_qt_clipboard_item(item);
+    };
+    auto const png = QStringLiteral("image/png");
+    auto const bytes = QByteArray::fromBase64(testPng.section(',', 1).toLatin1());
+    auto bomb = bytes.left(24);
+    qToBigEndian<quint32>(16384, bomb.data() + 16);
+    qToBigEndian<quint32>(16384, bomb.data() + 20);
+    bomb.append(QByteArray(50 * 1024 - 24, '\0'));
+    clipboard->setText(QStringLiteral("original"));
+    write(png, bomb);
+    write(png, bytes.left(23));
+    write(png, bytes.mid(1));
+    write(png, bytes + QByteArray(16 * 1024 * 1024, '\0'));
+    write(QStringLiteral("text/uri-list"), "file:///tmp/test");
+    check(clipboard->text() == QStringLiteral("original"),
+        "RAV-508 clipboard rejects 16384x16384, truncated, invalid, oversized PNGs and desktop types");
+    write(png, bytes);
+    check(clipboard->mimeData()->formats() == QStringList { png } && clipboard->mimeData()->data(png) == bytes,
+        "RAV-508 clipboard forwards PNG bytes without creating a Qt image");
+
+    auto* mime = new QMimeData();
+    mime->setText(QStringLiteral("kept"));
+    mime->setHtml(QStringLiteral("<b>kept</b>"));
+    mime->setData(png, bytes);
+    mime->setData(QStringLiteral("web application/example"), "custom");
+    mime->setData(QStringLiteral("text/uri-list"), "file:///tmp/secret");
+    mime->setData(QStringLiteral("x-special/gnome-copied-files"), "cut");
+    mime->setData(QStringLiteral("x-kde-passwordManagerHint"), "secret");
+    mime->setData(QStringLiteral("application/octet-stream"), "bytes");
+    clipboard->setMimeData(mime);
+    auto const item = Ravel::RavelWebApplication::read_qt_clipboard_item();
+    QSet<QString> types;
+    for (auto const& rep : item.system_clipboard_representations)
+        types.insert(Ravel::qstring_from_ak_string(rep.name));
+    check(types == QSet<QString> { QStringLiteral("text/plain"), QStringLiteral("text/html"), png, QStringLiteral("web application/example") },
+        "RAV-508 clipboard strips desktop metadata and file URLs before paste");
+    auto* files = new QMimeData();
+    files->setUrls({ QUrl(QStringLiteral("file:///tmp/secret")) });
+    clipboard->setMimeData(files);
+    check(Ravel::RavelWebApplication::read_qt_clipboard_item().system_clipboard_representations.is_empty(),
+        "RAV-508 a file list cannot synthesize plain text");
+    clipboard->clear();
+}
+
 void test_favicon_palette()
 {
+    QImage tooLarge(1024, 1024, QImage::Format_ARGB32);
+    tooLarge.fill(Qt::red);
+    auto const huge = encode_test_png_data_url(tooLarge);
+    auto const oversized = testPng + QString(200 * 1024, QLatin1Char('A'));
+    check(Ravel::FaviconPalette::decodeFaviconDataUrl(huge).isNull()
+            && Ravel::FaviconPalette::decodeFaviconDataUrl(oversized).isNull()
+            && !Ravel::isValidFaviconDataUrl(QStringLiteral("data:image/svg+xml;base64,PHN2Zy8+"))
+            && !Ravel::isValidFaviconDataUrl(QStringLiteral("https://example.test/ico"))
+            && Ravel::isValidFaviconDataUrl(QStringLiteral("qrc:/icons/icon.svg"))
+            && Ravel::FaviconPalette::decodeFaviconDataUrl(testPng).size() == QSize(1, 1),
+        "RAV-508 favicon checks format, bytes and dimensions before decoding");
+    Ravel::TabManager source;
+    int const iconTab = source.createTab(QStringLiteral("https://example.test/icon"));
+    source.setTabFaviconForTesting(iconTab, huge);
+    auto session = source.serializeSessionToJson();
+    auto tabs = session.value(QStringLiteral("tabs")).toArray();
+    bool stripped = false;
+    for (qsizetype i = 0; i < tabs.size(); ++i) {
+        auto entry = tabs.at(i).toObject();
+        if (entry.value(QStringLiteral("id")).toInt() != iconTab)
+            continue;
+        stripped = entry.value(QStringLiteral("faviconSource")).toString().isEmpty();
+        entry.insert(QStringLiteral("faviconSource"), oversized);
+        tabs[i] = entry;
+    }
+    session.insert(QStringLiteral("tabs"), tabs);
+    Ravel::TabManager restored;
+    check(stripped && restored.restoreSessionFromJson(session) && restored.tabById(iconTab)
+            && restored.tabById(iconTab)->faviconSource.isEmpty(),
+        "RAV-508 session save and restore both reject oversized favicon data");
+
     // 1. Single-hue chromatic favicon (e.g. NullBee gold / YouTube red) -> translucent frosted tint + refined jewel ring
     QImage goldImg(16, 16, QImage::Format_ARGB32);
     goldImg.fill(QColor(QStringLiteral("#E0A81E")));
@@ -1799,7 +1888,7 @@ void test_session_persistence_and_lazy_restore()
 
         // Workspaces: default + Purple Workspace
         int const defaultTab = src.createTab(QStringLiteral("https://default.example.com"), true);
-        src.setTabFaviconForTesting(defaultTab, QStringLiteral("data:image/png;base64,AAAA"), QColor(QStringLiteral("#336699")));
+        src.setTabFaviconForTesting(defaultTab, testPng, QColor(QStringLiteral("#336699")));
 
         purpleWsId = src.createWorkspace(QStringLiteral("Work"), QStringLiteral("W"), QColor(QStringLiteral("#BB9AF7")));
         src.switchWorkspace(purpleWsId);
@@ -1807,7 +1896,7 @@ void test_session_persistence_and_lazy_restore()
         // Essentials: solo Essential + Essential Stack (ordered with solo first, stack second)
         essSoloId = src.createTab(QStringLiteral("https://mail.example.com"), false);
         src.setTabEssential(essSoloId, true);
-        src.setTabFaviconForTesting(essSoloId, QStringLiteral("data:image/png;base64,BBBB"), QColor(QStringLiteral("#E0AF68")));
+        src.setTabFaviconForTesting(essSoloId, testPng, QColor(QStringLiteral("#E0AF68")));
 
         essMruId = src.createTab(QStringLiteral("https://chat.example.com"), false);
         essOtherId = src.createTab(QStringLiteral("https://docs.example.com"), false);
@@ -1914,7 +2003,7 @@ void test_session_persistence_and_lazy_restore()
                 && activeTab != nullptr && activeTab->isActive && activeTab->isLoaded
                 && inactiveTab != nullptr && !inactiveTab->isActive && !inactiveTab->isLoaded
                 && essSoloTab != nullptr && !essSoloTab->isLoaded
-                && essSoloTab->faviconSource == QStringLiteral("data:image/png;base64,BBBB")
+                && essSoloTab->faviconSource == testPng
                 && essSoloTab->themeColor == QColor(QStringLiteral("#E0AF68")),
             "Session lazy restore: active tab loads immediately (isLoaded==true), inactive tabs start deferred (isLoaded==false) with metadata intact");
 
@@ -3082,37 +3171,15 @@ void test_media_controller_mpris_and_pip_geometry()
                 && Ravel::MediaController::formatDuration(-5.0) == QStringLiteral("0:00"),
             "RAV-30: MediaController::formatDuration formats mm:ss and h:mm:ss cleanly");
 
-        // Real YouTube video thumbnail resolution, WebP -> JPEG rewrite, and strict scheme allowlist (security)
+        // Video identity may be used for resume, but never as a remote artwork fallback.
         check(Ravel::MediaController::youtubeVideoIdForUrl(QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s")) == QStringLiteral("dQw4w9WgXcQ")
                 && Ravel::MediaController::youtubeVideoIdForUrl(QStringLiteral("https://youtu.be/dQw4w9WgXcQ?si=abc")) == QStringLiteral("dQw4w9WgXcQ")
                 && Ravel::MediaController::youtubeVideoIdForUrl(QStringLiteral("https://www.youtube.com/shorts/dQw4w9WgXcQ")) == QStringLiteral("dQw4w9WgXcQ")
                 && Ravel::MediaController::youtubeThumbnailUrlForUrl(QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
                     == QStringLiteral("https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg")
-                && Ravel::MediaController::normalizeArtworkUrl(
-                       QStringLiteral("https://i.ytimg.com/vi_webp/dQw4w9WgXcQ/hqdefault.webp"),
-                       QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
-                    == QStringLiteral("https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg")
-                && Ravel::MediaController::normalizeArtworkUrl(
-                       QString(),
-                       QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
-                    == QStringLiteral("https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg"),
-            "RAV-30: MediaController resolves YouTube watch/youtu.be/shorts thumbnails and rewrites WebP to Qt-native JPEG");
-
-        check(Ravel::MediaController::normalizeArtworkUrl(QStringLiteral("file:///etc/passwd"), QStringLiteral("https://evil.example.com")).isEmpty()
-                && Ravel::MediaController::normalizeArtworkUrl(QStringLiteral("qrc:/x"), QStringLiteral("https://evil.example.com")).isEmpty()
-                && Ravel::MediaController::normalizeArtworkUrl(QStringLiteral("javascript:alert(1)"), QStringLiteral("https://evil.example.com")).isEmpty()
-                && Ravel::MediaController::normalizeArtworkUrl(QStringLiteral("relative/thumb.png"), QStringLiteral("https://evil.example.com")).isEmpty()
-                && Ravel::MediaController::normalizeArtworkUrl(QStringLiteral("/etc/passwd"), QStringLiteral("https://evil.example.com")).isEmpty()
-                && Ravel::MediaController::normalizeArtworkUrl(QStringLiteral("data:text/html,<script>alert(1)</script>"), QStringLiteral("https://evil.example.com")).isEmpty()
-                && Ravel::MediaController::normalizeArtworkUrl(
-                       QStringLiteral("https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg"),
-                       QStringLiteral("https://example.com"))
-                    == QStringLiteral("https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg")
-                && Ravel::MediaController::normalizeArtworkUrl(
-                       QStringLiteral("data:image/png;base64,iVBORw0KGgo="),
-                       QStringLiteral("https://example.com"))
-                    == QStringLiteral("data:image/png;base64,iVBORw0KGgo="),
-            "RAV-30 security: normalizeArtworkUrl rejects file://, qrc:/, javascript:, relative paths, and non-image data URIs while allowing https/http/data:image/");
+                && Ravel::MediaController::normalizeArtworkUrl({}, QStringLiteral("https://youtu.be/dQw4w9WgXcQ")).isEmpty()
+                && Ravel::MediaController::normalizeArtworkUrl(testPng, {}) == testPng,
+            "RAV-508: video identity does not enable remote thumbnails, bounded PNGs work");
 
         Ravel::RavelConfig cfg(false);
         // RAV-62: these RAV-30 checks watch the player while the media tab is on screen.
@@ -3591,7 +3658,7 @@ void test_media_controller_mpris_and_pip_geometry()
         QVariantMap const trackState {
             { QStringLiteral("title"), QStringLiteral("MPRIS Test Track") },
             { QStringLiteral("artist"), QStringLiteral("Ravel Orchestra") },
-            { QStringLiteral("artworkUrl"), QStringLiteral("https://media.example.com/cover.jpg") },
+            { QStringLiteral("artworkUrl"), testPng },
             { QStringLiteral("isPlaying"), true },
             { QStringLiteral("hasVideo"), true },
             { QStringLiteral("positionSec"), 30.0 },
@@ -3605,7 +3672,7 @@ void test_media_controller_mpris_and_pip_geometry()
         check(mpris.playbackStatus() == QStringLiteral("Playing")
                 && meta.value(QStringLiteral("xesam:title")).toString() == QStringLiteral("MPRIS Test Track")
                 && meta.value(QStringLiteral("xesam:artist")).toStringList() == QStringList { QStringLiteral("Ravel Orchestra") }
-                && meta.value(QStringLiteral("mpris:artUrl")).toString() == QStringLiteral("https://media.example.com/cover.jpg")
+                && meta.value(QStringLiteral("mpris:artUrl")).toString() == testPng
                 && meta.value(QStringLiteral("mpris:length")).toLongLong() == 240000000LL
                 && mpris.positionMicroseconds() == 30000000LL
                 && std::abs(mpris.volume() - 0.75) < 0.001,
@@ -8015,7 +8082,7 @@ void test_rav55_session_saves_off_gui_thread()
     "stacks": [],
     "tabs": [
         {
-            "faviconSource": "data:image/png;base64,iVBORw0KGgo=",
+            "faviconSource": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP438AAAAQBAYDFKhhdAAAAAElFTkSuQmCC",
             "groupId": "g1",
             "id": 1,
             "isEssential": false,
@@ -8100,7 +8167,7 @@ void test_rav55_session_saves_off_gui_thread()
         check(resume.value(QStringLiteral("scrollY")).toDouble() == 1200.0 && media.size() == 1
                 && std::abs(media.first().toObject().value(QStringLiteral("time")).toDouble() - 83.5) < 0.001,
             "RAV-55: smart resume (scroll and video position) survives a background save");
-        check(videoObj.value(QStringLiteral("faviconSource")).toString() == QStringLiteral("data:image/png;base64,iVBORw0KGgo=")
+        check(videoObj.value(QStringLiteral("faviconSource")).toString() == QStringLiteral("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP438AAAAQBAYDFKhhdAAAAAElFTkSuQmCC")
                 && docsObj.value(QStringLiteral("sleep")).toString() == QStringLiteral("freeze")
                 && rewritten.value(QStringLiteral("archivedTabs")).toArray().size() == 1
                 && rewritten.value(QStringLiteral("groups")).toArray().first().toObject().value(QStringLiteral("sleep")).toString() == QStringLiteral("doze"),
@@ -8630,7 +8697,7 @@ void test_media_controller_rav62_spaces()
         f.media.setMediaStateForTesting(vid, {
             { QStringLiteral("title"), QStringLiteral("Lecture 4") },
             { QStringLiteral("artist"), QStringLiteral("Uni") },
-            { QStringLiteral("artworkUrl"), QStringLiteral("https://cdn.example/lecture.jpg") },
+            { QStringLiteral("artworkUrl"), testPng },
             { QStringLiteral("isPlaying"), false },
             { QStringLiteral("hasVideo"), true },
             { QStringLiteral("positionSec"), 100.0 },
@@ -8656,7 +8723,7 @@ void test_media_controller_rav62_spaces()
         snap.media.append(m);
         bool const unloaded = f.tabs.discardTabWithSnapshot(vid, snap);
         check(frozenKept && unloaded && row().tabId == vid && row().title == QStringLiteral("Lecture 4")
-                && row().artworkUrl == QStringLiteral("https://cdn.example/lecture.jpg")
+                && row().artworkUrl == testPng
                 && std::abs(row().positionSec - 123.0) < 0.01
                 && row().state == static_cast<int>(Ravel::MediaController::ItemState::Asleep),
             "RAV-62: a frozen, then unloaded item keeps its title, artist, artwork and the snapshot's position");
@@ -8880,7 +8947,12 @@ void test_mpris_service_rav62_private_media()
         mpris.setMediaController(&f.media);
         int const sand = f.tabIn(f.sandboxed, QStringLiteral("https://secret.example/v"));
         f.goTo(f.sandboxed);
-        f.play(sand, QStringLiteral("Secret talk"));
+        f.media.setMediaStateForTesting(sand, {
+            { QStringLiteral("title"), QStringLiteral("Secret talk") },
+            { QStringLiteral("artworkUrl"), testPng },
+            { QStringLiteral("playedMs"), Ravel::MediaController::kMinPlayedMs },
+        });
+        check(f.media.artworkUrl().isEmpty(), "RAV-508 private playback hides even valid artwork");
         QVariantMap const meta = mpris.metadata();
         bool const blind = f.media.visibleInTray() && f.media.mediaTabId() == sand && !mpris.exposesMedia()
             && mpris.playbackStatus() == QStringLiteral("Stopped") && meta.size() == 1
@@ -15581,6 +15653,7 @@ int main(int argc, char* argv[])
     test_ravel_config_defaults_and_toml_loading();
     test_glass_bridge_policies();
     test_huge_url_hover_pretruncation();
+    test_clipboard_formats();
     test_favicon_palette();
     test_essentials_and_stacks();
     test_workspaces_and_isolation();

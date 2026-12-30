@@ -168,6 +168,7 @@ Item {
                     Text {
                         id: primaryActionText
                         anchors.centerIn: parent
+                        textFormat: Text.PlainText
                         text: toastRoot.primaryActionLabel
                         color: Theme.workspaceAccent
                         font.family: Theme.fontFamily
@@ -201,6 +202,7 @@ Item {
                     Text {
                         id: secondaryActionText
                         anchors.centerIn: parent
+                        textFormat: Text.PlainText
                         text: toastRoot.secondaryActionLabel
                         color: Theme.textSecondary
                         font.family: Theme.fontFamily

@@ -218,6 +218,7 @@ GlassPopup {
                 Text {
                     Layout.fillWidth: true
                     Layout.alignment: Qt.AlignVCenter
+                    textFormat: Text.PlainText
                     text: popup.displayHost.length > 0
                         ? qsTr("Logins for %1").arg(popup.displayHost)
                         : qsTr("Password Autofill")

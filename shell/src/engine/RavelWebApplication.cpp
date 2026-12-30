@@ -2,6 +2,7 @@
 
 #include "EngineSettings.h"
 #include "EventLoopManagerQt.h"
+#include "FaviconPalette.h"
 #include "StringUtils.h"
 #include "WaylandGpu.h"
 #include "model/UrlDisplayParts.h"
@@ -20,12 +21,11 @@
 #include <LibWebView/UpdateCheck.h>
 #include <LibWebView/ViewImplementation.h>
 
-#include <QBuffer>
 #include <QClipboard>
 #include <QGuiApplication>
-#include <QImage>
 #include <QMimeData>
 #include <QPalette>
+#include <QRegularExpression>
 #include <QSet>
 
 #include <unistd.h>
@@ -449,48 +449,20 @@ Web::Clipboard::SystemClipboardItem RavelWebApplication::read_qt_clipboard_item(
         });
     };
 
-    if (mimeData->hasText()) {
-        appendRepresentation(QStringLiteral("text/plain"), mimeData->text().toUtf8());
-    } else if (mimeData->hasFormat(QStringLiteral("text/plain"))) {
-        appendRepresentation(QStringLiteral("text/plain"), mimeData->data(QStringLiteral("text/plain")));
-    } else if (mimeData->hasFormat(QStringLiteral("text/plain;charset=utf-8"))) {
-        appendRepresentation(QStringLiteral("text/plain"), mimeData->data(QStringLiteral("text/plain;charset=utf-8")));
-    }
-
-    if (mimeData->hasHtml()) {
-        appendRepresentation(QStringLiteral("text/html"), mimeData->html().toUtf8());
-    } else if (mimeData->hasFormat(QStringLiteral("text/html"))) {
-        appendRepresentation(QStringLiteral("text/html"), mimeData->data(QStringLiteral("text/html")));
-    }
-
-    if (mimeData->hasFormat(QStringLiteral("image/png"))) {
-        QByteArray const png = mimeData->data(QStringLiteral("image/png"));
-        if (!png.isEmpty())
-            appendRepresentation(QStringLiteral("image/png"), png);
-    } else if (mimeData->hasImage()) {
-        QImage const img = qvariant_cast<QImage>(mimeData->imageData());
-        if (!img.isNull()) {
-            QByteArray pngBytes;
-            QBuffer buffer(&pngBytes);
-            if (buffer.open(QIODevice::WriteOnly) && img.save(&buffer, "PNG") && !pngBytes.isEmpty())
-                appendRepresentation(QStringLiteral("image/png"), pngBytes);
-        }
-    }
-
+    // QMimeData::text() can synthesize local paths from a file list.
+    // Request only explicitly advertised web formats, never a Qt conversion.
+    static QRegularExpression const customType(
+        QStringLiteral(R"(\Aweb [A-Za-z0-9!#$%&'*+.^_`|~-]+/[A-Za-z0-9!#$%&'*+.^_`|~-]+\z)"));
     for (QString const& fmt : mimeData->formats()) {
-        if (addedTypes.contains(fmt))
-            continue;
-        if (fmt == QStringLiteral("application/x-qt-image")
-            || fmt.startsWith(QStringLiteral("text/plain;"), Qt::CaseInsensitive)
-            || fmt.startsWith(QStringLiteral("text/html;"), Qt::CaseInsensitive)) {
-            continue;
-        }
-        // Preserve standard MIME types and web custom formats (`web ...`) while skipping X11 atoms.
-        if (!fmt.contains(QLatin1Char('/')))
+        bool const utf8 = fmt == QStringLiteral("text/plain;charset=utf-8");
+        if (!utf8 && fmt != QStringLiteral("text/plain") && fmt != QStringLiteral("text/html")
+            && fmt != QStringLiteral("image/png") && !customType.match(fmt).hasMatch())
             continue;
         QByteArray const raw = mimeData->data(fmt);
-        if (!raw.isEmpty())
-            appendRepresentation(fmt, raw);
+        if (fmt == QStringLiteral("image/png")
+            && (raw.size() > 16 * 1024 * 1024 || !hasBoundedPngHeader(raw, 8192)))
+            continue;
+        appendRepresentation(utf8 ? QStringLiteral("text/plain") : fmt, raw);
     }
 
     return item;
@@ -511,25 +483,21 @@ void RavelWebApplication::write_qt_clipboard_item(Web::Clipboard::SystemClipboar
             continue;
         auto const& bytes = rep.data.get<ByteString>();
         QString const mimeType = qstring_from_ak_string(rep.name);
-        if (mimeType.isEmpty())
+        if (mimeType != QStringLiteral("text/plain") && mimeType != QStringLiteral("text/html")
+            && mimeType != QStringLiteral("image/png"))
+            continue;
+        if (mimeType == QStringLiteral("image/png") && bytes.length() > 16 * 1024 * 1024)
             continue;
         QByteArray const raw(bytes.characters(), static_cast<qsizetype>(bytes.length()));
-        if (mimeType == QStringLiteral("text/plain")) {
+        if (mimeType == QStringLiteral("text/plain"))
             mime->setText(QString::fromUtf8(raw));
-            addedAny = true;
-        } else if (mimeType == QStringLiteral("text/html")) {
+        else if (mimeType == QStringLiteral("text/html"))
             mime->setHtml(QString::fromUtf8(raw));
-            addedAny = true;
-        } else if (mimeType == QStringLiteral("image/png")) {
-            QImage img;
-            if (img.loadFromData(raw, "PNG"))
-                mime->setImageData(img);
-            mime->setData(mimeType, raw);
-            addedAny = true;
-        } else {
-            mime->setData(mimeType, raw);
-            addedAny = true;
-        }
+        else if (hasBoundedPngHeader(raw, 8192))
+            mime->setData(QStringLiteral("image/png"), raw);
+        else
+            continue;
+        addedAny = true;
     }
 
     if (addedAny)

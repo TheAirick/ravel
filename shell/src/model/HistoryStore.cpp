@@ -3,6 +3,7 @@
 
 #include "config/RavelConfig.h"
 #include "engine/ErrorPage.h"
+#include "engine/FaviconPalette.h"
 #include "engine/RavelWebViewItem.h"
 #include "model/ErrorPageTitle.h"
 #include "model/SessionStore.h"
@@ -234,7 +235,8 @@ bool HistoryStore::storeHostFavicon(QString const& host, QString const& faviconS
     if (cleanHost.isEmpty() || cleanFav.isEmpty())
         return false;
     // Drop oversized favicon data URLs to keep history.json compact on disk.
-    if (cleanFav.toUtf8().size() > kMaxFaviconBytes)
+    if (cleanFav.size() > kMaxFaviconBytes || !isValidFaviconDataUrl(cleanFav)
+        || cleanFav.toUtf8().size() > kMaxFaviconBytes)
         return false;
 
     auto it = m_hostFavicons.find(cleanHost);

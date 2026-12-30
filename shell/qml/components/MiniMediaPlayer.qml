@@ -676,7 +676,9 @@ Item {
                                 id: primaryArtwork
                                 objectName: "miniPlayerPrimaryArtwork"
                                 anchors.fill: parent
-                                source: playerRoot.hasController ? playerRoot.mediaController.artworkUrl : ""
+                                source: playerRoot.hasController
+                                    && playerRoot.mediaController.artworkUrl.startsWith("data:image/png;base64,")
+                                    ? playerRoot.mediaController.artworkUrl : ""
                                 fillMode: Image.PreserveAspectCrop
                                 asynchronous: true
                                 cache: true

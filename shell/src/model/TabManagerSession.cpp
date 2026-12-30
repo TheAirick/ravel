@@ -2,6 +2,7 @@
 #include "model/TabManagerInternal.h"
 
 #include "config/RavelConfig.h"
+#include "engine/FaviconPalette.h"
 #include "engine/RavelWebViewItem.h"
 #include "model/ErrorPageTitle.h"
 #include "model/SessionStore.h"
@@ -23,6 +24,11 @@ namespace Ravel {
 using namespace TabManagerInternal;
 
 namespace {
+
+QString validatedFavicon(QString const& source)
+{
+    return isValidFaviconDataUrl(source) ? source : QString();
+}
 
 int numeric_suffix_for_prefix(QString const& value, QString const& prefix)
 {
@@ -282,7 +288,7 @@ QJsonObject TabManager::sessionSnapshotToJson(SessionSnapshot const& snap)
                 QJsonObject scObj;
                 scObj.insert(QStringLiteral("url"), sc.url);
                 scObj.insert(QStringLiteral("title"), sc.title);
-                if (!sc.faviconSource.isEmpty())
+                if (isValidFaviconDataUrl(sc.faviconSource))
                     scObj.insert(QStringLiteral("faviconSource"), sc.faviconSource);
                 shortcutsArr.append(scObj);
             }
@@ -377,7 +383,7 @@ QJsonObject TabManager::sessionSnapshotToJson(SessionSnapshot const& snap)
         obj.insert(QStringLiteral("id"), tab.id);
         obj.insert(QStringLiteral("title"), tab.title);
         obj.insert(QStringLiteral("url"), SessionStore::sanitizeSessionUrl(tab.url));
-        obj.insert(QStringLiteral("faviconSource"), tab.faviconSource);
+        obj.insert(QStringLiteral("faviconSource"), validatedFavicon(tab.faviconSource));
         if (tab.themeColor.isValid() && tab.themeColor.alpha() > 0)
             obj.insert(QStringLiteral("themeColor"), tab.themeColor.name(QColor::HexRgb));
         obj.insert(QStringLiteral("isPinned"), tab.isPinned);
@@ -425,7 +431,7 @@ QJsonObject TabManager::sessionSnapshotToJson(SessionSnapshot const& snap)
         obj.insert(QStringLiteral("archiveId"), arch.archiveId);
         obj.insert(QStringLiteral("title"), arch.title);
         obj.insert(QStringLiteral("url"), sanitizedArchUrl);
-        obj.insert(QStringLiteral("faviconSource"), arch.faviconSource);
+        obj.insert(QStringLiteral("faviconSource"), validatedFavicon(arch.faviconSource));
         obj.insert(QStringLiteral("workspaceId"), arch.workspaceId);
         obj.insert(QStringLiteral("groupId"), arch.groupId);
         obj.insert(QStringLiteral("archivedAtMs"), arch.archivedAtMs);
@@ -513,7 +519,7 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
             sc.title = scObj.value(QStringLiteral("title")).toString().trimmed();
             if (sc.title.isEmpty() || isErrorPageTitle(sc.title, scUrl))
                 sc.title = displayHostForUrl(scUrl);
-            sc.faviconSource = scObj.value(QStringLiteral("faviconSource")).toString().trimmed();
+            sc.faviconSource = validatedFavicon(scObj.value(QStringLiteral("faviconSource")).toString().trimmed());
             ws.startPageShortcuts.append(std::move(sc));
         }
         nextWorkspaces.append(ws);
@@ -619,7 +625,7 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
             if (tab.title.isEmpty())
                 tab.title = QStringLiteral("New Tab");
         }
-        tab.faviconSource = obj.value(QStringLiteral("faviconSource")).toString();
+        tab.faviconSource = validatedFavicon(obj.value(QStringLiteral("faviconSource")).toString());
         tab.themeColor = parse_optional_color(obj.value(QStringLiteral("themeColor")).toString());
         tab.isEssential = obj.value(QStringLiteral("isEssential")).toBool(false);
         tab.isPinned = tab.isEssential ? false : obj.value(QStringLiteral("isPinned")).toBool(false);
@@ -955,7 +961,7 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
             if (arch.title.isEmpty())
                 arch.title = QStringLiteral("Archived Tab");
         }
-        arch.faviconSource = obj.value(QStringLiteral("faviconSource")).toString();
+        arch.faviconSource = validatedFavicon(obj.value(QStringLiteral("faviconSource")).toString());
         QString const wsId = obj.value(QStringLiteral("workspaceId")).toString().trimmed();
         arch.workspaceId = seenWorkspaceIds.contains(wsId) ? wsId : fallbackWorkspaceId;
         QString const grpId = obj.value(QStringLiteral("groupId")).toString().trimmed();

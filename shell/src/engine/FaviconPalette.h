@@ -4,8 +4,37 @@
 #include <QHash>
 #include <QImage>
 #include <QString>
+#include <QtEndian>
 
 namespace Ravel {
+
+// Inspect only the signature and the first 16 bytes of the IHDR chunk. In
+// particular, forwarding clipboard bytes must never inflate the image.
+inline bool hasBoundedPngHeader(QByteArrayView bytes, quint32 maxSide)
+{
+    if (bytes.size() < 24 || !bytes.startsWith(QByteArrayView("\x89PNG\r\n\x1a\n\0\0\0\rIHDR", 16)))
+        return false;
+    auto const width = qFromBigEndian<quint32>(bytes.data() + 16);
+    auto const height = qFromBigEndian<quint32>(bytes.data() + 20);
+    return width && height && width <= maxSide && height <= maxSide;
+}
+
+inline QByteArray boundedImageBytes(QStringView url, QLatin1StringView prefix, qsizetype maxBytes)
+{
+    if (!url.startsWith(prefix))
+        return {};
+    auto const body = url.sliced(prefix.size());
+    if (body.isEmpty() || body.size() > 4 * ((maxBytes + 2) / 3) || body.size() % 4)
+        return {};
+    auto bytes = QByteArray::fromBase64(body.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+    if (bytes.size() > maxBytes)
+        return {};
+    return bytes;
+}
+
+inline constexpr QLatin1StringView pngDataPrefix("data:image/png;base64,");
+
+bool isValidFaviconDataUrl(QString const& source);
 
 // Samples dominant site colors and 4-quadrant jewel ring hues from a favicon image
 // or page <meta name="theme-color"> for translucent frosted Essential tiles (§2.5, RAV-32).
@@ -35,7 +64,7 @@ public:
 
     FaviconPalette() = default;
 
-    // Decodes a `data:image/...;base64,...` URI (as emitted by RavelWebViewItem) into a QImage.
+    // Decodes a bounded PNG data URI (as emitted by RavelWebViewItem) into a QImage.
     static QImage decodeFaviconDataUrl(QString const& faviconSource);
 
     // Extracts a stable origin cache key (scheme + host + port) from a tab URL.

@@ -51,6 +51,7 @@ Column {
     Text {
         visible: !chipsRoot.domains || chipsRoot.domains.length === 0
         width: parent.width
+        textFormat: Text.PlainText
         text: chipsRoot.emptyText
         color: Theme.textTertiary
         font.family: Theme.fontFamily
@@ -88,6 +89,7 @@ Column {
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
                         width: Math.min(implicitWidth, Math.max(40, chipsRoot.width - 42))
+                        textFormat: Text.PlainText
                         text: chip.modelData
                         color: Theme.textPrimary
                         font.family: Theme.fontFamily
@@ -147,6 +149,7 @@ Column {
                 anchors.right: parent.right
                 anchors.leftMargin: 10
                 anchors.rightMargin: 10
+                textFormat: Text.PlainText
                 text: chipsRoot.placeholderText
                 color: Theme.textTertiary
                 font.family: Theme.fontFamily
@@ -211,6 +214,7 @@ Column {
     Text {
         visible: chipsRoot.errorMessage.length > 0
         width: parent.width
+        textFormat: Text.PlainText
         text: chipsRoot.errorMessage
         color: Theme.danger
         font.family: Theme.fontFamily

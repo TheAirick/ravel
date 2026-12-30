@@ -589,6 +589,7 @@ SettingsPerformanceRows {
                                 color: visible ? String(tableRow.d.color) : "transparent"
                             }
                             Text {
+                                textFormat: Text.PlainText
                                 text: String(tableRow.d.title || "")
                                 color: Theme.textTertiary
                                 font.family: Theme.fontFamily
@@ -654,6 +655,7 @@ SettingsPerformanceRows {
                                     width: parent.width - 8
                                     clip: true
                                     Text {
+                                        textFormat: Text.PlainText
                                         text: String(tableRow.d.short || "")
                                         color: levelMouse.containsMouse ? Theme.workspaceAccent : Theme.textPrimary
                                         font.family: Theme.fontFamily
@@ -661,6 +663,7 @@ SettingsPerformanceRows {
                                         font.hintingPreference: Font.PreferNoHinting
                                     }
                                     Text {
+                                        textFormat: Text.PlainText
                                         text: " · " + String(tableRow.d.sourceLabel || "")
                                         color: Theme.textTertiary
                                         font.family: Theme.fontFamily
@@ -715,6 +718,7 @@ SettingsPerformanceRows {
                                     }
                                     Text {
                                         anchors.verticalCenter: parent.verticalCenter
+                                        textFormat: Text.PlainText
                                         text: String(tableRow.d.stateWord || "")
                                         color: Theme.textSecondary
                                         font.family: Theme.fontFamily
@@ -733,6 +737,7 @@ SettingsPerformanceRows {
                                     objectName: "settingsPerformanceMemory"
                                     anchors.right: parent.right
                                     anchors.verticalCenter: parent.verticalCenter
+                                    textFormat: Text.PlainText
                                     text: tableRow.memoryText
                                     color: tableRow.kind === "tab" || tableRow.kind === "total" ? Theme.textPrimary : Theme.textSecondary
                                     font.family: Theme.fontFamily

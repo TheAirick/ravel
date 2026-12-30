@@ -4,7 +4,6 @@
 #include "media/MediaController.h"
 
 #include <QCoreApplication>
-#include <QUrl>
 #include <QStringList>
 
 #if defined(RAVEL_HAS_QT_DBUS)
@@ -335,15 +334,9 @@ QVariantMap MprisService::metadata() const
         map.insert(QStringLiteral("xesam:title"), v.title);
     if (!v.artist.isEmpty())
         map.insert(QStringLiteral("xesam:artist"), QStringList { v.artist });
-    QString const art = v.artworkUrl.trimmed();
-    if (!art.isEmpty()) {
-        QUrl const artUrl(art);
-        QString const scheme = artUrl.scheme().toLower();
-        if (artUrl.isValid() && !artUrl.isRelative() && !artUrl.host().isEmpty()
-            && (scheme == QStringLiteral("https") || scheme == QStringLiteral("http"))) {
-            map.insert(QStringLiteral("mpris:artUrl"), art);
-        }
-    }
+    // ItemView excludes private tabs and carries only validated, inline PNGs.
+    if (v.artworkUrl.startsWith(QStringLiteral("data:image/png;base64,")))
+        map.insert(QStringLiteral("mpris:artUrl"), v.artworkUrl);
     if (!v.isLiveStream && v.durationSec > 0.0) {
         qlonglong const lenUs = static_cast<qlonglong>(std::llround(v.durationSec * 1000000.0));
         map.insert(QStringLiteral("mpris:length"), lenUs);

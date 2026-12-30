@@ -2,6 +2,7 @@
 #include "media/MediaProbeScript.h"
 
 #include "config/RavelConfig.h"
+#include "engine/FaviconPalette.h"
 #include "engine/RavelWebViewItem.h"
 #include "lifecycle/DiscardSnapshot.h"
 #include "model/TabManager.h"
@@ -34,7 +35,8 @@ QString build_media_probe_script(
     bool allowMutedVideo,
     bool allowMutedAudio,
     bool manualPipProbe,
-    bool activePipTab)
+    bool activePipTab,
+    bool allowArtwork)
 {
     return QStringLiteral(R"RAVEL_JS(
 (() => {
@@ -169,57 +171,57 @@ QString build_media_probe_script(
         let title = (meta && typeof meta.title === 'string') ? meta.title.trim() : '';
         let artist = (meta && typeof meta.artist === 'string') ? meta.artist.trim() : '';
         if (!artist && meta && typeof meta.album === 'string') artist = meta.album.trim();
-        let artworkUrl = '';
-        const resolveArtUrl = (raw) => {
-            if (typeof raw !== 'string' || !raw.trim()) return '';
-            try {
-                const u = new URL(raw.trim(), document.baseURI);
-                if (u.protocol === 'http:' || u.protocol === 'https:' || u.protocol === 'data:')
-                    return u.href;
-            } catch (_) {}
+        // Fetch and decode in the owning page, with its CSP, CORS and network
+        // session. The next poll can pick up the result without blocking playback.
+        // Never give the shell a URL to fetch. The native side distrusts this result.
+        const artwork = () => {
+            if (!%7 || !best) return '';
+            const sources = meta && Array.isArray(meta.artwork) ? meta.artwork.slice(0, 16).map(a => a.src) : [];
+            if (best.poster) sources.push(best.poster);
+            const cover = document.querySelector('meta[property="og:image"], meta[name="twitter:image"], link[rel="image_src"]');
+            if (cover) sources.push(cover.getAttribute('content') || cover.getAttribute('href'));
+            let src = '';
+            for (const raw of sources) {
+                if (!raw || typeof raw !== 'string') continue;
+                if (raw.startsWith('data:image/png;base64,') && raw.length <= 349550) {
+                    src = raw;
+                    break;
+                }
+                if (raw.length > 4096) continue;
+                try {
+                    const u = new URL(raw, document.baseURI);
+                    if (u.protocol !== 'https:' || u.username || u.password || !u.hostname.includes('.')
+                        || /(^|\.)(localhost|local)\.?$|[\[\]:]|\.\d+\.?$/i.test(u.hostname)) continue;
+                    src = u.href;
+                    break;
+                } catch (_) {}
+            }
+            if (!src) return '';
+            const tracker = window.__ravelMediaTracker;
+            if (!tracker) return '';
+            if (tracker.art && tracker.art.src === src)
+                return tracker.art.png;
+            const art = tracker.art = { src, png: '' };
+            const img = new Image();
+            img.crossOrigin = 'anonymous';
+            img.referrerPolicy = 'no-referrer';
+            img.onload = () => {
+                try {
+                    if (tracker.art !== art || !img.naturalWidth || !img.naturalHeight) return;
+                    const canvas = document.createElement('canvas');
+                    const scale = Math.min(1, 256 / Math.max(img.naturalWidth, img.naturalHeight));
+                    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+                    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+                    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+                    const png = canvas.toDataURL('image/png');
+                    if (png.length <= 349550) art.png = png;
+                } catch (_) {}
+            };
+            img.src = src;
             return '';
         };
-        const isWebpArt = (url, typeStr) => {
-            const lowerU = (url || '').toLowerCase();
-            const lowerT = (typeStr || '').toLowerCase();
-            return lowerT.includes('webp') || lowerU.includes('.webp') || lowerU.includes('/vi_webp/');
-        };
-        if (meta && Array.isArray(meta.artwork) && meta.artwork.length > 0) {
-            let bestArt = '';
-            let bestArtScore = -1;
-            for (const a of meta.artwork) {
-                if (!a || typeof a.src !== 'string' || !a.src.trim()) continue;
-                const resolved = resolveArtUrl(a.src);
-                if (!resolved) continue;
-                let area = 0;
-                if (typeof a.sizes === 'string') {
-                    const m = a.sizes.match(/(\d+)\s*x\s*(\d+)/i);
-                    if (m) area = Number(m[1]) * Number(m[2]);
-                }
-                // Strongly prefer Qt-native JPEG/PNG (~128..480px sweet spot) over WebP
-                const webp = isWebpArt(resolved, a.type);
-                let score = webp ? 0 : 1000000;
-                if (area >= 120 * 90 && area <= 640 * 480)
-                    score += 500000 + area;
-                else
-                    score += Math.min(400000, area);
-                if (score > bestArtScore) {
-                    bestArtScore = score;
-                    bestArt = resolved;
-                }
-            }
-            artworkUrl = bestArt;
-        }
-        if (!artworkUrl && best && best.tagName === 'VIDEO' && typeof best.poster === 'string' && best.poster.trim()) {
-            artworkUrl = resolveArtUrl(best.poster);
-        }
-        if (!artworkUrl) {
-            const metaImg = document.querySelector('meta[property="og:image"], meta[name="twitter:image"], link[rel="image_src"]');
-            if (metaImg) {
-                const attr = metaImg.getAttribute('content') || metaImg.getAttribute('href') || '';
-                artworkUrl = resolveArtUrl(attr);
-            }
-        }
+        let artworkUrl = '';
+        try { artworkUrl = artwork(); } catch (_) {}
 
         const hasNextBtn = Boolean(document.querySelector('.ytp-next-button, [data-testid="control-button-skip-forward"], button[aria-label*="Next" i]'));
         const hasPrevBtn = Boolean(document.querySelector('.ytp-prev-button, [data-testid="control-button-skip-back"], button[aria-label*="Previous" i]'));
@@ -288,7 +290,8 @@ QString build_media_probe_script(
         .arg(allowMutedVideo ? QStringLiteral("true") : QStringLiteral("false"))
         .arg(allowMutedAudio ? QStringLiteral("true") : QStringLiteral("false"))
         .arg(manualPipProbe ? QStringLiteral("true") : QStringLiteral("false"))
-        .arg(activePipTab ? QStringLiteral("true") : QStringLiteral("false"));
+        .arg(activePipTab ? QStringLiteral("true") : QStringLiteral("false"))
+        .arg(allowArtwork ? QStringLiteral("true") : QStringLiteral("false"));
 }
 
 QString build_media_select_helper_js()
@@ -1088,8 +1091,11 @@ void MediaController::attachToWebView(int tabId, RavelWebViewItem* view)
         // RAV-30 / RAV-62: a tab woken by reloading it (either via Play or by clicking the
         // unloaded tab) navigates to its own page; keep its media session until loadFinished
         // confirms whether it stayed on the same page.
-        if (auto it = m_tabStates.constFind(tabId);
-            it != m_tabStates.constEnd() && ((it->wakePending && it->wakeReloads) || it->unloadedForResume)) {
+        if (auto it = m_tabStates.find(tabId);
+            it != m_tabStates.end() && ((it->wakePending && it->wakeReloads) || it->unloadedForResume)) {
+            it->mediaArtworkUrl.clear();
+            it->probeInFlight = 0;
+            recomputePrimaryMedia();
             return;
         }
         if (m_pipActive && m_pipTabId == tabId)
@@ -1273,6 +1279,8 @@ void MediaController::handleTabDataChanged(QModelIndex const& topLeft, QModelInd
                     // Media kept playing across an in-page address change (playlist, next track,
                     // SPA browsing): same listening session; follow the new address, keep PiP and card.
                     it->sessionUrl = tab->url;
+                    it->mediaArtworkUrl.clear();
+                    it->probeInFlight = 0;
                 } else {
                     if (m_pipActive && m_pipTabId == tab->id)
                         exitPip(false);
@@ -1687,10 +1695,10 @@ void MediaController::probeTab(int tabId, bool openPipIfVideoFound, bool urgent)
             st.reprobeRequested = true;
         return;
     }
-    st.probeInFlight = true;
+    quint64 const seq = m_nextProbeSeq++;
+    st.probeInFlight = seq;
     st.reprobeRequested = false;
 
-    quint64 const seq = m_nextProbeSeq++;
     QPointer<MediaController> safeThis(this);
     auto onResult = [safeThis, tabId, seq, openPipIfVideoFound](QString const& jsonStr) {
         if (!safeThis)
@@ -1712,7 +1720,8 @@ void MediaController::probeTab(int tabId, bool openPipIfVideoFound, bool urgent)
             allowMutedVideo,
             allowMutedAudio,
             /*manualPipProbe=*/openPipIfVideoFound,
-            activePipTab),
+            activePipTab,
+            !isPrivateMediaTab(tabId)),
         std::move(onResult));
 }
 
@@ -1723,7 +1732,10 @@ void MediaController::applyProbeResult(int tabId, QString const& jsonStr, quint6
         cancelPendingAutoPip(tabId);
         return;
     }
-    it->probeInFlight = false;
+    // A navigation may already have replaced the state for this tab ID.
+    if (it->probeInFlight != probeSeq)
+        return;
+    it->probeInFlight = 0;
     bool const needReprobe = it->reprobeRequested;
     it->reprobeRequested = false;
     if (it->injectedForTesting)
@@ -1879,7 +1891,7 @@ void MediaController::applyProbeResult(int tabId, QString const& jsonStr, quint6
     it->canGoPrevious = obj.value(QStringLiteral("canGoPrevious")).toBool(false);
     it->mediaTitle = obj.value(QStringLiteral("title")).toString().trimmed();
     it->mediaArtist = obj.value(QStringLiteral("artist")).toString().trimmed();
-    it->mediaArtworkUrl = normalizeArtworkUrl(
+    it->mediaArtworkUrl = isPrivateMediaTab(tabId) ? QString() : normalizeArtworkUrl(
         obj.value(QStringLiteral("artworkUrl")).toString(),
         tab ? tab->url : QString());
 
@@ -2061,43 +2073,12 @@ QString MediaController::youtubeThumbnailUrlForUrl(QString const& rawUrl)
     return QStringLiteral("https://i.ytimg.com/vi/%1/mqdefault.jpg").arg(videoId);
 }
 
-QString MediaController::normalizeArtworkUrl(QString const& artworkUrl, QString const& pageUrl)
+QString MediaController::normalizeArtworkUrl(QString const& artworkUrl, QString const&)
 {
-    QString const trimmed = artworkUrl.trimmed();
-    QString const ytFallback = youtubeThumbnailUrlForUrl(pageUrl);
-
-    if (!trimmed.isEmpty()) {
-        // Strictly validate scheme in native C++ so hostile pages cannot smuggle file://,
-        // qrc:/, javascript:, or relative paths into QML Image or MPRIS mpris:artUrl.
-        QUrl const parsed(trimmed);
-        QString const scheme = parsed.scheme().toLower();
-        bool const isSafeHttp = (scheme == QStringLiteral("https") || scheme == QStringLiteral("http"))
-            && parsed.isValid() && !parsed.isRelative() && !parsed.host().isEmpty();
-        bool const isSafeDataImage = (scheme == QStringLiteral("data"))
-            && parsed.isValid()
-            && trimmed.startsWith(QStringLiteral("data:image/"), Qt::CaseInsensitive);
-
-        if (!isSafeHttp && !isSafeDataImage)
-            return ytFallback;
-
-        // Rewrite YouTube WebP thumbnails (which qtbase without qtimageformats cannot decode)
-        // directly to their guaranteed JPEG equivalent on i.ytimg.com.
-        static QRegularExpression const kYtWebpRe(
-            QStringLiteral("^https?://i\\d*\\.ytimg\\.com/vi_webp/([A-Za-z0-9_-]{11})/"),
-            QRegularExpression::CaseInsensitiveOption);
-        if (auto const m = kYtWebpRe.match(trimmed); m.hasMatch())
-            return QStringLiteral("https://i.ytimg.com/vi/%1/mqdefault.jpg").arg(m.captured(1));
-
-        // If the page is YouTube and MediaSession gave an unsupported .webp URL, use the JPEG thumbnail.
-        QString const lower = trimmed.toLower();
-        if ((lower.contains(QStringLiteral(".webp")) || lower.contains(QStringLiteral("image/webp")))
-            && !ytFallback.isEmpty()) {
-            return ytFallback;
-        }
-        return trimmed;
-    }
-
-    return ytFallback;
+    auto const bytes = boundedImageBytes(artworkUrl, pngDataPrefix, 256 * 1024);
+    if (!hasBoundedPngHeader(bytes, 512) || !bytes.endsWith(QByteArrayView("\0\0\0\0IEND\xae\x42\x60\x82", 12)))
+        return {};
+    return artworkUrl;
 }
 
 bool MediaController::isSameMediaPage(QString const& urlA, QString const& urlB)
@@ -2136,13 +2117,9 @@ bool MediaController::isSameMediaPage(QString const& urlA, QString const& urlB)
 
 QString MediaController::resolvedArtworkForState(TabMediaState const& st) const
 {
-    QString pageUrl;
-    if (auto const* tab = m_tabManager ? m_tabManager->tabById(st.tabId) : nullptr)
-        pageUrl = tab->url;
-    QString const normalized = normalizeArtworkUrl(st.mediaArtworkUrl, pageUrl);
-    if (!normalized.isEmpty())
-        return normalized;
-    return resolvedFaviconForTab(st.tabId);
+    if (!m_tabManager || !m_tabManager->tabById(st.tabId) || isPrivateMediaTab(st.tabId))
+        return {};
+    return st.mediaArtworkUrl;
 }
 
 QString MediaController::resolvedFaviconForTab(int tabId) const
@@ -3157,7 +3134,7 @@ void MediaController::keepUnloadedState(int tabId)
     it->isPlaying = false;
     it->isAudible = false;
     it->autoPipEligible = false;
-    it->probeInFlight = false;
+    it->probeInFlight = 0;
     it->reprobeRequested = false;
     it->pollUntilMs = 0;
     double const sec = m_tabManager ? m_tabManager->tabResumeMediaSeconds(tabId) : -1.0;
@@ -4242,7 +4219,7 @@ void MediaController::setMediaStateForTesting(int tabId, QVariantMap const& stat
     st.canGoPrevious = state.value(QStringLiteral("canGoPrevious"), false).toBool();
     st.mediaTitle = state.value(QStringLiteral("title")).toString();
     st.mediaArtist = state.value(QStringLiteral("artist")).toString();
-    st.mediaArtworkUrl = state.value(QStringLiteral("artworkUrl")).toString();
+    st.mediaArtworkUrl = normalizeArtworkUrl(state.value(QStringLiteral("artworkUrl")).toString(), {});
     if (state.contains(QStringLiteral("playedMs")))
         st.playedMs = std::max<qint64>(0, state.value(QStringLiteral("playedMs")).toLongLong());
     if (state.contains(QStringLiteral("userPaused")))

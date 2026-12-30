@@ -1,6 +1,8 @@
 #include "engine/FaviconPalette.h"
 
+#include <QBuffer>
 #include <QByteArray>
+#include <QImageReader>
 #include <QUrl>
 
 #include <algorithm>
@@ -118,23 +120,36 @@ double FaviconPalette::relativeLuminance(QColor const& color)
     return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
+static QByteArray faviconBytes(QString const& source)
+{
+    auto bytes = boundedImageBytes(source, pngDataPrefix, 128 * 1024);
+    if (!hasBoundedPngHeader(bytes, 256))
+        return {};
+    return bytes;
+}
+
+bool isValidFaviconDataUrl(QString const& source)
+{
+    if (source.startsWith(QStringLiteral("qrc:/")))
+        return source.size() <= 4096 && QUrl(source, QUrl::StrictMode).isValid()
+            && !source.startsWith(QStringLiteral("qrc://"));
+    return !faviconBytes(source).isEmpty();
+}
+
 QImage FaviconPalette::decodeFaviconDataUrl(QString const& faviconSource)
 {
-    if (!faviconSource.startsWith(QStringLiteral("data:image/"), Qt::CaseInsensitive))
+    QByteArray bytes = faviconBytes(faviconSource);
+    QBuffer buf(&bytes);
+    if (bytes.isEmpty() || !buf.open(QIODevice::ReadOnly))
         return {};
-    qsizetype const commaIdx = faviconSource.indexOf(QLatin1Char(','));
-    if (commaIdx < 0)
+    QImageReader reader(&buf, "png");
+    reader.setDecideFormatFromContent(false);
+    reader.setAutoDetectImageFormat(false);
+    reader.setAutoTransform(false);
+    QSize const size = reader.size();
+    if (size.isEmpty() || size.width() > 256 || size.height() > 256)
         return {};
-    QString const header = faviconSource.left(commaIdx);
-    if (!header.contains(QStringLiteral(";base64"), Qt::CaseInsensitive))
-        return {};
-    QByteArray const decoded = QByteArray::fromBase64(faviconSource.mid(commaIdx + 1).toLatin1());
-    if (decoded.isEmpty())
-        return {};
-    QImage img;
-    if (!img.loadFromData(decoded))
-        return {};
-    return img;
+    return reader.read();
 }
 
 QString FaviconPalette::originKeyForUrl(QString const& rawUrl)

@@ -25,6 +25,7 @@
 #include "engine/PrivateSessionKeeper.h"
 #include "engine/RavelWebApplication.h"
 #include "engine/RavelWebViewItem.h"
+#include "engine/ShellNetworkBlock.h"
 #include "engine/WaylandGpu.h"
 #include "engine/WaylandPageSurface.h"
 #include "ipc/ShellHandoff.h"
@@ -1640,6 +1641,7 @@ int main(int argc, char* argv[])
     int exitCode = 0;
     {
         QQmlApplicationEngine engine;
+        engine.setNetworkAccessManagerFactory(new Ravel::ShellNetworkBlockFactory());
 #ifdef RAVEL_TEST_QML_SELECTOR
         engine.setExtraFileSelectors({ QStringLiteral("raveltests") });
 #endif

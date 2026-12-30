@@ -69,7 +69,8 @@ Rectangle {
         Image {
             id: artImage
             anchors.fill: parent
-            source: stackCard.artworkUrl
+            source: stackCard.artworkUrl.startsWith("data:image/png;base64,")
+                ? stackCard.artworkUrl : ""
             fillMode: Image.PreserveAspectCrop
             asynchronous: true
             cache: true

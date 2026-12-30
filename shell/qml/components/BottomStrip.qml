@@ -66,6 +66,7 @@ Item {
 
             Text {
                 anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
                 text: moveBtn.label
                 color: moveBtn.enabled ? Theme.textPrimary : Theme.textDisabled
                 font.family: Theme.fontFamily
@@ -794,6 +795,7 @@ Item {
 
                                 Text {
                                     Layout.fillWidth: true
+                                    textFormat: Text.PlainText
                                     text: String(dlRow.modelData.filename || qsTr("download"))
                                     color: Theme.textPrimary
                                     font.family: Theme.fontFamily
@@ -805,6 +807,7 @@ Item {
 
                                 Text {
                                     Layout.fillWidth: true
+                                    textFormat: Text.PlainText
                                     text: bottomStrip.downloadStatusText(dlRow.modelData)
                                     color: dlRow.dlState === "failed" ? Theme.danger : Theme.textTertiary
                                     font.family: Theme.fontFamily

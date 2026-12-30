@@ -8,6 +8,7 @@
 #include "verify/RowHighlightCheck.h"
 
 #include <QAccessible>
+#include <QBuffer>
 #include <QColor>
 #include <QCoreApplication>
 #include <QDir>
@@ -105,15 +106,23 @@ QQuickItem* findVisibleItem(QQuickItem* root, QString const& name)
     return nullptr;
 }
 
-QString svgFavicon(QString const& bgHex, QString const& letter)
+QString pngFavicon(QString const& bgHex, QString const& letter)
 {
-    QString const svg = QStringLiteral(
-        "<svg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'>"
-        "<rect width='32' height='32' rx='8' fill='%1'/>"
-        "<text x='16' y='21' font-family='sans-serif' font-size='16' font-weight='700' fill='#ffffff' text-anchor='middle'>%2</text>"
-        "</svg>")
-        .arg(bgHex, letter);
-    return QStringLiteral("data:image/svg+xml;utf8,") + QString::fromUtf8(QUrl::toPercentEncoding(svg));
+    QImage image(32, 32, QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::transparent);
+    QPainter painter(&image);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(bgHex));
+    painter.drawRoundedRect(image.rect(), 8, 8);
+    painter.setPen(Qt::white);
+    painter.drawText(image.rect(), Qt::AlignCenter, letter);
+    painter.end();
+    QByteArray bytes;
+    QBuffer buffer(&bytes);
+    buffer.open(QIODevice::WriteOnly);
+    image.save(&buffer, "PNG");
+    return QStringLiteral("data:image/png;base64,") + QString::fromLatin1(bytes.toBase64());
 }
 
 QString dataUrl(QString const& title)
@@ -356,7 +365,7 @@ void seedRecentRows(TabManager* tabs, QStringList const& kinds, QString const& l
             url = QUrl::fromLocalFile(file.fileName()).toString();
         }
         tabs->setTabUrlForTesting(id, url);
-        tabs->setTabPresentationForTesting(id, title, svgFavicon(color, title.left(1)));
+        tabs->setTabPresentationForTesting(id, title, pngFavicon(color, title.left(1)));
         return id;
     };
     for (auto it = kinds.crbegin(); it != kinds.crend(); ++it) {
@@ -1276,7 +1285,7 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
 
         int const tabForHover = tabs->createTab(QStringLiteral("about:blank"), false, -1, true);
         tabs->setTabUrlForTesting(tabForHover, QStringLiteral("https://wiki.archlinux.org/"));
-        tabs->setTabPresentationForTesting(tabForHover, QStringLiteral("ArchWiki"), svgFavicon(QStringLiteral("#1793D1"), QStringLiteral("A")));
+        tabs->setTabPresentationForTesting(tabForHover, QStringLiteral("ArchWiki"), pngFavicon(QStringLiteral("#1793D1"), QStringLiteral("A")));
         tabs->setTabPinned(tabForHover, true);
         tabs->unloadTab(tabForHover);
         tabs->addStartPageShortcut(QStringLiteral("https://kagi.com/"), QStringLiteral("Kagi"));
@@ -2516,7 +2525,7 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
              }) {
             int const id = tabs->createTab(QStringLiteral("about:blank"), false, -1, true);
             tabs->setTabUrlForTesting(id, e.url);
-            tabs->setTabPresentationForTesting(id, e.title, svgFavicon(e.color, e.letter));
+            tabs->setTabPresentationForTesting(id, e.title, pngFavicon(e.color, e.letter));
             tabs->setTabEssential(id, true);
             tabs->unloadTab(id);
             essIds.append(id);
@@ -2525,21 +2534,21 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
         // Seed 2 sidebar tabs (one Pinned sleeping, one Today awake) + 3 realistic Recently Closed items
         int const pinRowId = tabs->createTab(QStringLiteral("about:blank"), false, -1, true);
         tabs->setTabUrlForTesting(pinRowId, QStringLiteral("https://wiki.archlinux.org/"));
-        tabs->setTabPresentationForTesting(pinRowId, QStringLiteral("ArchWiki"), svgFavicon(QStringLiteral("#1793D1"), QStringLiteral("A")));
+        tabs->setTabPresentationForTesting(pinRowId, QStringLiteral("ArchWiki"), pngFavicon(QStringLiteral("#1793D1"), QStringLiteral("A")));
         tabs->setTabPinned(pinRowId, true);
         tabs->unloadTab(pinRowId);
 
         int const r1 = tabs->createTab(QStringLiteral("about:blank"), true, -1, true);
         tabs->setTabUrlForTesting(r1, QStringLiteral("https://nixos.org/manual/"));
-        tabs->setTabPresentationForTesting(r1, QStringLiteral("NixOS Manual \u00B7 Flakes"), svgFavicon(QStringLiteral("#5277C3"), QStringLiteral("N")));
+        tabs->setTabPresentationForTesting(r1, QStringLiteral("NixOS Manual \u00B7 Flakes"), pngFavicon(QStringLiteral("#5277C3"), QStringLiteral("N")));
         tabs->closeTab(r1);
         int const r2 = tabs->createTab(QStringLiteral("about:blank"), true, -1, true);
         tabs->setTabUrlForTesting(r2, QStringLiteral("https://ladybird.org/"));
-        tabs->setTabPresentationForTesting(r2, QStringLiteral("Ladybird Browser"), svgFavicon(QStringLiteral("#4E9A06"), QStringLiteral("L")));
+        tabs->setTabPresentationForTesting(r2, QStringLiteral("Ladybird Browser"), pngFavicon(QStringLiteral("#4E9A06"), QStringLiteral("L")));
         tabs->closeTab(r2);
         int const r3 = tabs->createTab(QStringLiteral("about:blank"), true, -1, true);
         tabs->setTabUrlForTesting(r3, QStringLiteral("https://docs.rs/"));
-        tabs->setTabPresentationForTesting(r3, QStringLiteral("Docs.rs \u00B7 Rust Crates"), svgFavicon(QStringLiteral("#D86327"), QStringLiteral("R")));
+        tabs->setTabPresentationForTesting(r3, QStringLiteral("Docs.rs \u00B7 Rust Crates"), pngFavicon(QStringLiteral("#D86327"), QStringLiteral("R")));
         tabs->closeTab(r3);
 
         auto saveImg = [&](QImage const& img, QString const& filename) {
@@ -2587,7 +2596,7 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
         int const todayActive = tabs->createTab(dataUrl(QStringLiteral("The Linux Kernel Archives")), true, -1, true);
         pumpMs(100);
         tabs->setTabUrlForTesting(todayActive, QStringLiteral("https://kernel.org/"));
-        tabs->setTabPresentationForTesting(todayActive, QStringLiteral("The Linux Kernel Archives"), svgFavicon(QStringLiteral("#2E7D32"), QStringLiteral("L")));
+        tabs->setTabPresentationForTesting(todayActive, QStringLiteral("The Linux Kernel Archives"), pngFavicon(QStringLiteral("#2E7D32"), QStringLiteral("L")));
         pumpMs(40);
         QMetaObject::invokeMethod(rootObj, "openNewTabAndFocusUrl");
         pumpMs(60);

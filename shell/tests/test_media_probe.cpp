@@ -1,6 +1,9 @@
+#include "media/MediaController.h"
 #include "media/MediaProbeScript.h"
 
+#include <QBuffer>
 #include <QCoreApplication>
+#include <QImage>
 #include <QJSEngine>
 #include <QJSValue>
 #include <QString>
@@ -264,6 +267,26 @@ void test_max_count_and_empty_document()
 int main(int argc, char* argv[])
 {
     QCoreApplication app(argc, argv);
+
+    auto normalized = [](QString const& url) {
+        return Ravel::MediaController::normalizeArtworkUrl(url, QStringLiteral("https://www.youtube.com/watch?v=12345678901"));
+    };
+    for (auto* denied : { "file:///etc/hosts", "http://127.0.0.1/art", "http://169.254.169.254/art",
+             "https://user:pass@example.test/art", "https://cdn.example.test/art.png", "qrc:/icon", "javascript:alert(1)",
+             "relative.png", "data:image/svg+xml;base64,PHN2Zy8+", "data:image/png;base64,iVBORw0KGgo=" })
+        check(normalized(QString::fromLatin1(denied)).isEmpty(), denied);
+    auto png = [](int width) {
+        QImage image(width, 512, QImage::Format_ARGB32);
+        image.fill(Qt::green);
+        QByteArray bytes;
+        QBuffer buffer(&bytes);
+        buffer.open(QIODevice::WriteOnly);
+        image.save(&buffer, "PNG");
+        return QStringLiteral("data:image/png;base64,") + QString::fromLatin1(bytes.toBase64());
+    };
+    auto const valid = png(512);
+    check(normalized(valid) == valid && normalized(png(513)).isEmpty()
+            && normalized(valid + QString(350000, QLatin1Char('A'))).isEmpty(), "PNG artwork dimensions and byte cap");
 
     test_playing_light_dom_video_skips_star_walk();
     test_playing_light_dom_audio_skips_star_walk();

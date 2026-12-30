@@ -1814,6 +1814,7 @@ Item {
                 anchors.right: parent.right
                 anchors.leftMargin: Theme.spaceSm
                 anchors.rightMargin: Theme.spaceSm
+                textFormat: Text.PlainText
                 text: canvasFrame.tabManager ? canvasFrame.tabManager.activeHoveredUrl : ""
                 color: Theme.textSecondary
                 font.family: Theme.fontFamily

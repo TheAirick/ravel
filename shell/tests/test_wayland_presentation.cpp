@@ -236,6 +236,16 @@ QQuickItem* visitVisualItems(QQuickItem* item, ChildOrder order, Match const& ma
     return nullptr;
 }
 
+QString const literalLabel = QStringLiteral("<img src='qrc:/icons/ravel-64.png'><b>HTML</b>");
+
+bool showsLiteralLabel(QQuickItem* item)
+{
+    return visitVisualItems(item, ChildOrder::First, [](auto* child) {
+        return child->property("text").toString() == literalLabel && child->property("textFormat").isValid()
+            && child->property("textFormat").toInt() == static_cast<int>(Qt::PlainText);
+    });
+}
+
 QQuickItem* findVisualItem(QQuickItem* root, QString const& name, ChildOrder order = ChildOrder::First)
 {
     return visitVisualItems(root, order, [&](QQuickItem* item) { return item->objectName() == name; });
@@ -2569,9 +2579,12 @@ void test_hover_overlay_and_qml_policy()
                                     "M2: SidebarList ListView is scrollable (contentHeight > height)");
 
                                 int const dragRowId = scrollTabs.first();
+                                tabMgr->setTabPresentationForTesting(dragRowId, literalLabel, {});
+                                QCoreApplication::processEvents();
                                 QVariant rowItemVar;
                                 QMetaObject::invokeMethod(sidebarList, "rowItemForTab", Q_RETURN_ARG(QVariant, rowItemVar), Q_ARG(QVariant, dragRowId));
                                 auto* rowDelegate = qobject_cast<QQuickItem*>(rowItemVar.value<QObject*>());
+                                check(showsLiteralLabel(rowDelegate), "RAV-508 TabRow shows literal markup");
                                 auto* rowMouse = rowDelegate
                                     ? rowDelegate->findChild<QQuickItem*>(QStringLiteral("tabRowMouse_%1").arg(dragRowId))
                                     : nullptr;
@@ -3803,8 +3816,11 @@ void test_hover_overlay_and_qml_policy()
                                         && toastText->property("text").toString().contains(QStringLiteral("Custom chrome: Sidebar.qml:"))
                                         && restoredSidebar != nullptr,
                                     "RAV-28: broken custom Sidebar.qml shows dark-glass error toast and falls back to built-in Sidebar");
-                                if (toast)
+                                if (toast) {
+                                    toast->setProperty("message", literalLabel);
+                                    check(showsLiteralLabel(toastText), "RAV-508 ToastBanner shows literal markup");
                                     QMetaObject::invokeMethod(toast, "dismiss");
+                                }
                                 QFile::remove(brokenSidebar);
                                 Ravel::ChromeResolver::instance()->reload();
                                 QCoreApplication::processEvents();
@@ -12787,7 +12803,7 @@ void test_hover_overlay_and_qml_policy()
                         }
                         dlMgr->upsertDownloadForTesting(
                             QStringLiteral("dl-pres-1"),
-                            QStringLiteral("archive.tar.zst"),
+                            literalLabel,
                             QStringLiteral("https://essentials.ravel.test/archive.tar.zst"),
                             sampleFile,
                             21,
@@ -12810,6 +12826,9 @@ void test_hover_overlay_and_qml_policy()
                                 && dlPopup->property("visible").toBool()
                                 && dlPopup->property("downloadItems").toList().size() == 1,
                             "RAV-35: opening BottomStrip Downloads popover clears hasUntouched and displays real download row");
+                        auto* dlList = root->findChild<QQuickItem*>(QStringLiteral("downloadsListView"));
+                        check(wait_until([&] { return showsLiteralLabel(dlList); }, 600),
+                            "RAV-508 BottomStrip shows markup in download names literally");
                         if (dlPopup)
                             QMetaObject::invokeMethod(dlPopup, "close");
 

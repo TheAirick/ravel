@@ -679,6 +679,7 @@ Item {
 
             Text {
                 anchors.centerIn: parent
+                textFormat: Text.PlainText
                 text: tabRow.isLoading
                     ? "\u2022"
                     : (tabRow.title.length > 0 ? tabRow.title.charAt(0).toUpperCase() : "R")

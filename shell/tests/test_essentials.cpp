@@ -27,6 +27,7 @@
 namespace {
 
 int g_failures = 0;
+QString const testPng = QStringLiteral("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP438AAAAQBAYDFKhhdAAAAAElFTkSuQmCC");
 
 void check(bool condition, char const* message)
 {
@@ -165,7 +166,7 @@ void test_history_store()
         check(file.open(QIODevice::WriteOnly), "HistoryStore: wrote a history with error pages");
         file.write(QJsonDocument(QJsonObject {
             { QStringLiteral("version"), 1 },
-            { QStringLiteral("hostFavicons"), QJsonObject { { QStringLiteral("icon.example"), QStringLiteral("data:image/png;base64,AAAA") } } },
+            { QStringLiteral("hostFavicons"), QJsonObject { { QStringLiteral("icon.example"), testPng } } },
             { QStringLiteral("entries"), QJsonArray {
                 entry("https://typo.example/", cant + QStringLiteral("typo.example"), 1),
                 entry("http://typo.example:8080/a", cant + QStringLiteral("typo.example:8080"), 1),
@@ -249,7 +250,7 @@ void test_history_store()
             QJsonObject e1;
             e1.insert(QStringLiteral("url"), QStringLiteral("https://bob:pw99@legacy.example/doc#secret_frag"));
             e1.insert(QStringLiteral("title"), QStringLiteral("Legacy Doc"));
-            e1.insert(QStringLiteral("faviconSource"), QStringLiteral("data:image/png;base64,AAAA"));
+            e1.insert(QStringLiteral("faviconSource"), testPng);
             e1.insert(QStringLiteral("visitedAtMs"), 1700000200000.0);
             e1.insert(QStringLiteral("visitCount"), 1);
 
@@ -278,7 +279,7 @@ void test_history_store()
                 && legacyLoaded.count() == 1
                 && legacyLoaded.urlAt(0) == QStringLiteral("https://legacy.example/doc")
                 && legacyLoaded.entries().at(0).visitCount == 3
-                && legacyLoaded.faviconForUrl(QStringLiteral("https://legacy.example/doc")) == QStringLiteral("data:image/png;base64,AAAA"),
+                && legacyLoaded.faviconForUrl(QStringLiteral("https://legacy.example/doc")) == testPng,
             "HistoryStore: load() strips credentials/fragments, deduplicates collapsed URLs, and migrates legacy favicons");
     }
 
@@ -289,7 +290,7 @@ void test_history_store()
         favStore.setHistoryPathForTesting(favHistPath);
         favStore.setPersistenceEnabled(true);
 
-        QString const smallFav = QStringLiteral("data:image/svg+xml;utf8,<svg/>");
+        QString const smallFav = testPng;
         QString const hugeFav = QStringLiteral("data:image/png;base64,") + QString(12000, QLatin1Char('A'));
         for (int i = 0; i < 10; ++i) {
             favStore.recordVisit(
@@ -310,6 +311,10 @@ void test_history_store()
                 && favStore.faviconForUrl(QStringLiteral("https://hugefav.example/")).isEmpty(),
             "HistoryStore: retains compact per-host favicon and drops oversized (>8 KiB) favicon data URLs");
 
+        favStore.updateMetadataForTesting(QStringLiteral("https://samehost.example/page/0"), {},
+            QStringLiteral("data:image/svg+xml;utf8,<svg/>"));
+        check(favStore.faviconForUrl(QStringLiteral("https://samehost.example/")) == smallFav,
+            "RAV-508: rejected SVG does not overwrite the known history PNG");
         check(favStore.saveNow(), "HistoryStore: saves deduplicated hostFavicons table");
         QFile rawJson(favHistPath);
         check(rawJson.open(QIODevice::ReadOnly), "HistoryStore: opened saved history.json for schema verification");
@@ -367,7 +372,7 @@ void test_history_store()
             s.recordVisit(
                 QStringLiteral("https://keep.example/work"),
                 QStringLiteral("Keep Work"),
-                QStringLiteral("data:image/svg+xml;utf8,<svg/>"),
+                testPng,
                 QStringLiteral("default"),
                 1700002000000LL);
             check(s.saveNow(), "RAV-73 history: initial save succeeds");
@@ -390,7 +395,7 @@ void test_history_store()
             bool const loaded = r.load();
             check(loaded && r.count() == 1
                     && r.urlAt(0) == QStringLiteral("https://keep.example/work")
-                    && r.faviconForUrl(QStringLiteral("https://keep.example/work")) == QStringLiteral("data:image/svg+xml;utf8,<svg/>")
+                    && r.faviconForUrl(QStringLiteral("https://keep.example/work")) == testPng
                     && r.property("restoredFromBackup").toBool()
                     && QFileInfo::exists(damaged1) && isMode0600(damaged1)
                     && readBytes(damaged1) == QByteArray("{broken-json")
@@ -421,7 +426,7 @@ void test_history_store()
             check(!Ravel::SessionStore::listDamagedFiles(safePath).isEmpty(),
                 "RAV-73 history: quarantined .damaged-* files exist prior to clearHistory");
             QString const page = clearStore.urlAt(0);
-            QString const icon = QStringLiteral("data:image/svg+xml;utf8,<svg>late</svg>");
+            QString const icon = testPng;
             clearStore.clearHistory();
             clearStore.updateMetadataForTesting(page, QStringLiteral("Late title"), {});
             clearStore.updateMetadataForTesting(page, {}, icon);
@@ -456,7 +461,7 @@ void test_history_store()
             QString const damagedPath = noBakPath + QStringLiteral(".damaged-") + todayStr;
             check(!s.load() && s.count() == 0 && QFileInfo::exists(damagedPath) && !QFileInfo::exists(noBakPath),
                 "RAV-73 history: corrupt file without backup is quarantined and load() returns false");
-            s.updateMetadataForTesting(QStringLiteral("https://keep.example/work"), {}, QStringLiteral("data:image/svg+xml;utf8,<svg/>"));
+            s.updateMetadataForTesting(QStringLiteral("https://keep.example/work"), {}, testPng);
             check(!s.saveNow() && !QFileInfo::exists(noBakPath) && s.hostFaviconCount() == 0
                     && readBytes(damagedPath) == QByteArray("not-json-at-all"),
                 "RAV-464 history: a late icon after a failed load cannot authorize an empty save");
@@ -1065,7 +1070,7 @@ void test_rav160_history_background_save()
     store.setHistoryPathForTesting(histPath);
     store.setPersistenceEnabled(true);
 
-    QString const fav = QStringLiteral("data:image/png;base64,") + QString(2048, QLatin1Char('A'));
+    QString const fav = testPng;
     for (int i = 0; i < Ravel::HistoryStore::kMaxEntries; ++i) {
         store.recordVisit(
             QStringLiteral("https://h%1.example/post/%2").arg(i % 256).arg(i),

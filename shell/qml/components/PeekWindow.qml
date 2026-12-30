@@ -1612,6 +1612,7 @@ Window {
                         Text {
                             id: hostText
                             objectName: "peekHostLabel"
+                            textFormat: Text.PlainText
                             text: peekWin.hostLabel.length > 0 ? peekWin.hostLabel : peekWin.searchPlaceholder
                             color: peekWin.hostLabel.length > 0 ? Theme.textPrimary : Theme.textTertiary
                             font.family: Theme.fontFamily
@@ -1636,6 +1637,7 @@ Window {
                             objectName: "peekTitleLabel"
                             visible: peekWin.hostLabel.length > 0 && peekWin.currentTitle.length > 0 && peekWin.currentTitle !== peekWin.hostLabel
                             Layout.fillWidth: true
+                            textFormat: Text.PlainText
                             text: peekWin.currentTitle
                             color: Theme.textSecondary
                             font.family: Theme.fontFamily
@@ -1666,6 +1668,7 @@ Window {
                         anchors.leftMargin: 10
                         anchors.rightMargin: 10
                         visible: peekWin.urlBarFocused && peekUrlInput.text.length === 0
+                        textFormat: Text.PlainText
                         text: peekWin.searchPlaceholder
                         color: Theme.textTertiary
                         font.family: Theme.fontFamily
@@ -1845,6 +1848,7 @@ Window {
                                         id: promoteLabel
                                         objectName: "peekPromoteLabel"
                                         anchors.verticalCenter: parent.verticalCenter
+                                        textFormat: Text.PlainText
                                         text: qsTr("Open in %1").arg(peekWin.activeSpaceName)
                                         color: Theme.textPrimary
                                         font.family: Theme.fontFamily
@@ -2191,6 +2195,7 @@ Window {
                     anchors.right: parent.right
                     anchors.leftMargin: Theme.spaceSm
                     anchors.rightMargin: Theme.spaceSm
+                    textFormat: Text.PlainText
                     text: peekWin.hoveredUrl
                     color: Theme.textSecondary
                     font.family: Theme.fontFamily

@@ -1421,7 +1421,9 @@ struct RenderCheckState final : std::enable_shared_from_this<RenderCheckState> {
 
                     // Inject deterministic test state for MPRIS two-way D-Bus PlayPause/Seek assertions
                     // (so the 500ms poll timer does not overwrite the mocked currentTime during Seek verification).
+                    auto const artwork = QStringLiteral("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP438AAAAQBAYDFKhhdAAAAAElFTkSuQmCC");
                     mediaCtrl->setMediaStateForTesting(videoTabId, {
+                        { QStringLiteral("artworkUrl"), artwork },
                         { QStringLiteral("title"), QStringLiteral("Ravel Live Video") },
                         { QStringLiteral("artist"), QStringLiteral("Ravel Media Probe") },
                         { QStringLiteral("isPlaying"), true },
@@ -1433,6 +1435,10 @@ struct RenderCheckState final : std::enable_shared_from_this<RenderCheckState> {
                         { QStringLiteral("playedMs"), Ravel::MediaController::kMinPlayedMs },
                     });
                     mprisSvc->flushPropertyChangesNow();
+                    if (mediaCtrl->artworkUrl() != artwork || mprisSvc->metadata().value(QStringLiteral("mpris:artUrl")).toString() != artwork) {
+                        failMediaVerify(QStringLiteral("shared media did not publish the inline PNG"));
+                        return;
+                    }
 
                     // 3. Verify live session D-Bus MPRIS registration & two-way PlayPause/Seek when session bus is reachable
                     bool dbusChecked = false;
