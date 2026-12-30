@@ -800,6 +800,9 @@ void test_guard_flood_allow_and_remember()
         fx.engine.download(guard, 0, dl(100 + i));
     check(fx.engine.files() - before == 6 && !guard->promptPending(view.get()),
         "guard: the next burst on the allowed site is saved without asking");
+    guard->forgetOrigin(kPage);
+    check(guard->sitePermission(DownloadGuard::siteKeyForUrl(kPage)) == "ask",
+        "guard: forgetting removes the origin permission from Site Preferences");
 }
 
 void test_guard_block_drip_and_site_controls()
@@ -928,6 +931,45 @@ void test_guard_engine_view_cache()
     auto b = fx.view(31, 2, QStringLiteral("https://b.example/"));
     check(guard->viewKeyForEngineView(31) == guard->viewKeyFor(b.get()) && guard->viewKeyFor(b.get()) != keyA,
         "guard: a new view that gets the same engine view id is found, not the closed one");
+}
+
+void test_guard_forget_origin()
+{
+    GuardFixture fx;
+    auto* guard = fx.guard;
+    FakeTabManager tabs;
+    guard->setTabManager(&tabs);
+    QString const site = DownloadGuard::siteKeyForUrl(kPage);
+    QString const other = site + ":8443";
+    guard->setSitePermission(site, "allow");
+    for (auto const& space : { "one", "two" }) {
+        tabs.setProperty("activeWorkspaceId", QString::fromLatin1(space));
+        guard->setSitePermission(site, "allow", true);
+        guard->setSitePermission(other, "block", true);
+    }
+
+    auto pending = fx.view(30, 3, kPage);
+    pending->setProperty("workspaceId", QStringLiteral("three"));
+    pending->setPrivate(true);
+    fx.engine.download(guard, 30, dl(1), true);
+    fx.engine.download(guard, 30, dl(2), true);
+    auto unrelated = fx.view(31, 4, other);
+    fx.engine.download(guard, 31, dl(3));
+    fx.engine.download(guard, 31, dl(4));
+    check(guard->promptPending(pending.get()) && guard->promptPending(unrelated.get()),
+        "guard: both origins have outstanding requests");
+    int const revision = guard->permissionsRevision();
+    guard->forgetOrigin("https://FILES.example.com:443/reports");
+    guard->answerPrompt(pending.get(), true);
+    check(!guard->promptPending(pending.get()) && guard->promptPending(unrelated.get())
+            && fx.fetched.isEmpty() && guard->permissionsRevision() == revision + 1
+            && guard->sitePermission(site) == "ask",
+        "guard: forgetting one origin dismisses only its prompts and ignores late replies");
+    for (auto const& space : { "one", "two" }) {
+        tabs.setProperty("activeWorkspaceId", QString::fromLatin1(space));
+        check(guard->sitePermission(site, true) == "ask" && guard->sitePermission(other, true) == "block",
+            "guard: forgetting clears the origin in every private Space and preserves other ports");
+    }
 }
 
 void test_guard_explicit_private_agent()
@@ -1127,6 +1169,7 @@ int main(int argc, char** argv)
     test_guard_blob_notice_and_idn();
     test_guard_two_tabs_and_unknown_view();
     test_guard_engine_view_cache();
+    test_guard_forget_origin();
     test_guard_explicit_private_agent();
     test_guard_failed_download();
     test_guard_view_closed();

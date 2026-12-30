@@ -1253,8 +1253,10 @@ bool TabManager::forgetOrigin(QString const& address)
         return false;
     if (!RavelWebApplication::the().forgetOrigin(origin))
         return false;
+    auto* guard = DownloadGuard::instance();
+    guard->forgetOrigin(origin);
     bool ok = true;
-    if (auto* prefs = qobject_cast<SitePrefsStore*>(DownloadGuard::instance()->sitePrefsStore()))
+    if (auto* prefs = qobject_cast<SitePrefsStore*>(guard->sitePrefsStore()))
         ok = prefs->forgetOrigin(origin);
     auto* history = HistoryStore::instance();
     history->removeOrigin(origin);

@@ -733,6 +733,29 @@ void DownloadGuard::setSitePermission(QString const& siteKey, QString const& val
     }
 }
 
+void DownloadGuard::forgetOrigin(QString const& origin)
+{
+    // Downloads use origin keys, including scheme and non-default port.
+    QString const site = siteKeyForUrl(origin);
+    if (site.isEmpty())
+        return;
+    QString const suffix = QChar::Null + site;
+    m_privatePermissions.removeIf([&](auto it) { return it.key().endsWith(suffix); });
+    m_memoryPermissions.remove(site);
+    bool dismissed = false;
+    for (int key : m_gate.viewKeys()) {
+        if (m_gate.viewSite(key) == site && m_gate.prompt(key).pending) {
+            // Drop held files without remembering a Block or resetting the flood limit.
+            m_gate.answerPrompt(key, false, now());
+            dismissed = true;
+        }
+    }
+    // Also clears persisted origin permissions and notifies permission observers.
+    resetSitePermissions(site);
+    if (dismissed)
+        bumpPrompts();
+}
+
 void DownloadGuard::resetSitePermissions(QString const& siteKey, bool isPrivate)
 {
     QString const key = siteKey.trimmed().toLower();

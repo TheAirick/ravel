@@ -92,6 +92,7 @@ public:
     Q_INVOKABLE void setSitePermission(QString const& siteKey, QString const& value, bool isPrivate = false);
     // Resets every Ravel site permission of the site (today: automatic downloads).
     Q_INVOKABLE void resetSitePermissions(QString const& siteKey, bool isPrivate = false);
+    void forgetOrigin(QString const& origin);
     Q_INVOKABLE static QString siteKeyForUrl(QString const& url) { return DownloadGate::siteKeyForUrl(url); }
 
     // Agent bridge: downloads dropped in the tab's current page.
