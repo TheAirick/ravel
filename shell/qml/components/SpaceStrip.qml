@@ -292,6 +292,16 @@ Item {
         return true
     }
 
+    // destroy() queues deletion. Remove the discarded subtree from the
+    // window immediately so subsequent switches don't walk its hidden rows
+    // when Qt recomputes the stacking order, even in a nested event loop.
+    function _discardPage(page) {
+        page.parkIdle()
+        page.visible = false
+        page.parent = null
+        page.destroy()
+    }
+
     function _trimPageCache() {
         if (_pageCache.length <= _maxCachedPages)
             return
@@ -319,8 +329,7 @@ Item {
                 break
             var victim = _pageCache[victimIdx]
             _pageCache.splice(victimIdx, 1)
-            victim.item.parkIdle()
-            victim.item.destroy()
+            _discardPage(victim.item)
         }
     }
 
@@ -369,8 +378,7 @@ Item {
             if (activeSet[entry.wsId]) {
                 kept.push(entry)
             } else {
-                entry.item.parkIdle()
-                entry.item.destroy()
+                _discardPage(entry.item)
             }
         }
         _pageCache = kept
@@ -382,7 +390,7 @@ Item {
             if (st.cacheActive || st === _arrivingProxyItem)
                 keptStandIns.push(st)
             else
-                st.destroy()
+                _discardPage(st)
         }
         _standInPool = keptStandIns
     }
@@ -398,8 +406,7 @@ Item {
                 continue
             var inUse = (entry.item === _arrivingProxyItem) || activeItems.indexOf(entry.item) >= 0
             if (!inUse && spaceIndexForId(entry.wsId) < 0) {
-                entry.item.parkIdle()
-                entry.item.destroy()
+                _discardPage(entry.item)
             } else {
                 kept.push(entry)
             }
@@ -1043,10 +1050,13 @@ Item {
             if (canProxy) {
                 var nextActiveTab = strip.tabManager.workspaceLastActiveTabId(nextWsId)
                 var nextInfo = strip.spaceInfoAt(nextIdx)
-                var prevInfoForSwitch = strip.spaceInfoAt(prevIdx)
+                // Mid-slide retargets always permit the lightweight header.
+                // Only a switch from rest needs the previous Space's tab count.
                 var allowColdStandIn = wasMoving
-                    || (nextInfo && nextInfo.tabCount > 0
-                        && prevInfoForSwitch && prevInfoForSwitch.tabCount >= 20)
+                if (!wasMoving && nextInfo && nextInfo.tabCount > 0) {
+                    var prevInfoForSwitch = strip.spaceInfoAt(prevIdx)
+                    allowColdStandIn = prevInfoForSwitch && prevInfoForSwitch.tabCount >= 20
+                }
                 usedProxy = strip._activateArrivingProxy(nextWsId, nextIdx, nextActiveTab, strip._lastWsAccent,
                     nextInfo ? nextInfo.name : "", nextInfo ? nextInfo.icon : "",
                     nextInfo ? nextInfo.tabCount : 0, allowColdStandIn, prevAccent)

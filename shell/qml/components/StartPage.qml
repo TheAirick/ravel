@@ -61,8 +61,8 @@ Item {
     property real cornerRadius: 0
     property bool isPrivate: Boolean(tabManager && tabManager.privateContext)
     property color backdropColor: Theme.canvasBackdrop
-    property color accentColor: Theme.workspaceAccent
-    property string workspaceName: tabManager && tabManager.activeWorkspaceName.length > 0
+    property color accentColor: visible ? Theme.workspaceAccent : Theme.accent
+    property string workspaceName: visible && tabManager && tabManager.activeWorkspaceName.length > 0
         ? tabManager.activeWorkspaceName
         : qsTr("Personal")
 

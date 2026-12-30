@@ -33,9 +33,9 @@ Rectangle {
     Component.onCompleted: _place()
 
     enabled: false
-    color: Theme.withA(blocked ? Theme.ink : accent, Theme.dark ? 0.12 : 0.10)
+    color: !visible ? "transparent" : Theme.withA(blocked ? Theme.ink : accent, Theme.dark ? 0.12 : 0.10)
     border.width: 1
-    border.color: blocked ? Theme.inkA(0.25) : Theme.withA(accent, 0.48)
+    border.color: !visible ? "transparent" : blocked ? Theme.inkA(0.25) : Theme.withA(accent, 0.48)
     opacity: shown ? (dimmed ? 0.35 : 1.0) : 0.0
     visible: opacity > 0.001
 

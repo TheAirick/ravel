@@ -423,7 +423,8 @@ Item {
                     anchors.centerIn: parent
                     name: "check"
                     opticalSize: 16
-                    color: (row.isAction && row.modelData.checkColor) ? row.modelData.checkColor : Theme.workspaceAccent
+                    color: !row.hasCheckSlot ? "transparent"
+                        : (row.isAction && row.modelData.checkColor) ? row.modelData.checkColor : Theme.workspaceAccent
                     scale: visible ? 1.0 : 0.8
 
                     Behavior on scale {

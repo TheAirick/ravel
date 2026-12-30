@@ -7,6 +7,7 @@ import Ravel.Shell
 // the Mini Media Player (RAV-30), and the UpdateWatcher banner.
 Item {
     id: trayRoot
+    readonly property color trayAccent: visible ? Theme.workspaceAccent : Theme.accent
 
     property var tabManager: null
     property var mediaController: null
@@ -131,13 +132,13 @@ Item {
                 Layout.preferredWidth: undoLabel.implicitWidth + 12
                 Layout.preferredHeight: 22
                 radius: Theme.radiusClose + 1
-                color: undoMouse.containsMouse ? Theme.withA(Theme.workspaceAccent, 0.22) : Theme.withA(Theme.workspaceAccent, 0.12)
+                color: undoMouse.containsMouse ? Theme.withA(trayRoot.trayAccent, 0.22) : Theme.withA(trayRoot.trayAccent, 0.12)
 
                 Text {
                     id: undoLabel
                     anchors.centerIn: parent
                     text: qsTr("Undo")
-                    color: Theme.workspaceAccent
+                    color: trayRoot.trayAccent
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSmall
                     font.weight: Theme.fontWeightSemiBold
@@ -280,12 +281,12 @@ Item {
             radius: Theme.radiusControl
             color: Theme.fillMuted
             border.width: Theme.borderWidth
-            border.color: Theme.withA(Theme.workspaceAccent, 0.30)
+            border.color: Theme.withA(trayRoot.trayAccent, 0.30)
 
             Rectangle {
                 anchors.fill: parent
                 radius: parent.radius
-                color: Theme.withA(Theme.workspaceAccent, Theme.dark ? 0.10 : 0.08)
+                color: Theme.withA(trayRoot.trayAccent, Theme.dark ? 0.10 : 0.08)
             }
 
             RowLayout {
@@ -299,7 +300,7 @@ Item {
                     objectName: "updateReadyIcon"
                     name: "sparkle"
                     opticalSize: 18
-                    color: Theme.workspaceAccent
+                    color: trayRoot.trayAccent
                     Layout.alignment: Qt.AlignVCenter
                 }
 
@@ -324,8 +325,8 @@ Item {
                     Layout.preferredHeight: 22
                     radius: 11
                     color: updateRestartMouse.pressed
-                        ? Theme.withA(Theme.workspaceAccent, 0.80)
-                        : (updateRestartMouse.containsMouse ? Theme.workspaceAccent : Theme.withA(Theme.workspaceAccent, 0.90))
+                        ? Theme.withA(trayRoot.trayAccent, 0.80)
+                        : (updateRestartMouse.containsMouse ? trayRoot.trayAccent : Theme.withA(trayRoot.trayAccent, 0.90))
 
                     Text {
                         id: updateRestartLabel

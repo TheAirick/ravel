@@ -150,6 +150,10 @@ Item {
             return
         host.closeOrganizerPopovers()
         host.cancelActiveSidebarDrag()
+        // Pause the per-Space models before the Loader clears their
+        // bindings. The old board can survive until deferred deletion.
+        if (organizerLoader.item)
+            organizerLoader.item.closing = true
         host.organizerOpen = false
         if (!instant && host.tabManager)
             host.tabManager.focusActiveWebView()

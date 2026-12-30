@@ -63,7 +63,7 @@ Item {
             Layout.fillWidth: true
             Layout.leftMargin: Theme.sidebarPadX
             Layout.rightMargin: Theme.sidebarPadX
-            tabManager: column.board.tabManager
+            tabManager: column.board.closing ? null : column.board.tabManager
             tabFilter: column.board.filterText
             onEssentialDragStarted: (slot, tid, sid, stack, title, fav, gx, gy) =>
                 column.sidebarItem.beginDrag("essential", slot, tid, false, stack, sid, title, fav, gx, gy)
@@ -90,6 +90,7 @@ Item {
             Layout.leftMargin: Theme.sidebarPadX
             Layout.rightMargin: Theme.sidebarPadX
             tabManager: column.board.tabManager
+            modelPaused: column.board.closing
             workspaceId: column.workspaceId
             organizerMode: true
             modelObjectName: "organizerListModel_" + column.workspaceId

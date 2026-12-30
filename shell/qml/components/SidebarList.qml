@@ -13,6 +13,7 @@ Item {
     property var tabManager: null
     property string workspaceId: ""
     property bool organizerMode: false
+    property bool modelPaused: false
     property alias tabFilter: listModel.tabFilter
     property bool deferWorkspaceChanges: false
     property bool arrivingProxyActive: false
@@ -1867,7 +1868,7 @@ Item {
     SidebarListModel {
         id: listModel
         objectName: sidebarList.modelObjectName
-        active: !sidebarList.arrivingProxyActive
+        active: !sidebarList.modelPaused && !sidebarList.arrivingProxyActive
         deferWorkspaceChanges: sidebarList.deferWorkspaceChanges
         tabManager: sidebarList.tabManager
         workspaceId: sidebarList.workspaceId

@@ -10,6 +10,7 @@ FocusScope {
     id: board
     objectName: "spaceOrganizerBoard"
     property var tabManager
+    property bool closing: false
     property Item sidebarItem
     property Item canvas
     property bool sidebarHidden

@@ -250,8 +250,10 @@ Rectangle {
     onUrlChanged: {
         pill._clickRevealed = false
         pill.refreshParts()
+        // The idle label owns display. Keep the transparent editor empty
+        // until focus so background URL changes don't shape the full address.
         if (!urlInput.activeFocus)
-            urlInput.text = pill.editableUrl
+            urlInput.text = ""
         pill.syncRevealState()
     }
     onRevealWantedChanged: pill.syncRevealState()
@@ -815,7 +817,7 @@ Rectangle {
         selectByMouse: true
         maximumLength: 4096
         opacity: pill.editing ? 1.0 : 0.0
-        text: pill.editableUrl
+        text: ""
         property string _lastSafeText: ""
         property bool _pendingKeyInput: false
 
@@ -943,9 +945,7 @@ Rectangle {
 
     onActiveTabIdChanged: {
         pill._clickRevealed = false
-        const wasEditing = urlInput.activeFocus
-        urlInput.text = pill.editableUrl
-        if (wasEditing) {
+        if (urlInput.activeFocus) {
             urlInput.focus = false
             pill.cancelEdit()
         }

@@ -487,7 +487,7 @@ Item {
             anchors.rightMargin: 5
             verticalAlignment: TextInput.AlignVCenter
             color: Theme.textPrimary
-            selectionColor: Theme.withA(Theme.workspaceAccent, 0.35)
+            selectionColor: visible ? Theme.withA(Theme.workspaceAccent, 0.35) : "transparent"
             selectedTextColor: Theme.textPrimary
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontBody

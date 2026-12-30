@@ -7,6 +7,7 @@ import Ravel.Shell
 // notifications with optional inline action buttons; auto-dismisses after 6 s unless told otherwise.
 Item {
     id: toastRoot
+    readonly property color actionAccent: visible ? Theme.workspaceAccent : Theme.accent
 
     property string message: ""
     property bool showing: false
@@ -126,7 +127,7 @@ Item {
                     visible: toastRoot.iconName.length > 0
                     name: toastRoot.iconName.length > 0 ? toastRoot.iconName : "check"
                     opticalSize: 16
-                    color: toastRoot.isInfo ? Theme.workspaceAccent : Theme.danger
+                    color: toastRoot.isInfo ? toastRoot.actionAccent : Theme.danger
                     Layout.alignment: Qt.AlignVCenter
                 }
 
@@ -135,7 +136,7 @@ Item {
                     width: 8
                     height: 8
                     radius: 4
-                    color: toastRoot.isInfo ? Theme.workspaceAccent : Theme.danger
+                    color: toastRoot.isInfo ? toastRoot.actionAccent : Theme.danger
                     Layout.alignment: Qt.AlignVCenter
                 }
 
@@ -162,15 +163,15 @@ Item {
                     Layout.alignment: Qt.AlignVCenter
                     radius: Theme.radiusClose + 1
                     color: primaryActionMouse.containsMouse
-                        ? Theme.withA(Theme.workspaceAccent, 0.24)
-                        : Theme.withA(Theme.workspaceAccent, 0.14)
+                        ? Theme.withA(toastRoot.actionAccent, 0.24)
+                        : Theme.withA(toastRoot.actionAccent, 0.14)
 
                     Text {
                         id: primaryActionText
                         anchors.centerIn: parent
                         textFormat: Text.PlainText
                         text: toastRoot.primaryActionLabel
-                        color: Theme.workspaceAccent
+                        color: toastRoot.actionAccent
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontSmall
                         font.weight: Theme.fontWeightSemiBold

@@ -11,6 +11,7 @@ import Ravel.Shell
 // is non-empty, a clean checkbox row lets the user opt into remembering their choice.
 Item {
     id: promptBar
+    readonly property color buttonAccent: visible ? Theme.workspaceAccent : Theme.accent
 
     property Item backdropSource: null
     property string iconName: ""
@@ -233,12 +234,12 @@ Item {
             height: Theme.favicon - Theme.borderWidth * 2
             radius: Theme.radiusClose
             color: promptBar.rememberChecked
-                ? Theme.withA(Theme.workspaceAccent, 0.24)
+                ? Theme.withA(promptBar.buttonAccent, 0.24)
                 : (rememberMouse.containsMouse ? Theme.fillHover : Theme.fillMuted)
             border.width: Theme.borderWidth
             border.color: rememberToggle.activeFocus
                 ? Theme.focusRing
-                : (promptBar.rememberChecked ? Theme.withA(Theme.workspaceAccent, 0.70) : Theme.stroke)
+                : (promptBar.rememberChecked ? Theme.withA(promptBar.buttonAccent, 0.70) : Theme.stroke)
 
             WonderIcon {
                 anchors.centerIn: parent
@@ -333,12 +334,12 @@ Item {
             color: promptBar.emphasizeDeny
                 ? (allowMouse.containsMouse ? Theme.fillHover : Theme.fillMuted)
                 : (allowMouse.containsMouse
-                    ? Theme.withA(Theme.workspaceAccent, 0.28)
-                    : Theme.withA(Theme.workspaceAccent, 0.18))
+                    ? Theme.withA(promptBar.buttonAccent, 0.28)
+                    : Theme.withA(promptBar.buttonAccent, 0.18))
             border.width: Theme.borderWidth
             border.color: allowBtn.activeFocus
                 ? Theme.focusRing
-                : (promptBar.emphasizeDeny ? Theme.stroke : Theme.withA(Theme.workspaceAccent, 0.55))
+                : (promptBar.emphasizeDeny ? Theme.stroke : Theme.withA(promptBar.buttonAccent, 0.55))
             Keys.onReturnPressed: function(event) {
                 if (!event.isAutoRepeat && promptBar.ready)
                     promptBar.allowClicked()
@@ -403,13 +404,13 @@ Item {
             radius: Theme.radiusButton
             color: promptBar.emphasizeDeny
                 ? (denyMouse.containsMouse
-                    ? Theme.withA(Theme.workspaceAccent, 0.28)
-                    : Theme.withA(Theme.workspaceAccent, 0.18))
+                    ? Theme.withA(promptBar.buttonAccent, 0.28)
+                    : Theme.withA(promptBar.buttonAccent, 0.18))
                 : (denyMouse.containsMouse ? Theme.fillHover : Theme.fillMuted)
             border.width: Theme.borderWidth
             border.color: denyBtn.activeFocus
                 ? Theme.focusRing
-                : (promptBar.emphasizeDeny ? Theme.withA(Theme.workspaceAccent, 0.55) : Theme.stroke)
+                : (promptBar.emphasizeDeny ? Theme.withA(promptBar.buttonAccent, 0.55) : Theme.stroke)
             Keys.onReturnPressed: function(event) {
                 if (!event.isAutoRepeat)
                     promptBar.denyClicked()
