@@ -54,7 +54,7 @@
     {
       "file": "bad-action-values.toml",
       "line": 43,
-      "message": "rewrite must be an address that starts with https://, http:// or {scheme}://. That setting was skipped; the rule still applies.",
+      "message": "rewrite must be an address that starts with https:// or http://. That setting was skipped; the rule still applies.",
       "severity": "warning"
     },
     {

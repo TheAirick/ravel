@@ -407,6 +407,28 @@ fn normalize_url_impl(url: &str, pattern: bool) -> (String, String) {
     if let Some(at) = authority.rfind('@') {
         authority = &authority[at + 1..];
     }
+    if !pattern || !authority.contains('*') {
+        let input = format!("{scheme}://{authority}{}", if pattern { "" } else { &tail });
+        let Ok(mut parsed) = url::Url::parse(&input) else {
+            return Default::default();
+        };
+        let host = parsed
+            .host_str()
+            .unwrap_or_default()
+            .trim_end_matches('.')
+            .to_owned();
+        if host.is_empty() || parsed.port() == Some(0) || parsed.set_host(Some(&host)).is_err() {
+            return Default::default();
+        }
+        if pattern {
+            let base = parsed.as_str().trim_end_matches('/');
+            if tail.is_empty() || tail.starts_with('?') {
+                tail.insert(0, '/');
+            }
+            return (format!("{base}{tail}"), host);
+        }
+        return (parsed.into(), host);
+    }
     let (mut host, raw_port) = if authority.starts_with('[') {
         match authority.find(']') {
             None => (authority.to_owned(), String::new()),
@@ -782,9 +804,7 @@ fn check_download(item: &str, ref_cap: &str) -> Result<String, String> {
 }
 
 fn rewrite_problem(v: &Value) -> Option<String> {
-    let base = format!(
-        "rewrite must be an address that starts with https://, http:// or {{scheme}}://.{SKIPPED}"
-    );
+    let base = format!("rewrite must be an address that starts with https:// or http://.{SKIPPED}");
     let Value::Str(s) = v else {
         return Some(base);
     };
@@ -793,10 +813,17 @@ fn rewrite_problem(v: &Value) -> Option<String> {
         return Some(base);
     }
     let lower = t.to_ascii_lowercase();
-    if !lower.starts_with("https://")
-        && !lower.starts_with("http://")
-        && !t.starts_with("{scheme}://")
-    {
+    if !lower.starts_with("https://") && !lower.starts_with("http://") {
+        return Some(base);
+    }
+    let authority = t
+        .split_once("://")
+        .unwrap()
+        .1
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    if authority.is_empty() || authority.contains('@') || t.contains('\\') {
         return Some(base);
     }
     let mut i = 0usize;
@@ -1825,8 +1852,25 @@ impl Parser {
                     }
                 }
             }
-            if ok && argv[0].trim().is_empty() {
-                ok = false;
+            if ok {
+                let program = argv[0].trim();
+                ok = !program.is_empty()
+                    && !program.contains('{')
+                    && !matches!(
+                        program.rsplit('/').next(),
+                        Some(
+                            "sh" | "bash" | "dash" | "zsh" | "fish" | "python" | "python3" | "env"
+                        )
+                    )
+                    && argv.iter().all(|arg| {
+                        let mut rest = arg.clone();
+                        for token in [
+                            "{url}", "{host}", "{title}", "{file}", "{space}", "{folder}", "{kind}",
+                        ] {
+                            rest = rest.replace(token, "");
+                        }
+                        !rest.contains(['{', '}'])
+                    });
             }
             if !ok {
                 run_st = St::Invalid;

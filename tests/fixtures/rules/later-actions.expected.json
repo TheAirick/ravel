@@ -33,7 +33,7 @@
     },
     {
       "actions": {
-        "rewrite": "{scheme}://old.reddit.com{path}{query}{fragment}"
+        "rewrite": "https://old.reddit.com{path}{query}{fragment}"
       },
       "file": "later-actions.toml",
       "index": 2,

@@ -1,3 +1,5 @@
+#include <QUrl>
+#include <QRegularExpression>
 #include "rules/RulesFile.h"
 
 #include <QDir>
@@ -386,6 +388,34 @@ QString normalizeUrlImpl(QString const& url, bool pattern, QString* hostOut)
     if (at >= 0)
         authority = authority.mid(at + 1);
 
+    if (!pattern || !authority.contains('*')) {
+        // Preserve glob syntax only in patterns. QUrl handles ACE, numeric
+        // IPv4, compressed IPv6 and port parsing on concrete authorities.
+        while (authority.endsWith('.'))
+            authority.chop(1);
+        auto const colon = authority.lastIndexOf(':');
+        if (colon >= 0 && colon > authority.lastIndexOf(']')) {
+            while (authority.lastIndexOf(':') > 0 && authority.at(authority.lastIndexOf(':') - 1) == '.')
+                authority.remove(authority.lastIndexOf(':') - 1, 1);
+        }
+        QUrl parsed(scheme + "://" + authority + (pattern ? QString() : tail), QUrl::StrictMode);
+        if (!parsed.isValid() || parsed.host().isEmpty() || parsed.port() == 0)
+            return {};
+        if (((scheme == "http" || scheme == "ws") && parsed.port() == 80)
+            || ((scheme == "https" || scheme == "wss") && parsed.port() == 443))
+            parsed.setPort(-1);
+        if (hostOut) {
+            *hostOut = parsed.host(QUrl::EncodeUnicode);
+            if (hostOut->contains(':'))
+                *hostOut = "[" + *hostOut + "]";
+        }
+        if (pattern)
+            return parsed.toString(QUrl::FullyEncoded) + ((tail.isEmpty() || tail.startsWith('?')) ? "/" + tail : tail);
+        if (parsed.path().isEmpty())
+            parsed.setPath("/");
+        return parsed.adjusted(QUrl::NormalizePathSegments).toString(QUrl::FullyEncoded);
+    }
+
     QString host;
     QString port;
     if (authority.startsWith(QLatin1Char('['))) {
@@ -563,15 +593,17 @@ QString checkDownload(QString const& item, QString const& ruleRefCap, QString& e
 
 QString rewriteProblem(Value const& v)
 {
-    QString const base = QStringLiteral("rewrite must be an address that starts with https://, http:// or {scheme}://.") + kSkipped;
+    QString const base = QStringLiteral("rewrite must be an address that starts with https:// or http://.") + kSkipped;
     if (v.kind != Value::Kind::Str)
         return base;
     QString const t = v.s.trimmed();
     if (t.isEmpty() || hasWhitespaceOrControl(t))
         return base;
     QString const lower = asciiLower(t);
-    if (!lower.startsWith(QStringLiteral("https://")) && !lower.startsWith(QStringLiteral("http://"))
-        && !t.startsWith(QStringLiteral("{scheme}://")))
+    if (!lower.startsWith(QStringLiteral("https://")) && !lower.startsWith(QStringLiteral("http://")))
+        return base;
+    auto const authority = t.mid(t.indexOf("://") + 3).section(QRegularExpression("[/?#]"), 0, 0);
+    if (authority.isEmpty() || authority.contains('@') || t.contains('\\'))
         return base;
     qsizetype i = 0;
     while (i < t.size()) {
@@ -1408,8 +1440,18 @@ private:
                     argv.append(v.s);
                 }
             }
-            if (ok && argv.first().trimmed().isEmpty())
-                ok = false;
+            if (ok) {
+                static QRegularExpression const allowed(QStringLiteral("\\{(url|host|title|file|space|folder|kind)\\}"));
+                for (auto arg : std::as_const(argv)) {
+                    arg.remove(allowed);
+                    if (arg.contains('{') || arg.contains('}'))
+                        ok = false;
+                }
+                static QStringList const interpreters { "sh", "bash", "dash", "zsh", "fish", "python", "python3", "env" };
+                auto const program = argv.first().trimmed();
+                if (program.isEmpty() || program.contains('{') || interpreters.contains(program.section('/', -1)))
+                    ok = false;
+            }
             if (!ok) {
                 runSt = St::Invalid;
                 addProblem(e->line, Severity::Warning,
