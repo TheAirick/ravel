@@ -411,7 +411,6 @@ inline void resetForTesting()
 inline void restoreHostLimitsForDetachedAppInChild() noexcept
 {
     restoreFileLimitInChild();
-    restoreCoreLimitInChild();
     restoreTerminalSignalsInChild();
 }
 
@@ -434,7 +433,7 @@ inline bool startDetached(
         proc.setWorkingDirectory(workDir);
     if (customEnv)
         proc.setProcessEnvironment(*customEnv);
-    else if (changed())
+    else
         proc.setProcessEnvironment(forHostPrograms());
     if (detachStdio) {
         proc.setStandardInputFile(QProcess::nullDevice());

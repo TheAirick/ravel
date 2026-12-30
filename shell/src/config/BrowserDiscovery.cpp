@@ -1157,60 +1157,9 @@ std::optional<LaunchSpec> BrowserDiscovery::resolveLaunch(
         }
     }
 
-    // Form 4: Multi-token command line (contains whitespace)
-    bool hasWhitespace = false;
-    for (QChar const ch : val) {
-        if (ch.isSpace()) {
-            hasWhitespace = true;
-            break;
-        }
-    }
-    if (hasWhitespace) {
-        QStringList const tokens = QProcess::splitCommand(val);
-        if (tokens.isEmpty())
-            return std::nullopt;
-        QString const prog = findExecutableInDirs(tokens.first(), env.pathDirs);
-        if (prog.isEmpty()
-            || isSelfOrDispatcherProgram(prog, env.selfExecutable)
-            || isShellProgram(prog)
-            || isEnvWrappingShell(prog, tokens.mid(1), env.pathDirs)) {
-            return std::nullopt;
-        }
-        QStringList const rawArgs = tokens.mid(1);
-        for (QString const& arg : rawArgs) {
-            if (argMentionsRavel(arg))
-                return std::nullopt;
-        }
-        QStringList finalArgs;
-        bool replacedUrl = false;
-        for (QString const& arg : rawArgs) {
-            if (arg == QStringLiteral("%u") || arg == QStringLiteral("%U")) {
-                finalArgs.append(url);
-                replacedUrl = true;
-            } else if (arg.contains(QStringLiteral("%u"))) {
-                QString copy = arg;
-                copy.replace(QStringLiteral("%u"), url);
-                finalArgs.append(copy);
-                replacedUrl = true;
-            } else if (arg.contains(QStringLiteral("%U"))) {
-                QString copy = arg;
-                copy.replace(QStringLiteral("%U"), url);
-                finalArgs.append(copy);
-                replacedUrl = true;
-            } else {
-                finalArgs.append(arg);
-            }
-        }
-        if (!replacedUrl)
-            finalArgs.append(url);
-
-        LaunchSpec spec;
-        spec.program = prog;
-        spec.args = finalArgs;
-        spec.displayName = displayNameForProgram(prog);
-        spec.commandPreview = formatCommandPreview(prog, rawArgs);
-        return spec;
-    }
+    // Custom settings name one executable, never a command line.
+    if (std::any_of(val.cbegin(), val.cend(), [](QChar c) { return c.isSpace(); }))
+        return std::nullopt;
 
     // Form 5: Bare executable name resolved on pathDirs
     if (isKnownNonLauncher(val))

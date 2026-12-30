@@ -1,3 +1,4 @@
+#include "config/LocalTrustStore.h"
 #include "HostEnvironmentTest.h"
 #include "actions/ContextActionParser.h"
 #include "actions/ContextActionsManager.h"
@@ -165,6 +166,16 @@ void testTomlParsingSingleAndMulti()
     expect(bad.actions.isEmpty(), QStringLiteral("invalid action rejected"));
 }
 
+void approveFixtureActions(QString const& dir)
+{
+    for (auto const& name : QDir(dir).entryList({ "*.toml" }, QDir::Files)) {
+        auto const file = QDir(dir).filePath(name);
+        auto const read = Ravel::LocalTrustStore::read(file, 65536, dir);
+        for (auto const& action : ContextActionParser::parseToml(read.content, file).actions)
+            Ravel::LocalTrustStore::approve("actions", action.kind + ":" + action.id, file, Ravel::LocalTrustStore::digest(read.rawBytes));
+    }
+}
+
 void testScopeDomainAndInternalPageFiltering()
 {
     ContextAction ytAction;
@@ -175,10 +186,13 @@ void testScopeDomainAndInternalPageFiltering()
     ytAction.command = { QStringLiteral("mpv"), QStringLiteral("{target_url}") };
 
     ContextActionPayload p;
-    p.url = QStringLiteral("https://news.ycombinator.com/item?id=1");
+    p.url = QStringLiteral("https://youtube.com/item?id=1");
     p.linkUrl = QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ");
     p.scopes = { QStringLiteral("link"), QStringLiteral("page") };
     expect(ContextActionParser::matchesContext(ytAction, p), QStringLiteral("matches subdomain www.youtube.com link"));
+    p.url = "https://unrelated.example/";
+    expect(!ContextActionParser::matchesContext(ytAction, p), QStringLiteral("unrelated page cannot use an allowed target"));
+    p.url = "https://youtube.com/";
 
     p.linkUrl = QStringLiteral("https://evil-youtube.com/watch?v=1");
     expect(!ContextActionParser::matchesContext(ytAction, p), QStringLiteral("rejects partial suffix evil-youtube.com"));
@@ -301,7 +315,9 @@ void testUrlValidationAndJsonSizeCap()
 
     // Post-serialization size cap strictly rejects payloads that still exceed maxBytes after text truncation
     ContextActionPayload oversizedUrl;
-    oversizedUrl.url = QStringLiteral("https://example.com/") + QString(20000, QLatin1Char('u'));
+    oversizedUrl.url = QStringLiteral("https://example.com/") + QString(8000, QLatin1Char('u'));
+    oversizedUrl.linkUrl = oversizedUrl.url;
+    oversizedUrl.imageUrl = oversizedUrl.url;
     oversizedUrl.title = QStringLiteral("Long URL");
     QByteArray const tooBigSock = ContextActionParser::buildJsonPayload(oversizedUrl, ContextActionParser::kMaxSocketJsonBytes);
     expect(tooBigSock.isEmpty(),
@@ -438,6 +454,7 @@ void testArgvNonShellInjectionAndStdinJsonDelivery()
     expect(writeTextFile(actionsDir + QStringLiteral("/capture.toml"), toml.toUtf8()), QStringLiteral("wrote capture.toml"));
 
     ContextActionsManager mgr(nullptr);
+    approveFixtureActions(actionsDir);
     mgr.setActionsDirForTesting(actionsDir, false);
     mgr.setSearchPathsForTesting({ binDir });
 
@@ -683,6 +700,7 @@ void testUnixSocketPayloadDelivery()
     expect(writeTextFile(actionsDir + QStringLiteral("/sock.toml"), toml.toUtf8()), QStringLiteral("wrote sock.toml"));
 
     ContextActionsManager mgr(nullptr);
+    approveFixtureActions(actionsDir);
     mgr.setActionsDirForTesting(actionsDir, false);
     expect(mgr.actionNeedsJsonPayload(QStringLiteral("sock-test")),
         QStringLiteral("actionNeedsJsonPayload is true for socket action"));
@@ -711,6 +729,7 @@ void testUnixSocketPayloadDelivery()
     expect(mgr.executeAction(QStringLiteral("sock-test"), payload), QStringLiteral("executeAction started sock-test"));
     expect(waitUntil([&]() { return sockOk && serverDone.load(); }), QStringLiteral("Unix socket received NDJSON payload"));
 
+    ::shutdown(serverFd, SHUT_RDWR);
     serverThread.join();
     ::close(serverFd);
 
@@ -732,6 +751,7 @@ void testUnixSocketPayloadDelivery()
                    .arg(fakeSock)
                    .toUtf8()),
         QStringLiteral("wrote bad-sock.toml"));
+    approveFixtureActions(actionsDir);
     mgr.reload();
 
     bool badSockFailed = false;
@@ -761,6 +781,7 @@ void testUnixSocketPayloadDelivery()
                    .arg(symSock)
                    .toUtf8()),
         QStringLiteral("wrote sym-sock.toml"));
+    approveFixtureActions(actionsDir);
     mgr.reload();
 
     bool symSockFailed = false;
@@ -778,6 +799,7 @@ void testUnixSocketPayloadDelivery()
                    .arg(liveSock2)
                    .toUtf8()),
         QStringLiteral("wrote cap-sock.toml"));
+    approveFixtureActions(actionsDir);
     mgr.reload();
     QVariantMap oversizedSockPayload = payload;
     oversizedSockPayload.insert(QStringLiteral("url"), QStringLiteral("https://example.com/") + QString(20000, QLatin1Char('z')));
@@ -1327,6 +1349,7 @@ void testHostProgramsGetHostEnvironment()
 
     {
         ContextActionsManager mgr(nullptr);
+        approveFixtureActions(actionsDir);
         mgr.setActionsDirForTesting(actionsDir, false);
         mgr.setSearchPathsForTesting({ binDir });
         QVariantMap payload;
@@ -1476,7 +1499,7 @@ void testOpenUrlFallsBackWithoutQtsLauncher()
     expect(HostEnvironment::openUrl(QUrl::fromLocalFile(localFile)), QStringLiteral("openUrl step 2: gio started"));
     expect(waitUntil([&]() { return QFileInfo::exists(dumps + QStringLiteral("/gio")); }), QStringLiteral("openUrl step 2: gio ran"));
     argsAndEnv(QStringLiteral("gio"), args, env);
-    expect(args == QStringList { QStringLiteral("open"), localFile }, QStringLiteral("openUrl step 2: `gio open <file>` (%1)").arg(args.join(QLatin1Char(' '))));
+    expect(args == QStringList { QStringLiteral("open"), QStringLiteral("--"), localFile }, QStringLiteral("openUrl step 2: `gio open -- <file>` (%1)").arg(args.join(QLatin1Char(' '))));
     // The user's own value may be set (nix develop sets __EGL_VENDOR_LIBRARY_DIRS): only Ravel's must not be.
     expect(!env.value(QStringLiteral("LIBGL_DRIVERS_PATH")).startsWith(QStringLiteral("/nix/store/fake-mesa/"))
             && !env.value(QStringLiteral("__EGL_VENDOR_LIBRARY_DIRS")).startsWith(QStringLiteral("/nix/store/fake-mesa/")),
@@ -1580,7 +1603,7 @@ void testEverySpawnPathUsesHostEnvironment()
             } },
         { QStringLiteral("the raw environ"), QRegularExpression(QStringLiteral(R"(\benviron\b)")),
             {
-                { QStringLiteral("src/config/HostEnvironment.h"), 2 },
+                { QStringLiteral("src/config/HostEnvironment.h"), 3 }, // includes startup scrubbing
                 { QStringLiteral("src/verify/VerifyMiniRavelStart.cpp"), 1 }, // --verify-mini-ravel-start: only reads /proc/<pid>/environ
             } },
         { QStringLiteral("QProcess::startDetached (static)"),
@@ -1721,9 +1744,10 @@ void checkHostLimits(QString const& flag, QByteArray const& expected, void (*res
     bool const openedOk = HostEnvironment::openUrl(QUrl(url));
     QByteArray const opened = readBack(openedOut);
     qputenv("PATH", oldPath);
-    expect(openedOk && opened == expected && HostEnvironment::qtLauncherCallsForTesting() == 0,
+    auto const externalLimit = flag == "-c" ? QByteArray("0") : expected;
+    expect(openedOk && opened == externalLimit && HostEnvironment::qtLauncherCallsForTesting() == 0,
         QStringLiteral("openUrl uses xdg-open with ulimit %1 (expected %2, got '%3', Qt launcher calls %4)")
-            .arg(flag, QString::fromLatin1(expected), QString::fromLatin1(opened))
+            .arg(flag, QString::fromLatin1(externalLimit), QString::fromLatin1(opened))
             .arg(HostEnvironment::qtLauncherCallsForTesting()));
 }
 
@@ -1806,6 +1830,7 @@ int main(int argc, char** argv)
 
     // Sandbox RavelConfig completely away from live user ~/.config/ravel.
     QTemporaryDir cfgTmp;
+    qputenv("XDG_STATE_HOME", cfgTmp.path().toUtf8());
     RavelConfig::instance()->setPersistenceEnabled(false);
     RavelConfig::instance()->loadFromPaths(
         cfgTmp.filePath(QStringLiteral("config.toml")),

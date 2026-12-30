@@ -1368,7 +1368,7 @@ int TabManager::openUrlFromSource(QString const& url, bool activate, int sourceT
     if (backgroundAgentSpawn) {
         activate = false;
     } else if (!url.trimmed().isEmpty()
-        && FallbackLauncher::instance()->tryAutoRedirect(url, /*fromNewTab=*/true, sourceTabId, activate, sourceIsPrivate)) {
+        && FallbackLauncher::instance()->tryAutoRedirect(url, /*fromNewTab=*/true, sourceTabId, activate, sourceIsPrivate, askedByPerson)) {
         return -1;
     }
 
@@ -2245,7 +2245,7 @@ void TabManager::navigateActive(QString const& rawUrl)
         ? isTabSandboxedSession(*activeTabForFallback)
         : isWorkspaceSandboxed(m_currentWorkspaceId);
     if (!fallbackCandidate.isEmpty()
-        && FallbackLauncher::instance()->tryAutoRedirect(fallbackCandidate, /*fromNewTab=*/false, m_activeTabId, /*activateNewTab=*/true, activeIsPrivate)) {
+        && FallbackLauncher::instance()->tryAutoRedirect(fallbackCandidate, /*fromNewTab=*/false, m_activeTabId, /*activateNewTab=*/true, activeIsPrivate, /*userActivated=*/true)) {
         return;
     }
     if (m_activeTabId < 0) {

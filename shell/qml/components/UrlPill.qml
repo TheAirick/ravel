@@ -760,7 +760,7 @@ Rectangle {
         objectName: "urlPillContextMenu"
         onMenuItemTriggered: function(actionId) {
             if (actionId === "open-fallback") {
-                FallbackLauncher.openInFallback(pill.url)
+                FallbackLauncher.openInFallback(pill.url, pill.tabManager.isActiveContextSandboxed())
             } else if (actionId === "toggle-fallback-domain") {
                 FallbackLauncher.toggleDomainFallback(pill.url)
             } else if (actionId === "theme-system") {

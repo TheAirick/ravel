@@ -1,3 +1,5 @@
+#include "actions/ContextActionParser.h"
+#include "config/LocalTrustStore.h"
 #include "actions/ContextActionsManager.h"
 #include "config/RavelConfig.h"
 #include "engine/EmbeddedMetadata.h"
@@ -119,6 +121,10 @@ bool runVerifyContextActions(VerifyContext& ctx)
                     }
                 }
 
+                Ravel::ContextActionParser::allowLoopbackForTesting = true;
+                auto const fixture = actionsDir + "/verify-capture.toml";
+                auto const read = Ravel::LocalTrustStore::read(fixture, 65536, actionsDir);
+                Ravel::LocalTrustStore::approve("actions", "command:verify-capture", fixture, Ravel::LocalTrustStore::digest(read.rawBytes));
                 actionsMgr->setActionsDirForTesting(actionsDir, false);
                 actionsMgr->setSearchPathsForTesting({ binDir });
                 config->setActionsEnabled(true);

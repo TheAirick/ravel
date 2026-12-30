@@ -1,3 +1,4 @@
+#include "config/PublicWebUrl.h"
 #include "actions/ContextActionParser.h"
 
 #include "config/FallbackLauncher.h"
@@ -98,7 +99,7 @@ void finalizeDraft(
     if (a.id.isEmpty() && !draft.fromArrayTable && !sourceFile.isEmpty())
         a.id = QFileInfo(sourceFile).completeBaseName().trimmed();
 
-    if (a.id.isEmpty() || TomlLite::hasAsciiControlChars(a.id) || containsNul(a.id)) {
+    if (a.id.isEmpty() || a.id.startsWith("builtin:") || TomlLite::hasAsciiControlChars(a.id) || containsNul(a.id)) {
         outErrors.append(QStringLiteral("%1: missing or invalid action id").arg(tag));
         return;
     }
@@ -369,6 +370,12 @@ struct PlaceholderContext {
         ctx.selectionMarkdown = ContextActionParser::sanitizeMultilineText(
             payload.selectionMarkdown.isEmpty() ? payload.selectionText : payload.selectionMarkdown,
             selectionLimit);
+        if (mode == TemplateMode::Argv) {
+            ctx.selection = ContextActionParser::sanitizeSingleLineText(ctx.selection, selectionLimit);
+            ctx.selectionMarkdown = ContextActionParser::sanitizeSingleLineText(ctx.selectionMarkdown, selectionLimit);
+        } else {
+            ctx.safeTargetUrl.replace("(", "%28").replace(")", "%29");
+        }
         ctx.space = ContextActionParser::sanitizeSingleLineText(payload.space, 128);
         return ctx;
     }
@@ -477,6 +484,7 @@ QVariantMap ContextAction::toVariantMap(bool effectivelyEnabled) const
 ContextActionPayload ContextActionPayload::fromVariantMap(QVariantMap const& map)
 {
     ContextActionPayload p;
+    p.isPrivate = map.value("isPrivate").toBool() || map.value("isSandboxed").toBool();
     p.url = map.value(QStringLiteral("url")).toString();
     if (p.url.isEmpty())
         p.url = map.value(QStringLiteral("pageUrl")).toString();
@@ -552,7 +560,16 @@ bool ContextActionParser::isSafeHttpUrl(QString const& rawUrl, QString& outNorma
     outNormalized.clear();
     if (rawUrl.isEmpty() || containsNul(rawUrl))
         return false;
-    return FallbackLauncher::isLaunchableHttpUrl(rawUrl, outNormalized);
+    if (!FallbackLauncher::isLaunchableHttpUrl(rawUrl, outNormalized))
+        return false;
+    if (allowLoopbackForTesting && QUrl(outNormalized).host() == "127.0.0.1")
+        return true;
+    QString normalized, host, error;
+    if (PublicWebUrl::checkPublicWebUrl(outNormalized, normalized, host, error) != PublicWebCheck::Ok) {
+        outNormalized.clear();
+        return false;
+    }
+    return true;
 }
 
 QString ContextActionParser::sanitizeSingleLineText(QString const& raw, int maxChars)
@@ -667,7 +684,7 @@ ParseActionsResult ContextActionParser::parseToml(QString const& content, QStrin
 
 bool ContextActionParser::matchesContext(ContextAction const& action, ContextActionPayload const& payload)
 {
-    if (!action.enabled)
+    if (!action.enabled || (payload.isPrivate && action.kind != "clipboard"))
         return false;
     if (isBlockedInternalPageUrl(payload.url))
         return false;
@@ -688,23 +705,13 @@ bool ContextActionParser::matchesContext(ContextAction const& action, ContextAct
 
     if (!action.domains.isEmpty()) {
         bool const domainOk = hostMatchesAny(targetHost, action.domains)
-            || hostMatchesAny(pageHost, action.domains);
+            && hostMatchesAny(pageHost, action.domains);
         if (!domainOk)
             return false;
     }
 
-    if (!action.linkDomains.isEmpty()) {
-        // Built-in media tools (mpv / yt-dlp) always show on an actual <video> element,
-        // and show on links/pages only when targeting a known video host.
-        if (!payload.scopes.contains(QStringLiteral("video"))) {
-            QString const linkHost = FallbackLauncher::extractHttpHost(payload.linkUrl);
-            bool const matchesLinkHost = hostMatchesAny(linkHost, action.linkDomains);
-            bool const matchesPageVideoHost = action.scopes.contains(QStringLiteral("page"))
-                && hostMatchesAny(pageHost, action.linkDomains);
-            if (!matchesLinkHost && !matchesPageVideoHost)
-                return false;
-        }
-    }
+    if (!action.linkDomains.isEmpty() && !hostMatchesAny(targetHost, action.linkDomains))
+        return false;
 
     return true;
 }
@@ -712,12 +719,12 @@ bool ContextActionParser::matchesContext(ContextAction const& action, ContextAct
 QString ContextActionParser::resolveTargetUrl(ContextActionPayload const& payload, QStringList const& actionScopes)
 {
     QString norm;
-    if (actionScopes.contains(QStringLiteral("video")) && isSafeHttpUrl(payload.mediaUrl, norm))
-        return norm;
-    if (actionScopes.contains(QStringLiteral("link")) && isSafeHttpUrl(payload.linkUrl, norm))
-        return norm;
-    if (actionScopes.contains(QStringLiteral("image")) && isSafeHttpUrl(payload.imageUrl, norm))
-        return norm;
+    if (actionScopes.contains(QStringLiteral("video")) && !payload.mediaUrl.isEmpty())
+        return isSafeHttpUrl(payload.mediaUrl, norm) ? norm : QString();
+    if (actionScopes.contains(QStringLiteral("link")) && !payload.linkUrl.isEmpty())
+        return isSafeHttpUrl(payload.linkUrl, norm) ? norm : QString();
+    if (actionScopes.contains(QStringLiteral("image")) && !payload.imageUrl.isEmpty())
+        return isSafeHttpUrl(payload.imageUrl, norm) ? norm : QString();
     if (isSafeHttpUrl(payload.linkUrl, norm))
         return norm;
     if (isSafeHttpUrl(payload.mediaUrl, norm))
@@ -793,7 +800,7 @@ bool ContextActionParser::expandArgvTemplate(
             outArgv.clear();
             return false;
         }
-        if (startsWithUntrustedTextPlaceholder && !seenOptionTerminator && expanded.startsWith(QLatin1Char('-'))) {
+        if (startsWithUntrustedTextPlaceholder && !seenOptionTerminator && expanded.trimmed().startsWith(QLatin1Char('-'))) {
             errorOut = QStringLiteral("Blocked option-like argument starting with '-' from page text (use '--' or a flag prefix).");
             outArgv.clear();
             return false;

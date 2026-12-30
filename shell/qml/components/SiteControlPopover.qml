@@ -301,6 +301,7 @@ GlassPopup {
             ? Number(siteControls.tabManager.activeTabId)
             : -1
         return {
+            isPrivate: siteControls.downloadsPrivate,
             pageUrl: url,
             pageTitle: title,
             scopes: ["page"],
@@ -730,7 +731,7 @@ GlassPopup {
                         KeyNavigation.left: splitTile
                         onClicked: {
                             siteControls._suppressFocusReturnOnClose = true
-                            FallbackLauncher.openInFallback(String(siteControls.site.url || ""))
+                            FallbackLauncher.openInFallback(String(siteControls.site.url || ""), siteControls.downloadsPrivate)
                             siteControls.close()
                         }
                     }

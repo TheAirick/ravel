@@ -3083,7 +3083,7 @@ Item {
                 if (!sidebarList.tabManager.requestMoveTabToMiniRavel(targetTabId))
                     sidebarList.tabManager.openInPeekFromSource(targetUrl, targetUrl.length === 0, targetTabId)
             } else if (actionId === "open-in-fallback") {
-                FallbackLauncher.openInFallback(targetUrl)
+                FallbackLauncher.openInFallback(targetUrl, sidebarList.tabManager.isTabInSandboxedSpace(targetTabId))
             } else if (actionId === "toggle-fallback-domain") {
                 FallbackLauncher.toggleDomainFallback(targetUrl)
             } else if (actionId === "essential") {

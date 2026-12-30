@@ -24,6 +24,7 @@ struct ContextAction {
     bool enabled { true };                      // per-action TOML enabled flag
     bool isBuiltin { false };
     QString sourceFile;
+    QByteArray sourceDigest {};
     QString resolvedProgram;
     QString workingDirectory;
 
@@ -31,6 +32,7 @@ struct ContextAction {
 };
 
 struct ContextActionPayload {
+    bool isPrivate { false };
     QString url;
     QString title;
     QString linkUrl;
@@ -61,6 +63,7 @@ public:
 
     static bool isValidScope(QString const& scope);
     static bool isBlockedInternalPageUrl(QString const& rawUrl);
+    static inline bool allowLoopbackForTesting = false;
     static bool isSafeHttpUrl(QString const& rawUrl, QString& outNormalized);
     static QString sanitizeSingleLineText(QString const& raw, int maxChars = 512);
     static QString sanitizeMultilineText(QString const& raw, int maxChars = 200000);

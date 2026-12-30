@@ -446,9 +446,7 @@ void testAllFiveLaunchFormsAndBackgroundThread()
     expect(!s4Bad.has_value(), QStringLiteral("resolveLaunch form 4 rejects shell"));
     auto const s4Good = BrowserDiscovery::resolveLaunch(
         QStringLiteral("flatpak run org.example.Browser --open %u"), testUrl, discovered, env);
-    expect(s4Good.has_value()
-            && s4Good->args == QStringList({ QStringLiteral("run"), QStringLiteral("org.example.Browser"), QStringLiteral("--open"), testUrl }),
-        QStringLiteral("resolveLaunch form 4 splits command and substitutes %u"));
+    expect(!s4Good.has_value(), QStringLiteral("resolveLaunch rejects inline command flags"));
 
     // Form 5: Bare name on PATH
     auto const s5 = BrowserDiscovery::resolveLaunch(QStringLiteral("firefox"), testUrl, discovered, env);

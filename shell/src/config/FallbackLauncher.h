@@ -75,7 +75,7 @@ public:
     // Schedules a low-priority startup warm-up scan 1.5 s after startup idle.
     void scheduleIdleDiscovery();
 
-    Q_INVOKABLE bool openInFallback(QString const& rawUrl);
+    Q_INVOKABLE bool openInFallback(QString const& rawUrl, bool isPrivate = false);
     Q_INVOKABLE bool matchesConfiguredDomain(QString const& rawUrl) const;
     Q_INVOKABLE QString fallbackMatchingDomain(QString const& rawUrl) const;
     Q_INVOKABLE QString hostForUrl(QString const& rawUrl) const;
@@ -92,7 +92,7 @@ public:
         bool fromNewTab = false,
         int sourceTabId = -1,
         bool activateNewTab = true,
-        bool isPrivate = false);
+        bool isPrivate = false, bool userActivated = false);
 
     // Test hooks (override discovery environment so tests use isolated temp XDG dirs and stub
     // scripts and NEVER launch a real visible browser window).
@@ -131,6 +131,9 @@ private:
     quint64 m_discoveryGeneration { 0 };
     QElapsedTimer m_lastDiscoveryElapsed;
     QTimer m_idleDiscoveryTimer;
+    QHash<int, QElapsedTimer> m_redirects;
+    QString m_privateConfirmation;
+    QElapsedTimer m_confirmationTime;
     QString m_bypassUrlOnce;
 };
 

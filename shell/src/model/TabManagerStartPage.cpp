@@ -191,7 +191,7 @@ int TabManager::commitDraft(QString const& rawUrl)
     QString const fallbackCandidate = FallbackLauncher::candidateHttpUrlFromInput(resolvedUrl);
     bool const spaceIsPrivate = isWorkspaceSandboxed(m_currentWorkspaceId);
     if (!fallbackCandidate.isEmpty()
-        && FallbackLauncher::instance()->tryAutoRedirect(fallbackCandidate, /*fromNewTab=*/true, m_draftReturnTabId, /*activateNewTab=*/true, spaceIsPrivate)) {
+        && FallbackLauncher::instance()->tryAutoRedirect(fallbackCandidate, /*fromNewTab=*/true, m_draftReturnTabId, /*activateNewTab=*/true, spaceIsPrivate, /*userActivated=*/true)) {
         cancelDraft();
         return -1;
     }
@@ -229,7 +229,7 @@ int TabManager::openTypedAddress(QString const& url)
     auto const* active = tabById(m_activeTabId);
     if (!active || active->isDraftTab || isInternalUrl(url) || m_startPageState != QLatin1String("none"))
         return commitDraft(url);
-    if (FallbackLauncher::instance()->tryAutoRedirect(url, /*fromNewTab=*/true, m_activeTabId, /*activateNewTab=*/true, isWorkspaceSandboxed(m_currentWorkspaceId)))
+    if (FallbackLauncher::instance()->tryAutoRedirect(url, /*fromNewTab=*/true, m_activeTabId, /*activateNewTab=*/true, isWorkspaceSandboxed(m_currentWorkspaceId), /*userActivated=*/true))
         return -1;
     return createTab(url, /*activate=*/true, newTabInsertIndexForWorkspace(m_currentWorkspaceId), /*skipStartPage=*/true,
         /*askedByPerson=*/true);

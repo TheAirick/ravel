@@ -1,3 +1,7 @@
+#include "config/LocalTrustStore.h"
+#include "config/StrictPath.h"
+#include <QSemaphore>
+#include <QScopeGuard>
 #include "actions/ContextActionsManager.h"
 #include "config/HostEnvironment.h"
 
@@ -64,10 +68,24 @@ QString expandLeadingTilde(QString const& rawPath)
     return rawPath;
 }
 
+QSemaphore actionSlots(4);
+
 bool sendPayloadToUnixSocket(QString const& rawSocketPath, QByteArray const& payload, QString& errorOut)
 {
     QString const expandedPath = expandLeadingTilde(rawSocketPath.trimmed());
-    QByteArray const pathBytes = QFile::encodeName(expandedPath);
+    auto const runtime = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    QFileInfo const target(expandedPath);
+    if (runtime.isEmpty() || !target.isAbsolute() || expandedPath.contains(QChar::Null)
+        || QDir::cleanPath(expandedPath) != expandedPath || target.canonicalFilePath() != expandedPath
+        || expandedPath.startsWith(QDir::cleanPath(runtime) + "/ravel/")) {
+        errorOut = QStringLiteral("Unsafe socket path.");
+        return false;
+    }
+    int const parent = openDirectoryChain(target.absolutePath());
+    if (parent < 0)
+        return false;
+    auto closeParent = qScopeGuard([&] { ::close(parent); });
+    QByteArray const pathBytes = QFile::encodeName(QStringLiteral("/proc/self/fd/%1/").arg(parent) + target.fileName());
     if (pathBytes.isEmpty()) {
         errorOut = QStringLiteral("Socket path is empty.");
         return false;
@@ -282,7 +300,7 @@ bool runCommandWithStdinJson(
         ::close(stderrPipe[1]);
         return false;
     }
-    HostEnvironment::restoreHostLimitsOf(pid); // the user's open-file and core-dump limits, not Ravel's
+    HostEnvironment::restoreFileLimitOf(pid);
 
     ::close(stdinPipe[0]);
     ::close(stderrPipe[1]);
@@ -548,7 +566,7 @@ void ContextActionsManager::rebuildBuiltins()
         mpv.kind = QStringLiteral("command");
         mpv.scopes = { QStringLiteral("video"), QStringLiteral("link") };
         mpv.linkDomains = videoHostPatterns();
-        mpv.command = { mpvPath, QStringLiteral("--no-terminal"), QStringLiteral("{target_url}") };
+        mpv.command = { mpvPath, QStringLiteral("--no-terminal"), QStringLiteral("--"), QStringLiteral("{target_url}") };
         mpv.stdinJson = false;
         mpv.toastMessage = QStringLiteral("Sent to mpv");
         mpv.enabled = true;
@@ -564,7 +582,7 @@ void ContextActionsManager::rebuildBuiltins()
         ytdlp.kind = QStringLiteral("command");
         ytdlp.scopes = { QStringLiteral("video"), QStringLiteral("link") };
         ytdlp.linkDomains = videoHostPatterns();
-        ytdlp.command = { ytdlpPath, QStringLiteral("{target_url}") };
+        ytdlp.command = { ytdlpPath, QStringLiteral("--"), QStringLiteral("{target_url}") };
         ytdlp.stdinJson = false;
         ytdlp.toastMessage = QStringLiteral("Started download with yt-dlp");
         ytdlp.enabled = true;
@@ -606,7 +624,7 @@ void ContextActionsManager::loadCustomActionsFromDisk()
         }
 
         QString const fullPath = dir.filePath(fileName);
-        ReadFileResult const readRes = readRegularFileUtf8(fullPath, ContextActionParser::kMaxActionFileBytes);
+        ReadFileResult const readRes = LocalTrustStore::read(fullPath, ContextActionParser::kMaxActionFileBytes, dirPath);
         if (readRes.status != ReadFileStatus::Ok) {
             m_loadErrors.append(QStringLiteral("%1: %2").arg(fileName, readRes.error));
             continue;
@@ -627,6 +645,12 @@ void ContextActionsManager::loadCustomActionsFromDisk()
             seenIds.insert(action.id);
             if (action.kind == QStringLiteral("command") && !action.command.isEmpty())
                 action.resolvedProgram = resolveCommandExecutable(action.command.first());
+            if (action.kind != "clipboard") {
+                action.sourceDigest = LocalTrustStore::digest(readRes.rawBytes);
+                auto const detail = action.kind == "socket" ? action.socketPath : action.command.join(' ');
+                LocalTrustStore::check("actions", action.kind + ":" + action.id, fullPath, action.sourceDigest,
+                    tr("Allow %1 to send page data to %2. Review %3 first.").arg(action.id, detail, fullPath));
+            }
             m_customActions.append(std::move(action));
         }
     }
@@ -668,6 +692,9 @@ void ContextActionsManager::reload()
 bool ContextActionsManager::isEffectivelyEnabled(ContextAction const& action) const
 {
     if (!action.enabled)
+        return false;
+    if (!action.isBuiltin && action.kind != "clipboard"
+        && !LocalTrustStore::approved("actions", action.kind + ":" + action.id, action.sourceFile, action.sourceDigest))
         return false;
     if (auto* cfg = RavelConfig::instance()) {
         if (!cfg->actionsEnabled())
@@ -781,6 +808,10 @@ bool ContextActionsManager::actionNeedsDomExtraction(QString const& actionId) co
 void ContextActionsManager::setActionEnabled(QString const& actionId, bool enabled)
 {
     if (auto* cfg = RavelConfig::instance()) {
+        auto const action = findActionById(actionId);
+        if (enabled && action && !action->isBuiltin && action->kind != "clipboard"
+            && !LocalTrustStore::approve("actions", action->kind + ":" + actionId, action->sourceFile, action->sourceDigest))
+            return;
         cfg->setActionDisabled(actionId, !enabled);
         emit actionsChanged();
     }
@@ -799,12 +830,20 @@ bool ContextActionsManager::executeAction(QString const& actionId, QVariantMap c
         return false;
     }
 
+    if (!action.isBuiltin && action.kind != "clipboard") {
+        // Revalidate the cached, parsed bytes before dispatch, even during the watcher debounce.
+        auto const file = LocalTrustStore::read(action.sourceFile, ContextActionParser::kMaxActionFileBytes, actionsDirPath());
+        if (file.status != ReadFileStatus::Ok || LocalTrustStore::digest(file.rawBytes) != action.sourceDigest)
+            return false;
+    }
     ContextActionPayload const payload = ContextActionPayload::fromVariantMap(payloadMap);
     if (ContextActionParser::isBlockedInternalPageUrl(payload.url)) {
         emit actionFailed(action.id, action.label, QStringLiteral("Web actions are disabled on internal pages."));
         return false;
     }
 
+    if (!ContextActionParser::matchesContext(action, payload))
+        return false;
     if (action.kind == QStringLiteral("clipboard"))
         return executeClipboardAction(action, payload);
     if (action.kind == QStringLiteral("socket"))
@@ -872,7 +911,7 @@ bool ContextActionsManager::executeCommandAction(ContextAction const& action, Co
         QString const workDir = (!action.workingDirectory.isEmpty() && QDir(action.workingDirectory).exists())
             ? action.workingDirectory
             : QString();
-        if (!HostEnvironment::startDetached(program, args, workDir)) {
+        if (!HostEnvironment::startDetachedExternalApp(program, args, workDir)) {
             emit actionFailed(action.id, action.label, QStringLiteral("Failed to launch %1.").arg(action.label));
             return false;
         }
@@ -889,7 +928,10 @@ bool ContextActionsManager::executeCommandAction(ContextAction const& action, Co
     QString const actionLabel = action.label;
 
     QPointer<ContextActionsManager> self(this);
+    if (!actionSlots.tryAcquire())
+        return false;
     std::thread([self, program, args, jsonBytes, actionId, actionLabel, successToast]() {
+        auto release = qScopeGuard([] { actionSlots.release(); });
         QString runErr;
         bool const ok = runCommandWithStdinJson(program, args, jsonBytes, kCommandTimeoutMs, runErr);
         if (auto* app = QCoreApplication::instance()) {
@@ -925,7 +967,10 @@ bool ContextActionsManager::executeSocketAction(ContextAction const& action, Con
         : QStringLiteral("Sent to %1").arg(action.label);
 
     QPointer<ContextActionsManager> self(this);
+    if (!actionSlots.tryAcquire())
+        return false;
     std::thread([self, sockPath, jsonBytes, actionId, actionLabel, successToast]() {
+        auto release = qScopeGuard([] { actionSlots.release(); });
         QString err;
         bool const ok = sendPayloadToUnixSocket(sockPath, jsonBytes, err);
         if (auto* app = QCoreApplication::instance()) {
@@ -954,9 +999,7 @@ bool ContextActionsManager::openActionsFolder()
 
     // Seed a helpful README and commented .toml.example if the folder is empty.
     if (dir.entryList(QDir::Files | QDir::NoDotAndDotDot).isEmpty()) {
-        QFile readme(dir.filePath(QStringLiteral("README.txt")));
-        if (readme.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-            readme.write(
+        SafeStateFile::write(dir.filePath(QStringLiteral("README.txt")),
                 "Ravel Right-Click Actions\n"
                 "=========================\n\n"
                 "Add any *.toml file in this folder to create custom right-click actions.\n"
@@ -967,13 +1010,9 @@ bool ContextActionsManager::openActionsFolder()
                 "selection_text, selection_markdown, page_markdown, image_url, media_url, space,\n"
                 "and optional embedded OpenGraph/meta/canonical/JSON-LD metadata on web pages).\n"
                 "Tip: place \"--\" before text placeholders like \"{title}\" or \"{selection}\"\n"
-                "so page text starting with '-' is never treated as a command flag.\n");
-            readme.close();
-        }
+                "so page text starting with '-' is never treated as a command flag.\n", true);
 
-        QFile example(dir.filePath(QStringLiteral("example.toml.example")));
-        if (example.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-            example.write(
+        SafeStateFile::write(dir.filePath(QStringLiteral("example.toml.example")),
                 "# Rename to *.toml to enable. Multiple [[action]] entries are supported.\n"
                 "\n"
                 "[[action]]\n"
@@ -992,9 +1031,7 @@ bool ContextActionsManager::openActionsFolder()
                 "# scopes = [\"page\", \"link\", \"selection\"]\n"
                 "# command = [\"runic\", \"library\", \"save\", \"--json\"]\n"
                 "# stdin_json = true\n"
-                "# enabled = true\n");
-            example.close();
-        }
+                "# enabled = true\n", true);
     }
 
     updateFileWatchers();

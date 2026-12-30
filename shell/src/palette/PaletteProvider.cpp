@@ -1255,7 +1255,7 @@ QVariantMap PaletteProvider::execute(QString const& itemId)
             QString const activeUrl = m_tabManager ? m_tabManager->activeUrl().trimmed() : QString();
             if (activeUrl.isEmpty())
                 return makeExecResult(false, trimmed, target, QStringLiteral("No active web page to launch"));
-            bool const ok = fb && fb->openInFallback(activeUrl);
+            bool const ok = fb && fb->openInFallback(activeUrl, m_tabManager && m_tabManager->isWorkspaceSandboxed(m_tabManager->activeWorkspaceId()));
             return makeExecResult(
                 ok,
                 trimmed,

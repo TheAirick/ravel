@@ -138,6 +138,7 @@ PopoverCard {
     function openFor(webView, ctx) {
         if (!webView || !ctx)
             return
+        ctx.isPrivate = Boolean(webView.privateSession)
         var items = buildItems(ctx)
         if (!items || items.length === 0)
             return
@@ -170,6 +171,7 @@ PopoverCard {
             ? String(menu.mini.activeSpaceName || "Default")
             : ((tm && tm.activeWorkspaceName) ? String(tm.activeWorkspaceName) : "Default")
         var basePayload = {
+            isPrivate: Boolean(ctx.isPrivate || !view || view.privateSession),
             url: pageUrl,
             title: String((ctx && ctx.pageTitle) || ""),
             link_url: linkUrl,
@@ -198,7 +200,8 @@ PopoverCard {
                     if (needsEmbedded && extracted.embedded && typeof extracted.embedded === "object")
                         basePayload.embedded = extracted.embedded
                 }
-                ContextActionsManager.executeAction(customActionId, basePayload)
+                if (view && !view.privateSession && String(view.url) === pageUrl)
+                    ContextActionsManager.executeAction(customActionId, basePayload)
             }, Number((ctx && ctx.x !== undefined) ? ctx.x : -1), Number((ctx && ctx.y !== undefined) ? ctx.y : -1), needsEmbedded)
         } else {
             ContextActionsManager.executeAction(customActionId, basePayload)
@@ -298,7 +301,7 @@ PopoverCard {
         } else if (actionId === "web:reload" && view && view.reload) {
             view.reload()
         } else if (actionId === "web:open-fallback" && isHttpUrl(pageUrl)) {
-            FallbackLauncher.openInFallback(pageUrl)
+            FallbackLauncher.openInFallback(pageUrl, Boolean(ctx.isPrivate || !view || view.privateSession))
         } else if (actionId.indexOf("action:") === 0) {
             executeContextAction(actionId.slice("action:".length), ctx, view)
         }

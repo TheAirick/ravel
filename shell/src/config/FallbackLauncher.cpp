@@ -46,7 +46,7 @@ bool FallbackLauncher::isLaunchableHttpUrl(QString const& rawUrl, QString& outNo
 {
     outNormalized.clear();
     QString const trimmed = rawUrl.trimmed();
-    if (trimmed.isEmpty() || trimmed.startsWith(QLatin1Char('-')) || TomlLite::hasAsciiControlChars(trimmed))
+    if (rawUrl.toUtf8().size() > 8192 || trimmed.isEmpty() || trimmed.startsWith(QLatin1Char('-')) || TomlLite::hasAsciiControlChars(trimmed))
         return false;
 
     // FIX-04 (DIFF-04 / FALLBACK-02): Reject backslashes in authority before parsing so
@@ -80,7 +80,7 @@ bool FallbackLauncher::isLaunchableHttpUrl(QString const& rawUrl, QString& outNo
         return false;
 
     QString const encoded = url.toString(QUrl::FullyEncoded);
-    if (encoded.isEmpty() || encoded.startsWith(QLatin1Char('-')) || TomlLite::hasAsciiControlChars(encoded))
+    if (encoded.size() > 8192 || encoded.isEmpty() || encoded.startsWith(QLatin1Char('-')) || TomlLite::hasAsciiControlChars(encoded))
         return false;
 
     outNormalized = encoded;
@@ -326,8 +326,25 @@ QString FallbackLauncher::resolvedBrowserName() const
     return spec.has_value() ? spec->displayName : QString();
 }
 
-bool FallbackLauncher::openInFallback(QString const& rawUrl)
+bool FallbackLauncher::openInFallback(QString const& rawUrl, bool isPrivate)
 {
+    if (isPrivate) {
+        QString url;
+        if (!isLaunchableHttpUrl(rawUrl, url))
+            return false;
+        if (!m_confirmationTime.isValid() || m_confirmationTime.hasExpired(5000) || m_privateConfirmation != url) {
+            m_privateConfirmation = url;
+            m_confirmationTime.start();
+            QTimer::singleShot(5001, this, [this] {
+                if (m_confirmationTime.hasExpired(5000))
+                    m_privateConfirmation.clear();
+            });
+            emit fallbackFailed(tr("This link will leave private browsing. Choose Open in Fallback Browser again to continue."));
+            return false;
+        }
+        m_privateConfirmation.clear();
+        m_confirmationTime.invalidate();
+    }
     return launchInternal(rawUrl, /*wasAutoRedirect=*/false, /*fromNewTab=*/false, /*sourceTabId=*/-1, /*activateNewTab=*/true);
 }
 
@@ -363,11 +380,11 @@ bool FallbackLauncher::tryAutoRedirect(
     bool fromNewTab,
     int sourceTabId,
     bool activateNewTab,
-    bool isPrivate)
+    bool isPrivate, bool userActivated)
 {
     // FIX-04 (L3-04 / L4-64): Never auto-redirect a Private/Sandboxed Space URL out into an
     // external non-sandboxed fallback browser.
-    if (isPrivate)
+    if (isPrivate || !userActivated)
         return false;
 
     auto const* cfg = RavelConfig::instance();
@@ -386,6 +403,10 @@ bool FallbackLauncher::tryAutoRedirect(
     if (!matchesConfiguredDomain(normalized))
         return false;
 
+    m_redirects.removeIf([](auto const& it) { return it.value().hasExpired(2000); });
+    if (m_redirects.contains(sourceTabId))
+        return false;
+    m_redirects[sourceTabId].start();
     return launchInternal(normalized, /*wasAutoRedirect=*/true, fromNewTab, sourceTabId, activateNewTab);
 }
 
@@ -414,7 +435,7 @@ bool FallbackLauncher::launchInternal(
         return false;
     }
 
-    bool const started = HostEnvironment::startDetached(spec->program, spec->args);
+    bool const started = HostEnvironment::startDetachedExternalApp(spec->program, spec->args);
     if (!started) {
         emit fallbackFailed(
             QStringLiteral("Failed to launch %1.").arg(spec->displayName));
