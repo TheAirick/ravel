@@ -680,7 +680,8 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
             }
         };
         auto loadAndReady = [&](int tabId, QString const& url) -> RavelWebViewItem* {
-            tabMgr->activateTab(tabId);
+            if (!tabMgr->activateTab(tabId) || tabMgr->activeTabId() != tabId)
+                return nullptr;
             RavelWebViewItem* view = nullptr;
             waitUntil([&]() {
                 view = tabMgr->webViewForTab(tabId);
@@ -1288,12 +1289,25 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
             bool agentTabOk = false;
             bool agentTabStayed = false;
             if (auto* v2 = loadAndReady(pinTab, ipBase + QStringLiteral("/cross"))) {
+                // Exercise routing after the network policy has admitted both
+                // ends of this local link. Never grant access to other sites.
+                QString const space = tabMgr->activeWorkspaceId();
+                config->setSpaceAutomationTrust(space, QStringLiteral("full-control"));
+                config->setSpaceAutomationAllowAuth(space, true);
+                config->setSpaceAutomationAllowedDomains(space, { QStringLiteral("127.0.0.1"), QStringLiteral("localhost") });
+                config->setAutomationEnabled(true);
                 tabMgr->setTabAgentActive(pinTab, true);
                 clickViewport(v2);
-                agentTabStayed = waitUntil([&]() { return v2->url().startsWith(localBase + QStringLiteral("/dest")); }, 5000);
+                agentTabStayed = waitUntil([&]() {
+                    return v2->committedUrl() == localBase + QStringLiteral("/dest") && !v2->isLoading();
+                }, 5000);
                 pumpMs(200);
-                agentTabOk = agentTabStayed && !peekActive();
+                agentTabOk = agentTabStayed && tabMgr->isTabAgentActive(pinTab) && !peekActive() && !linkWindow();
                 tabMgr->setTabAgentActive(pinTab, false);
+                config->setAutomationEnabled(false);
+                config->setSpaceAutomationAllowedDomains(space, {});
+                config->setSpaceAutomationAllowAuth(space, false);
+                config->setSpaceAutomationTrust(space, QStringLiteral("off"));
             }
             check(enterOk && agentTabOk,
                 QStringLiteral("24.agent-enter-and-agent-tab-never-route"),
@@ -1303,6 +1317,21 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
         } else {
             check(false, QStringLiteral("24.agent-enter-load-ready"));
         }
+
+        // ESS-01: a shared Essential cannot be shown or activated in a
+        // Sandboxed Space. Check the refusal before returning to its own
+        // Space for each real click. Never drive a hidden web view.
+        auto essentialAfterSandbox = [&](QString const& url) -> RavelWebViewItem* {
+            auto* grid = rootObj->findChild<QQuickItem*>(QStringLiteral("essentialsGrid"));
+            int const previous = tabMgr->activeTabId();
+            if (!grid || tabMgr->activeWorkspaceId() != sbWs || grid->property("count").toInt() != 0
+                || tabMgr->activateTab(essTab) || tabMgr->activeTabId() != previous
+                || tabMgr->activeWorkspaceId() != sbWs || peekActive() || linkWindow())
+                return nullptr;
+            if (!tabMgr->switchWorkspace(QStringLiteral("default")) || grid->property("count").toInt() < 1)
+                return nullptr;
+            return loadAndReady(essTab, url);
+        };
 
         // 25. RAV-120: Context menu "Open Link in Mini Ravel" from a Sandboxed Space keeps the
         // Space's private session alongside a normal Mini Ravel and Open as tab (Ctrl+O)
@@ -1660,9 +1689,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                         .arg(popLoaded).arg(popWs).arg(popPriv).arg(popTitle));
             }
 
-            // 28. RAV-120 review note: Right-clicking a link in an Essential tab while a Sandboxed
-            // Space is active opens a normal non-private Mini Ravel labelled with the default shared
-            // Space (not the Sandboxed Space).
+            // 28. After leaving the sandbox the Essential's context menu uses shared logins.
             {
                 tabMgr->switchWorkspace(sbWs);
                 pumpMs(120);
@@ -1673,7 +1700,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                 QString essActSpace;
                 QString essTitle;
                 if (webCanvas && webContextMenu) {
-                    if (auto* ev = loadAndReady(essTab, ipBase + QStringLiteral("/cross-cookie"))) {
+                    if (auto* ev = essentialAfterSandbox(ipBase + QStringLiteral("/cross-cookie"))) {
                         essLoaded = true;
                         triggerContextOpenLinkPeek(ev, essTab, localBase + QStringLiteral("/read-cookie"));
                         essPeekOpened = waitUntil([&]() {
@@ -1696,7 +1723,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                         && essActSpace == QStringLiteral("default")
                         && essTitle.contains(QStringLiteral("rav113=normal_secret"))
                         && !essTitle.contains(QStringLiteral("rav120=sandbox_only")),
-                    QStringLiteral("28.essential-context-menu-peek-in-sandboxed-space"),
+                    QStringLiteral("28.essential-context-menu-peek-after-sandboxed-space"),
                     QStringLiteral("loaded=%1 opened=%2 priv=%3 src=%4 act=%5 title=%6")
                         .arg(essLoaded).arg(essPeekOpened).arg(essPeekPriv)
                         .arg(essSrcSpace, essActSpace, essTitle));
@@ -1704,7 +1731,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
             }
 
             // 29. RAV-120 / RAV-86: Essentials right-click menu includes "Open in Mini Ravel"
-            // (hidden when peekEnabled=false), opens a normal non-sandboxed Mini Ravel even from
+            // (hidden when peekEnabled=false), opens a normal non-sandboxed Mini Ravel after leaving
             // a Sandboxed Space, and the tab right-click menu uses "Open in Mini Ravel" (not Peek).
             {
                 tabMgr->switchWorkspace(sbWs);
@@ -1732,7 +1759,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                 QString essPageTitle29;
                 QString essWinTitle29;
                 if (essGrid && essMenu) {
-                    if (loadAndReady(essTab, localBase + QStringLiteral("/read-cookie"))) {
+                    if (essentialAfterSandbox(localBase + QStringLiteral("/read-cookie"))) {
                         essLoaded29 = true;
                         pumpMs(80);
                         QMetaObject::invokeMethod(essGrid, "openTileContextMenu",
@@ -1789,6 +1816,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                     }
                 }
 
+                tabMgr->switchWorkspace(sbWs);
                 QString tabMenuLabel;
                 if (sidebarList && tabCtxMenu) {
                     QMetaObject::invokeMethod(sidebarList, "openTabContextMenu",
@@ -1830,8 +1858,8 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
 
         // 29. RAV-120 (Symptom 1 + Symptom 2 in Sandboxed Space): Gmail-like Essential links
         // (target=_blank via 302 and meta/JS redirects, window.open noopener, ordinary in-tab
-        // 302 redirect, same-site target=_blank, and blank-then-navigate opener popup) while a
-        // Sandboxed Space with an active tab is current must open with shared logins (never
+        // 302 redirect, same-site target=_blank, and blank-then-navigate opener popup) after leaving
+        // a Sandboxed Space with an active tab must open with shared logins (never
         // sandboxed, never dropped, never jumping to the Sandboxed Space's unrelated tab).
         {
             config->setPeekEnabled(true);
@@ -1839,7 +1867,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
             config->setPeekTabLinks(QStringLiteral("normal"));
             config->flushPendingWrites();
 
-            auto runEssentialMiniRavelInSandboxed = [&](QString const& route,
+            auto runEssentialAfterSandbox = [&](QString const& route,
                                                         QString const& expectedUrlPrefix,
                                                         bool expectCookie,
                                                         QString& detailOut) -> bool {
@@ -1847,7 +1875,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                 tabMgr->switchWorkspace(sbWs);
                 tabMgr->activateTab(sbTab);
                 pumpMs(100);
-                auto* ev = loadAndReady(essTab, ipBase + route);
+                auto* ev = essentialAfterSandbox(ipBase + route);
                 if (!ev) {
                     detailOut = QStringLiteral("not-ready");
                     return false;
@@ -1888,20 +1916,20 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
             };
 
             QString d302, dMeta, dNoopRedir, dNoopDirect, dInTab, dSameBlank;
-            bool const ok302 = runEssentialMiniRavelInSandboxed(
+            bool const ok302 = runEssentialAfterSandbox(
                 QStringLiteral("/gmail-blank-redirect"), localBase + QStringLiteral("/read-cookie"), true, d302);
-            bool const okMeta = runEssentialMiniRavelInSandboxed(
+            bool const okMeta = runEssentialAfterSandbox(
                 QStringLiteral("/gmail-blank-meta-redirect"), localBase + QStringLiteral("/read-cookie"), true, dMeta);
-            bool const okNoopRedir = runEssentialMiniRavelInSandboxed(
+            bool const okNoopRedir = runEssentialAfterSandbox(
                 QStringLiteral("/gmail-window-open-noopener"), localBase + QStringLiteral("/read-cookie"), true, dNoopRedir);
-            bool const okNoopDirect = runEssentialMiniRavelInSandboxed(
+            bool const okNoopDirect = runEssentialAfterSandbox(
                 QStringLiteral("/gmail-window-open-noopener-direct"), localBase + QStringLiteral("/read-cookie"), true, dNoopDirect);
-            bool const okInTab = runEssentialMiniRavelInSandboxed(
+            bool const okInTab = runEssentialAfterSandbox(
                 QStringLiteral("/gmail-intab-redirect"), localBase + QStringLiteral("/read-cookie"), true, dInTab);
-            bool const okSameBlank = runEssentialMiniRavelInSandboxed(
+            bool const okSameBlank = runEssentialAfterSandbox(
                 QStringLiteral("/same-blank"), ipBase + QStringLiteral("/same-dest"), false, dSameBlank);
 
-            // Opener-linked blank-then-navigate popup from Essential while in Sandboxed Space:
+            // Opener-linked blank-then-navigate popup from Essential after leaving a Sandboxed Space:
             // opens with shared logins (either in Mini Ravel or in default shared Space), never
             // drops the page and never jumps back to sbTab.
             bool okBlankThenNav = false;
@@ -1911,7 +1939,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                 tabMgr->switchWorkspace(sbWs);
                 tabMgr->activateTab(sbTab);
                 pumpMs(100);
-                if (auto* ev = loadAndReady(essTab, ipBase + QStringLiteral("/gmail-window-open-blank-then-nav"))) {
+                if (auto* ev = essentialAfterSandbox(ipBase + QStringLiteral("/gmail-window-open-blank-then-nav"))) {
                     QSet<int> const idsBefore = currentTabIds();
                     bool jumpedToSbTab = false;
                     auto const activeConn = QObject::connect(tabMgr, &TabManager::activeTabChanged, tabMgr, [&]() {
@@ -1970,7 +1998,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
             }
 
             check(ok302 && okMeta && okNoopRedir && okNoopDirect && okInTab && okSameBlank && okBlankThenNav,
-                QStringLiteral("29.essential-gmail-redirect-and-noopener-in-sandboxed-space"),
+                QStringLiteral("29.essential-gmail-redirect-and-noopener-after-sandboxed-space"),
                 QStringLiteral("302(%1) meta(%2) noopRedir(%3) noopDir(%4) inTab(%5) sameBlank(%6) blankNav(%7)")
                     .arg(d302, dMeta, dNoopRedir, dNoopDirect, dInTab, dSameBlank, dBlankThenNav));
         }
@@ -2329,7 +2357,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
         }
 
         // 31. RAV-120: With new-tab Mini Ravel switch off, an Essential target=_blank
-        // link while in a Sandboxed Space opens a normal tab in the shared Space (never sandboxed,
+        // link after leaving a Sandboxed Space opens a normal tab in the shared Space (never sandboxed,
         // never jumping to sbTab). With setting on, middle-click opens a background tab in the
         // shared Space without leaving the Essential or jumping to sbTab.
         {
@@ -2343,7 +2371,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
 
             bool okSettingOff = false;
             QString dSettingOff;
-            if (auto* ev = loadAndReady(essTab, ipBase + QStringLiteral("/gmail-blank-redirect"))) {
+            if (auto* ev = essentialAfterSandbox(ipBase + QStringLiteral("/gmail-blank-redirect"))) {
                 QSet<int> const idsBefore = currentTabIds();
                 bool jumpedToSbTab = false;
                 auto const activeConn = QObject::connect(tabMgr, &TabManager::activeTabChanged, tabMgr, [&]() {
@@ -2389,7 +2417,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
 
             bool okMiddleClick = false;
             QString dMiddleClick;
-            if (auto* ev = loadAndReady(essTab, ipBase + QStringLiteral("/cross-cookie"))) {
+            if (auto* ev = essentialAfterSandbox(ipBase + QStringLiteral("/cross-cookie"))) {
                 QSet<int> const idsBefore = currentTabIds();
                 bool jumpedToSbTab = false;
                 auto const activeConn = QObject::connect(tabMgr, &TabManager::activeTabChanged, tabMgr, [&]() {
@@ -2412,7 +2440,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                 QString const title = nv ? nv->title() : QString();
                 okMiddleClick = spawned && !peekActive() && !jumpedToSbTab && nt != nullptr && !isPriv
                     && nt->workspaceId == QStringLiteral("default")
-                    && tabMgr->activeWorkspaceId() == sbWs
+                    && tabMgr->activeWorkspaceId() == QStringLiteral("default")
                     && tabMgr->activeTabId() == essTab
                     && title.contains(QStringLiteral("rav113=normal_secret"))
                     && !title.contains(QStringLiteral("rav120=sandbox_only"));
@@ -2427,7 +2455,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
             }
 
             check(okSettingOff && okMiddleClick,
-                QStringLiteral("31.essential-setting-off-and-middle-click-in-sandboxed-space"),
+                QStringLiteral("31.essential-setting-off-and-middle-click-after-sandboxed-space"),
                 QStringLiteral("settingOff(%1) middleClick(%2)").arg(dSettingOff, dMiddleClick));
         }
 
