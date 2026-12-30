@@ -1,6 +1,7 @@
 #include "automation/AuthReadService.h"
 
 #include "automation/AuthReadPolicy.h"
+#include "automation/NetworkRequestDecision.h"
 #include "config/RavelConfig.h"
 #include "engine/AgentSessionGate.h"
 #include "engine/ContentBlockerBridge.h"
@@ -124,7 +125,7 @@ struct AuthReadService::ActiveJob {
     QElapsedTimer elapsedTimer;
     OwnPtr<WebView::HeadlessWebView> view;
     // Gets the value of each script run with runScript(), while the job lasts.
-    std::shared_ptr<int> networkLifetime = std::make_shared<int>();
+    std::shared_ptr<QObject> networkLifetime = std::make_shared<QObject>();
     std::shared_ptr<std::function<void(Optional<AK::String>)>> onScriptResult;
     QTimer* timeoutTimer { nullptr };
     QTimer* graceTimer { nullptr };
@@ -785,23 +786,34 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
         });
     }
     // RequestServer waits for this decision before consulting the cookie jar.
-    jobPtr->view->on_allow_network_request = [this, jobPtr, guard = std::weak_ptr(jobPtr->networkLifetime)](URL::URL const& url, ByteString const& type) {
+    jobPtr->view->on_allow_network_request = [this, jobPtr, guard = std::weak_ptr(jobPtr->networkLifetime)](URL::URL const& url, ByteString const& type, Function<void(bool)> decide) {
         if (guard.expired() || jobPtr->finished || !m_config || !m_config->automationEnabled())
-            return false;
+            return decide(false);
         QString target = qstring_from_ak_string(url.serialize());
         if (type == "main_frame"sv && !evaluateNavigationTarget(jobPtr, target))
-            return false;
+            return decide(false);
         if (target.startsWith(QStringLiteral("wss://")))
             target.replace(0, 3, QStringLiteral("https"));
         else if (target.startsWith(QStringLiteral("ws://")))
             target.replace(0, 2, QStringLiteral("http"));
         QString normalized;
         QString host;
-        return AuthReadPolicy::validateAuthHttpUrl(target, normalized, host)
-            && (!jobPtr->startedHttps || normalized.startsWith(QStringLiteral("https://")))
-            && AuthReadPolicy::hostMatchesAllowlist(host, jobPtr->allowedDomains)
-            && AuthReadPolicy::hostMatchesAllowlist(host, m_config->spaceAutomationAllowedDomains(jobPtr->spaceId))
-            && AuthReadPolicy::spaceAllowsLiveHost(m_config, jobPtr->spaceId, jobPtr->spaceName, host);
+        if (!AuthReadPolicy::validateAuthHttpUrl(target, normalized, host)
+            || (jobPtr->startedHttps && !normalized.startsWith(QStringLiteral("https://")))
+            || !AuthReadPolicy::hostMatchesAllowlist(host, jobPtr->allowedDomains))
+            return decide(false);
+
+        decideNetworkRequest(jobPtr->networkLifetime.get(), [this, guard, jobPtr, host](QString& pendingHost, bool) {
+            if (guard.expired() || jobPtr->finished || !m_config || !m_config->automationEnabled()
+                || !AuthReadPolicy::hostMatchesAllowlist(host, m_config->spaceAutomationAllowedDomains(jobPtr->spaceId)))
+                return false;
+            bool pending = false;
+            bool const allowed = AuthReadPolicy::spaceAllowsLiveHost(m_config, jobPtr->spaceId, jobPtr->spaceName,
+                host, AuthReadPolicy::LiveHostCheck::Resolve, &pending);
+            if (pending)
+                pendingHost = host;
+            return allowed;
+        }, std::move(decide));
     };
 
     // S3: Auto-dismiss JS modal dialogs and refuse external prompts immediately so offscreen reads never hang.

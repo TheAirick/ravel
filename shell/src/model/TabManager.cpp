@@ -1360,8 +1360,8 @@ int TabManager::openUrlFromSource(QString const& url, bool activate, int sourceT
                     if (tab.agentOpened && tab.workspaceId == src->workspaceId)
                         ++count;
                 }
-                if (count >= 8 || src->agentPaused || src->agentTakenOver || !src->webView
-                    || (!url.isEmpty() && !src->webView->allowsAgentRequest(url)))
+                if (count >= 8 || src->agentTakenOver || !src->webView
+                    || (!url.isEmpty() && !src->webView->allowsAgentRequest(url, RavelWebViewItem::AgentRequest::Popup)))
                     return -1;
             }
             sourceIsEssential = src->isEssential;

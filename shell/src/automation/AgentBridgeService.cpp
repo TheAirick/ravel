@@ -1366,6 +1366,9 @@ void AgentBridgeService::setTabManager(TabManager* tabManager)
                 return;
             }
             removeTabFromLiveOrder(tabId);
+            // Invalidate a picker even after its reply has been queued.
+            if (auto* view = m_tabManager->webViewForTab(tabId))
+                view->disarmAgentFilePicker();
             // S3: Immediately cancel all in-flight/queued ops & JS evals on this tab when user clicks Pause!
             cancelOpsForTab(
                 tabId,
@@ -1525,23 +1528,42 @@ void AgentBridgeService::syncConsoleCaptureForTab(int tabId)
     RavelConfig* cfg = effectiveConfig();
     auto const* ws = m_tabManager->workspaceById(tab->workspaceId);
     QString const wsName = ws ? ws->name : tab->workspaceId;
-    view->setAgentNetworkPolicy([self = QPointer(this), tabId](QString url) {
+    using Request = RavelWebViewItem::AgentRequest;
+    view->setAgentNetworkPolicy([self = QPointer(this), bound = QPointer(view), tabId, space = tab->workspaceId](QString url, Request kind, QString& pendingHost) {
         auto* tabs = self ? self->m_tabManager.data() : nullptr;
         auto const* t = tabs ? tabs->tabById(tabId) : nullptr;
-        if (!t)
+        if (!t || !bound || t->webView != bound || t->workspaceId != space)
             return false;
-        if (t->agentTakenOver || (!t->agentActive && !t->agentOpened && !t->agentBusy))
-            return true;
-        if (!self->isTabAuthAllowed(tabId, t->workspaceId) || t->agentPaused || isOnlyForUser(*t))
+        // Pause stops assistant actions. Page traffic, including a person's
+        // sign-in, still goes through the Space's normal destination checks.
+        if (t->agentTakenOver)
+            return kind == Request::Network;
+        if (!t->agentActive && !t->agentOpened && !t->agentBusy && kind != Request::Screenshot)
+            return kind == Request::Network;
+        if (!self->isTabAuthAllowed(tabId, space) || isOnlyForUser(*t))
             return false;
+        auto* config = self->effectiveConfig();
+        if (kind == Request::Upload) {
+            auto const permission = config->rawSpaceAutomationPolicy(space);
+            if (!permission || !permission->allowSilentUpload || t->leftForUser || AuthReadPolicy::isLoginOrSsoUrl(url))
+                return false;
+        }
         if (url.startsWith(QStringLiteral("wss://")))
             url.replace(0, 3, QStringLiteral("https"));
         else if (url.startsWith(QStringLiteral("ws://")))
             url.replace(0, 2, QStringLiteral("http"));
         if (t->url.startsWith(QStringLiteral("https://")) && !url.startsWith(QStringLiteral("https://")))
             return false;
-        return AuthReadPolicy::evaluateLiveTabPolicy(self->effectiveConfig(), true, t->workspaceId,
-            t->workspaceId, url, false, false).allowed;
+        bool const command = kind == Request::Upload || kind == Request::Screenshot;
+        auto const decision = AuthReadPolicy::evaluateLiveTabPolicy(config, true, space, space, url,
+            kind == Request::Upload, command && t->agentPaused);
+        if (decision.reason == QStringLiteral("address_check_pending")) {
+            pendingHost = decision.host;
+            // Creating a tab sends nothing. Its actual request waits for the
+            // DNS decision in the owning view before it can leave the browser.
+            return kind == Request::Popup;
+        }
+        return decision.allowed;
     });
     bool const allowed = cfg && cfg->automationEnabled()
         && !tab->agentPaused && !tab->agentTakenOver && !tab->leftForUser
@@ -4179,7 +4201,7 @@ void AgentBridgeService::handleScreenshot(QJsonObject const& cmdObj, CompletionC
         if (!t || !t->webView || t->agentPaused || t->agentTakenOver || isOnlyForUser(*t)
             || !self->isTabAuthAllowed(tgt.tabId, tgt.spaceId)
             || AuthReadPolicy::isLoginOrSsoUrl(t->webView->url())
-            || !t->webView->allowsAgentRequest(t->webView->url()))
+            || !t->webView->allowsAgentRequest(t->webView->url(), RavelWebViewItem::AgentRequest::Screenshot))
             return buildAuthNotAllowedJson(tgt.spaceName);
         img = t->webView->redactAgentFrames(std::move(img));
         if (img.isNull()) {
@@ -5200,7 +5222,19 @@ void AgentBridgeService::handleUpload(QJsonObject const& cmdObj, CompletionCallb
                     return;
                 }
                 current->evaluateJavaScriptIsolated(buildUploadPrepareScript(refId, selector, target.expectedHost, true),
-                    activate, safeThis->effectiveJsEvalTimeoutMs());
+                    [safeThis, opId, target, activate](QString const& prepared) {
+                        if (!safeThis || !safeThis->findOpById(opId))
+                            return;
+                        // Finish DNS before starting the short-lived picker grant.
+                        safeThis->checkLiveTabPolicy(safeThis->liveTabCheckFor(target, target.tabUrl, true, opId),
+                            [safeThis, opId, target, activate, prepared](PolicyDecision const& decision) {
+                                if (!safeThis || !safeThis->findOpById(opId))
+                                    return;
+                                if (!decision.allowed)
+                                    return safeThis->finishOpById(opId, buildAuthNotAllowedJson(target.spaceName));
+                                activate(prepared);
+                            });
+                    }, safeThis->effectiveJsEvalTimeoutMs());
             }, safeThis->effectiveJsEvalTimeoutMs());
     });
 }

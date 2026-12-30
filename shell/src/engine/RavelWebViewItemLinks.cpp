@@ -365,6 +365,16 @@ String RavelWebViewItem::createStagingPageViewForNewTab(
     quint64 const id = ++s_nextStagingNewTabId;
     auto entry = std::make_unique<StagingNewTabView>();
     entry->view = view_or_error.release_value();
+    // Before promotion there is no TabEntry for this page. Apply the opener's
+    // network policy until the destination tab has installed its own callback.
+    entry->view->on_allow_network_request = [source = QPointer(sourceView), hadSource = sourceView != nullptr, binding = std::make_shared<int>()](URL::URL const& url, ByteString const& type, Function<void(bool)> decide) {
+        auto const* page = source ? source->pageViewPtr() : nullptr;
+        if (!page || !page->on_allow_network_request)
+            return decide(!hadSource);
+        page->on_allow_network_request(url, type, [weak = std::weak_ptr(binding), decide = std::move(decide)](bool allowed) {
+            decide(allowed && !weak.expired());
+        });
+    };
     if (createdFromUserGesture)
         entry->view->allow_next_external_url_from_user_gesture();
     entry->sourceUrl = sourceUrl;

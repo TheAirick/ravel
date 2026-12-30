@@ -380,6 +380,8 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
     int sigint_handler_id = 0;
     {
         auto view = WebView::HeadlessWebView::create(theme_or_error.release_value(), { 1280, 720 });
+        // Anonymous headless runs are filtered by the daemon's per-run proxy.
+        view->on_allow_network_request = [](URL::URL const&, ByteString const&, Function<void(bool)> decide) { decide(true); };
         auto const target_url = *parsed_url;
         bool const target_is_blank = target_url.equals(URL::about_blank(), URL::ExcludeFragment::Yes);
         bool finished = false;

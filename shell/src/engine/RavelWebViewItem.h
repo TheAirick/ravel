@@ -605,8 +605,14 @@ public:
         int timeoutMs = kDefaultJsEvalTimeoutMs);
     void cancelPendingJsEvaluations();
     quint64 navigationGeneration() const { return m_navigationGeneration; }
-    void setAgentNetworkPolicy(std::function<bool(QString const&)> policy) { m_agentNetworkPolicy = std::move(policy); }
-    bool allowsAgentRequest(QString const& url) const { return m_agentNetworkPolicy && m_agentNetworkPolicy(url); }
+    enum class AgentRequest { Network, NetworkRetry, Popup, Upload, Screenshot };
+    using AgentNetworkPolicy = std::function<bool(QString const&, AgentRequest, QString& pendingHost)>;
+    void setAgentNetworkPolicy(AgentNetworkPolicy policy) { m_agentNetworkPolicy = std::move(policy); }
+    bool allowsAgentRequest(QString const& url, AgentRequest kind) const
+    {
+        QString pendingHost;
+        return m_agentNetworkPolicy && m_agentNetworkPolicy(url, kind, pendingHost);
+    }
     QImage redactAgentFrames(QImage image) const;
     void enableConsoleCapture();
     void setConsoleCaptureAllowed(bool allowed);
@@ -1062,7 +1068,7 @@ private:
     quint64 m_reloadKillSerial = 0;
     quint64 m_crashRepresentSerial = 0;
     QTimer m_hangProbeTimer;
-    std::function<bool(QString const&)> m_agentNetworkPolicy;
+    AgentNetworkPolicy m_agentNetworkPolicy;
     QElapsedTimer m_consoleWindow;
     int m_consoleCount { 0 };
     QElapsedTimer m_hangClock;

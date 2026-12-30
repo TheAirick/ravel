@@ -9,6 +9,7 @@
 #include "StringUtils.h"
 #include "WaylandGpu.h"
 #include "WaylandPageSurface.h"
+#include "automation/NetworkRequestDecision.h"
 #include "config/RavelConfig.h"
 #include "credentials/CredentialMatcher.h"
 #include "lifecycle/DiscardBridge.h"
@@ -58,7 +59,7 @@ void clearAllPageViewCallbacks(RavelPageView& view)
 {
     view.discard_bridge().setOnReadyToDiscard({});
     view.on_ready_to_paint = nullptr;
-    view.on_allow_network_request = [](URL::URL const&, ByteString const&) { return false; };
+    view.on_allow_network_request = nullptr;
     view.on_new_web_view = nullptr;
     view.on_activate_tab = nullptr;
     view.on_close = nullptr;
@@ -629,8 +630,14 @@ void RavelWebViewItem::ensurePageView()
         handleFrameReady();
     };
 
-    m_pageView->on_allow_network_request = [this](URL::URL const& url, ByteString const&) {
-        return !m_agentNetworkPolicy || allowsAgentRequest(qstring_from_ak_string(url.serialize()));
+    // Clearing or replacing the page callbacks invalidates pending decisions,
+    // including during a close or a handover to a different item.
+    m_pageView->on_allow_network_request = [this, binding = std::make_shared<QObject>()](URL::URL const& url, ByteString const&, Function<void(bool)> decide) {
+        if (!m_agentNetworkPolicy)
+            return decide(true);
+        decideNetworkRequest(binding.get(), [policy = m_agentNetworkPolicy, target = qstring_from_ak_string(url.serialize())](QString& pendingHost, bool retry) {
+            return policy(target, retry ? AgentRequest::NetworkRetry : AgentRequest::Network, pendingHost);
+        }, std::move(decide));
     };
     m_pageView->on_new_web_view = [this](Web::HTML::ActivateTab activate_tab, Web::HTML::WebViewHints hints, WebView::CanonicalTraversable& traversable) -> String {
         if (s_newWebViewCallback)
@@ -1302,7 +1309,7 @@ void RavelWebViewItem::ensurePageView()
             if (safeThis->m_navigationGeneration != armed.expectedNavGen
                 || armed.age.elapsed() > 500 || armed.origin.isEmpty()
                 || armed.origin != normalizedOriginKey(safeThis->m_url)
-                || !safeThis->allowsAgentRequest(safeThis->m_url)
+                || !safeThis->m_agentNetworkPolicy
                 || armed.expectedHost.isEmpty()
                 || curHost != armed.expectedHost) {
                 QTimer::singleShot(0, safeThis, [safeThis, onDisarmed = std::move(armed.onDisarmed)]() {
@@ -1402,12 +1409,16 @@ void RavelWebViewItem::ensurePageView()
                 delete state.uploadDelivery;
                 return verify() ? 'verified' : '';
             })())JS");
-            safeThis->evaluateJavaScriptIsolated(check, [safeThis, token = armed.token, origin = armed.origin, generation = armed.expectedNavGen, age = armed.age, files = std::move(armed.files), multipleAllowed, deliveredPaths = std::move(deliveredPaths), warnings = std::move(warnings), onConsumed = std::move(armed.onConsumed)](QString const& result) mutable {
+            auto permission = [safeThis, token = armed.token, origin = armed.origin, generation = armed.expectedNavGen, age = armed.age](QString& pendingHost, bool) {
+                return safeThis && safeThis->m_pageView && token + 1 == safeThis->m_nextAgentFilePickerToken
+                    && generation == safeThis->m_navigationGeneration && age.elapsed() <= 500
+                    && origin == normalizedOriginKey(safeThis->m_url) && safeThis->m_agentNetworkPolicy
+                    && safeThis->m_agentNetworkPolicy(safeThis->m_url, AgentRequest::Upload, pendingHost);
+            };
+            auto deliver = [safeThis, files = std::move(armed.files), multipleAllowed, deliveredPaths = std::move(deliveredPaths), warnings = std::move(warnings), onConsumed = std::move(armed.onConsumed)](bool allowed) mutable {
                 if (!safeThis || !safeThis->m_pageView)
                     return;
-                if (result != QStringLiteral("verified") || token + 1 != safeThis->m_nextAgentFilePickerToken || !warnings.isEmpty() || generation != safeThis->m_navigationGeneration
-                    || age.elapsed() > 500 || origin != normalizedOriginKey(safeThis->m_url)
-                    || !safeThis->allowsAgentRequest(safeThis->m_url)) {
+                if (!allowed || !warnings.isEmpty()) {
                     safeThis->m_pageView->file_picker_closed({});
                     ArmedFilePickerResult denied;
                     denied.accepted = false;
@@ -1452,7 +1463,20 @@ void RavelWebViewItem::ensurePageView()
                 okRes.acceptedTypeWarnings = std::move(warnings);
                 if (onConsumed)
                     onConsumed(okRes);
-            }, 450);
+            };
+            // A DNS verdict can expire before or during the isolated field
+            // check. Refresh it without extending the original picker grant.
+            auto remaining = [age = armed.age] { return std::max(1, 500 - static_cast<int>(age.elapsed())); };
+            auto verifyField = [safeThis, permission, remaining, deliver = std::move(deliver)](QString const& result) mutable {
+                if (!safeThis || !safeThis->m_pageView || result != QStringLiteral("verified"))
+                    return deliver(false);
+                decideNetworkRequest(safeThis, permission, std::move(deliver), remaining());
+            };
+            decideNetworkRequest(safeThis, permission, [safeThis, check, verifyField = std::move(verifyField)](bool allowed) mutable {
+                if (!allowed || !safeThis || !safeThis->m_pageView)
+                    return verifyField({});
+                safeThis->evaluateJavaScriptIsolated(check, std::move(verifyField), 450);
+            }, remaining());
             return;
         }
 
