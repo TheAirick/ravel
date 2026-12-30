@@ -5285,8 +5285,18 @@ void test_rav42_background_agent_tabs_and_guards()
         "RAV-42: createAgentTab marks tab agentOpened, muted, and in target Space");
 
     // 2. G4: popup / target=_blank from background agent tab is forced activate=false and agentOpened.
-    int const popupTab = tm.openUrlFromSource(
-        QStringLiteral("https://popup.example.com"), /*activate=*/true, agentTab, /*skipStartPage=*/true);
+    QString const popupUrl = QStringLiteral("https://popup.example.com");
+    auto openPopup = [&] { return tm.openUrlFromSource(popupUrl, /*activate=*/true, agentTab, /*skipStartPage=*/true); };
+    check(openPopup() < 0, "RAV-514: an agent popup needs an attached source view");
+    RavelWebViewItem fakeBgView;
+    fakeBgView.setDeferredLoad(true);
+    fakeBgView.setTabId(agentTab);
+    tm.attachWebView(agentTab, &fakeBgView);
+    check(openPopup() < 0, "RAV-514: an agent popup needs a network policy");
+    fakeBgView.setAgentNetworkPolicy([popupUrl](QString const& url, RavelWebViewItem::AgentRequest kind, QString&) {
+        return kind == RavelWebViewItem::AgentRequest::Popup && url == popupUrl;
+    });
+    int const popupTab = openPopup();
     check(popupTab > 0, "RAV-42 G4: popup tab created");
     check(tm.activeWorkspaceId() == personalId && tm.activeTabId() == personalTab,
         "RAV-42 G4: popup from background agent tab never steals active tab or Space");
@@ -5295,10 +5305,6 @@ void test_rav42_background_agent_tabs_and_guards()
         "RAV-42 G4: popup inherits background Space, agentOpened, and muted");
 
     // 3. G5: activateRequested from a background or agent tab is ignored cross-Space.
-    RavelWebViewItem fakeBgView;
-    fakeBgView.setDeferredLoad(true);
-    fakeBgView.setTabId(agentTab);
-    tm.attachWebView(agentTab, &fakeBgView);
     emit fakeBgView.activateRequested();
     check(tm.activeWorkspaceId() == personalId && tm.activeTabId() == personalTab,
         "RAV-42 G5: activateRequested (window.focus) from background agent tab never steals focus or Space");
