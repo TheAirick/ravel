@@ -844,6 +844,7 @@ void runMediaWakeChecks(Harness& h, QObject* root, TabManager* tabs, TabLifecycl
     Harness::pumpUntil([&]() { return media->mediaTabId() == priv && media->isPlaying(); }, 4000);
     media->setMuted(true);
     bool const privParked = pp.playing && parkVideoAt(media, pview, priv, 61.0);
+    bool const privateInOwnSpace = media->mediaTabId() == priv && media->primaryIsPrivate();
     tabs->switchWorkspace(personal);
     tabs->activateTab(home);
     Harness::pumpMs(150);
@@ -860,14 +861,16 @@ void runMediaWakeChecks(Harness& h, QObject* root, TabManager* tabs, TabLifecycl
         mpris->handlePlay();
         mpris->handlePlayPause();
         Harness::pumpMs(400);
-        mprisBlind = media->mediaTabId() == priv && media->primaryIsPrivate() && !meta.contains(QStringLiteral("xesam:title"))
+        mprisBlind = privateInOwnSpace && media->mediaTabId() != priv && !meta.contains(QStringLiteral("xesam:title"))
             && mpris->playbackStatus() == QStringLiteral("Stopped") && !mpris->canPlay() && tabs->isTabUnloaded(priv);
         mprisDetail = QStringLiteral("private=%1 title='%2' status=%3 canPlay=%4 stillUnloaded=%5")
                           .arg(yesNo(media->primaryIsPrivate()), meta.value(QStringLiteral("xesam:title")).toString(), mpris->playbackStatus(),
                               yesNo(mpris->canPlay()), yesNo(tabs->isTabUnloaded(priv)));
     }
     h.step(QStringLiteral("18o.sandboxed-media-never-reaches-mpris"), privUnloaded && mprisBlind, mprisDetail);
-    media->play();
+    // Private playback leaves the Shared player when the person changes Space. Target the
+    // parked tab explicitly, without making its title or controls public.
+    media->playTab(priv);
     WakeRead const psr = waitUntilPlaying(tabs, priv, 15000, media->lastPlaySeqForTesting(priv));
     RavelWebViewItem* pviewAfter = tabs->webViewForTab(priv);
     bool const ownView = pviewAfter && pviewAfter->privateSession() && tabs->isTabInSandboxedSpace(priv)
@@ -876,7 +879,7 @@ void runMediaWakeChecks(Harness& h, QObject* root, TabManager* tabs, TabLifecycl
         privReady && privParked && privUnloaded && psr.playing && std::abs(psr.t - 61.0) <= 1.0 && ownView && inPersonal(),
         QStringLiteral("ready=%1 parked=%2 unloaded=%3 ownPrivateView=%4 %5")
             .arg(yesNo(privReady), yesNo(privParked), yesNo(privUnloaded), yesNo(ownView), wakeDetail(media, tabs, priv, psr)));
-    media->pause();
+    media->pauseTab(priv);
     tabs->closeTab(priv);
     tabs->deleteWorkspace(sandboxed);
     tabs->deleteWorkspace(testSpace);

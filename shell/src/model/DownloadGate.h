@@ -127,7 +127,7 @@ public:
         QVector<HeldDownload> dropped; // Block: never saved
     };
 
-    using PermissionLookup = std::function<AutoDownloadPermission(QString const& site, bool isPrivate)>;
+    using PermissionLookup = std::function<AutoDownloadPermission(QString const& site, bool isPrivate, int viewKey)>;
     using AgentLookup = std::function<bool(int tabId)>;
 
     DownloadGate() = default;
@@ -206,7 +206,7 @@ private:
     bool isAgent(ViewState const& view) const;
     QVector<HeldDownload> resetPage(ViewState& view);
     bool capReached(ViewState& view, qint64 nowMs);
-    AutoDownloadPermission permissionFor(ViewState const& view) const;
+    AutoDownloadPermission permissionFor(ViewState const& view, int viewKey) const;
     void hold(ViewState& view, Request const& request, qint64 nowMs, bool overCap);
 
     QHash<int, ViewState> m_views;

@@ -24,6 +24,8 @@ struct DownloadItem {
     QString id;
     quint64 nativeId { 0 };
     bool hasNativeId { false };
+    bool isPrivate { false };
+    quint64 privateSessionId { 0 };
     QString filename;
     QString url;
     QString destinationPath;
@@ -133,7 +135,7 @@ public:
         double progress,
         QString const& state,
         QString const& error,
-        qint64 startedAtMs);
+        qint64 startedAtMs, bool isPrivate = false, quint64 privateSessionId = 0);
     void removeNativeDownload(quint64 nativeId);
     // The engine finishes a Sandboxed download whose last tab closed, but stops reporting it like
     // the others ("detached"). It stays in the list, so it can still be watched and cancelled.
@@ -164,6 +166,7 @@ private:
     // While it exists, Qt doesn't end Ravel when its last window closes; when it goes and no window is
     // open, Qt ends Ravel.
     std::optional<QEventLoopLocker> m_ravelKeeper;
+    QSet<quint64> m_forgottenPrivateSessions;
     QTimer m_detachedTimer; // follows the progress of detached downloads, which nothing reports
 };
 

@@ -122,8 +122,8 @@ DownloadGuard::DownloadGuard(QObject* parent)
 
 void DownloadGuard::installGateLookups()
 {
-    m_gate.setPermissionLookup([this](QString const& site, bool isPrivate) {
-        return permissionFor(site, isPrivate);
+    m_gate.setPermissionLookup([this](QString const& site, bool isPrivate, int viewKey) {
+        return permissionFor(site, isPrivate, viewKey);
     });
     m_gate.setAgentLookup([this](int tabId) {
         return isAgentTab(tabId);
@@ -278,7 +278,7 @@ QString DownloadGuard::debugState() const
                      .arg(m_gate.tabIdForView(key))
                      .arg(m_gate.viewIsPrivate(key) ? QStringLiteral(" private") : QString())
                      .arg(m_gate.isViewAgent(key) ? QStringLiteral(" agent") : QString())
-                     .arg(m_gate.viewSite(key))
+                     .arg(m_gate.viewIsPrivate(key) ? QString() : m_gate.viewSite(key))
                      .arg(m_gate.downloadCount(key))
                      .arg(prompt.count);
     }
@@ -449,21 +449,21 @@ bool DownloadGuard::decideDownload(QString const& url, QString const& filename, 
         }
     }
     if (traceOn())
-        std::cerr << "ravel-shell: downloads trace: " << url.left(200).toStdString() << " (engine view " << engineViewId
+        std::cerr << "ravel-shell: downloads trace: " << (isPrivate ? "private page" : "page") << " (engine view " << engineViewId
                   << ", view " << decision.viewKey << (isGet ? "" : ", POST") << "): " << verdictName(decision.verdict)
                   << ", " << whyName(decision.why) << '\n';
     reportDecision(decision, url);
     return decision.verdict == DownloadGate::Verdict::Allow;
 }
 
-void DownloadGuard::reportDecision(DownloadGate::Decision const& decision, QString const& url)
+void DownloadGuard::reportDecision(DownloadGate::Decision const& decision, QString const&)
 {
     switch (decision.verdict) {
     case DownloadGate::Verdict::Hold: {
         auto const state = m_gate.prompt(decision.viewKey);
         if (state.count == 1 && !state.more) {
             std::cerr << "ravel-shell: downloads: holding downloads from "
-                      << (state.site.isEmpty() ? std::string("a page") : state.site.toStdString())
+                      << (m_gate.viewIsPrivate(decision.viewKey) || state.site.isEmpty() ? std::string("a page") : state.site.toStdString())
                       << (state.overCap ? " (over the burst cap)" : "") << " until the user answers\n";
         }
         // The engine is inside its own call: tell QML from the event loop.
@@ -480,7 +480,7 @@ void DownloadGuard::reportDecision(DownloadGate::Decision const& decision, QStri
         break;
     case DownloadGate::Verdict::Drop:
         std::cerr << "ravel-shell: downloads: dropped a download no open tab started: "
-                  << DownloadGate::siteKeyForUrl(url).toStdString() << '\n';
+                  << "unknown page" << '\n';
         break;
     case DownloadGate::Verdict::Block:
     case DownloadGate::Verdict::Allow:
@@ -634,9 +634,9 @@ void DownloadGuard::applyAnswer(int viewKey, bool allow)
         return;
     std::cerr << "ravel-shell: downloads: " << (allow ? "allowed " : "blocked ")
               << (allow ? answer.released.size() + answer.notFetchable.size() : answer.dropped.size()) << " held download(s) from "
-              << (answer.site.isEmpty() ? std::string("a page") : answer.site.toStdString()) << '\n';
+              << (answer.isPrivate || answer.site.isEmpty() ? std::string("a page") : answer.site.toStdString()) << '\n';
     if (!answer.site.isEmpty())
-        storePermission(answer.site, answer.isPrivate, answer.remembered);
+        storePermission(answer.site, answer.isPrivate, answer.remembered, viewKey);
     for (auto const& held : answer.released)
         fetchNow(held.url, held.filename, held.isPrivate, viewKey);
     QStringList notSaved;
@@ -646,13 +646,21 @@ void DownloadGuard::applyAnswer(int viewKey, bool allow)
     bumpPrompts();
 }
 
-AutoDownloadPermission DownloadGuard::permissionFor(QString const& site, bool isPrivate) const
+QString DownloadGuard::privateKey(QString const& site, int viewKey) const
+{
+    auto* view = m_viewKeys.key(viewKey, nullptr);
+    auto const space = view ? view->property("workspaceId").toString()
+                            : m_tabManager ? m_tabManager->property("activeWorkspaceId").toString() : QString();
+    return space + QChar::Null + site;
+}
+
+AutoDownloadPermission DownloadGuard::permissionFor(QString const& site, bool isPrivate, int viewKey) const
 {
     QString const key = site.trimmed().toLower();
     if (key.isEmpty())
         return AutoDownloadPermission::Ask;
     if (isPrivate)
-        return m_privatePermissions.value(key, AutoDownloadPermission::Ask);
+        return m_privatePermissions.value(privateKey(key, viewKey), AutoDownloadPermission::Ask);
     if (!m_sitePrefsStore)
         return m_memoryPermissions.value(key, AutoDownloadPermission::Ask);
     QVariant value;
@@ -664,18 +672,18 @@ AutoDownloadPermission DownloadGuard::permissionFor(QString const& site, bool is
     return autoDownloadPermissionFromString(value.toString());
 }
 
-void DownloadGuard::storePermission(QString const& site, bool isPrivate, AutoDownloadPermission permission)
+void DownloadGuard::storePermission(QString const& site, bool isPrivate, AutoDownloadPermission permission, int viewKey)
 {
     QString const key = site.trimmed().toLower();
     if (key.isEmpty())
         return;
-    if (permissionFor(key, isPrivate) == permission)
+    if (permissionFor(key, isPrivate, viewKey) == permission)
         return;
     if (isPrivate) {
         if (permission == AutoDownloadPermission::Ask)
-            m_privatePermissions.remove(key);
+            m_privatePermissions.remove(privateKey(key, viewKey));
         else
-            m_privatePermissions.insert(key, permission);
+            m_privatePermissions.insert(privateKey(key, viewKey), permission);
     } else if (!m_sitePrefsStore) {
         if (permission == AutoDownloadPermission::Ask)
             m_memoryPermissions.remove(key);
@@ -689,7 +697,7 @@ void DownloadGuard::storePermission(QString const& site, bool isPrivate, AutoDow
             Q_ARG(QString, key), Q_ARG(QString, QString::fromLatin1(kPermissionKey)),
             Q_ARG(QVariant, QVariant(autoDownloadPermissionToString(permission))));
     }
-    std::cerr << "ravel-shell: downloads: automatic downloads for " << key.toStdString() << ": "
+    std::cerr << "ravel-shell: downloads: automatic downloads for " << (isPrivate ? std::string("a private page") : key.toStdString()) << ": "
               << autoDownloadPermissionToString(permission).toStdString() << (isPrivate ? " (private, not saved)" : "") << '\n';
     ++m_permissionsRevision;
     emit sitePermissionsChanged();
@@ -712,7 +720,8 @@ void DownloadGuard::setSitePermission(QString const& siteKey, QString const& val
     // A prompt for this site that is up now gets the same answer.
     for (int const viewKey : m_gate.viewKeys()) {
         auto const state = m_gate.prompt(viewKey);
-        if (state.pending && state.site == key && m_gate.viewIsPrivate(viewKey) == isPrivate)
+        if (state.pending && state.site == key && m_gate.viewIsPrivate(viewKey) == isPrivate
+            && (!isPrivate || privateKey(key, viewKey) == privateKey(key)))
             applyAnswer(viewKey, permission == AutoDownloadPermission::Allow);
     }
 }
@@ -723,7 +732,7 @@ void DownloadGuard::resetSitePermissions(QString const& siteKey, bool isPrivate)
     if (key.isEmpty())
         return;
     if (isPrivate) {
-        m_privatePermissions.remove(key);
+        m_privatePermissions.remove(privateKey(key));
     } else if (!m_sitePrefsStore) {
         m_memoryPermissions.remove(key);
     } else {

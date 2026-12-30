@@ -133,7 +133,7 @@ public:
             progress,
             state,
             err,
-            startedAt);
+            startedAt, download.is_private == WebView::IsPrivate::Yes, download.private_session_id.value_or(0));
     }
 
 private:
@@ -173,6 +173,8 @@ QVariantMap DownloadItem::toVariantMap() const
 {
     return {
         { QStringLiteral("id"), id },
+        { QStringLiteral("isPrivate"), isPrivate },
+        { QStringLiteral("privateSessionId"), QString::number(privateSessionId) },
         { QStringLiteral("filename"), filename },
         { QStringLiteral("url"), url },
         { QStringLiteral("destinationPath"), destinationPath },
@@ -631,8 +633,10 @@ void DownloadsManager::syncFromNativeDownload(
     double progress,
     QString const& state,
     QString const& error,
-    qint64 startedAtMs)
+    qint64 startedAtMs, bool isPrivate, quint64 privateSessionId)
 {
+    if (isPrivate && privateSessionId && m_forgottenPrivateSessions.contains(privateSessionId))
+        return;
     QString const cleanDest = destinationPath.isEmpty() ? QString() : QDir::cleanPath(destinationPath);
     if (!cleanDest.isEmpty()) {
         if (state == QStringLiteral("downloading"))
@@ -645,6 +649,8 @@ void DownloadsManager::syncFromNativeDownload(
     int const idx = findIndexByNativeId(nativeId);
     if (idx >= 0) {
         DownloadItem& item = m_items[idx];
+        item.isPrivate = isPrivate;
+        item.privateSessionId = privateSessionId;
         bool const stateChanged = (item.state != state) || (item.error != error) || (item.destinationPath != destinationPath);
         if (item.destinationPath != destinationPath && !item.destinationPath.isEmpty())
             m_reservedPaths.remove(QDir::cleanPath(item.destinationPath));
@@ -673,6 +679,8 @@ void DownloadsManager::syncFromNativeDownload(
     next.id = QString::number(nativeId);
     next.nativeId = nativeId;
     next.hasNativeId = true;
+    next.isPrivate = isPrivate;
+    next.privateSessionId = privateSessionId;
     next.filename = filename.isEmpty() ? QStringLiteral("download") : filename;
     next.url = url;
     next.destinationPath = destinationPath;
@@ -726,8 +734,10 @@ void DownloadsManager::forgetDetachedDownloads()
 {
     bool changed = false;
     for (qsizetype i = m_items.size() - 1; i >= 0; --i) {
-        if (!m_items.at(i).detached)
+        if (!m_items.at(i).isPrivate && !m_items.at(i).detached)
             continue;
+        if (m_items.at(i).privateSessionId)
+            m_forgottenPrivateSessions.insert(m_items.at(i).privateSessionId);
         releaseReservedPath(m_items.at(i).destinationPath);
         m_items.removeAt(i);
         changed = true;
@@ -833,8 +843,10 @@ void DownloadsManager::clearCompleted()
             changed = true;
         }
     }
-    if (WebView::Application::is_initialized())
+    if (WebView::Application::is_initialized()) {
         WebView::Application::the().file_downloader().prune_inactive_downloads(WebView::IsPrivate::No);
+        WebView::Application::the().file_downloader().prune_inactive_downloads(WebView::IsPrivate::Yes);
+    }
     if (changed)
         emitDownloadsChangedImmediate();
 }

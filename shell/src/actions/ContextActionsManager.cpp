@@ -11,6 +11,7 @@
 #include "palette/LauncherDiscovery.h"
 
 #include <QClipboard>
+#include <QMimeData>
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
@@ -753,6 +754,13 @@ QVariantList ContextActionsManager::matchingActions(QVariantMap const& context) 
             out.append(action.toVariantMap(true));
     }
 
+    if (payload.isPrivate) {
+        for (auto& value : out) {
+            auto item = value.toMap();
+            item["label"] = tr("Copy outside private browsing — %1").arg(item.value("label").toString());
+            value = item;
+        }
+    }
     return out;
 }
 
@@ -868,7 +876,11 @@ bool ContextActionsManager::executeClipboardAction(ContextAction const& action, 
     if (m_clipboardHook) {
         copied = m_clipboardHook(formatted);
     } else if (auto* clipboard = QGuiApplication::clipboard()) {
-        clipboard->setText(formatted, QClipboard::Clipboard);
+        auto* mime = new QMimeData;
+        mime->setText(formatted);
+        if (payload.isPrivate)
+            mime->setData("x-kde-passwordManagerHint", "secret");
+        clipboard->setMimeData(mime, QClipboard::Clipboard);
         copied = true;
     }
 

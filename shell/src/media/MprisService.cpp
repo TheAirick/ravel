@@ -356,9 +356,6 @@ QVariantMap MprisService::metadata() const
         map.insert(QStringLiteral("xesam:title"), singleLine(v.title));
     if (!v.artist.isEmpty())
         map.insert(QStringLiteral("xesam:artist"), QStringList { singleLine(v.artist) });
-    // ItemView excludes private tabs and carries only validated, inline PNGs.
-    if (v.artworkUrl.startsWith(QStringLiteral("data:image/png;base64,")))
-        map.insert(QStringLiteral("mpris:artUrl"), v.artworkUrl);
     if (!v.isLiveStream && v.durationSec > 0.0) {
         qlonglong const lenUs = microseconds(v.durationSec);
         map.insert(QStringLiteral("mpris:length"), lenUs);

@@ -1440,7 +1440,7 @@ struct RenderCheckState final : std::enable_shared_from_this<RenderCheckState> {
                         { QStringLiteral("playedMs"), Ravel::MediaController::kMinPlayedMs },
                     });
                     mprisSvc->flushPropertyChangesNow();
-                    if (mediaCtrl->artworkUrl() != artwork || mprisSvc->metadata().value(QStringLiteral("mpris:artUrl")).toString() != artwork) {
+                    if (mediaCtrl->artworkUrl() != artwork || mprisSvc->metadata().contains(QStringLiteral("mpris:artUrl"))) {
                         failMediaVerify(QStringLiteral("shared media did not publish the inline PNG"));
                         return;
                     }

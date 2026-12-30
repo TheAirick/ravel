@@ -1030,6 +1030,15 @@ void MediaController::connectTabManagerSignals()
 {
     if (!m_tabManager)
         return;
+    m_tabManagerConns.append(connect(m_tabManager, &TabManager::privateSessionReset, this, [this] {
+        if (m_pipActive && isPrivateMediaTab(m_pipTabId))
+            exitPip(false);
+        m_tabStates.removeIf([this](auto it) { return isPrivateMediaTab(it.key()); });
+        m_lastEssentialActiveSpace.removeIf([this](auto it) {
+            return m_tabManager->sessionJarForWorkspace(it.value()) != "shared";
+        });
+        recomputePrimaryMedia();
+    }));
     m_tabManagerConns.append(connect(m_tabManager, &TabManager::activeTabChanged, this, &MediaController::handleActiveTabChanged));
     m_tabManagerConns.append(connect(m_tabManager, &TabManager::tabClosed, this, &MediaController::handleTabClosed));
     m_tabManagerConns.append(connect(m_tabManager, &TabManager::tabUnloaded, this, &MediaController::handleTabUnloaded));

@@ -157,8 +157,9 @@ private:
 
     void installGateLookups();
     qint64 now() const;
-    AutoDownloadPermission permissionFor(QString const& site, bool isPrivate) const;
-    void storePermission(QString const& site, bool isPrivate, AutoDownloadPermission permission);
+    QString privateKey(QString const& site, int viewKey = -1) const;
+    AutoDownloadPermission permissionFor(QString const& site, bool isPrivate, int viewKey = -1) const;
+    void storePermission(QString const& site, bool isPrivate, AutoDownloadPermission permission, int viewKey = -1);
     bool isAgentTab(int tabId) const;
     void dropHeld(QVector<DownloadGate::HeldDownload> const& dropped, QString const& why);
     void fetchNow(QString const& url, QString const& filename, bool isPrivate, int viewKey);

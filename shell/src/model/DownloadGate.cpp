@@ -212,11 +212,11 @@ bool DownloadGate::capReached(ViewState& view, qint64 nowMs)
     return view.allowedTimes.size() >= kCapCount;
 }
 
-AutoDownloadPermission DownloadGate::permissionFor(ViewState const& view) const
+AutoDownloadPermission DownloadGate::permissionFor(ViewState const& view, int viewKey) const
 {
     if (view.site.isEmpty() || !m_permissionLookup)
         return AutoDownloadPermission::Ask;
-    return m_permissionLookup(view.site, view.isPrivate);
+    return m_permissionLookup(view.site, view.isPrivate, viewKey);
 }
 
 void DownloadGate::hold(ViewState& view, Request const& request, qint64 nowMs, bool overCap)
@@ -289,7 +289,7 @@ DownloadGate::Decision DownloadGate::decide(Request const& request, qint64 nowMs
     if (isFirst && !keepsFailing)
         return allowFirst();
 
-    AutoDownloadPermission const permission = permissionFor(view);
+    AutoDownloadPermission const permission = permissionFor(view, request.viewKey);
     // An allowed site has its own cap below. For any other, a question about files that all fail helps nobody.
     if (keepsFailing && permission != AutoDownloadPermission::Allow)
         return verdict(Verdict::Block, Why::KeepsFailing);

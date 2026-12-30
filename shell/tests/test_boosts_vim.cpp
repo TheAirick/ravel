@@ -185,6 +185,9 @@ void testBoostsManagerLoadingCapSymlinksAndStarterCreation()
     expect(mgr.confirmScripts(mgr.scriptDomains(), mgr.scriptRevision()), QStringLiteral("approve reviewed JS"));
     expect(mgr.combinedJsForUrl(QStringLiteral("https://example.com/")).contains(QStringLiteral("__boostJs")),
         QStringLiteral("JS boost enabled when allow_js=true on https://"));
+    expect(mgr.combinedCssForUrl("https://sub.example.com/page", true).isEmpty()
+            && mgr.combinedJsForUrl("https://example.com/", true).isEmpty(),
+        QStringLiteral("Private views skip even approved Boosts"));
     expect(mgr.combinedJsForUrl(QStringLiteral("ravel://settings")).isEmpty(),
         QStringLiteral("JS boost never applies to ravel://"));
     expect(mgr.combinedJsForUrl(QStringLiteral("about:blank")).isEmpty(),

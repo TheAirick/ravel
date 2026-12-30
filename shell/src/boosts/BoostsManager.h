@@ -78,8 +78,8 @@ public:
     Q_PROPERTY(int scriptRevision READ scriptRevision NOTIFY boostsChanged)
     int scriptRevision() const { return m_scriptRevision; }
 
-    QString combinedCssForUrl(QString const& rawUrl) const;
-    QString combinedJsForUrl(QString const& rawUrl) const;
+    QString combinedCssForUrl(QString const& rawUrl, bool isPrivate = false) const;
+    QString combinedJsForUrl(QString const& rawUrl, bool isPrivate = false) const;
     void applyCssToView(RavelWebViewItem* view);
     void applyBoostsOnLoadFinished(RavelWebViewItem* view, QString const& loadedUrl);
     void applyCssToAllOpenViews();

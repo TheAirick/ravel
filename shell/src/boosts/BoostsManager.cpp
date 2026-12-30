@@ -613,14 +613,14 @@ void BoostsManager::updateFileWatchers()
     }
 }
 
-QString BoostsManager::combinedCssForUrl(QString const& rawUrl) const
+QString BoostsManager::combinedCssForUrl(QString const& rawUrl, bool isPrivate) const
 {
-    return combinedForUrl(rawUrl, BoostKind::Css);
+    return isPrivate ? QString {} : combinedForUrl(rawUrl, BoostKind::Css);
 }
 
-QString BoostsManager::combinedJsForUrl(QString const& rawUrl) const
+QString BoostsManager::combinedJsForUrl(QString const& rawUrl, bool isPrivate) const
 {
-    return combinedForUrl(rawUrl, BoostKind::Js);
+    return isPrivate ? QString {} : combinedForUrl(rawUrl, BoostKind::Js);
 }
 
 QStringList BoostsManager::scriptDomains() const
@@ -683,14 +683,14 @@ QString BoostsManager::combinedForUrl(QString const& rawUrl, BoostKind kind) con
 
 void BoostsManager::applyCssToView(RavelWebViewItem* view)
 {
-    if (!view || !view->hasLivePageView() || view->isLoading())
+    if (!view || view->privateSession() || !view->hasLivePageView() || view->isLoading())
         return;
 
     QString const url = view->url();
     if (!isWebBoostEligibleUrl(url))
         return;
 
-    QString const css = combinedCssForUrl(url);
+    QString const css = combinedCssForUrl(url, view->privateSession());
     if (css.isEmpty()) {
         if (!m_viewsWithBoostCss.remove(view))
             return;
@@ -702,7 +702,7 @@ void BoostsManager::applyCssToView(RavelWebViewItem* view)
 
 void BoostsManager::applyBoostsOnLoadFinished(RavelWebViewItem* view, QString const& loadedUrl)
 {
-    if (!view || !view->hasLivePageView())
+    if (!view || view->privateSession() || !view->hasLivePageView())
         return;
 
     QString const effectiveUrl = loadedUrl.isEmpty() ? view->url() : loadedUrl;
@@ -712,7 +712,7 @@ void BoostsManager::applyBoostsOnLoadFinished(RavelWebViewItem* view, QString co
     // RAV-160: skip sending a no-op #ravel-boost-css removal script on every loadFinished when
     // no boost CSS was ever applied to this view. Still send removal when navigating away from
     // a boosted domain or after disabling a previously applied boost.
-    QString const css = combinedCssForUrl(effectiveUrl);
+    QString const css = combinedCssForUrl(effectiveUrl, view->privateSession());
     if (!css.isEmpty()) {
         m_viewsWithBoostCss.insert(view);
         view->runBoostScript(buildCssInjectionScript(css));
@@ -720,7 +720,7 @@ void BoostsManager::applyBoostsOnLoadFinished(RavelWebViewItem* view, QString co
         view->runBoostScript(buildCssInjectionScript(css));
     }
 
-    QString const js = combinedJsForUrl(effectiveUrl);
+    QString const js = combinedJsForUrl(effectiveUrl, view->privateSession());
     if (!js.isEmpty()) {
         quint64 const navGen = view->navigationGeneration();
         auto const prevIt = m_jsAppliedGeneration.constFind(view);

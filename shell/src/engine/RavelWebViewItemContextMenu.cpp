@@ -11,6 +11,7 @@
 #include <LibWebView/ViewImplementation.h>
 
 #include <QClipboard>
+#include <QMimeData>
 #include <QGuiApplication>
 #include <QJSEngine>
 #include <QPointer>
@@ -163,18 +164,23 @@ void RavelWebViewItem::handleContextMenuRequest(WebView::ContextMenuRequest cons
 
 void RavelWebViewItem::copySelection()
 {
-    if (!m_lastContextSelectedText.isEmpty()) {
-        if (auto* clipboard = QGuiApplication::clipboard())
-            clipboard->setText(m_lastContextSelectedText, QClipboard::Clipboard);
-    }
+    auto copy = [secret = privateSession()](QString const& text) {
+        if (auto* clipboard = QGuiApplication::clipboard()) {
+            auto* mime = new QMimeData;
+            mime->setText(text);
+            if (secret)
+                mime->setData("x-kde-passwordManagerHint", "secret");
+            clipboard->setMimeData(mime, QClipboard::Clipboard);
+        }
+    };
+    if (!m_lastContextSelectedText.isEmpty())
+        copy(m_lastContextSelectedText);
     if (!m_pageView)
         return;
     auto promise = m_pageView->selected_text();
-    promise->when_resolved([](ByteString const& text) {
-        if (text.is_empty())
-            return;
-        if (auto* clipboard = QGuiApplication::clipboard())
-            clipboard->setText(QString::fromUtf8(text.characters(), static_cast<qsizetype>(text.length())), QClipboard::Clipboard);
+    promise->when_resolved([copy, self = QPointer(this), generation = m_navigationGeneration](ByteString const& text) {
+        if (self && generation == self->m_navigationGeneration && !self->m_deferredLoad && !text.is_empty())
+            copy(QString::fromUtf8(text.characters(), static_cast<qsizetype>(text.length())));
     });
 }
 

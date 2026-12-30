@@ -69,7 +69,7 @@ struct Gate {
 
     Gate()
     {
-        gate.setPermissionLookup([this](QString const& site, bool) {
+        gate.setPermissionLookup([this](QString const& site, bool, int) {
             return permissions.value(site, AutoDownloadPermission::Ask);
         });
         gate.setAgentLookup([this](int tabId) { return agentTabs.contains(tabId); });
