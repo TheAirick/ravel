@@ -1,4 +1,5 @@
 #include "model/DownloadsManager.h"
+#include "config/PrivateFolders.h"
 #include "model/UrlDisplayParts.h"
 #include "config/HostEnvironment.h"
 
@@ -297,6 +298,7 @@ QString DownloadsManager::downloadsDirectory() const
     if (!m_downloadsDirOverride.isEmpty())
         return QDir::cleanPath(m_downloadsDirOverride);
 
+#if RAVEL_BUILD_TESTS
     QString const envDir = qEnvironmentVariable("RAVEL_DOWNLOADS_DIR").trimmed();
     if (!envDir.isEmpty())
         return QDir::cleanPath(envDir);
@@ -308,6 +310,7 @@ QString DownloadsManager::downloadsDirectory() const
         return QDir(QDir::tempPath()).filePath(QStringLiteral("ravel-sandbox-downloads"));
     }
 
+#endif
     QString dir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation).trimmed();
     if (dir.isEmpty())
         dir = QDir::homePath() + QStringLiteral("/Downloads");
@@ -493,7 +496,8 @@ QString DownloadsManager::resolveUniqueDestinationPath(
     QString const cleanDir = QDir::cleanPath(QFileInfo(directory).absoluteFilePath());
     if (cleanDir.isEmpty())
         return {};
-    QDir().mkpath(cleanDir);
+    if (!makePrivateFolder(cleanDir))
+        return {};
 
     auto isOccupied = [&](QString const& path) -> bool {
         QString const cleaned = QDir::cleanPath(path);

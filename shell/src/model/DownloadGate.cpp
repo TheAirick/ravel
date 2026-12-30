@@ -258,6 +258,10 @@ DownloadGate::Decision DownloadGate::decide(Request const& request, qint64 nowMs
         return verdict(Verdict::Allow, why);
     };
 
+    if (isAgent(view)) {
+        ++view.agentBlocked;
+        return verdict(Verdict::AgentBlock, Why::Agent);
+    }
     if (request.explicitDownload)
         return allow(Why::Explicit);
 
@@ -269,13 +273,6 @@ DownloadGate::Decision DownloadGate::decide(Request const& request, qint64 nowMs
         view.freeStarts.append(nowMs);
         return allow(Why::FirstOnPage);
     };
-
-    if (isAgent(view)) {
-        if (isFirst && !keepsFailing)
-            return allowFirst();
-        view.agentBlocked += 1;
-        return verdict(Verdict::AgentBlock, keepsFailing ? Why::KeepsFailing : Why::Agent);
-    }
 
     pruneTimes(view.clicks, nowMs, kGestureWindowMs);
     if (!view.clicks.isEmpty()) {

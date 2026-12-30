@@ -404,7 +404,8 @@ void RavelWebViewItem::loadUrlInternal(QString const& url, bool fromAgent)
         return;
     }
 
-    emit aboutToNavigate();
+    if (!fromAgent)
+        emit aboutToNavigate();
     disarmAgentFilePicker(0, AgentFilePickerDisarmReason::Navigated);
     if (!m_pageView)
         return;

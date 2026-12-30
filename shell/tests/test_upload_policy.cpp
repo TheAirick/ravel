@@ -9,6 +9,7 @@
 #include <QTemporaryDir>
 
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <iostream>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -260,6 +261,32 @@ int main(int argc, char** argv)
                 ::close(repFd);
             QFile::remove(keepOld);
         }
+    }
+
+    for (QString const& name : QStringList { QStringLiteral("cookies.txt"), QStringLiteral("Ladybird.db"),
+             QStringLiteral("session-cookies.json"), QStringLiteral("agent-sessions.enc"), QStringLiteral("config.toml"),
+             QStringLiteral("prod.tfstate"), QStringLiteral("copy.bak"), QStringLiteral("photo\u202epng"), QStringLiteral("bad\u009d.png") }) {
+        QString const path = pictures + QLatin1Char('/') + name;
+        expect(writeFile(path, "x") && !UploadPolicy::validateFiles({ path }, defaultFolders, home).ok,
+            QStringLiteral("refuse sensitive or misleading filename"));
+    }
+    QString const changed = pictures + QStringLiteral("/changed.png");
+    expect(writeFile(changed, "123"), QStringLiteral("write delivery fixture"));
+    auto approved = UploadPolicy::validateFiles({ changed }, defaultFolders, home);
+    if (approved.ok) {
+        expect(::link(QFile::encodeName(changed).constData(), QFile::encodeName(changed + QStringLiteral(".link")).constData()) == 0
+                && !UploadPolicy::validateFiles({ changed }, defaultFolders, home).ok
+                && UploadPolicy::openVerifiedFileForDelivery(approved.files.first()) < 0,
+            QStringLiteral("reject hard links at approval and delivery"));
+        QFile::remove(changed + QStringLiteral(".link"));
+        auto stamp = approved.files.first().modified;
+        ++stamp.tv_sec;
+        timespec times[] { stamp, stamp };
+        expect(::utimensat(AT_FDCWD, QFile::encodeName(changed).constData(), times, 0) == 0
+                && UploadPolicy::openVerifiedFileForDelivery(approved.files.first()) < 0,
+            QStringLiteral("reject same size but different timestamp"));
+    } else {
+        expect(false, QStringLiteral("delivery fixture accepted"));
     }
 
     if (g_failures > 0) {

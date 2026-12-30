@@ -5,6 +5,7 @@
 #include <QVector>
 
 #include <sys/types.h>
+#include <ctime>
 
 namespace Ravel {
 
@@ -14,6 +15,7 @@ struct ApprovedUploadFile {
     qint64 sizeBytes { 0 };
     dev_t deviceId { 0 };
     ino_t inode { 0 };
+    timespec modified {};
     qint64 lastModifiedMs { 0 };
 };
 

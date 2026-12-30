@@ -247,8 +247,8 @@ void test_ipv6_hosts()
     int agentAllowed = 0;
     for (int i = 1; i <= 10; ++i)
         agentAllowed += g.gate.decide(req(3, QStringLiteral("http://[2001:db8::%1]/f").arg(i, 0, 16)), 200 + i).verdict == Verdict::Allow;
-    check(agentAllowed == 1 && g.gate.agentBlockedCountForTab(30) == 9 && !g.gate.prompt(3).pending,
-        "IPv6 /64 from an agent tab: 1 saved, 9 blocked and counted for downloads_blocked, no prompt");
+    check(agentAllowed == 0 && g.gate.agentBlockedCountForTab(30) == 10 && !g.gate.prompt(3).pending,
+        "IPv6 /64 from an agent tab: 0 saved, 10 blocked and counted for downloads_blocked, no prompt");
 }
 
 // Downloads the engine couldn't tie to an open view (the view closed before the response came).
@@ -400,8 +400,8 @@ void test_agent_and_closing()
     int allowed = 0;
     for (int i = 0; i < 10; ++i)
         allowed += g.gate.decide(req(1, dl(i)), 20 + i).verdict == Verdict::Allow;
-    check(allowed == 1 && g.gate.agentBlockedCountForTab(5) == 9 && !g.gate.prompt(1).pending,
-        "agent: one file per page, the rest blocked and counted, no prompt");
+    check(allowed == 0 && g.gate.agentBlockedCountForTab(5) == 10 && !g.gate.prompt(1).pending,
+        "agent: every file blocked and counted, no prompt");
 
     g.view(2, kPage);
     g.gate.decide(req(2, dl(0)), 0);
@@ -454,9 +454,9 @@ void test_failed_download_does_not_count()
     a.view(1, kPage, 0, 5);
     fail(a, 0);
     fail(a, 1);
-    check(a.gate.decide(req(1, dl(2)), 2).verdict == Verdict::Allow && a.gate.agentBlockedCountForTab(5) == 0,
-        "failed: in an agent tab a good file after two dead links is saved");
-    check(a.gate.decide(req(1, dl(3)), 3).verdict == Verdict::AgentBlock && a.gate.agentBlockedCountForTab(5) == 1,
+    check(a.gate.decide(req(1, dl(2)), 2).verdict == Verdict::AgentBlock && a.gate.agentBlockedCountForTab(5) == 3,
+        "failed: in an agent tab all downloads are blocked");
+    check(a.gate.decide(req(1, dl(3)), 3).verdict == Verdict::AgentBlock && a.gate.agentBlockedCountForTab(5) == 4,
         "failed: and the one after that is refused");
 
     // A late failure is for the page that started it.
@@ -524,7 +524,7 @@ void test_failing_downloads_are_limited()
     Gate a;
     a.agentTabs.insert(1);
     a.view(1, kPage);
-    check(stream(a, 100, 0) == limit && a.gate.agentBlockedCountForTab(1) == 100 - limit,
+    check(stream(a, 100, 0) == 0 && a.gate.agentBlockedCountForTab(1) == 100,
         "limit: in an agent tab the rest is refused and counted");
 
     // A site the user allowed keeps its own cap.
@@ -965,8 +965,8 @@ void test_guard_explicit_private_agent()
     int saved = 0;
     for (int i = 0; i < 31; ++i)
         saved += fx.engine.download(guard, 22, dl(200 + i));
-    check(saved == 1 && guard->downloadsBlockedForTab(9) == 30 && !guard->promptPending(agent.get()),
-        "guard: an agent tab saves one file, blocks and counts 30, never shows the prompt");
+    check(saved == 0 && guard->downloadsBlockedForTab(9) == 31 && !guard->promptPending(agent.get()),
+        "guard: an agent tab blocks and counts all 31 files, never shows the prompt");
 }
 
 // RAV-285, with the engine's reports: which download failed, and whether anything of it arrived.

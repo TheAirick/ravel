@@ -208,11 +208,17 @@ bool UploadPolicy::hasHiddenPathComponent(QString const& path)
 bool UploadPolicy::isKeyOrCredentialFileName(QString const& fileName)
 {
     QString const lower = fileName.trimmed().toLower();
+    for (QChar ch : fileName) {
+        if (ch.category() == QChar::Other_Control || ch.category() == QChar::Other_Format
+            || ch.category() == QChar::Separator_Line || ch.category() == QChar::Separator_Paragraph)
+            return true;
+    }
     if (lower.isEmpty())
         return true;
 
     // SSH / GPG / TLS / password-vault / VPN / keystore extensions.
     static QStringList const kBlockedExtensions = {
+        QStringLiteral(".tfstate"), QStringLiteral(".bak"),
         QStringLiteral(".pem"),
         QStringLiteral(".key"),
         QStringLiteral(".p12"),
@@ -246,6 +252,8 @@ bool UploadPolicy::isKeyOrCredentialFileName(QString const& fileName)
 
     // Exact or well-known credential/secret filenames.
     static QSet<QString> const kBlockedNames = {
+        QStringLiteral("cookies.txt"), QStringLiteral("ladybird.db"), QStringLiteral("config.toml"),
+        QStringLiteral("session-cookies.json"), QStringLiteral("agent-sessions.enc"),
         QStringLiteral("authorized_keys"),
         QStringLiteral("known_hosts"),
         QStringLiteral("credentials"),
@@ -295,6 +303,7 @@ bool UploadPolicy::isBrowserProfilePath(QString const& canonicalPath, QString co
             profileRoots.append(QDir::cleanPath(rawPath));
     };
 
+    addRoot(QDir(homeDir).filePath(QStringLiteral("snap")));
     QString const xdgConfig = QString::fromLocal8Bit(qgetenv("XDG_CONFIG_HOME")).trimmed();
     QString const xdgData = QString::fromLocal8Bit(qgetenv("XDG_DATA_HOME")).trimmed();
     QString const xdgState = QString::fromLocal8Bit(qgetenv("XDG_STATE_HOME")).trimmed();
@@ -368,7 +377,7 @@ int UploadPolicy::openVerifiedFileForDelivery(ApprovedUploadFile const& file, QS
         return -1;
     }
 
-    if (!S_ISREG(st.st_mode)) {
+    if (!S_ISREG(st.st_mode) || st.st_nlink != 1) {
         ::close(fd);
         if (outError)
             *outError = QStringLiteral("Upload cancelled because the target is no longer a regular file.");
@@ -376,7 +385,8 @@ int UploadPolicy::openVerifiedFileForDelivery(ApprovedUploadFile const& file, QS
     }
 
     qint64 const sizeNow = static_cast<qint64>(st.st_size);
-    if (st.st_dev != file.deviceId || st.st_ino != file.inode || sizeNow != file.sizeBytes || sizeNow < 0 || sizeNow > kMaxUploadFileBytes) {
+    if (st.st_mtim.tv_sec != file.modified.tv_sec || st.st_mtim.tv_nsec != file.modified.tv_nsec
+        || st.st_dev != file.deviceId || st.st_ino != file.inode || sizeNow != file.sizeBytes || sizeNow < 0 || sizeNow > kMaxUploadFileBytes) {
         ::close(fd);
         if (outError)
             *outError = QStringLiteral("Upload cancelled because the file changed after it was checked.");
@@ -588,7 +598,7 @@ UploadValidationResult UploadPolicy::validateFiles(
         }
         ::close(fd);
 
-        if (!S_ISREG(st.st_mode)) {
+        if (!S_ISREG(st.st_mode) || st.st_nlink != 1) {
             out.status = QStringLiteral("denied");
             out.reason = QStringLiteral("not_regular_file");
             out.message = QStringLiteral("Only regular files can be uploaded (folders, pipes, devices, and sockets are not allowed).");
@@ -606,6 +616,7 @@ UploadValidationResult UploadPolicy::validateFiles(
         entry.resolvedPath = canonical;
         entry.fileName = fileName;
         entry.sizeBytes = sizeBytes;
+        entry.modified = st.st_mtim;
         entry.deviceId = st.st_dev;
         entry.inode = st.st_ino;
         entry.lastModifiedMs = static_cast<qint64>(st.st_mtim.tv_sec) * 1000LL
