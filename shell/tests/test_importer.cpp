@@ -424,7 +424,7 @@ void testDiscoveryContainmentAndPrivacy()
     // Firefox profiles.ini with: relative profile, absolute inside-root profile, '..' escape, outside-root absolute
     QString const ffRoot = home + QStringLiteral("/.mozilla/firefox");
     QString const ffRelProf = ffRoot + QStringLiteral("/abcd1234.default-release");
-    QString const ffAbsInsideProf = sandbox.filePath(QStringLiteral("alt-ff-profile"));
+    QString const ffAbsInsideProf = ffRoot + QStringLiteral("/alt-ff-profile");
     QString const ffOutsideProf = outsideDir.filePath(QStringLiteral("escaped-profile"));
     QDir().mkpath(ffRelProf);
     QDir().mkpath(ffAbsInsideProf);

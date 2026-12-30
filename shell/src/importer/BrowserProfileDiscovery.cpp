@@ -403,7 +403,7 @@ void discoverChromiumRoot(
         if (!isWithinRoot(profPath, containmentRoot))
             continue;
         QFileInfo const profFi(profPath);
-        if (!profFi.exists() || !profFi.isDir())
+        if (!profFi.isDir() || profFi.canonicalFilePath() != profPath)
             continue;
 
         QString const bookmarksPath = QDir(profPath).filePath(QStringLiteral("Bookmarks"));
@@ -443,7 +443,7 @@ void discoverChromiumRoot(
             : spec.packaging;
         prof.kind = ImportProfileKind::Chromium;
         prof.rootPath = canonicalRootDir;
-        prof.profilePath = profFi.canonicalFilePath().isEmpty() ? profPath : profFi.canonicalFilePath();
+        prof.profilePath = profPath;
         prof.bookmarksPath = hasBookmarks ? bookmarksPath : QString();
         prof.accountBookmarksPath = hasAccountBookmarks ? accountBookmarksPath : QString();
         prof.preferencesPath = isRegularFileNoLock(prefsPath, containmentRoot, probeHook) ? prefsPath : QString();
@@ -559,7 +559,6 @@ void discoverFirefoxRoot(
     RootSpec const& spec,
     QString const& canonicalRootDir,
     QString const& containmentRoot,
-    bool sqliteAvailable,
     QVector<ImportProfile>& out,
     ImportProbeHook const& probeHook)
 {
@@ -615,8 +614,8 @@ void discoverFirefoxRoot(
         QFileInfo const profFi(resolved);
         if (!profFi.exists() || !profFi.isDir())
             continue;
-        QString const canonProfDir = profFi.canonicalFilePath().isEmpty() ? resolved : profFi.canonicalFilePath();
-        if (!isWithinRoot(canonProfDir, containmentRoot))
+        QString const canonProfDir = profFi.canonicalFilePath();
+        if (canonProfDir != resolved || !isWithinRoot(canonProfDir, containmentRoot))
             continue;
         if (seenProfileDirs.contains(canonProfDir))
             continue;
@@ -645,11 +644,6 @@ void discoverFirefoxRoot(
             prof.isDefault = installDefaultPaths.contains(canonProfDir);
         else
             prof.isDefault = entry.isDefaultFlag;
-
-        if (!sqliteAvailable) {
-            prof.disabledReason = QStringLiteral(
-                "Firefox-style import needs Qt's SQLite driver, which this build is missing.");
-        }
 
         out.append(std::move(prof));
         ++addedForRoot;
@@ -708,7 +702,6 @@ QVector<ImportProfile> BrowserProfileDiscovery::discoverProfiles(
     QVector<ImportProfile> results;
     QDeadlineTimer const deadline(ImportLimits::kDiscoveryDeadlineMs);
     QString const containmentRoot = normalizedContainmentRoot(env);
-    bool const sqliteAvailable = true;
 
     bool hasNativeArdiaSession = false;
     if (!isCancelled(cancel) && !deadline.hasExpired())
@@ -733,10 +726,8 @@ QVector<ImportProfile> BrowserProfileDiscovery::discoverProfiles(
         if (!rootFi.exists() || !rootFi.isDir())
             continue;
 
-        QString const canonRoot = rootFi.canonicalFilePath().isEmpty()
-            ? QDir::cleanPath(rootFi.absoluteFilePath())
-            : rootFi.canonicalFilePath();
-        if (!isWithinRoot(canonRoot, containmentRoot))
+        QString const canonRoot = rootFi.canonicalFilePath();
+        if (canonRoot.isEmpty() || canonRoot != QDir::cleanPath(candidateRoot) || !isWithinRoot(canonRoot, containmentRoot))
             continue;
         if (seenRoots.contains(canonRoot))
             continue;
@@ -745,7 +736,7 @@ QVector<ImportProfile> BrowserProfileDiscovery::discoverProfiles(
         if (spec.kind == ImportProfileKind::Chromium) {
             discoverChromiumRoot(spec, canonRoot, canonRoot, hasNativeArdiaSession, results, probeHook);
         } else if (spec.kind == ImportProfileKind::Firefox) {
-            discoverFirefoxRoot(spec, canonRoot, canonRoot, sqliteAvailable, results, probeHook);
+            discoverFirefoxRoot(spec, canonRoot, canonRoot, results, probeHook);
         }
     }
 
