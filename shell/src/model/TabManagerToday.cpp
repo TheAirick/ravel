@@ -1,4 +1,5 @@
 #include "model/TabManager.h"
+#include "model/SessionStore.h"
 #include "model/TabManagerInternal.h"
 
 #include "config/RavelConfig.h"
@@ -191,7 +192,7 @@ int TabManager::runAutoArchivePass(qint64 nowMs)
         ArchivedTabEntry archived;
         archived.archiveId = QStringLiteral("archive-%1").arg(m_nextArchiveId++);
         archived.title = tab.title;
-        archived.url = tab.url;
+        archived.url = SessionStore::sanitizeSessionUrl(tab.url);
         archived.faviconSource = tab.faviconSource;
         archived.groupId = tab.groupId;
         archived.workspaceId = tab.workspaceId;
@@ -536,7 +537,7 @@ int TabManager::clearTodayTabsByIds(QSet<int> const* onlyTabIds, int restoreActi
         ArchivedTabEntry archived;
         archived.archiveId = QStringLiteral("archive-%1").arg(m_nextArchiveId++);
         archived.title = tab.title;
-        archived.url = tab.url;
+        archived.url = SessionStore::sanitizeSessionUrl(tab.url);
         archived.faviconSource = tab.faviconSource;
         archived.groupId = tab.groupId;
         archived.workspaceId = tab.workspaceId;

@@ -131,7 +131,7 @@ QString HistoryStore::sanitizeUrlForHistory(QString const& rawUrl)
         return {};
     if (url.host(QUrl::EncodeUnicode).trimmed().isEmpty())
         return {};
-    QString const clean = url.toString(QUrl::RemoveUserInfo | QUrl::RemoveFragment);
+    QString const clean = SessionStore::sanitizeSessionUrl(trimmed);
     return clean.size() <= 4096 ? clean : QString();
 }
 
@@ -463,6 +463,20 @@ bool HistoryStore::removeEntry(QString const& url)
     emit historyChanged();
     markDirty();
     return true;
+}
+
+void HistoryStore::removeOrigin(QString const& origin)
+{
+    auto const site = QUrl(origin).adjusted(QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment);
+    m_entries.removeIf([&](auto const& entry) {
+        return QUrl(entry.url).adjusted(QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment) == site;
+    });
+    auto const host = displayHostForUrl(origin);
+    m_hostFavicons.remove(host);
+    m_hostFaviconOrder.removeAll(host);
+    m_explicitlyCleared = m_entries.isEmpty();
+    emit historyChanged();
+    markDirty();
 }
 
 void HistoryStore::clearHistory()

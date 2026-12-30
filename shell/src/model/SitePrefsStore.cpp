@@ -573,13 +573,10 @@ void SitePrefsStore::handlePrivateSessionReset()
 
 void SitePrefsStore::applyYouTubePrefsToView(int tabId, RavelWebViewItem* view, QString const& url)
 {
-    Q_UNUSED(tabId);
-    if (!view || !view->hasLivePageView() || !isYouTubeHost(url))
+    if (!view || view->privateSession() || !view->hasLivePageView() || !isYouTubeHost(url)
+        || (m_tabManager && m_tabManager->isTabInSandboxedSpace(tabId)))
         return;
-    bool const theater = view->privateSession()
-        ? m_sitePrefs.value(QStringLiteral("youtube.com")).value(QStringLiteral("theater")).toBool()
-        : youtubeTheater();
-    view->runJavaScript(build_youtube_theater_sync_script(theater));
+    view->runJavaScript(build_youtube_theater_sync_script(youtubeTheater()));
 }
 
 void SitePrefsStore::syncActiveTabNow()
@@ -598,15 +595,18 @@ void SitePrefsStore::pollYouTubeTab(int tabId)
     auto const* tab = m_tabManager->tabById(tabId);
     if (!tab || !tab->isLoaded || !tab->webView || !tab->webView->hasLivePageView())
         return;
-    if (!isYouTubeHost(tab->url))
+    if (tab->webView->privateSession() || m_tabManager->isTabInSandboxedSpace(tabId) || !isYouTubeHost(tab->url))
         return;
 
     m_pollInFlight.insert(tabId, true);
     QPointer<SitePrefsStore> safeThis(this);
     tab->webView->evaluateJavaScript(
         build_youtube_theater_poll_script(),
-        [safeThis, tabId](QString const& jsonStr) {
-            if (!safeThis)
+        [safeThis, tabId, generation = m_clearGeneration](QString const& jsonStr) {
+            if (!safeThis || generation != safeThis->m_clearGeneration)
+                return;
+            safeThis->m_pollInFlight.remove(tabId);
+            if (!safeThis->m_tabManager || safeThis->m_tabManager->isTabInSandboxedSpace(tabId))
                 return;
             safeThis->applyYouTubePollResult(tabId, jsonStr);
         });
@@ -782,7 +782,7 @@ double SitePrefsStore::zoomForUrlInSession(QString const& rawUrl, bool isPrivate
         auto it = m_privateZoom.constFind(hostKey);
         if (it != m_privateZoom.constEnd())
             return roundedZoom(it.value());
-        return storedZoom(hostKey, false);
+        return RavelWebViewItem::kDefaultZoomLevel;
     }
     return zoomForUrl(rawUrl);
 }
@@ -797,8 +797,7 @@ void SitePrefsStore::setZoomForUrlInSession(QString const& rawUrl, double zoomLe
     if (hostKey.isEmpty() || !std::isfinite(zoomLevel))
         return;
     double const rounded = roundedZoom(zoomLevel);
-    double const normalZoom = storedZoom(hostKey, false);
-    if (std::abs(rounded - normalZoom) < 0.005 && std::abs(rounded - RavelWebViewItem::kDefaultZoomLevel) < 0.005) {
+    if (std::abs(rounded - RavelWebViewItem::kDefaultZoomLevel) < 0.005) {
         if (m_privateZoom.remove(hostKey) > 0)
             emit prefsChanged();
         return;
@@ -862,6 +861,29 @@ bool SitePrefsStore::load()
     }
     emit prefsChanged();
     return true;
+}
+
+void SitePrefsStore::clearAll()
+{
+    m_sitePrefs.clear();
+    m_lastUsedMs.clear();
+    m_privateZoom.clear();
+    forgetOrigin({});
+}
+
+void SitePrefsStore::forgetOrigin(QString const& origin)
+{
+    auto const key = canonicalSiteKey(origin);
+    m_sitePrefs.remove(key);
+    m_lastUsedMs.remove(key);
+    m_privateZoom.remove(key);
+    ++m_clearGeneration;
+    m_pollInFlight.clear();
+    m_lastAppliedZoomHost.clear();
+    m_dirty = true;
+    emit prefsChanged();
+    if (m_persistenceEnabled || !m_pathOverride.isEmpty())
+        saveNow();
 }
 
 bool SitePrefsStore::saveNow()

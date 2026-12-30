@@ -238,12 +238,10 @@ QJsonObject entryToDiskJson(CrashLogEntry const& entry)
     obj.insert(QStringLiteral("reason"), entry.reason);
     if (!entry.site.isEmpty())
         obj.insert(QStringLiteral("site"), entry.site);
-    if (!entry.workspaceId.isEmpty())
+    if (!entry.sandboxedSession && !entry.workspaceId.isEmpty())
         obj.insert(QStringLiteral("workspace_id"), entry.workspaceId);
     if (entry.essentialTab)
         obj.insert(QStringLiteral("essential"), true);
-    if (entry.sandboxedSession)
-        obj.insert(QStringLiteral("sandboxed"), true);
     QJsonArray lines;
     for (QString const& line : entry.engineOutput)
         lines.append(line);
@@ -814,6 +812,9 @@ bool CrashLogStore::clear()
         enqueueSave();
         writer().flush();
         ok = writer().lastWriteSucceeded();
+        QFileInfo const path(logPath());
+        for (auto const& file : path.dir().entryList({ path.fileName() + ".corrupt-*" }, QDir::Files | QDir::System))
+            ok = QFile::remove(path.dir().filePath(file)) && ok;
     }
     emit entriesChanged();
     return ok;

@@ -1696,14 +1696,20 @@ BuildSnapshot currentBuildSnapshot()
     };
 }
 
+static QString redactSensitiveLogText(QString const& line)
+{
+    static QRegularExpression const home(QStringLiteral("/home/[^/\\s]+"));
+    return stripAnsi(line).replace(home, QStringLiteral("~"));
+}
+
 QString sanitizeUrlsInLine(QString const& line)
 {
-    return replaceUrlsInLine(stripAnsi(line), /*redactCompletely=*/false);
+    return replaceUrlsInLine(redactSensitiveLogText(line), /*redactCompletely=*/false);
 }
 
 QString redactUrlsInLine(QString const& line)
 {
-    return replaceUrlsInLine(stripAnsi(line), /*redactCompletely=*/true);
+    return replaceUrlsInLine(redactSensitiveLogText(line), /*redactCompletely=*/true);
 }
 
 QString sanitizeUrlForReport(QString const& rawUrl)

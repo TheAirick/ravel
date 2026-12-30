@@ -1465,6 +1465,11 @@ int main(int argc, char* argv[])
             .strings = arg_views.span(),
         };
 
+        if (resetSession && sessionPersistenceEnabled
+            && !Ravel::SessionStore::resetSession(Ravel::SessionStore::defaultSessionPath(), Ravel::SessionCookiesStore::defaultSnapshotPath())) {
+            std::cerr << "ravel-shell: could not remove all saved session files\n";
+            return 1;
+        }
         bool const restoreSessionCookies = Ravel::SessionCookiesStore::shouldRestoreForSession(
             sessionPersistenceEnabled, resetSession, Ravel::SessionStore::defaultSessionPath());
 
@@ -1947,6 +1952,8 @@ int main(int argc, char* argv[])
         // (this one, the user's open browser) are never touched.
         Ravel::TabLifecycleManager::instance()->freezer().cleanUpCrashedShellScopesOnce();
 
+        if (auto* prefs = engine.rootObjects().first()->findChild<Ravel::SitePrefsStore*>("sitePrefsStore"); prefs && sessionPersistenceEnabled)
+            QObject::connect(&app, &QCoreApplication::aboutToQuit, prefs, &Ravel::SitePrefsStore::saveNow);
         if (auto* mediaCtrl = engine.rootObjects().first()->findChild<Ravel::MediaController*>(QStringLiteral("mediaController"))) {
             QPointer<Ravel::MediaController> safeMedia(mediaCtrl);
             QPointer<Ravel::PipGeometryStore> safePipStore(
@@ -2106,17 +2113,18 @@ int main(int argc, char* argv[])
                 auto* agentSession = Ravel::AgentSessionStore::instance();
                 QObject::connect(agentSession, &Ravel::AgentSessionStore::readyForPages,
                     &authReadService, &Ravel::AuthReadService::flushPendingStartupReads);
-                QObject::connect(&app, &QCoreApplication::aboutToQuit, agentSession, &Ravel::AgentSessionStore::shutdown);
                 agentSession->start(config, tabMgr, agentSessionPath, Ravel::SecretServiceClient::createDefault());
             }
         }
-        QObject::connect(&app, &QCoreApplication::aboutToQuit, &privateSessionKeeper, &Ravel::PrivateSessionKeeper::shutdown);
         if (sessionPersistenceEnabled && !sessionCookiesSnapshotPath.isEmpty()) {
             QObject::connect(&app, &QCoreApplication::aboutToQuit, &sessionCookiesStore, [&sessionCookiesStore]() {
                 sessionCookiesStore.saveNow();
                 sessionCookiesStore.shutdown();
             });
         }
+        if (webApp)
+            QObject::connect(&app, &QCoreApplication::aboutToQuit, Ravel::AgentSessionStore::instance(), &Ravel::AgentSessionStore::shutdown);
+        QObject::connect(&app, &QCoreApplication::aboutToQuit, &privateSessionKeeper, &Ravel::PrivateSessionKeeper::shutdown);
 
         automationServer.setConfig(config);
         automationServer.setAuthReadService(&authReadService);

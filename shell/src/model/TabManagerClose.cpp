@@ -1,4 +1,5 @@
 #include "model/TabManager.h"
+#include "model/SessionStore.h"
 #include "automation/AgentActivity.h"
 #include "model/TabManagerInternal.h"
 
@@ -1258,10 +1259,7 @@ std::optional<TabManager::ClosedTabRecord> TabManager::closedRecordForTab(int ta
         || trimmedUrl.startsWith(QStringLiteral("data:"), Qt::CaseInsensitive)) {
         return std::nullopt;
     }
-    QUrl const parsedClosed(trimmedUrl);
-    QString const sanitizedUrl = parsedClosed.isValid()
-        ? parsedClosed.toString(QUrl::RemoveUserInfo | QUrl::RemoveFragment)
-        : trimmedUrl;
+    QString const sanitizedUrl = SessionStore::sanitizeSessionUrl(trimmedUrl);
     if (sanitizedUrl.isEmpty())
         return std::nullopt;
 

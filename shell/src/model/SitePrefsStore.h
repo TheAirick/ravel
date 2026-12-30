@@ -56,6 +56,8 @@ public:
     void setPrefsPathForTesting(QString const& path);
     Q_INVOKABLE bool load();
     Q_INVOKABLE bool saveNow();
+    void clearAll();
+    void forgetOrigin(QString const&);
     Q_INVOKABLE QVariant sitePref(QString const& siteKey, QString const& key, QVariant const& defaultValue = QVariant()) const;
     Q_INVOKABLE void setSitePref(QString const& siteKey, QString const& key, QVariant const& value);
     Q_INVOKABLE void removeSitePref(QString const& siteKey, QString const& key);
@@ -89,6 +91,7 @@ private:
     QString m_pathOverride;
     bool m_writeProtectedForNewerVersion { false };
     bool m_persistenceEnabled { false };
+    quint64 m_clearGeneration { 0 };
     bool m_dirty { false };
     bool m_propagatingZoom { false };
     double storedZoom(QString const& hostKey, bool recordUse) const;

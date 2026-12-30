@@ -166,6 +166,10 @@ std::shared_ptr<SessionSnapshot> TabManager::captureSessionSnapshot() const
     snap->activeWorkspaceId = m_currentWorkspaceId;
 
     snap->workspaces = m_workspaces;
+    for (auto& ws : snap->workspaces) {
+        if (jarFor(ws.id, false) != SessionJar::Shared)
+            ws.startPageShortcuts.clear();
+    }
     snap->workspaceLastActive.reserve(m_workspaces.size());
     for (auto const& ws : m_workspaces) {
         int savedLastActive = ws.lastActiveTabId;
@@ -178,7 +182,10 @@ std::shared_ptr<SessionSnapshot> TabManager::captureSessionSnapshot() const
     snap->stacks = m_stacks;
     snap->splitGroups = m_splitGroups;
     snap->essentialSlots = m_essentialSlots;
-    snap->archivedTabs = m_archivedTabs;
+    for (auto const& entry : m_archivedTabs) {
+        if (!entry.sandboxed && entry.sessionJar == "shared" && jarFor(entry.workspaceId, false) == SessionJar::Shared)
+            snap->archivedTabs.append(entry);
+    }
 
     snap->tabs.reserve(m_tabs.size());
     for (auto const& tab : m_tabs) {
@@ -196,8 +203,10 @@ std::shared_ptr<SessionSnapshot> TabManager::captureSessionSnapshot() const
         t.id = tab.id;
         t.title = tab.title;
         t.url = tab.url;
-        t.faviconSource = tab.faviconSource;
-        t.themeColor = tab.themeColor;
+        if (jarForTab(tab) == SessionJar::Shared) {
+            t.faviconSource = tab.faviconSource;
+            t.themeColor = tab.themeColor;
+        }
         t.isPinned = tab.isPinned;
         t.isEssential = tab.isEssential;
         t.groupId = tab.groupId;
@@ -212,7 +221,7 @@ std::shared_ptr<SessionSnapshot> TabManager::captureSessionSnapshot() const
         // Smart resume across a restart (Erik's Q4 answer b): only the scroll and media position
         // of a tab Ravel unloaded, never form text or media URLs, and never for a sandboxed Space.
         // Taken here (a few small numbers) so the in-memory snapshot never leaves the GUI thread.
-        if (!tab.isLoaded && tab.discardSnapshot.has_value() && (tab.isEssential || !isTabSandboxedSession(tab)))
+        if (!tab.isLoaded && tab.discardSnapshot.has_value() && jarForTab(tab) == SessionJar::Shared)
             t.resume = tab.discardSnapshot->toResumeJson();
         t.sleepLevel = tab.sleepLevel;
         t.sleepUnloadAfter = tab.sleepUnloadAfter;
@@ -287,7 +296,7 @@ QJsonObject TabManager::sessionSnapshotToJson(SessionSnapshot const& snap)
             QJsonArray shortcutsArr;
             for (auto const& sc : ws.startPageShortcuts) {
                 QJsonObject scObj;
-                scObj.insert(QStringLiteral("url"), sc.url);
+                scObj.insert(QStringLiteral("url"), SessionStore::sanitizeSessionUrl(sc.url));
                 scObj.insert(QStringLiteral("title"), sc.title);
                 if (isValidFaviconDataUrl(sc.faviconSource))
                     scObj.insert(QStringLiteral("faviconSource"), sc.faviconSource);
@@ -384,7 +393,8 @@ QJsonObject TabManager::sessionSnapshotToJson(SessionSnapshot const& snap)
         obj.insert(QStringLiteral("id"), tab.id);
         obj.insert(QStringLiteral("title"), tab.title);
         obj.insert(QStringLiteral("url"), SessionStore::sanitizeSessionUrl(tab.url));
-        obj.insert(QStringLiteral("faviconSource"), validatedFavicon(tab.faviconSource));
+        if (!tab.faviconSource.isEmpty())
+            obj.insert(QStringLiteral("faviconSource"), validatedFavicon(tab.faviconSource));
         if (tab.themeColor.isValid() && tab.themeColor.alpha() > 0)
             obj.insert(QStringLiteral("themeColor"), tab.themeColor.name(QColor::HexRgb));
         obj.insert(QStringLiteral("isPinned"), tab.isPinned);
@@ -526,6 +536,8 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
             sc.faviconSource = validatedFavicon(scObj.value(QStringLiteral("faviconSource")).toString().trimmed());
             ws.startPageShortcuts.append(std::move(sc));
         }
+        if (jarFor(ws.id, false) != SessionJar::Shared)
+            ws.startPageShortcuts.clear();
         nextWorkspaces.append(ws);
     }
     if (nextWorkspaces.isEmpty()) {
@@ -653,6 +665,11 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         tab.groupId = (!tab.isEssential && seenGroupIds.contains(grpId)) ? grpId : QString();
         QString const wsId = obj.value(QStringLiteral("workspaceId")).toString().trimmed();
         tab.workspaceId = seenWorkspaceIds.contains(wsId) ? wsId : fallbackWorkspaceId;
+        if (jarForTab(tab) != SessionJar::Shared) {
+            tab.faviconSource.clear();
+            tab.themeColor = {};
+            tab.isEssential = false;
+        }
         qint64 const savedLastActive = safeJsonTimestampMs(obj.value(QStringLiteral("lastActiveMs")));
         tab.lastActiveMs = savedLastActive > 0 ? savedLastActive : nowMs;
         tab.lastActivatedMs = tab.lastActiveMs;
@@ -694,7 +711,7 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         // Smart resume across a restart (Q4 b): where the user was in a tab Ravel had unloaded.
         // The tab reloads with the site's time parameter, then the restore script puts the scroll
         // and media positions back once it has loaded.
-        if (obj.value(QStringLiteral("resume")).isObject() && !tab.url.isEmpty() && tab.internalPage.isEmpty()) {
+        if (jarForTab(tab) == SessionJar::Shared && obj.value(QStringLiteral("resume")).isObject() && !tab.url.isEmpty() && tab.internalPage.isEmpty()) {
             DiscardSnapshot resume = DiscardSnapshot::fromResumeJson(obj.value(QStringLiteral("resume")).toObject(), tab.url);
             if (resume.valid) {
                 QString const resumeUrl = resume.resumeUrl();
@@ -903,7 +920,15 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
 
     // 6. Active workspace & active tab
     QString const savedWsId = root.value(QStringLiteral("activeWorkspaceId")).toString().trimmed();
-    QString const nextActiveWsId = seenWorkspaceIds.contains(savedWsId) ? savedWsId : fallbackWorkspaceId;
+    QString nextActiveWsId = seenWorkspaceIds.contains(savedWsId) ? savedWsId : fallbackWorkspaceId;
+    if (jarFor(nextActiveWsId, false) != SessionJar::Shared) {
+        for (auto const& ws : nextWorkspaces) {
+            if (jarFor(ws.id, false) == SessionJar::Shared) {
+                nextActiveWsId = ws.id;
+                break;
+            }
+        }
+    }
 
     for (auto& ws : nextWorkspaces) {
         if (ws.lastActiveTabId >= 0) {
@@ -915,7 +940,7 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
 
     bool const hasExplicitActiveTabId = root.contains(QStringLiteral("activeTabId"));
     int nextActiveTabId = hasExplicitActiveTabId ? root.value(QStringLiteral("activeTabId")).toInt(-1) : -1;
-    if (int const checkIdx = findNextTabIdx(nextActiveTabId); checkIdx < 0 || nextTabs.at(checkIdx).leftForUser || nextTabs.at(checkIdx).miniRavelLink) {
+    if (int const checkIdx = findNextTabIdx(nextActiveTabId); checkIdx < 0 || jarForTab(nextTabs.at(checkIdx)) != SessionJar::Shared || nextTabs.at(checkIdx).leftForUser || nextTabs.at(checkIdx).miniRavelLink) {
         nextActiveTabId = -1;
         if (!hasExplicitActiveTabId) {
             for (auto const& tab : nextTabs) {
@@ -947,7 +972,7 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         // Active tab (and all non-unloaded panes of an active split group!) load immediately
         // (unless caller defers all because a CLI URL will be activated next, or the tab was
         // explicitly unloaded before saving); all other restored tabs start lazily deferred.
-        tab.isLoaded = (active || inActiveSplit) && !deferAllTabs && !tab.explicitlyUnloaded && !tab.leftForUser;
+        tab.isLoaded = jarForTab(tab) == SessionJar::Shared && (active || inActiveSplit) && !deferAllTabs && !tab.explicitlyUnloaded && !tab.leftForUser;
         if (!tab.internalPage.isEmpty()) {
             tab.isLoaded = true;
             tab.explicitlyUnloaded = false;
@@ -1000,7 +1025,8 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         qint64 const savedArchMs = safeJsonTimestampMs(obj.value(QStringLiteral("archivedAtMs")));
         arch.archivedAtMs = savedArchMs > 0 ? savedArchMs : nowMs;
         arch.sandboxed = obj.value(QStringLiteral("sandboxed")).toBool(false);
-        nextArchived.append(arch);
+        if (!arch.sandboxed && jarFor(arch.workspaceId, false) == SessionJar::Shared)
+            nextArchived.append(arch);
     }
 
     // 8. Sidebar state

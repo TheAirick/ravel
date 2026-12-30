@@ -327,6 +327,8 @@ bool TabManager::addStartPageShortcut(
     if (normalized.isEmpty())
         return false;
     QString const wsId = workspaceId.isEmpty() ? m_currentWorkspaceId : workspaceId;
+    if (jarFor(wsId, false) != SessionJar::Shared || jarFor(m_currentWorkspaceId, false) != SessionJar::Shared)
+        return false;
     auto* ws = mutableWorkspaceById(wsId);
     if (!ws)
         return false;
@@ -366,6 +368,8 @@ bool TabManager::addTabToStartPage(int tabId)
 {
     auto const* tab = tabById(tabId);
     if (!tab || tab->isDraftTab || !tab->internalPage.isEmpty())
+        return false;
+    if (jarForTab(*tab) != SessionJar::Shared)
         return false;
     QString const targetWs = tab->isEssential ? m_currentWorkspaceId : tab->workspaceId;
     return addStartPageShortcut(tab->url, tab->title, tab->faviconSource, targetWs);

@@ -10,6 +10,8 @@
 #include <QJsonDocument>
 #include <QJsonParseError>
 #include <QUrl>
+#include <QUrlQuery>
+#include <QRegularExpression>
 
 #include <algorithm>
 #include <atomic>
@@ -186,6 +188,30 @@ QByteArray SessionStore::encodeSession(QJsonObject const& root)
 QString SessionStore::defaultSessionPath()
 {
     return stateFilePath(QStringLiteral("ravel/session.json"));
+}
+
+static bool removeSessionFiles(QString const& path, QStringList const& filters)
+{
+    if (path.isEmpty())
+        return false;
+    QDir const dir = QFileInfo(path).dir();
+    bool ok = true;
+    for (auto const& name : dir.entryList(filters, QDir::Files | QDir::System | QDir::Hidden))
+        ok = QFile::remove(dir.filePath(name)) && ok;
+    return ok;
+}
+
+bool SessionStore::purgeBackups(QString const& sessionPath)
+{
+    auto const name = QFileInfo(sessionPath).fileName();
+    return removeSessionFiles(sessionPath, { name + ".last-good", name + ".daily-*", name + ".damaged-*" });
+}
+
+bool SessionStore::resetSession(QString const& sessionPath, QString const& cookiesPath)
+{
+    bool ok = purgeBackups(sessionPath);
+    ok = removeSessionFiles(sessionPath, { QFileInfo(sessionPath).fileName() }) && ok;
+    return removeSessionFiles(cookiesPath, { "session-cookies*", "agent-session*" }) && ok;
 }
 
 bool SessionStore::isSessionDisabledByEnvironment()
@@ -396,14 +422,29 @@ QString SessionStore::sanitizeSessionUrl(QString const& rawUrl)
     QUrl const parsed(trimmed, QUrl::TolerantMode);
     if (!parsed.isValid())
         return {};
+    auto cleanUrl = [&] {
+        auto clean = parsed.adjusted(QUrl::RemoveUserInfo | QUrl::RemoveFragment);
+        if (clean.hasQuery()) {
+            static QRegularExpression const sensitive(
+                "(?:token|auth|code|api_key|apikey|key|sig|signature|secret|session|session_id|password|passwd|jwt)$",
+                QRegularExpression::CaseInsensitiveOption);
+            QUrlQuery filtered;
+            for (auto const& pair : QUrlQuery(clean).queryItems(QUrl::FullyEncoded)) {
+                if (!sensitive.match(QUrl::fromPercentEncoding(pair.first.toUtf8())).hasMatch())
+                    filtered.addQueryItem(pair.first, pair.second);
+            }
+            clean.setQuery(filtered);
+        }
+        return clean.toString();
+    };
     QString const scheme = parsed.scheme().toLower();
     if (scheme == QLatin1String("http") || scheme == QLatin1String("https")) {
         if (parsed.host().trimmed().isEmpty())
             return {};
-        return trimmed;
+        return cleanUrl();
     }
     if (scheme == QLatin1String("ravel"))
-        return trimmed;
+        return cleanUrl();
     if (scheme == QLatin1String("about")) {
         QString const path = parsed.path().trimmed();
         if (trimmed.compare(QStringLiteral("about:blank"), Qt::CaseInsensitive) == 0
@@ -412,12 +453,12 @@ QString SessionStore::sanitizeSessionUrl(QString const& rawUrl)
             || path.compare(QStringLiteral("srcdoc"), Qt::CaseInsensitive) == 0) {
             return {};
         }
-        return trimmed;
+        return cleanUrl();
     }
     if (scheme == QLatin1String("file")) {
         if (parsed.path().trimmed().isEmpty())
             return {};
-        return trimmed;
+        return cleanUrl();
     }
     if (scheme == QLatin1String("view-source")) {
         QString const inner = trimmed.mid(12).trimmed();
@@ -429,10 +470,10 @@ QString SessionStore::sanitizeSessionUrl(QString const& rawUrl)
         QString const innerScheme = innerParsed.scheme().toLower();
         if ((innerScheme == QLatin1String("http") || innerScheme == QLatin1String("https"))
             && !innerParsed.host().trimmed().isEmpty()) {
-            return trimmed;
+            return QStringLiteral("view-source:") + sanitizeSessionUrl(inner);
         }
         if (innerScheme == QLatin1String("file") && !innerParsed.path().trimmed().isEmpty())
-            return trimmed;
+            return QStringLiteral("view-source:") + sanitizeSessionUrl(inner);
         return {};
     }
     return {};

@@ -109,6 +109,7 @@ public:
     QVector<HistorySearchMatch> searchEntries(QString const& query = QString(), int limit = 50) const;
     Q_INVOKABLE bool removeEntry(QString const& url);
     Q_INVOKABLE void clearHistory();
+    void removeOrigin(QString const& origin);
 
     QString urlAt(int index) const;
     QString urlForStableId(QString const& stableId) const;

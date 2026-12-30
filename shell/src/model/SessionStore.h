@@ -41,6 +41,8 @@ public:
     };
 
     static QString defaultSessionPath();
+    static bool purgeBackups(QString const& sessionPath);
+    static bool resetSession(QString const& sessionPath, QString const& cookiesPath);
     static bool isSessionDisabledByEnvironment();
 
     // RAV-55: compact JSON (the reader accepts compact and indented files alike).
