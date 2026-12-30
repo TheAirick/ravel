@@ -245,12 +245,12 @@ int EventLoopImplementationQt::exec()
 
 size_t EventLoopImplementationQt::pump(PumpMode mode)
 {
-    auto processed = Core::ThreadEventQueue::current().process();
-    // A pending Ladybird-side event (e.g. a deferred promise continuation from a fetch that
-    // completed on this thread) must not be left behind a Qt wait: drain what is available
-    // before sleeping, so the loop never starves with work already queued.
     auto& queue = Core::ThreadEventQueue::current();
-    auto const qt_mode = (mode == PumpMode::WaitForEvents && queue.is_empty())
+    auto processed = queue.process();
+    // A pending Ladybird-side event (e.g. a deferred promise continuation from a fetch that
+    // completed on this thread) must not be left behind a Qt wait: when the queue has work,
+    // drain what is available instead of sleeping, so the loop never starves with work queued.
+    auto const qt_mode = (mode == PumpMode::WaitForEvents && !queue.has_pending_events())
         ? QEventLoop::WaitForMoreEvents
         : QEventLoop::AllEvents;
     if (is_main_loop())
@@ -258,8 +258,8 @@ size_t EventLoopImplementationQt::pump(PumpMode mode)
     else
         m_event_loop->processEvents(qt_mode);
     processed += queue.process();
-    // Anything the Qt handling queued itself gets drained without going back to sleep.
-    while (!queue.is_empty())
+    // Anything the Qt handling itself queued gets one bounded extra pass, not an unbounded spin.
+    if (queue.has_pending_events())
         processed += queue.process();
     return processed;
 }
