@@ -403,6 +403,18 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
         }
     });
 
+    // A narrow split may temporarily hide a pane. Preserve its question within
+    // that split, but never carry clipboard permission across a change of Space.
+    entry->connections.append(connect(this, &TabManager::activeWorkspaceChanged, view, [this, view, tabId] {
+        if (view->pasteConfirmationPending() && !isTabInMiniRavel(tabId))
+            view->answerPasteConfirmation(false);
+    }));
+    entry->connections.append(connect(this, &TabManager::activeTabChanged, view, [this, view, tabId] {
+        if (view->pasteConfirmationPending() && m_activeTabId != tabId
+            && !isTabInMiniRavel(tabId) && !isTabInActiveSplit(tabId))
+            view->answerPasteConfirmation(false);
+    }));
+
     connectProp(&RavelWebViewItem::activateRequested, [this, tabId]() {
         // Only a real press emits this signal. A visible agent pane can be selected
         // by its user, but background tabs and detached windows cannot take focus.

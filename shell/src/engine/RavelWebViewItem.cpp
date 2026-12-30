@@ -426,6 +426,8 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
 
     QObject::connect(this, &QQuickItem::activeFocusChanged, this, [this](bool focused) {
         if (!focused) {
+            m_middleClick.invalidate();
+            m_primarySelectionGesture.invalidate();
             clearPendingLateAutofillProbe();
             cancelPendingVimProbe(/*replayKeys=*/false);
             if (VimHintController::instance()->isActiveForView(this))
@@ -441,7 +443,6 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
             m_primarySelectionGesture.invalidate();
             answerPageDialog(false, {});
             closeActiveFileDialog();
-            cancelPendingPasteConfirmation(true);
             discardPendingDmaBufFrame();
             clearPendingLateAutofillProbe();
             cancelPendingVimProbe(/*replayKeys=*/false);
