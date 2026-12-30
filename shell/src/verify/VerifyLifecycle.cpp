@@ -2,6 +2,7 @@
 
 #include "config/RavelConfig.h"
 #include "engine/HelperLauncherDir.h"
+#include "engine/RavelPageView.h"
 #include "engine/RavelWebViewItem.h"
 #include "lifecycle/CgroupFreezer.h"
 #include "lifecycle/TabLifecycleManager.h"
@@ -853,11 +854,10 @@ bool runVerifyLifecycle(VerifyContext& ctx)
                 }
 
                 // RAV-359: showing a split through its other pane cancels the engine's discard
-                // request without activating this tab. Hold both the script and the snapshot
-                // response so this tests the exact ordering, independent of machine speed.
+                // request without activating this tab. Hold the script until the save settles.
+                // The page cannot intercept snapshot capture in its isolated world.
                 {
                     QPointer<QTcpSocket> script;
-                    QPointer<QTcpSocket> capture;
                     QTcpServer server;
                     auto respond = [](QTcpSocket* socket, QByteArray const& type, QByteArray const& body) {
                         if (!socket)
@@ -875,18 +875,9 @@ bool runVerifyLifecycle(VerifyContext& ctx)
                                 socket->disconnect(&server);
                                 if (line.startsWith("GET /late.js "))
                                     script = socket;
-                                else if (line.startsWith("GET /saving "))
-                                    capture = socket;
                                 else if (line.startsWith("GET /page "))
                                     respond(socket, "text/html", QByteArrayLiteral(
-                                        "<!doctype html><input id=draft><script>"
-                                        "const query = document.querySelectorAll.bind(document);"
-                                        "document.querySelectorAll = function(s) {"
-                                        " if (s === 'iframe, frame') {"
-                                        "  document.querySelectorAll = query;"
-                                        "  const wait = new XMLHttpRequest(); wait.open('GET','/saving',false); wait.send();"
-                                        " } return query(s); };"
-                                        "</script><script src='/late.js'></script>"));
+                                        "<!doctype html><input id=draft><script src='/late.js'></script>"));
                                 else
                                     respond(socket, "text/plain", "");
                             });
@@ -908,13 +899,26 @@ bool runVerifyLifecycle(VerifyContext& ctx)
                         lifecycle->runLifecycleSweepNow();
                     };
                     hideAndAge();
-                    bool const saving = split && pumpUntil([&]() { return !capture.isNull(); })
-                        && lifecycle->isDiscardInFlight(pane);
+                    // Process only events already queued at the start of each turn. Once
+                    // upstream is ready, finishDiscardRequest posts the decision for a
+                    // later turn. Show and hide the split before that decision can run.
+                    auto savingSnapshot = [&]() {
+                        QTimer deadline;
+                        deadline.setSingleShot(true);
+                        deadline.start(6000);
+                        while (page && lifecycle->isDiscardInFlight(pane) && deadline.isActive()) {
+                            auto const* view = static_cast<RavelPageView const*>(page->pageViewPtr());
+                            if (view && view->discard_bridge().upstreamReady() && view->discard_requested())
+                                return true;
+                            QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents);
+                        }
+                        return false;
+                    };
+                    bool const saving = split && savingSnapshot();
                     tabMgr->activateTab(mate);
                     bool const shown = page && page->isVisible() && tabMgr->activeTabId() == mate;
                     tabMgr->activateTab(tabB);
                     bool const hiddenAgain = page && !page->isVisible() && lifecycle->isDiscardInFlight(pane);
-                    respond(capture, "text/plain", "ok");
                     bool const settled = pumpUntil([&]() { return !lifecycle->isDiscardInFlight(pane); });
                     tabMgr->activateTab(pane);
                     bool const preserved = page && page->isLoading() && !tabMgr->isTabUnloaded(pane);
