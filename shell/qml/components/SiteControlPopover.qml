@@ -1,3 +1,4 @@
+import "DisplayText.js" as DisplayText
 import QtQuick
 import QtQuick.Controls
 import Ravel.Shell
@@ -102,12 +103,14 @@ GlassPopup {
     }
 
     readonly property bool showAutofillTool: !siteControls.isInternalPage && siteControls.isWebUrl && RavelConfig.credentialsEnabled
-    readonly property bool showBoostTool: !siteControls.isInternalPage && RavelConfig.boostsEnabled && Boolean(siteControls.site.boost && siteControls.site.boost.eligible)
+    readonly property bool showBoostTool: !siteControls.downloadsPrivate && !siteControls.isInternalPage && RavelConfig.boostsEnabled && Boolean(siteControls.site.boost && siteControls.site.boost.eligible)
     readonly property bool showSendToTool: !siteControls.isInternalPage && RavelConfig.actionsEnabled && Boolean(siteControls.site.sendTo && siteControls.site.sendTo.length > 0)
     readonly property bool showToolsSection: siteControls.showAutofillTool || siteControls.showBoostTool || siteControls.showSendToTool
 
     readonly property bool showBoostRow: siteControls.showBoostTool
     function createStarterBoost(): void {
+        if (siteControls.downloadsPrivate)
+            return
         const b = siteControls.site.boost
         if (!b)
             return
@@ -122,6 +125,8 @@ GlassPopup {
         siteControls.settingsRequested("automation")
     }
     function setBackgroundReadsAllowed(allow: bool): void {
+        if (siteControls.downloadsPrivate)
+            return
         if (siteControls.readsIsWiderRule)
             return
         const sid = String(siteControls.site.spaceId || "")
@@ -131,7 +136,7 @@ GlassPopup {
             RavelConfig.removeSpaceAutomationDomain(sid, siteControls.readsPattern)
     }
     readonly property string privacyHost: RavelConfig.privacySiteHostForUrl(String(siteControls.site.url || ""))
-    readonly property bool showContentBlockerRow: !siteControls.isInternalPage && siteControls.isWebUrl
+    readonly property bool showContentBlockerRow: !siteControls.downloadsPrivate && !siteControls.isInternalPage && siteControls.isWebUrl
         && siteControls.privacyHost.length > 0
     readonly property bool contentBlockerGlobalOn: RavelConfig.privacyBlockAdsAndTrackers || RavelConfig.privacyHideCookiePopups
     readonly property bool contentBlockerSiteAllowed: siteControls.privacyHost.length > 0
@@ -144,6 +149,8 @@ GlassPopup {
         && siteControls.tabManager.activeWebView.blockedSitesCapped)
 
     function toggleSiteContentBlocker(): void {
+        if (siteControls.downloadsPrivate)
+            return
         if (siteControls.privacyHost.length === 0)
             return
         if (!siteControls.contentBlockerGlobalOn) {
@@ -159,12 +166,15 @@ GlassPopup {
         }
     }
 
-    readonly property bool showFallbackRow: !siteControls.isInternalPage && String(siteControls.site.fallbackHost || "").length > 0
-    readonly property bool showReadsRow: !siteControls.isInternalPage && RavelConfig.automationEnabled && Boolean(siteControls.site.boost && siteControls.site.boost.eligible)
+    readonly property bool showFallbackRow: !siteControls.downloadsPrivate && !siteControls.isInternalPage && String(siteControls.site.fallbackHost || "").length > 0
+    readonly property bool showReadsRow: !siteControls.downloadsPrivate && !siteControls.isInternalPage && RavelConfig.automationEnabled && Boolean(siteControls.site.boost && siteControls.site.boost.eligible)
     // RAV-57 M6: this site's "Automatic Downloads" permission (Ask / Allow / Block).
     readonly property string downloadsSiteKey: DownloadGuard.siteKeyForUrl(String(siteControls.site.url || ""))
-    readonly property bool downloadsPrivate: Boolean(siteControls.tabManager && siteControls.tabManager.activeWebView
-        && siteControls.tabManager.activeWebView.privateSession)
+    readonly property bool activeTabPrivate: Boolean(tabManager && ((tabManager.activeWebView
+        && tabManager.activeWebView.privateSession) || tabManager.isTabInSandboxedSpace(tabManager.activeTabId)))
+    readonly property bool activeSpaceSandboxed: Boolean(tabManager && tabManager.isWorkspaceSandboxed(tabManager.activeWorkspaceId))
+    readonly property bool downloadsPrivate: activeTabPrivate || activeSpaceSandboxed
+        || Boolean(tabManager && tabManager.isWorkspaceSandboxed(downloadsSpaceId))
     readonly property string downloadsSpaceId: (siteControls.tabManager && siteControls.tabManager.activeWebView
         && String(siteControls.tabManager.activeWebView.workspaceId || "").length > 0)
         ? String(siteControls.tabManager.activeWebView.workspaceId)
@@ -202,7 +212,7 @@ GlassPopup {
             ? RavelConfig.peekSiteOverrideForUrl(String(siteControls.site.url || ""))
             : ""
     }
-    readonly property bool showPeekLinksRow: !siteControls.isInternalPage && siteControls.isWebUrl
+    readonly property bool showPeekLinksRow: !siteControls.downloadsPrivate && !siteControls.isInternalPage && siteControls.isWebUrl
         && siteControls.peekSiteKey.length > 0 && RavelConfig.peekEnabled
 
     function _togglePeekLinksMenu(fromKeyboard): void {
@@ -1102,7 +1112,7 @@ GlassPopup {
                         clickableRow: Boolean(siteControls.site.boost && siteControls.site.boost.exists)
                         onRowClicked: {
                             const b = siteControls.site.boost
-                            if (b && b.exists)
+                            if (!siteControls.downloadsPrivate && b && b.exists)
                                 BoostsManager.setDomainEnabled(String(b.domain || ""), !Boolean(b.enabled))
                         }
 
@@ -1113,7 +1123,7 @@ GlassPopup {
                             currentValue: Boolean(siteControls.site.boost && siteControls.site.boost.enabled)
                             onActivated: function(v) {
                                 const b = siteControls.site.boost
-                                if (b && b.exists)
+                                if (!siteControls.downloadsPrivate && b && b.exists)
                                     BoostsManager.setDomainEnabled(String(b.domain || ""), Boolean(v))
                             }
                         }
@@ -1182,7 +1192,7 @@ GlassPopup {
                             ? qsTr("Set by a wider rule in Settings \u2192 Fallback")
                             : ""
                         onRowClicked: {
-                            if (!siteControls.fallbackIsWiderRule)
+                            if (!siteControls.downloadsPrivate && !siteControls.fallbackIsWiderRule)
                                 FallbackLauncher.toggleDomainFallback(String(siteControls.site.url || ""))
                         }
 
@@ -1193,7 +1203,7 @@ GlassPopup {
                             enabled: !siteControls.fallbackIsWiderRule
                             opacity: enabled ? 1.0 : 0.45
                             onActivated: function() {
-                                if (!siteControls.fallbackIsWiderRule)
+                                if (!siteControls.downloadsPrivate && !siteControls.fallbackIsWiderRule)
                                     FallbackLauncher.toggleDomainFallback(String(siteControls.site.url || ""))
                             }
                         }
@@ -1212,7 +1222,7 @@ GlassPopup {
                                 return qsTr("Space access is Off")
                             const sp = String(siteControls.site.spaceName || qsTr("Space"))
                             if (siteControls.readsIsWiderRule)
-                                return qsTr("Allowed via %1 in %2").arg(siteControls.readsPattern).arg(sp)
+                                return DisplayText.format(qsTr("Allowed via %1 in %2"), siteControls.readsPattern, sp)
                             if (siteControls.readsAllowed)
                                 return qsTr("Allowed in %1").arg(sp)
                             return qsTr("Blocked in %1").arg(sp)
@@ -1510,6 +1520,8 @@ GlassPopup {
         onMenuItemTriggered: function(actionId) {
             if (peekLinksFlyout.isOpen)
                 peekLinksFlyout.closeInternally()
+            if (siteControls.downloadsPrivate)
+                return
             RavelConfig.setPeekSiteOverrideForUrl(String(siteControls.site.url || ""), String(actionId || "default"))
         }
     }

@@ -33,8 +33,6 @@ Item {
         open = true
         if (findInput.text !== query)
             findInput.text = query
-        if (query.length > 0 && tabManager)
-            tabManager.findInActivePage(query, false)
         findInput.forceActiveFocus(Qt.ShortcutFocusReason)
         findInput.selectAll()
     }
@@ -91,8 +89,10 @@ Item {
         function onBrowsingDataCleared() { findBar.forgetSearch() }
         function onWorkspaceLeftSandbox() { findBar.forgetSearch() }
         function onActiveTabChanged() {
-            if (!findBar.open)
+            if (!findBar.open) {
+                findBar.forgetSearch()
                 return
+            }
             var nextId = findBar.tabManager ? findBar.tabManager.activeTabId : -1
             if (nextId !== findBar.trackedTabId) {
                 var oldTabId = findBar.trackedTabId
@@ -177,6 +177,7 @@ Item {
 
             TextInput {
                 id: findInput
+                maximumLength: 512
                 objectName: "findBarInput"
                 anchors.verticalCenter: parent.verticalCenter
                 anchors.left: parent.left
