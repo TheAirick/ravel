@@ -1698,7 +1698,7 @@ BuildSnapshot currentBuildSnapshot()
 
 static QString redactSensitiveLogText(QString const& line)
 {
-    static QRegularExpression const home(QStringLiteral("/home/[^/\\s]+"));
+    static auto const& home = *new QRegularExpression(QStringLiteral("/home/[^/\\s]+"));
     return stripAnsi(line).replace(home, QStringLiteral("~"));
 }
 

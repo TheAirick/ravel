@@ -650,8 +650,8 @@ int main(int argc, char* argv[])
             loadedOk && store->count() == 3 && !store->lastLoadRecoveredCorrupt()
                 && store->entries()[0].essentialTab
                 && store->entries()[0].workspaceId.isEmpty()
-                && store->entries()[1].sandboxedSession
-                && store->entries()[1].workspaceId == QStringLiteral("ws-sandbox")
+                && !store->entries()[1].sandboxedSession && store->entries()[1].site.isEmpty()
+                && store->entries()[1].workspaceId.isEmpty()
                 && store->entries()[2].workspaceId == QStringLiteral("ws-shared"));
 
         QJsonArray const agentArr = store->toAgentJsonArray(50, [](Ravel::CrashLogEntry const&) { return true; });
