@@ -677,9 +677,9 @@ void testSecretServiceMetadataOnlyIndexingAndSingleFetch()
     // Explicit fill fetches ONLY the single selected object path!
     QString filledUser;
     QString filledPw;
-    mgr.setFillTabCallback([&](int, QString const&, Ravel::CredentialSecret const& s, bool, QString const&, QString const&, Ravel::CredentialManager::FillDone done) {
-        filledUser = s.username;
-        filledPw = s.password;
+    mgr.setFillTabCallback([&](int, QString const&, std::shared_ptr<Ravel::CredentialSecret> s, bool, QString const&, QString const&, Ravel::CredentialManager::FillDone done) {
+        filledUser = s->username.view().toString();
+        filledPw = s->password.view().toString();
         done(Ravel::CredentialManager::FillOutcome::Succeeded, {});
     });
     bool ssSucceeded = false;
@@ -941,16 +941,16 @@ void testCredentialManagerDetectionAndSecurityFlow()
         QString filledTotp;
         QString receivedFieldKind;
         QString receivedFieldToken;
-        mgr.setFillTabCallback([&](int, QString const& expectedOrigin, Ravel::CredentialSecret const& s, bool totpOnly, QString const& fieldKind, QString const& fieldToken, Ravel::CredentialManager::FillDone done) {
+        mgr.setFillTabCallback([&](int, QString const& expectedOrigin, std::shared_ptr<Ravel::CredentialSecret> s, bool totpOnly, QString const& fieldKind, QString const& fieldToken, Ravel::CredentialManager::FillDone done) {
             if (!Ravel::CredentialMatcher::originsMatchExactly(currentTabUrl, expectedOrigin)) {
                 done(Ravel::CredentialManager::FillOutcome::AbortedOriginMismatch, QStringLiteral("Origin navigated away"));
                 return;
             }
             receivedFieldToken = fieldToken;
             receivedFieldKind = fieldKind;
-            filledTotp = s.totp;
+            filledTotp = s->totp.view().toString();
             if (!totpOnly)
-                filledPw = s.password;
+                filledPw = s->password.view().toString();
             // The page answers later, and RAV-316: only its first answer counts.
             QTimer::singleShot(30, [done] {
                 done(Ravel::CredentialManager::FillOutcome::Succeeded, {});
@@ -1082,7 +1082,7 @@ void testFramesAndSites()
     entry.itemId = QStringLiteral("bank-1");
     entry.hosts = { QStringLiteral("other.net"), QStringLiteral("https://signin.bank.com/x") };
     auto sibling = [&](char const* page) { return Matcher::siblingHostOfEntry(entry, Matcher::parseEligibleOrigin(QString::fromLatin1(page))); };
-    expect(sibling("https://www.bank.com") == QStringLiteral("signin.bank.com"), QStringLiteral("RAV-316: a login saved for a sibling host is named"));
+    expect(sibling("https://www.bank.com") == QStringLiteral("another subdomain"), QStringLiteral("RAV-316: a sibling host stays private"));
     expect(sibling("https://signin.bank.com").isEmpty(), QStringLiteral("RAV-316: a login that is offered needs no such word"));
     expect(sibling("https://www.bank.net").isEmpty(), QStringLiteral("RAV-316: another site's login is not named"));
     expect(!Matcher::entryMatchesOrigin(entry, Matcher::parseEligibleOrigin(QStringLiteral("https://www.bank.com"))),

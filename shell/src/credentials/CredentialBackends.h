@@ -51,7 +51,7 @@ public:
         int timeoutMs = kDefaultTimeoutMs,
         qsizetype maxStdoutBytes = kMaxStdoutBytes,
         ToolProblem* problemOut = nullptr,
-        QString* toolTextOut = nullptr);
+        QString* toolTextOut = nullptr, QString const& providerId = QStringLiteral("unknown"));
 
     // What went wrong, from what the tool wrote, and the message a person sees: what happened and
     // what to do next, in plain words.

@@ -713,9 +713,9 @@ struct Checks {
     // Asks the page to fill the bank's login into the box a search found; `meanwhile` happens right after that.
     Fill fill(QVariantMap const& found, QString const& origin, std::function<void()> const& meanwhile = {})
     {
-        CredentialSecret secret;
-        secret.username = kUser;
-        secret.password = kPassword;
+        auto secret = std::make_shared<CredentialSecret>();
+        secret->username = kUser;
+        secret->password = kPassword;
         Fill result;
         bool done = false;
         int const before = view()->fillScriptsSentForTesting();
@@ -898,7 +898,7 @@ struct Checks {
     // A home page with a box of its own, while the login is saved for the bank's sign-in page.
     void savedForSiblingHost()
     {
-        saveBankLoginFor({ QString::fromLatin1(kSecure) });
+        saveBankLoginFor({ sites.https(kSecure, {}) });
         QString const name = QStringLiteral("direct");
         bool const there = open(name);
         sites.forget(name);
@@ -912,7 +912,7 @@ struct Checks {
             there && !listed && !typed
                 && said == QStringLiteral("Your saved login is for %1. This page is %2, so Ravel doesn't fill it here.").arg(QString::fromLatin1(kSecure), QString::fromLatin1(kWww)),
             QStringLiteral("box=%1 listed=%2 typed=%3 said='%4'").arg(there).arg(listed).arg(typed).arg(said));
-        saveBankLoginFor({ QStringLiteral("bank.localhost"), QStringLiteral("127.0.0.1") });
+        saveBankLoginFor({ sites.https("bank.localhost", {}), sites.http("127.0.0.1", {}) });
     }
 
     void lockedFields()
@@ -977,7 +977,7 @@ struct Checks {
                     .errors = Requests::CertificateError::SelfSigned,
                     .error_details = {} });
         }
-        logins->bankHosts = { QStringLiteral("bank.localhost"), QStringLiteral("127.0.0.1") };
+        logins->bankHosts = { sites.https("bank.localhost", {}), sites.http("127.0.0.1", {}) };
         v.credentials.setTestProviderForTesting(logins);
         saveBankLoginFor(logins->bankHosts);
 

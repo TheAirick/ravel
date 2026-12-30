@@ -1,4 +1,5 @@
 #pragma once
+#include "credentials/SecretBytes.h"
 
 #include "credentials/SecretServiceClient.h"
 #include "model/AgentSessionFile.h"
@@ -259,7 +260,7 @@ private:
     std::atomic<quint64> m_generation { 0 };
 
     // Worker thread only.
-    QByteArray m_key;
+    SecretBytes m_key;
     QByteArray m_keyId;
     // Set-aside files that opened; they go once their logins are in the current file.
     QStringList m_openedSetAside;

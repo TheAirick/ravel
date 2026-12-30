@@ -59,7 +59,7 @@ public:
     using FillTabCallback = std::function<void(
         int tabId,
         QString const& expectedOrigin,
-        CredentialSecret const& secret,
+        std::shared_ptr<CredentialSecret> secret,
         bool totpOnly,
         QString const& fieldKind,
         QString const& fieldToken,
@@ -128,6 +128,13 @@ signals:
     void autofillSucceeded(int tabId, QString const& displayHost, bool totpOnly);
     void autofillFailed(int tabId, QString const& errorMessage);
     void autofillAborted(int tabId, QString const& reason);
+
+private slots:
+    void onSessionLocked(bool locked)
+    {
+        if (locked)
+            invalidateIndex(true);
+    }
 
 private:
     struct PendingOriginQuery {

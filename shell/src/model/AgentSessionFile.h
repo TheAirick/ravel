@@ -30,6 +30,7 @@ struct SiteStorage {
     // Raw UTF-16, as pages may store text that isn't valid Unicode.
     QVector<QPair<QString, QString>> items;
 
+    void wipe();
     qsizetype byteSize() const;
     bool operator==(SiteStorage const&) const = default;
 };
@@ -38,6 +39,7 @@ struct Contents {
     QVector<SessionCookieRecord> cookies;
     QVector<SiteStorage> localStorage;
 
+    void wipe();
     bool isEmpty() const { return cookies.isEmpty() && localStorage.isEmpty(); }
     // Ignores when cookies were last read, like SessionCookiesStore.
     bool sameAs(Contents const& other) const;
@@ -52,10 +54,10 @@ QByteArray encodeContents(Contents const& contents, qsizetype maxStorageBytes = 
 bool decodeContents(QByteArray const& bytes, Contents& out);
 
 // Empty on failure.
-QByteArray seal(QByteArray const& plaintext, QByteArray const& key, QByteArray const& keyId);
+QByteArray seal(QByteArray const& plaintext, QByteArray const& key, QByteArray const& keyId, QByteArray const& profile = {});
 // nullopt if this isn't such a file (or a newer format).
 std::optional<QByteArray> keyIdOf(QByteArray const& sealed);
 // nullopt if the key is wrong or a single byte changed.
-std::optional<QByteArray> open(QByteArray const& sealed, QByteArray const& key);
+std::optional<QByteArray> open(QByteArray const& sealed, QByteArray const& key, QByteArray const& profile = {});
 
 }

@@ -1,3 +1,5 @@
+#include <QScopeGuard>
+#include "config/StrictPath.h"
 #include "credentials/CredentialBackends.h"
 
 #include "config/HostEnvironment.h"
@@ -32,11 +34,14 @@ namespace Ravel {
 
 namespace {
 
-void appendNormalizedHost(QStringList& hosts, QString const& raw)
+void appendNormalizedHost(CredentialEntry& entry, QString const& raw)
 {
-    QString const norm = CredentialMatcher::normalizeHost(raw);
-    if (!norm.isEmpty() && !hosts.contains(norm))
-        hosts.append(norm);
+    auto const rule = CredentialMatcher::hostRule(raw);
+    if (rule.host.isEmpty() || entry.hostRules.contains(rule))
+        return;
+    entry.hostRules.append(rule);
+    if (!entry.hosts.contains(rule.host))
+        entry.hosts.append(rule.host);
 }
 
 char const* logWord(CredentialBackends::ToolProblem problem)
@@ -70,7 +75,7 @@ bool runTool(
 {
     auto problem = CredentialBackends::ToolProblem::None;
     QString toolText;
-    if (CredentialBackends::runSubprocess(program, args, stdoutOut, errorOut, timeoutMs, maxStdoutBytes, &problem, &toolText))
+    if (CredentialBackends::runSubprocess(program, args, stdoutOut, errorOut, timeoutMs, maxStdoutBytes, &problem, &toolText, providerId))
         return true;
     if (problem == CredentialBackends::ToolProblem::Other)
         problem = CredentialBackends::problemFromToolText(providerId, toolText);
@@ -242,7 +247,7 @@ bool CredentialBackends::runSubprocess(
     int timeoutMs,
     qsizetype maxStdoutBytes,
     ToolProblem* problemOut,
-    QString* toolTextOut)
+    QString* toolTextOut, QString const& providerId)
 {
     secureWipeByteArray(stdoutOut);
     errorOut.clear();
@@ -337,7 +342,7 @@ bool CredentialBackends::runSubprocess(
 
     pid_t pid = -1;
     // RAV-58: the host environment, without the Mesa variables Ravel set for itself.
-    HostEnvironment::Envp hostEnvp;
+    HostEnvironment::Envp hostEnvp(providerId);
     int const spawnErr = ::posix_spawn(&pid, argvPtrs[0], &fileActions, &spawnAttr, argvPtrs.data(), hostEnvp.get());
     ::posix_spawnattr_destroy(&spawnAttr);
     ::posix_spawn_file_actions_destroy(&fileActions);
@@ -351,7 +356,7 @@ bool CredentialBackends::runSubprocess(
             setProblem(ToolProblem::NotInstalled);
         return false;
     }
-    HostEnvironment::restoreHostLimitsOf(pid); // the user's open-file and core-dump limits, not Ravel's
+    HostEnvironment::restoreFileLimitOf(pid);
 
     ::close(stdoutPipe[1]);
     ::close(stderrPipe[1]);
@@ -535,9 +540,9 @@ bool CredentialBackends::parseOnePasswordListJson(QByteArray const& jsonBytes, Q
                 QString href = uObj.value(QStringLiteral("href")).toString();
                 if (href.isEmpty())
                     href = uObj.value(QStringLiteral("url")).toString();
-                appendNormalizedHost(entry.hosts, href);
+                appendNormalizedHost(entry, href);
             } else if (uVal.isString()) {
-                appendNormalizedHost(entry.hosts, uVal.toString());
+                appendNormalizedHost(entry, uVal.toString());
             }
         }
 
@@ -556,8 +561,6 @@ bool CredentialBackends::parseOnePasswordListJson(QByteArray const& jsonBytes, Q
                 entry.hasTotp = true;
         }
 
-        if (entry.hosts.isEmpty() && entry.title.contains(QLatin1Char('.')))
-            appendNormalizedHost(entry.hosts, entry.title);
         if (entry.hosts.isEmpty())
             continue;
         if (entry.title.isEmpty())
@@ -620,7 +623,7 @@ bool CredentialBackends::entriesFromSecretServiceMetadata(
         if (meta.attributes.value(QString::fromLatin1(SecretServiceClient::kOwnAppAttribute)) == QLatin1String(SecretServiceClient::kOwnAppName))
             continue;
 
-        QStringList hosts;
+        CredentialEntry entry;
         QString username;
 
         for (auto it = meta.attributes.constBegin(); it != meta.attributes.constEnd(); ++it) {
@@ -636,7 +639,7 @@ bool CredentialBackends::entriesFromSecretServiceMetadata(
                 || lowerKey == QStringLiteral("host")
                 || lowerKey == QStringLiteral("domain")
                 || lowerKey == QStringLiteral("service")) {
-                appendNormalizedHost(hosts, val);
+                appendNormalizedHost(entry, val);
             } else if (username.isEmpty()
                 && (lowerKey == QStringLiteral("username_value")
                     || lowerKey == QStringLiteral("username")
@@ -647,16 +650,14 @@ bool CredentialBackends::entriesFromSecretServiceMetadata(
             }
         }
 
-        if (hosts.isEmpty())
+        if (entry.hosts.isEmpty())
             continue;
 
-        CredentialEntry entry;
         entry.providerId = QStringLiteral("secret-service");
         entry.providerName = QStringLiteral("Linux Secret Store");
         entry.itemId = meta.objectPath;
-        entry.title = !meta.label.isEmpty() ? meta.label : hosts.first();
+        entry.title = !meta.label.isEmpty() ? meta.label : entry.hosts.first();
         entry.username = username;
-        entry.hosts = std::move(hosts);
         entry.hasTotp = false;
         out.append(std::move(entry));
     }
@@ -697,12 +698,10 @@ bool CredentialBackends::parseBitwardenListOutput(QByteArray const& rawBytes, QV
             QJsonArray const uris = obj.value(QStringLiteral("uris")).toArray();
             for (QJsonValue const& u : uris) {
                 if (u.isString())
-                    appendNormalizedHost(entry.hosts, u.toString());
+                    appendNormalizedHost(entry, u.toString());
                 else if (u.isObject())
-                    appendNormalizedHost(entry.hosts, u.toObject().value(QStringLiteral("uri")).toString());
+                    appendNormalizedHost(entry, u.toObject().value(QStringLiteral("uri")).toString());
             }
-            if (entry.hosts.isEmpty() && entry.title.contains(QLatin1Char('.')))
-                appendNormalizedHost(entry.hosts, entry.title);
             if (entry.hosts.isEmpty())
                 continue;
             if (entry.title.isEmpty())
@@ -730,7 +729,7 @@ bool CredentialBackends::parseBitwardenListOutput(QByteArray const& rawBytes, QV
         entry.itemId = id;
         entry.title = name;
         entry.username = user;
-        appendNormalizedHost(entry.hosts, name);
+        appendNormalizedHost(entry, name);
         if (entry.hosts.isEmpty())
             continue;
         out.append(std::move(entry));
@@ -792,7 +791,7 @@ bool CredentialBackends::parseKeepassxcListOutput(QByteArray const& rawBytes, QV
         entry.title = segments.last();
         for (QString const& seg : segments) {
             if (seg.contains(QLatin1Char('.')))
-                appendNormalizedHost(entry.hosts, seg);
+                appendNormalizedHost(entry, seg);
         }
         if (entry.hosts.isEmpty())
             continue;
@@ -807,15 +806,17 @@ bool CredentialBackends::parseKeepassxcShowOutput(QByteArray const& rawBytes, Cr
     QString text = QString::fromUtf8(rawBytes);
     text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
     for (QString const& line : text.split(QLatin1Char('\n'))) {
-        if (line.startsWith(QStringLiteral("UserName:"))) {
+        if (line.startsWith(QStringLiteral("Notes:"), Qt::CaseInsensitive))
+            break;
+        if (out.username.isEmpty() && line.startsWith(QStringLiteral("UserName:"))) {
             out.username = line.mid(QStringLiteral("UserName:").size()).trimmed();
-        } else if (line.startsWith(QStringLiteral("Password:"))) {
+        } else if (out.password.isEmpty() && line.startsWith(QStringLiteral("Password:"))) {
             QString val = line.mid(QStringLiteral("Password:").size());
             if (val.startsWith(QLatin1Char(' ')))
                 val.remove(0, 1);
             out.password = val;
             secureWipeQString(val);
-        } else if (includeTotp && line.startsWith(QStringLiteral("TOTP:"))) {
+        } else if (includeTotp && out.totp.isEmpty() && line.startsWith(QStringLiteral("TOTP:"))) {
             out.totp = extractCleanTotpDigits(line.mid(QStringLiteral("TOTP:").size()));
         }
     }
@@ -827,12 +828,14 @@ bool CredentialBackends::listPassStoreDirectory(QString const& storeDir, QVector
 {
     out.clear();
     QDir const root(storeDir);
-    if (!root.exists())
+    if (!root.exists() || QFileInfo(storeDir).canonicalFilePath() != root.absolutePath())
         return true;
 
-    QDirIterator it(storeDir, { QStringLiteral("*.gpg") }, QDir::Files, QDirIterator::Subdirectories);
+    QDirIterator it(storeDir, { QStringLiteral("*.gpg") }, QDir::Files | QDir::NoSymLinks, QDirIterator::Subdirectories);
     while (it.hasNext()) {
         QString const fullPath = it.next();
+        if (QFileInfo(fullPath).canonicalFilePath() != QFileInfo(fullPath).absoluteFilePath())
+            continue;
         QString rel = root.relativeFilePath(fullPath);
         if (rel.startsWith(QLatin1Char('.')) || rel.contains(QStringLiteral("/.")))
             continue;
@@ -855,7 +858,7 @@ bool CredentialBackends::listPassStoreDirectory(QString const& storeDir, QVector
             entry.username = segs.last();
         for (QString const& seg : segs) {
             if (seg.contains(QLatin1Char('.')))
-                appendNormalizedHost(entry.hosts, seg);
+                appendNormalizedHost(entry, seg);
         }
         if (entry.hosts.isEmpty())
             continue;
@@ -897,9 +900,9 @@ bool CredentialBackends::parsePassShowOutput(QByteArray const& rawBytes, Credent
 
 QString CredentialBackends::keepassxcDatabasePath()
 {
-    QString db = QString::fromLocal8Bit(qgetenv("RAVEL_KEEPASSXC_DB")).trimmed();
+    QString db = QString::fromLocal8Bit(HostEnvironment::backendPath("RAVEL_KEEPASSXC_DB")).trimmed();
     if (db.isEmpty())
-        db = QString::fromLocal8Bit(qgetenv("KEEPASSXC_DB")).trimmed();
+        db = QString::fromLocal8Bit(HostEnvironment::backendPath("KEEPASSXC_DB")).trimmed();
     if (db.startsWith(QStringLiteral("~/")))
         db = QDir::homePath() + db.mid(1);
     return db;
@@ -907,7 +910,7 @@ QString CredentialBackends::keepassxcDatabasePath()
 
 QString CredentialBackends::passStoreDirectory()
 {
-    QString dir = QString::fromLocal8Bit(qgetenv("PASSWORD_STORE_DIR")).trimmed();
+    QString dir = QString::fromLocal8Bit(HostEnvironment::backendPath("PASSWORD_STORE_DIR")).trimmed();
     if (dir.isEmpty())
         dir = QDir::homePath() + QStringLiteral("/.password-store");
     else if (dir.startsWith(QStringLiteral("~/")))
@@ -927,6 +930,7 @@ bool CredentialBackends::listEntriesForBackend(
 
     if (providerId == QStringLiteral("1password")) {
         QByteArray stdoutBuf;
+        auto clearOutput = qScopeGuard([&] { secureWipeByteArray(stdoutBuf); });
         bool const ok = runTool(
             providerId,
             programPath,
@@ -954,6 +958,7 @@ bool CredentialBackends::listEntriesForBackend(
 
     if (providerId == QStringLiteral("bitwarden")) {
         QByteArray stdoutBuf;
+        auto clearOutput = qScopeGuard([&] { secureWipeByteArray(stdoutBuf); });
         bool const ok = runTool(
             providerId,
             programPath,
@@ -978,6 +983,7 @@ bool CredentialBackends::listEntriesForBackend(
             return false;
         }
         QByteArray stdoutBuf;
+        auto clearOutput = qScopeGuard([&] { secureWipeByteArray(stdoutBuf); });
         bool const ok = runTool(
             providerId,
             programPath,
@@ -1018,8 +1024,20 @@ bool CredentialBackends::fetchSecretForBackend(
         return false;
     }
 
+    if (providerId == "pass") {
+        QString const file = QDir(passStoreDirectory()).filePath(itemId + ".gpg");
+        int fd = openStrictRead(file);
+        if (fd < 0)
+            return false;
+        struct stat st {};
+        bool const regular = ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode);
+        ::close(fd);
+        if (!regular)
+            return false;
+    }
     auto fetchTotp = [&](QStringList const& args, int timeoutMs) {
         QByteArray stdoutBuf;
+        auto clearOutput = qScopeGuard([&] { secureWipeByteArray(stdoutBuf); });
         if (!runTool(providerId, programPath, args, stdoutBuf, errorOut, timeoutMs, kMaxSecretStdoutBytes))
             return false;
         out.totp = extractCleanTotpDigits(QString::fromUtf8(stdoutBuf));
@@ -1035,6 +1053,7 @@ bool CredentialBackends::fetchSecretForBackend(
         if (totpOnly)
             return fetchTotp({ QStringLiteral("item"), QStringLiteral("get"), QStringLiteral("--otp"), QStringLiteral("--"), itemId }, kOnePasswordTimeoutMs);
         QByteArray stdoutBuf;
+        auto clearOutput = qScopeGuard([&] { secureWipeByteArray(stdoutBuf); });
         bool const ok = runTool(
             providerId,
             programPath,
@@ -1077,6 +1096,7 @@ bool CredentialBackends::fetchSecretForBackend(
         if (totpOnly)
             return fetchTotp({ QStringLiteral("code"), QStringLiteral("--"), itemId }, kDefaultTimeoutMs);
         QByteArray stdoutBuf;
+        auto clearOutput = qScopeGuard([&] { secureWipeByteArray(stdoutBuf); });
         bool const ok = runTool(
             providerId,
             programPath,
@@ -1101,6 +1121,7 @@ bool CredentialBackends::fetchSecretForBackend(
         if (totpOnly)
             return fetchTotp({ QStringLiteral("show"), QStringLiteral("--totp"), QStringLiteral("--"), dbPath, itemId }, kDefaultTimeoutMs);
         QByteArray stdoutBuf;
+        auto clearOutput = qScopeGuard([&] { secureWipeByteArray(stdoutBuf); });
         QStringList const args { QStringLiteral("show"), QStringLiteral("--show-protected"), QStringLiteral("--"), dbPath, itemId };
         bool const ok = runTool(providerId, programPath, args, stdoutBuf, errorOut, kDefaultTimeoutMs, kMaxSecretStdoutBytes);
         if (!ok)
@@ -1114,6 +1135,7 @@ bool CredentialBackends::fetchSecretForBackend(
         if (totpOnly)
             return fetchTotp({ QStringLiteral("otp"), QStringLiteral("--"), itemId }, kDefaultTimeoutMs);
         QByteArray stdoutBuf;
+        auto clearOutput = qScopeGuard([&] { secureWipeByteArray(stdoutBuf); });
         bool const ok = runTool(
             providerId,
             programPath,

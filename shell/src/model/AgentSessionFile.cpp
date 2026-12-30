@@ -1,3 +1,4 @@
+#include <QCryptographicHash>
 #include "model/AgentSessionFile.h"
 
 #include "credentials/CredentialTypes.h"
@@ -20,7 +21,7 @@ namespace {
 
 constexpr char kMagic[] = { 'R', 'A', 'V', 'A', 'G', 'E', 'N', 'T' };
 constexpr qsizetype kMagicBytes = sizeof(kMagic);
-constexpr char kFormatVersion = 1;
+constexpr char kFormatVersion = 2;
 constexpr int kNonceBytes = 12;
 constexpr int kTagBytes = 16;
 constexpr qsizetype kHeaderBytes = kMagicBytes + 1 + kKeyIdBytes + kNonceBytes;
@@ -57,10 +58,43 @@ bool Contents::sameAs(Contents const& other) const
         && SessionCookiesStore::sameSnapshotContent(cookies, other.cookies);
 }
 
+void SiteStorage::wipe()
+{
+    if (items.isDetached()) {
+        for (auto& item : items) {
+            if (item.first.isDetached())
+                secureWipeQString(item.first);
+            if (item.second.isDetached())
+                secureWipeQString(item.second);
+        }
+    }
+    items.clear();
+}
+
+void Contents::wipe()
+{
+    if (cookies.isDetached()) {
+        for (auto& cookie : cookies) {
+            if (cookie.value.isDetached())
+                secureWipeQString(cookie.value);
+        }
+    }
+    cookies.clear();
+    if (localStorage.isDetached()) {
+        for (auto& site : localStorage)
+            site.wipe();
+    }
+    localStorage.clear();
+}
+
 void Contents::addMissingSites(Contents const& older)
 {
     // By whole site, parent and sub-domains included: half of one login and half of another is neither.
-    auto const sameSite = [](QString const& a, QString const& b) {
+    auto const sameSite = [](QString a, QString b) {
+        if (a.startsWith('.'))
+            a.remove(0, 1);
+        if (b.startsWith('.'))
+            b.remove(0, 1);
         return a == b || a.endsWith(QLatin1Char('.') + b) || b.endsWith(QLatin1Char('.') + a);
     };
     auto const hostOf = [](SiteStorage const& site) { return QUrl(site.storageKey).host(); };
@@ -164,7 +198,12 @@ bool decodeContents(QByteArray const& data, Contents& out)
     return true;
 }
 
-QByteArray seal(QByteArray const& plaintext, QByteArray const& key, QByteArray const& keyId)
+static QByteArray contextFor(QByteArray const& profile)
+{
+    return QByteArrayLiteral("Ravel/agent-logins/automation/") + QCryptographicHash::hash(profile, QCryptographicHash::Sha256);
+}
+
+QByteArray seal(QByteArray const& plaintext, QByteArray const& key, QByteArray const& keyId, QByteArray const& profile)
 {
     if (key.size() != kKeyBytes || keyId.size() != kKeyIdBytes || plaintext.size() > kMaxFileBytes)
         return {};
@@ -181,7 +220,11 @@ QByteArray seal(QByteArray const& plaintext, QByteArray const& key, QByteArray c
 
     int written = 0;
     int finalWritten = 0;
-    bool const ok = EVP_EncryptInit_ex(context.get(), EVP_aes_256_gcm(), nullptr, bytes(key), bytes(nonce)) == 1
+    QByteArray const aad = contextFor(profile);
+    bool const ok = EVP_EncryptInit_ex(context.get(), EVP_aes_256_gcm(), nullptr, nullptr, nullptr) == 1
+        && EVP_CIPHER_CTX_ctrl(context.get(), EVP_CTRL_GCM_SET_IVLEN, kNonceBytes, nullptr) == 1
+        && EVP_EncryptInit_ex(context.get(), nullptr, nullptr, bytes(key), bytes(nonce)) == 1
+        && (EVP_EncryptUpdate(context.get(), nullptr, &written, bytes(aad), static_cast<int>(aad.size())) == 1)
         && EVP_EncryptUpdate(context.get(), nullptr, &written, bytes(out), static_cast<int>(kHeaderBytes)) == 1
         && EVP_EncryptUpdate(context.get(), bytes(out, kHeaderBytes), &written, bytes(plaintext), static_cast<int>(plaintext.size())) == 1
         && EVP_EncryptFinal_ex(context.get(), bytes(out, kHeaderBytes + written), &finalWritten) == 1
@@ -193,12 +236,12 @@ QByteArray seal(QByteArray const& plaintext, QByteArray const& key, QByteArray c
 std::optional<QByteArray> keyIdOf(QByteArray const& sealed)
 {
     if (sealed.size() < kHeaderBytes + kTagBytes || !sealed.startsWith(QByteArrayView(kMagic, kMagicBytes))
-        || sealed.at(kMagicBytes) != kFormatVersion)
+        || (sealed.at(kMagicBytes) != kFormatVersion && sealed.at(kMagicBytes) != 1))
         return std::nullopt;
     return sealed.mid(kMagicBytes + 1, kKeyIdBytes);
 }
 
-std::optional<QByteArray> open(QByteArray const& sealed, QByteArray const& key)
+std::optional<QByteArray> open(QByteArray const& sealed, QByteArray const& key, QByteArray const& profile)
 {
     if (!keyIdOf(sealed).has_value() || sealed.size() > kMaxFileBytes + kHeaderBytes + kTagBytes || key.size() != kKeyBytes)
         return std::nullopt;
@@ -210,7 +253,11 @@ std::optional<QByteArray> open(QByteArray const& sealed, QByteArray const& key)
     QByteArray tag = sealed.right(kTagBytes);
     int written = 0;
     int finalWritten = 0;
-    bool const ok = EVP_DecryptInit_ex(context.get(), EVP_aes_256_gcm(), nullptr, bytes(key), bytes(sealed, kHeaderBytes - kNonceBytes)) == 1
+    QByteArray const aad = contextFor(profile);
+    bool const ok = EVP_DecryptInit_ex(context.get(), EVP_aes_256_gcm(), nullptr, nullptr, nullptr) == 1
+        && EVP_CIPHER_CTX_ctrl(context.get(), EVP_CTRL_GCM_SET_IVLEN, kNonceBytes, nullptr) == 1
+        && EVP_DecryptInit_ex(context.get(), nullptr, nullptr, bytes(key), bytes(sealed, kHeaderBytes - kNonceBytes)) == 1
+        && (sealed.at(kMagicBytes) == 1 || EVP_DecryptUpdate(context.get(), nullptr, &written, bytes(aad), static_cast<int>(aad.size())) == 1)
         && EVP_DecryptUpdate(context.get(), nullptr, &written, bytes(sealed), static_cast<int>(kHeaderBytes)) == 1
         && EVP_DecryptUpdate(context.get(), bytes(plaintext), &written, bytes(sealed, kHeaderBytes), static_cast<int>(cipherBytes)) == 1
         && EVP_CIPHER_CTX_ctrl(context.get(), EVP_CTRL_GCM_SET_TAG, kTagBytes, bytes(tag)) == 1

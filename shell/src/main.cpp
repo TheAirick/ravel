@@ -295,6 +295,7 @@ void apply_standalone_qt_env_fallbacks()
 
 int main(int argc, char* argv[])
 {
+    Ravel::HostEnvironment::scrubSecrets();
     // Separate desktop targets before any pre-parser or Qt (which also
     // consumes its own options) sees argv. Never reparse these as switches.
     QStringList targets;

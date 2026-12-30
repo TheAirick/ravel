@@ -1,3 +1,6 @@
+#include "engine/PageExtractScripts.h"
+#include "credentials/CredentialTypes.h"
+#include <QScopeGuard>
 #include "lifecycle/DiscardSnapshot.h"
 
 #include <QJsonArray>
@@ -19,7 +22,7 @@ namespace {
 // capture and restore scripts get this same pattern (withSensitivePattern).
 QString const& sensitiveNamePattern()
 {
-    static QString const kPattern = QStringLiteral(R"RE(pass|pwd|secret|token|csrf|card|cvv|cvc|ssn|iban|totp|captcha|one.?time|(?:verif\w*|security|auth|sms|access).?code|(?:^|[^a-z0-9])(?:otp|pin|csc|mfa|2fa)|(?:otp|pin|csc|mfa|2fa)(?:[^a-z0-9]|$))RE");
+    static QString const kPattern = QStringLiteral(R"RE(pass|pwd|secret|token|recovery|mnemonic|seed|(?:^|[^a-z0-9])key|api.?key|private.?key|csrf|card|cvv|cvc|ssn|iban|totp|captcha|one.?time|(?:verif\w*|security|auth|sms|access).?code|(?:^|[^a-z0-9])(?:otp|pin|csc|mfa|2fa)|(?:otp|pin|csc|mfa|2fa)(?:[^a-z0-9]|$))RE");
     return kPattern;
 }
 
@@ -129,7 +132,8 @@ DiscardSnapshot DiscardSnapshot::fromCapturedJson(QString const& rawJson, QStrin
     DiscardSnapshot snap;
     snap.url = pageUrl.trimmed();
 
-    QByteArray const utf8 = rawJson.toUtf8();
+    QByteArray utf8 = rawJson.toUtf8();
+    auto wipe = qScopeGuard([&] { secureWipeByteArray(utf8); });
     if (utf8.isEmpty())
         return snap;
 
@@ -390,7 +394,7 @@ QString DiscardSnapshot::resumeUrl() const
 QString DiscardSnapshot::buildCaptureScript()
 {
     return withSensitivePattern(QStringLiteral(
-        "(() => {"
+        "(() => {" RAVEL_SAFE_DOM_JS
         "  try {"
         "    const sensitiveRe = __RAVEL_SENSITIVE_RE__;"
         // Each part is guarded on its own, so a page that trips one part still keeps the others.
@@ -404,11 +408,11 @@ QString DiscardSnapshot::buildCaptureScript()
         "    let filesPending = false;"
         "    try {"
         "    const docs = [document];"
-        "    for (const fr of document.querySelectorAll('iframe, frame')) {"
+        "    for (const fr of __S.call(document,'querySelectorAll','iframe, frame')) {"
         "      try { if (fr.contentDocument) docs.push(fr.contentDocument); } catch (_) {}"
         "    }"
         "    for (const d of docs) {"
-        "      for (const inp of d.querySelectorAll('input[type=file]')) {"
+        "      for (const inp of __S.call(d,'querySelectorAll','input[type=file]')) {"
         "        if (inp.files && inp.files.length > 0) { filesPending = true; break; }"
         "      }"
         "      if (filesPending) break;"
@@ -417,7 +421,7 @@ QString DiscardSnapshot::buildCaptureScript()
         // Where each video and audio element of the top document was.
         "    const media = [];"
         "    try {"
-        "    const mediaEls = document.querySelectorAll('video, audio');"
+        "    const mediaEls = __S.call(document,'querySelectorAll','video, audio');"
         "    for (let i = 0; i < mediaEls.length && media.length < 16; ++i) {"
         "      try {"
         "      const m = mediaEls[i];"
@@ -438,14 +442,14 @@ QString DiscardSnapshot::buildCaptureScript()
         "    } catch (_) {}"
         "    const fields = [];"
         "    try {"
-        "    const forms = Array.from(document.forms || []);"
-        "    const nodes = document.querySelectorAll('input, textarea, select');"
+        "    const forms = Array.from(__S.get(document,'forms') || []);"
+        "    const nodes = __S.call(document,'querySelectorAll','input, textarea, select');"
         "    let budget = 64;"
         "    for (let i = 0; i < nodes.length; ++i) {"
         "      const el = nodes[i];"
         "      const tag = (el.tagName || '').toLowerCase();"
         "      const type = tag === 'input' ? String(el.type || 'text').toLowerCase() : '';"
-        "      if (type === 'password' || type === 'hidden' || type === 'file' || type === 'submit' || type === 'button' || type === 'reset' || type === 'image') continue;"
+        "      if (__S.state.sensitive.has(el) || type === 'password' || type === 'hidden' || type === 'file' || type === 'submit' || type === 'button' || type === 'reset' || type === 'image') continue;"
         "      const ac = String(el.getAttribute('autocomplete') || '').toLowerCase();"
         "      if (ac.includes('cc-') || ac.includes('password') || ac.includes('one-time-code')) continue;"
         "      const name = String(el.name || '');"
@@ -465,7 +469,7 @@ QString DiscardSnapshot::buildCaptureScript()
         "      if (tag === 'input' && (type === 'checkbox' || type === 'radio')) {"
         "        item.checked = Boolean(el.checked);"
         "      } else {"
-        "        const val = String(el.value || '');"
+        "        const val = String(__S.get(el,'value') || '');"
         "        if (val.length === 0) continue;"
         "        item.value = val;"
         "      }"
@@ -506,7 +510,7 @@ QString DiscardSnapshot::buildEarlyMediaGuardScript(DiscardSnapshot const& snaps
     QString const cfgLiteral = QString::fromUtf8(QJsonDocument(cfg).toJson(QJsonDocument::Compact));
 
     return QStringLiteral(
-               "((cfg) => {"
+               "((cfg) => {" RAVEL_SAFE_DOM_JS
                "  try {"
                "    if (window.__ravelEarlyMediaGuardInstalled) return;"
                "    window.__ravelEarlyMediaGuardInstalled = true;"
@@ -527,7 +531,7 @@ QString DiscardSnapshot::buildEarlyMediaGuardScript(DiscardSnapshot const& snaps
                "      return s ? String(s.src) : '';"
                "    };"
                "    const findPrimary = () => {"
-               "      const els = Array.from(document.querySelectorAll('video, audio'));"
+               "      const els = Array.from(__S.call(document,'querySelectorAll','video, audio'));"
                "      if (cfg.src && !isBlobLike(cfg.src)) {"
                "        const bySrc = els.find((e) => srcOf(e) === cfg.src);"
                "        if (bySrc) return bySrc;"
@@ -552,7 +556,7 @@ QString DiscardSnapshot::buildEarlyMediaGuardScript(DiscardSnapshot const& snaps
                "        if (root.tagName === 'VIDEO' || root.tagName === 'AUDIO') {"
                "          root.autoplay = false; root.removeAttribute('autoplay');"
                "        } else if (root.querySelectorAll) {"
-               "          for (const el of root.querySelectorAll('video, audio')) {"
+               "          for (const el of __S.call(root,'querySelectorAll','video, audio')) {"
                "            el.autoplay = false; el.removeAttribute('autoplay');"
                "          }"
                "        }"
@@ -670,7 +674,7 @@ QString DiscardSnapshot::buildRestoreScript(
 
     QString const jsonLiteral = QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact));
     return withSensitivePattern(QStringLiteral(
-               "((snap) => {"
+               "((snap) => {" RAVEL_SAFE_DOM_JS
                "  try {"
                // Keep post-restore userActed strictly separate from pre-load mediaUserActed: a click
                // or keypress while the page is still loading may allow media playback, but must NEVER
@@ -712,8 +716,8 @@ QString DiscardSnapshot::buildRestoreScript(
                "        window.removeEventListener('submit', onSubmit, true);"
                "      }, 1100);"
                "    };"
-               "    const nodes = document.querySelectorAll('input, textarea, select');"
-               "    const forms = Array.from(document.forms || []);"
+               "    const nodes = __S.call(document,'querySelectorAll','input, textarea, select');"
+               "    const forms = Array.from(__S.get(document,'forms') || []);"
                "    restoringFields = true;"
                "    try {"
                "    for (const f of (snap.fields || [])) {"
@@ -721,7 +725,7 @@ QString DiscardSnapshot::buildRestoreScript(
                "      if (f.id) el = document.getElementById(f.id);"
                "      if (!el && f.name) {"
                "        const root = (f.formIndex >= 0 && forms[f.formIndex]) ? forms[f.formIndex] : document;"
-               "        const candidates = root.querySelectorAll(f.tag);"
+               "        const candidates = __S.call(root,'querySelectorAll',f.tag);"
                "        for (const c of candidates) {"
                "          if (c.name === f.name && (f.tag !== 'input' || String(c.type || 'text').toLowerCase() === f.type)) {"
                "            el = c; break;"
@@ -852,7 +856,7 @@ QString DiscardSnapshot::buildRestoreScript(
                "      };"
                "      const done = new Set();"
                "      const tryAll = () => {"
-               "        const els = Array.from(document.querySelectorAll('video, audio'));"
+               "        const els = Array.from(__S.call(document,'querySelectorAll','video, audio'));"
                "        for (let i = 0; i < media.length; ++i) {"
                "          if (done.has(i)) continue;"
                "          const el = pick(media[i], els);"

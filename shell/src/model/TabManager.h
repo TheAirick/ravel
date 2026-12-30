@@ -960,7 +960,7 @@ public:
     void fillAutofillCredential(
         int tabId,
         QString const& expectedOrigin,
-        CredentialSecret const& secret,
+        std::shared_ptr<CredentialSecret> secret,
         bool totpOnly,
         QString const& fieldKind,
         QString const& fieldToken,

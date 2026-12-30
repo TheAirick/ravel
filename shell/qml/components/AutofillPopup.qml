@@ -72,7 +72,11 @@ GlassPopup {
         selectedIndex = (selectedIndex - 1 + entryCount) % entryCount
     }
 
+    Timer { id: dwell; interval: 400; repeat: false }
+
     function activateEntry(idx, totpOnly) {
+        if (dwell.running || !popup.visible)
+            return false
         if (!credentials || idx < 0 || idx >= credentials.length)
             return false
         var item = credentials[idx]
@@ -103,7 +107,8 @@ GlassPopup {
         var shouldFocus = Boolean(takeFocus)
         popup.anchorView = anchorItem
         popup.manualFocus = shouldFocus
-        popup.displayHost = String(targetHost || "")
+        dwell.restart()
+        popup.displayHost = String(targetOrigin || targetHost || "")
         popup.credentials = entries || []
         popup.fieldKind = String(kind || "username")
         popup.statusMessage = String(statusMsg || "")
@@ -339,6 +344,7 @@ GlassPopup {
 
                                             Text {
                                                 Layout.fillWidth: true
+                                                Accessible.ignored: true
                                                 text: String(credRow.modelData.title || popup.displayHost || qsTr("Login"))
                                                 color: Theme.textPrimary
                                                 font.family: Theme.fontFamily
@@ -361,6 +367,7 @@ GlassPopup {
                                                 Text {
                                                     id: providerBadgeText
                                                     anchors.centerIn: parent
+                                                    Accessible.ignored: true
                                                     text: String(credRow.modelData.providerName || "")
                                                     color: Theme.textTertiary
                                                     font.family: Theme.fontFamily
@@ -375,6 +382,7 @@ GlassPopup {
                                         Text {
                                             width: parent.width
                                             visible: text.length > 0
+                                            Accessible.ignored: true
                                             text: String(credRow.modelData.username || "")
                                             color: Theme.textSecondary
                                             font.family: Theme.fontFamily

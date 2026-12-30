@@ -133,6 +133,7 @@ bool runVerifyAutofill(VerifyContext& ctx)
                     std::atomic<bool> includeSecond { false };
                     std::atomic<bool> includeSecondMatching { false };
                     std::atomic<bool> entryHasTotp { true };
+                    QString origin;
                     QString listErr { QStringLiteral("Unlock 1Password to continue") };
                     QString providerId() const override { return QStringLiteral("1password"); }
                     QString providerName() const override { return QStringLiteral("1Password"); }
@@ -150,7 +151,7 @@ bool runVerifyAutofill(VerifyContext& ctx)
                         e.itemId = QStringLiteral("verify-login-1");
                         e.title = QStringLiteral("Local Dev Account");
                         e.username = user;
-                        e.hosts = { QStringLiteral("127.0.0.1") };
+                        e.hosts = { origin };
                         e.hasTotp = entryHasTotp.load();
                         out = { e };
                         if (includeSecondMatching.load()) {
@@ -160,7 +161,7 @@ bool runVerifyAutofill(VerifyContext& ctx)
                             em.itemId = QStringLiteral("verify-login-2");
                             em.title = QStringLiteral("Local Dev Secondary");
                             em.username = user2;
-                            em.hosts = { QStringLiteral("127.0.0.1") };
+                            em.hosts = { origin };
                             em.hasTotp = false;
                             out.append(em);
                         }
@@ -208,6 +209,7 @@ bool runVerifyAutofill(VerifyContext& ctx)
                 };
 
                 auto mockBackend = std::make_shared<VerifyAutofillBackend>();
+                mockBackend->origin = QStringLiteral("http://127.0.0.1:%1").arg(verifyPeekHttpServer.port());
                 mockBackend->user = testUser;
                 mockBackend->pass = testPass;
                 mockBackend->totp = testTotp;

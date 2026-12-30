@@ -1,3 +1,6 @@
+#ifdef RAVEL_HAS_QT_DBUS
+#include <QDBusConnection>
+#endif
 #include "credentials/CredentialManager.h"
 
 #include "config/RavelConfig.h"
@@ -32,6 +35,12 @@ QStringList const& autoPriorityOrder()
 CredentialManager::CredentialManager(bool autoRefreshProviders, QObject* parent)
     : QObject(parent)
 {
+#ifdef RAVEL_HAS_QT_DBUS
+    QDBusConnection::systemBus().connect("org.freedesktop.login1", "/org/freedesktop/login1",
+        "org.freedesktop.login1.Manager", "PrepareForSleep", this, SLOT(onSessionLocked(bool)));
+    QDBusConnection::sessionBus().connect({}, {}, "org.freedesktop.ScreenSaver",
+        "ActiveChanged", this, SLOT(onSessionLocked(bool)));
+#endif
     if (auto* cfg = RavelConfig::instance()) {
         connect(cfg, &RavelConfig::configChanged, this, [this]() {
             recomputeActiveProvider(/*forceEmit=*/false);
@@ -769,27 +778,19 @@ void CredentialManager::fillCredential(
 
         // SECURITY (M3): Enforce strict TOTP sanitization & isolation before crossing thread boundary.
         if (totpOnly) {
-            secureWipeQString(secret->username);
-            secureWipeQString(secret->password);
-            QString cleanTotp = CredentialBackends::extractCleanTotpDigits(secret->totp);
-            secureWipeQString(secret->totp);
-            secret->totp = std::move(cleanTotp);
+            secret->username.wipe();
+            secret->password.wipe();
+            QString cleanTotp = CredentialBackends::extractCleanTotpDigits(secret->totp.view().toString());
+            secret->totp.wipe();
+            secret->totp = cleanTotp;
+            secureWipeQString(cleanTotp);
         } else {
-            secureWipeQString(secret->totp);
+            secret->totp.wipe();
         }
 
         QMetaObject::invokeMethod(
             self,
             [alive, self, epoch, tabId, expectedOrigin, displayHost, totpOnly, explicitFieldKind, fieldToken, ok, secret, err]() {
-                struct ScopeWipe {
-                    std::shared_ptr<CredentialSecret> s;
-                    ~ScopeWipe()
-                    {
-                        if (s)
-                            s->wipe();
-                    }
-                } wipeGuard { secret };
-
                 if (!alive->load(std::memory_order_acquire) || !self)
                     return;
 
@@ -804,6 +805,7 @@ void CredentialManager::fillCredential(
                 }
 
                 if (!ok) {
+                    self->invalidateIndex(true);
                     emit self->autofillFailed(
                         tabId,
                         err.isEmpty() ? QStringLiteral("Could not retrieve login from password manager.") : err);
@@ -829,7 +831,7 @@ void CredentialManager::fillCredential(
                 self->m_fillTabCallback(
                     tabId,
                     expectedOrigin,
-                    *secret,
+                    secret,
                     totpOnly,
                     explicitFieldKind,
                     fieldToken,
@@ -849,7 +851,6 @@ void CredentialManager::fillCredential(
                                 detail.isEmpty() ? QStringLiteral("Could not fill login on this page.") : detail);
                         }
                     });
-                secret->wipe();
             },
             Qt::QueuedConnection);
     }, [this, tabId] {

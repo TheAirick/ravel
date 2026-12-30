@@ -105,7 +105,7 @@ void RavelWebViewItem::captureDiscardSnapshot(std::function<void(DiscardSnapshot
 {
     if (!callback)
         return;
-    if (!m_pageView || m_url.isEmpty()) {
+    if (!m_pageView || m_privateSession || m_url.isEmpty()) {
         DiscardSnapshot empty;
         empty.url = m_url;
         callback(std::move(empty));

@@ -1,3 +1,4 @@
+#include <QScopeGuard>
 #include "model/AgentSessionStore.h"
 
 #include "config/RavelConfig.h"
@@ -401,9 +402,11 @@ void AgentSessionStore::detachFromSession()
 {
     if (m_session)
         m_session->storage_jar->on_change = {};
+    for (auto& site : m_sites)
+        site.wipe();
     m_sites.clear();
     m_changedSites.clear();
-    m_lastQueued = {};
+    m_lastQueued.wipe();
     m_hasQueued = false;
     // Owning no session before telling the engine: ending one runs its observers.
     if (auto previous = std::exchange(m_session, nullptr))
@@ -539,6 +542,7 @@ bool AgentSessionStore::queueSave()
     AgentSessionFile::Contents contents = capture();
     if (m_hasQueued ? contents.sameAs(m_lastQueued) : (contents.isEmpty() && !QFileInfo::exists(m_filePath)))
         return true;
+    m_lastQueued.wipe();
     m_lastQueued = contents;
     m_hasQueued = true;
     enqueue({ .type = Job::Type::Save, .id = m_generation.load(), .contents = std::move(contents) });
@@ -561,7 +565,7 @@ void AgentSessionStore::onSaveFinished(quint64 generation, LoadStatus status)
     }
     // Not on disk: say so, and let the next look at the session try again.
     m_hasQueued = true;
-    m_lastQueued = {};
+    m_lastQueued.wipe();
     m_lastQueued.cookies.append(SessionCookieRecord {});
     setState(status == LoadStatus::NoKeyring ? QStringLiteral("no-keyring")
             : status == LoadStatus::Locked   ? QStringLiteral("locked")
@@ -620,7 +624,7 @@ bool AgentSessionStore::deleteSaved()
             ok = QFile::remove(path) && ok;
     }
     m_hasQueued = false;
-    m_lastQueued = {};
+    m_lastQueued.wipe();
     m_previousUnreadable = false;
     if (m_mode == Mode::Keep || QFileInfo::exists(oldKeysPath(m_filePath)))
         enqueue({ .type = Job::Type::DropKey, .contents = {} });
@@ -649,8 +653,10 @@ void AgentSessionStore::enqueue(Job job)
         if (m_stop || !m_keyring)
             return;
         // Only the newest contents matter.
-        if (job.type == Job::Type::Save && !m_jobs.empty() && m_jobs.back().type == Job::Type::Save)
+        if (job.type == Job::Type::Save && !m_jobs.empty() && m_jobs.back().type == Job::Type::Save) {
+            m_jobs.back().contents.wipe();
             m_jobs.pop_back();
+        }
         m_jobs.push_back(std::move(job));
         if (!m_thread.joinable())
             m_thread = std::thread([this]() { run(); });
@@ -696,18 +702,18 @@ void AgentSessionStore::run()
             dropKey();
             break;
         case Job::Type::ForgetKey:
-            secureWipeByteArray(m_key);
+            m_key.wipe();
             m_keyId.clear();
             break;
         }
-        job.contents = {};
+        job.contents.wipe();
         {
             std::lock_guard lock(m_mutex);
             m_busy = false;
         }
         m_idle.notify_all();
     }
-    secureWipeByteArray(m_key);
+    m_key.wipe();
 }
 
 void AgentSessionStore::dropKey()
@@ -716,7 +722,7 @@ void AgentSessionStore::dropKey()
         std::lock_guard lock(m_fileMutex);
         listOldKeys({ m_keyId });
     }
-    secureWipeByteArray(m_key);
+    m_key.wipe();
     m_keyId.clear();
     deleteOldKeys();
 }
@@ -804,7 +810,7 @@ void AgentSessionStore::dropSurplusSetAside(QStringList const& cantOpen) const
 AgentSessionStore::LoadResult AgentSessionStore::load()
 {
     LoadResult result;
-    secureWipeByteArray(m_key);
+    m_key.wipe();
     m_keyId.clear();
     m_openedSetAside.clear();
 
@@ -838,6 +844,7 @@ AgentSessionStore::LoadResult AgentSessionStore::load()
             continue;
         }
         QByteArray encodedKey;
+        auto clean = qScopeGuard([&] { secureWipeByteArray(encodedKey); });
         SecretStoreStatus const status = m_keyring->readOwnSecret(keyAttributes(*keyId), encodedKey);
         if (status == SecretStoreStatus::NotFound) {
             cantOpen.append(path);
@@ -852,7 +859,7 @@ AgentSessionStore::LoadResult AgentSessionStore::load()
         }
         QByteArray key = QByteArray::fromBase64(encodedKey);
         secureWipeByteArray(encodedKey);
-        auto plaintext = AgentSessionFile::open(sealed, key);
+        auto plaintext = AgentSessionFile::open(sealed, key, m_filePath.toUtf8());
         AgentSessionFile::Contents contents;
         bool const opened = plaintext.has_value() && AgentSessionFile::decodeContents(*plaintext, contents);
         if (plaintext.has_value())
@@ -868,7 +875,8 @@ AgentSessionStore::LoadResult AgentSessionStore::load()
             m_openedSetAside.append(path);
         // The newest that opens is saved again under its own key; older ones add what it lacks.
         if (m_key.isEmpty()) {
-            m_key = std::move(key);
+            m_key = SecretBytes(key);
+            secureWipeByteArray(key);
             m_keyId = *keyId;
             result.contents = std::move(contents);
         } else {
@@ -886,7 +894,7 @@ AgentSessionStore::LoadResult AgentSessionStore::load()
     if (QFileInfo::exists(m_filePath) && !setAside(m_filePath)) {
         result.contents = {};
         m_openedSetAside.clear();
-        secureWipeByteArray(m_key);
+        m_key.wipe();
         m_keyId.clear();
         result.status = LoadStatus::FileError;
         return result;
@@ -903,6 +911,7 @@ AgentSessionStore::LoadResult AgentSessionStore::load()
 AgentSessionStore::LoadStatus AgentSessionStore::makeKey()
 {
     QByteArray key = AgentSessionFile::randomBytes(AgentSessionFile::kKeyBytes);
+    auto clean = qScopeGuard([&] { secureWipeByteArray(key); });
     QByteArray const keyId = AgentSessionFile::randomBytes(AgentSessionFile::kKeyIdBytes);
     if (key.isEmpty() || keyId.isEmpty())
         return LoadStatus::KeyringError;
@@ -919,7 +928,7 @@ AgentSessionStore::LoadStatus AgentSessionStore::makeKey()
     secureWipeByteArray(readBack);
     secureWipeByteArray(encoded);
     if (status == SecretStoreStatus::Ok) {
-        m_key = key;
+        m_key = SecretBytes(key);
         m_keyId = keyId;
     }
     return fromKeyring(status);
@@ -934,7 +943,7 @@ AgentSessionStore::LoadStatus AgentSessionStore::save(quint64 generation, AgentS
             return status;
     }
     QByteArray plaintext = AgentSessionFile::encodeContents(contents);
-    QByteArray const sealed = AgentSessionFile::seal(plaintext, m_key, m_keyId);
+    QByteArray const sealed = AgentSessionFile::seal(plaintext, m_key.borrowed(), m_keyId, m_filePath.toUtf8());
     secureWipeByteArray(plaintext);
 
     std::lock_guard lock(m_fileMutex);

@@ -1,3 +1,4 @@
+#include "engine/PageExtractScripts.h"
 #include "RavelWebViewItem.h"
 
 #include "RavelPageView.h"
@@ -46,7 +47,8 @@ constexpr int kFillAnswerMs = 4000;
 // fields that belong together are found by form, and without one by how close they are.
 QString const& findFieldsJs()
 {
-    static QString const js = QStringLiteral(R"JS(
+    static QString const js = QStringLiteral(RAVEL_SAFE_DOM_JS R"JS(
+    __S.state.observe(document);
     const SKIP_TYPES = new Set(['hidden','checkbox','radio','button','submit','reset','file','image','range','color','date','datetime-local','month','week','time','search']);
     const isShown = (el) => {
       const r = el.getBoundingClientRect();
@@ -56,34 +58,53 @@ QString const& findFieldsJs()
     };
     const isUsable = (el) => !el.disabled && !el.readOnly && isShown(el);
     const deepActiveElement = () => {
-      let el = document.activeElement;
+      let el = __S.get(document,'activeElement');
       let guard = 0;
-      while (el && el.shadowRoot && el.shadowRoot.activeElement && guard++ < 16) el = el.shadowRoot.activeElement;
+      while (el && __S.get(el,'shadowRoot') && __S.get(__S.get(el,'shadowRoot'),'activeElement') && guard++ < 16) el = __S.get(__S.get(el,'shadowRoot'),'activeElement');
       return el;
     };
-    const isInput = (el) => !!el && el.localName === 'input';
+    const isInput = (el) => !!el && __S.get(el,'localName') === 'input';
     const collect = (tags, intoShadows) => {
       const found = new Set();
       if (intoShadows) {
         let left = 30000;
         const walk = (root, depth) => {
-          for (const el of root.querySelectorAll('*')) {
+          for (const el of __S.call(root,'querySelectorAll','*')) {
             if (left-- <= 0) return;
-            if (tags.includes(el.localName)) found.add(el);
-            else if (el.shadowRoot && depth < 16) walk(el.shadowRoot, depth + 1);
+            if (tags.includes(__S.get(el,'localName'))) found.add(el);
+            else if (__S.get(el,'shadowRoot') && depth < 16) walk(__S.get(el,'shadowRoot'), depth + 1);
           }
         };
         walk(document, 0);
       }
-      for (const el of document.querySelectorAll(tags.join(','))) found.add(el);
+      for (const el of __S.call(document,'querySelectorAll',tags.join(','))) found.add(el);
       return Array.from(found);
     };
     const collectInputs = (intoShadows) => collect(['input'], intoShadows);
-    const parentOf = (n) => n.parentNode || n.host || null;
-    const formOf = (el) => {
-      if (el.form) return el.form;
-      for (let n = parentOf(el); n; n = parentOf(n)) { if (n.localName === 'form') return n; }
+    const parentOf = n => __S.get(n,'parentNode') || (__S.get(n,'nodeType') === 11 && __S.get(n,'host')) || null;
+    const formOf = el => {
+      const form = __S.get(el,'form');
+      if (form) return form;
+      const visited = new Set();
+      for (let n = parentOf(el); n; n = parentOf(n)) {
+        if (visited.has(n) || visited.size >= 256) throw Error();
+        visited.add(n);
+        if (__S.get(n,'localName') === 'form') return n;
+      }
       return null;
+    };
+    const safeAction = el => {
+      const form = formOf(el);
+      if (!form) return true;
+      const same = url => {
+        const dest = new URL(url || location.href, __S.get(document,'baseURI'));
+        return dest.origin === location.origin && dest.protocol === location.protocol;
+      };
+      if (!same(__S.get(form,'action'))) return false;
+      for (const button of __S.call(__S.call(form,'getRootNode'),'querySelectorAll','button[formaction],input[formaction]')) {
+        if (__S.get(button,'form') === form && !same(__S.get(button,'formAction') || __S.call(button,'getAttribute','formaction'))) return false;
+      }
+      return true;
     };
     const labelTextFor = (el) => {
       let txt = '';
@@ -95,13 +116,13 @@ QString const& findFieldsJs()
           const parentLabel = el.closest('label');
           if (parentLabel) txt += ' ' + (parentLabel.textContent || '');
           if (el.id) {
-            const byFor = root.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+            const byFor = __S.call(root,'querySelector','label[for="' + CSS.escape(el.id) + '"]');
             if (byFor) txt += ' ' + (byFor.textContent || '');
           }
         }
         for (const id of (el.getAttribute('aria-labelledby') || '').split(/\s+/)) {
-          const ref = id ? root.getElementById(id) : null;
-          if (ref) txt += ' ' + (ref.textContent || '');
+          const ref = id ? __S.byId(root,id) : null;
+          if (ref) txt += ' ' + (__S.get(ref,'textContent') || '');
         }
       } catch (_) {}
       return txt;
@@ -134,49 +155,50 @@ QString const& findFieldsJs()
     // Whether a person sees it where it is now: not see-through, and not hidden, covered, cut off or scrolled away.
     const chainOf = (el) => {
       const chain = [];
-      for (let n = el; n; n = n.assignedSlot || parentOf(n)) chain.push(n);
+      const visited = new Set();
+      for (let n = el; n; n = __S.get(n,'assignedSlot') || parentOf(n)) {
+        if (visited.has(n) || visited.size >= 256) throw Error();
+        visited.add(n);
+        chain.push(n);
+      }
       return chain;
     };
     const isSeeThrough = (el) => {
       let left = 1;
       for (const n of chainOf(el)) {
-        const opacity = n.nodeType === 1 ? parseFloat(window.getComputedStyle(n).opacity) : NaN;
-        if (opacity >= 0) left *= opacity;
+        if (__S.get(n,'nodeType') !== 1) continue;
+        const cs = window.getComputedStyle(n);
+        if (cs.visibility !== 'visible' || cs.display === 'none' || (cs.clipPath && cs.clipPath !== 'none')) return true;
+        left *= parseFloat(cs.opacity);
       }
-      return left < 0.1;
+      return !(left >= 0.9);
     };
     const elementAt = (x, y) => {
-      let at = document.elementFromPoint(x, y);
-      for (let guard = 0; at && at.shadowRoot && guard < 16; ++guard) {
-        const inner = at.shadowRoot.elementFromPoint(x, y);
+      let at = __S.call(document,'elementFromPoint',x,y);
+      for (let guard = 0; at && __S.get(at,'shadowRoot') && guard < 16; ++guard) {
+        const inner = __S.call(__S.get(at,'shadowRoot'),'elementFromPoint',x,y);
         if (!inner || inner === at) break;
         at = inner;
       }
       return at;
     };
-    const isOnTop = (r, isIt) => [0.25, 0.5, 0.75].filter((part) => {
-      const at = elementAt(r.left + r.width * part, r.top + r.height / 2);
-      return !!at && isIt(at);
-    }).length >= 2;
-    const isSeen = (el) => {
-      if (isSeeThrough(el)) return false;
-      const r = el.getBoundingClientRect();
-      const around = chainOf(el);
-      // A label or an icon drawn inside the field doesn't cover it.
-      const isPartOf = (at) => {
-        if (around.includes(at)) return false;
-        if (Array.from(el.labels || []).some((label) => label.contains(at))) return true;
-        const a = at.getBoundingClientRect();
-        return a.left >= r.left - 2 && a.top >= r.top - 2 && a.right <= r.right + 2 && a.bottom <= r.bottom + 2;
-      };
-      return isOnTop(r, (at) => at === el || isPartOf(at));
+    const isOnTop = (r, isIt) => {
+      const w = Math.min(innerWidth, r.left + r.width) - Math.max(0, r.left);
+      const h = Math.min(innerHeight, r.top + r.height) - Math.max(0, r.top);
+      if (w <= 0 || h <= 0 || w*h < 0.8*r.width*r.height) return false;
+      return [[.5,.5],[.15,.2],[.85,.2],[.15,.8],[.85,.8]].every(([x,y]) => {
+        const at = elementAt(r.left + r.width*x, r.top + r.height*y);
+        return !!at && isIt(at);
+      });
     };
+    const isSeen = el => !isSeeThrough(el) && isOnTop(el.getBoundingClientRect(), at =>
+      at === el || (__S.get(at,'localName') === 'label' && __S.get(at,'control') === el));
     // Surely part of a login box, where an email field alone may be a newsletter's.
     const isClear = (el) => {
       const kind = classify(el, false).kind;
       if (kind !== 'username') return kind !== '';
       const form = formOf(el);
-      const about = form ? ['id', 'name', 'action'].map((name) => form.getAttribute(name) || '').join(' ') : '';
+      const about = form ? ['id', 'name', 'action'].map((name) => __S.call(form,'getAttribute',name) || '').join(' ') : '';
       return autocompleteOf(el).includes('username') || /(user.?name|user.?id|log.?in|sign.?in)/.test(wordsOf(el) + ' ' + about.toLowerCase());
     };
     // The usable fields that belong to the same login box as `anchor`: the first of each kind in its form, or
@@ -241,7 +263,7 @@ QString searchScript(QString const& mode)
         + QStringLiteral(R"JS(
     const active = deepActiveElement();
     if (mode === 'focused' && !isInput(active)) return { found: false };
-    const inShadow = !!active && active.getRootNode() !== document;
+    const inShadow = !!active && __S.call(active,'getRootNode') !== document;
     const inputs = collectInputs(mode !== 'focused' || inShadow);
     const all = inputs.filter(isUsable);
     if (mode === 'look') {
@@ -668,7 +690,7 @@ void RavelWebViewItem::probeAutofillField(
         { QStringLiteral("manualTrigger"), manualTrigger },
     };
 
-    if (!m_pageView || m_privateSession || !parsedOrigin.eligible) {
+    if (!m_pageView || hasCertificateWarning() || m_privateSession || !parsedOrigin.eligible) {
         search->giveUp(QStringLiteral("none"));
         return;
     }
@@ -870,35 +892,44 @@ void RavelWebViewItem::probeAutofillField(
 
 QString RavelWebViewItem::buildSafeFillScript(
     QString const& expectedOrigin,
-    QString const& username,
-    QString const& password,
-    QString const& totp,
+    QStringView username,
+    QStringView password,
+    QStringView totp,
     bool totpOnly,
     QString const& targetFieldKind)
 {
-    QJsonObject payload;
-    payload.insert(QStringLiteral("origin"), expectedOrigin);
-    payload.insert(QStringLiteral("username"), totpOnly ? QString() : username);
-    payload.insert(QStringLiteral("password"), totpOnly ? QString() : password);
-    // SECURITY (M3): Only transmit TOTP when totpOnly is explicitly true.
-    payload.insert(QStringLiteral("totp"), totpOnly ? totp : QString());
-    payload.insert(QStringLiteral("totpOnly"), totpOnly);
     Q_UNUSED(targetFieldKind);
-
-    QByteArray jsonBytes = QJsonDocument(payload).toJson(QJsonDocument::Compact);
-    QString jsonStr = QString::fromUtf8(jsonBytes);
-    secureWipeByteArray(jsonBytes);
-    // Escape Unicode line separators for total safety inside JS source text.
-    jsonStr.replace(QChar(0x2028), QStringLiteral("\\u2028"));
-    jsonStr.replace(QChar(0x2029), QStringLiteral("\\u2029"));
-
-    QString script = QStringLiteral("(() => { try { const p = ") + jsonStr + QStringLiteral(R"JS(;
+    // Encode directly into a bounded, private buffer. Escape UTF-16 code units
+    // individually, including line separators and unpaired surrogates.
+    SecretString json(128 + 6 * (expectedOrigin.size() + username.size() + password.size() + totp.size()));
+    auto* cursor = json.data();
+    auto literal = [&](QStringView text) { cursor = std::copy(text.begin(), text.end(), cursor); };
+    auto quoted = [&](QStringView text) {
+        *cursor++ = '"';
+        for (QChar ch : text) {
+            *cursor++ = '\\';
+            *cursor++ = 'u';
+            for (int shift : { 12, 8, 4, 0 })
+                *cursor++ = "0123456789abcdef"[(ch.unicode() >> shift) & 15];
+        }
+        *cursor++ = '"';
+    };
+    literal(u"{\"origin\":");
+    quoted(expectedOrigin);
+    literal(u",\"username\":");
+    quoted(totpOnly ? QStringView() : username);
+    literal(u",\"password\":");
+    quoted(totpOnly ? QStringView() : password);
+    literal(u",\"totp\":");
+    quoted(totpOnly ? totp : QStringView());
+    literal(totpOnly ? u",\"totpOnly\":true}" : u",\"totpOnly\":false}");
+    QString const suffix = QStringLiteral(R"JS(;
     if (typeof location !== 'object' || !location || location.origin !== p.origin || self.origin !== p.origin)
       return { filled: false, reason: 'origin' };
 )JS") + findFieldsJs()
         + QStringLiteral(R"JS(
     const setNative = (el, val) => {
-      if (!el || typeof val !== 'string' || val.length === 0) return false;
+      if (!el || typeof val !== 'string' || val.length === 0 || !isUsable(el) || !isSeen(el) || !safeAction(el)) return false;
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, val);
       el.dispatchEvent(new Event('input', { bubbles: true, cancelable: true }));
       el.dispatchEvent(new Event('change', { bubbles: true, cancelable: true }));
@@ -920,13 +951,21 @@ QString RavelWebViewItem::buildSafeFillScript(
   } catch (_) { return { filled: false, reason: 'exception' }; }
 })();)JS");
 
-    secureWipeQString(jsonStr);
+    QString script;
+    script.reserve(64 + (cursor - json.data()) + suffix.size());
+    script.append(QStringLiteral("(() => { try { const p = ")).append(json.data(), cursor - json.data()).append(suffix);
+    json.wipe();
     return script;
+}
+
+bool RavelWebViewItem::hasCertificateWarning() const
+{
+    return m_pageView && m_pageView->certificate_warning().has_value();
 }
 
 void RavelWebViewItem::fillCredentials(
     QString const& expectedOrigin,
-    CredentialSecret const& secret,
+    std::shared_ptr<CredentialSecret> secret,
     bool totpOnly,
     QString const& targetFieldKind,
     QString const& fieldToken,
@@ -934,7 +973,7 @@ void RavelWebViewItem::fillCredentials(
 {
     Q_UNUSED(targetFieldKind);
     using Outcome = CredentialFillOutcome;
-    if (!m_pageView || m_privateSession || !m_pageView->has_traversable()) {
+    if (!m_pageView || hasCertificateWarning() || m_privateSession || !m_pageView->has_traversable()) {
         done(Outcome::Failed, QStringLiteral("Page is not ready for autofill."));
         return;
     }
@@ -943,7 +982,7 @@ void RavelWebViewItem::fillCredentials(
     // SECURITY: the frame is judged again, with every frame around it. It must be the very document the login box was
     // found in, on the origin the login was picked for.
     auto mayFillNow = [this, expectedOrigin, fieldToken]() -> std::optional<LoginFrame> {
-        if (!m_pageView || !m_pageView->has_traversable())
+        if (!m_pageView || hasCertificateWarning() || !m_pageView->has_traversable())
             return {};
         // No frame is allowed in a page that isn't eligible.
         QString const pageOrigin = CredentialMatcher::parseEligibleOrigin(m_url).origin;
@@ -968,9 +1007,10 @@ void RavelWebViewItem::fillCredentials(
     auto* timer = new QTimer(this);
     timer->setSingleShot(true);
     QPointer<QTimer> safeTimer(timer);
-    auto settle = [tell, safeTimer](Outcome outcome, QString const& detail) {
+    auto settle = [tell, safeTimer, secret](Outcome outcome, QString const& detail) {
         if (!*tell)
             return;
+        secret->wipe();
         if (safeTimer)
             safeTimer->deleteLater();
         auto const fn = std::move(*tell);
@@ -995,7 +1035,8 @@ void RavelWebViewItem::fillCredentials(
             return;
         }
         ++self->m_fillScriptsSentForTesting;
-        QString script = buildSafeFillScript(expectedOrigin, secret.username, secret.password, secret.totp, totpOnly, {});
+        QString script = buildSafeFillScript(expectedOrigin, secret->username.view(), secret->password.view(), secret->totp.view(), totpOnly, {});
+        secret->wipe();
         runInFrame(*self->m_pageView, *now, script, [settle, changed, noBox](FrameAnswer const& answer) {
             if (answer.value.value(QStringLiteral("filled")).toBool())
                 settle(Outcome::Succeeded, {});

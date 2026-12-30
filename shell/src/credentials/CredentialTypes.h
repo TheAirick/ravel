@@ -1,5 +1,8 @@
 #pragma once
 
+#include "credentials/SecretBytes.h"
+#include <memory>
+
 #include <QByteArray>
 #include <QString>
 #include <QStringList>
@@ -54,6 +57,13 @@ enum class CredentialFillOutcome {
 };
 using CredentialFillDone = std::function<void(CredentialFillOutcome outcome, QString const& detail)>;
 
+struct CredentialHostRule {
+    QString scheme;
+    QString host;
+    int port { -1 };
+    bool operator==(CredentialHostRule const&) const = default;
+};
+
 // Non-secret credential metadata stored in the in-memory origin index (5-minute TTL).
 // NEVER stores passwords, TOTP seeds, or tokens.
 struct CredentialEntry {
@@ -64,6 +74,7 @@ struct CredentialEntry {
     QString username;
     QStringList hosts;
     bool hasTotp { false };
+    QVector<CredentialHostRule> hostRules {};
 
     QVariantMap toVariantMap() const
     {
@@ -82,60 +93,15 @@ struct CredentialEntry {
 // Ephemeral on-demand secret fetched strictly after explicit user selection.
 // Always wipes its buffers on destruction and move-from.
 struct CredentialSecret {
-    QString username;
-    QString password;
-    QString totp;
-
-    CredentialSecret() = default;
-
-    ~CredentialSecret()
-    {
-        wipe();
-    }
-
-    CredentialSecret(CredentialSecret const& other)
-        : username(other.username)
-        , password(other.password)
-        , totp(other.totp)
-    {
-    }
-
-    CredentialSecret& operator=(CredentialSecret const& other)
-    {
-        if (this != &other) {
-            wipe();
-            username = other.username;
-            password = other.password;
-            totp = other.totp;
-        }
-        return *this;
-    }
-
-    CredentialSecret(CredentialSecret&& other) noexcept
-        : username(std::move(other.username))
-        , password(std::move(other.password))
-        , totp(std::move(other.totp))
-    {
-        other.wipe();
-    }
-
-    CredentialSecret& operator=(CredentialSecret&& other) noexcept
-    {
-        if (this != &other) {
-            wipe();
-            username = std::move(other.username);
-            password = std::move(other.password);
-            totp = std::move(other.totp);
-            other.wipe();
-        }
-        return *this;
-    }
+    SecretString username;
+    SecretString password;
+    SecretString totp;
 
     void wipe()
     {
-        secureWipeQString(username);
-        secureWipeQString(password);
-        secureWipeQString(totp);
+        username.wipe();
+        password.wipe();
+        totp.wipe();
     }
 
     bool hasLoginSecret() const

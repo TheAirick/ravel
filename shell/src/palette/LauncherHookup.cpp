@@ -26,7 +26,6 @@ QString ravelCommand()
 {
     QStringList places;
 #if RAVEL_BUILD_TESTS
-    places << qEnvironmentVariable("RAVEL_BIN");
 #endif
     // main has already checked the wrapper against the immutable Nix store.
     // A missing companion must never select an unrelated program on PATH.
@@ -48,7 +47,7 @@ LauncherHookup::LauncherHookup(QObject* parent)
     : QObject(parent)
 {
     m_process.setStandardInputFile(QProcess::nullDevice());
-    m_process.setChildProcessModifier(HostEnvironment::restoreHostLimitsInChild);
+    m_process.setChildProcessModifier(HostEnvironment::restoreFileLimitInChild);
     connect(&m_process, &QProcess::finished, this, &LauncherHookup::commandEnded);
     connect(&m_process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart)

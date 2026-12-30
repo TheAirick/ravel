@@ -12,6 +12,8 @@
 //
 // Header-only on purpose, so every target that compiles a launcher gets it without new sources.
 
+#include "credentials/SecretBytes.h"
+#include <map>
 #include <QByteArray>
 #include <QDesktopServices>
 #include <QDir>
@@ -131,11 +133,69 @@ inline void restore(QProcessEnvironment& env)
     }
 }
 
+inline bool secretName(QByteArray const& name)
+{
+    return name.startsWith("OP_") || name.startsWith("AWS_") || name.endsWith("_API_KEY")
+        || name == "BW_SESSION" || name == "GH_TOKEN" || name == "GITHUB_TOKEN"
+        || name == "SSH_AUTH_SOCK" || name == "GNUPGHOME" || name == "RAVEL_KEEPASSXC_DB"
+        || name == "KEEPASSXC_DB" || name == "PASSWORD_STORE_DIR";
+}
+
+inline QByteArray backendFor(QByteArray const& name)
+{
+    if (name == "OP_SERVICE_ACCOUNT_TOKEN" || name == "OP_CONNECT_TOKEN")
+        return "1password";
+    if (name == "BW_SESSION")
+        return "bitwarden";
+    if (name == "RAVEL_KEEPASSXC_DB" || name == "KEEPASSXC_DB")
+        return "keepassxc";
+    if (name == "PASSWORD_STORE_DIR")
+        return "pass";
+    return {};
+}
+
+inline auto& backendVariables()
+{
+    static std::map<QByteArray, SecretBytes> vars;
+    return vars;
+}
+
+inline void scrubSecrets()
+{
+    QList<QByteArray> remove;
+    for (char** entry = environ; *entry; ++entry) {
+        auto* eq = std::strchr(*entry, '=');
+        if (!eq)
+            continue;
+        QByteArray name(*entry, eq - *entry);
+        if (!secretName(name))
+            continue;
+        if (!backendFor(name).isEmpty())
+            backendVariables().try_emplace(name, QByteArrayView(eq + 1));
+        // unsetenv alone leaves the original bytes visible in /proc/self/environ.
+        ::explicit_bzero(eq + 1, std::strlen(eq + 1));
+        remove.append(name);
+    }
+    for (auto const& name : remove)
+        ::unsetenv(name.constData());
+}
+
+inline QByteArray backendPath(QByteArray const& name)
+{
+    auto const& vars = backendVariables();
+    auto const it = vars.find(name);
+    return it == vars.end() ? qgetenv(name.constData()) : it->second.borrowed();
+}
+
 // The environment for a program started on the host: this process's, minus Ravel's own drivers.
 inline QProcessEnvironment forHostPrograms()
 {
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     restore(env);
+    for (auto const& key : env.keys()) {
+        if (secretName(key.toLatin1()))
+            env.remove(key);
+    }
     return env;
 }
 
@@ -143,16 +203,31 @@ inline QProcessEnvironment forHostPrograms()
 // else forHostPrograms(). Keep the object alive until the spawn call returns.
 class Envp {
 public:
-    Envp()
+    explicit Envp(QString const& provider = {})
     {
-        if (!changed())
-            return;
-        for (QString const& entry : forHostPrograms().toStringList())
-            m_storage.push_back(entry.toLocal8Bit());
+        auto const env = forHostPrograms();
+        for (auto const& key : env.keys()) {
+            if (!provider.isNull() && key != "HOME" && key != "PATH" && !key.startsWith("XDG_")
+                && key != "DISPLAY" && key != "WAYLAND_DISPLAY" && key != "DBUS_SESSION_BUS_ADDRESS")
+                continue;
+            m_storage.push_back((key + '=' + env.value(key)).toLocal8Bit());
+        }
+        for (auto const& [name, value] : backendVariables()) {
+            if (backendFor(name) == provider.toLatin1()) {
+                QByteArray line = name + '=';
+                line.append(value.data(), value.size());
+                m_storage.push_back(std::move(line));
+            }
+        }
         m_pointers.reserve(m_storage.size() + 1);
         for (QByteArray& entry : m_storage)
             m_pointers.push_back(entry.data());
         m_pointers.push_back(nullptr);
+    }
+    ~Envp()
+    {
+        for (auto& line : m_storage)
+            ::explicit_bzero(line.data(), line.size());
     }
     char** get() { return m_pointers.empty() ? environ : m_pointers.data(); }
 
@@ -526,14 +601,12 @@ inline bool openUrlThroughPortal(QUrl const& url, int timeoutMs = 3000)
 // couldn't open it). Never Qt's launcher.
 inline bool openUrl(QUrl const& url)
 {
-    if (!changed() && originalFileLimit() == 0 && !originalCoreLimit().changed && originalStderrFdSlot() < 0)
-        return openUrlUnchanged(url);
     QString const target = url.isLocalFile() ? url.toLocalFile() : url.toString(QUrl::FullyEncoded);
     QString const xdgOpen = QStandardPaths::findExecutable(QStringLiteral("xdg-open"));
-    if (!xdgOpen.isEmpty() && startDetached(xdgOpen, { target }))
+    if (!xdgOpen.isEmpty() && startDetachedExternalApp(xdgOpen, { target }))
         return true;
     QString const gio = QStandardPaths::findExecutable(QStringLiteral("gio"));
-    if (!gio.isEmpty() && startDetached(gio, { QStringLiteral("open"), target }))
+    if (!gio.isEmpty() && startDetachedExternalApp(gio, { QStringLiteral("open"), QStringLiteral("--"), target }))
         return true;
     return openUrlThroughPortal(url);
 }

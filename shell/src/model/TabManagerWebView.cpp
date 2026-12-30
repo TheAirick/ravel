@@ -706,7 +706,7 @@ void TabManager::bindToWebApplication()
         [selfForCreds](
             int tabId,
             QString const& expectedOrigin,
-            CredentialSecret const& secret,
+            std::shared_ptr<CredentialSecret> secret,
             bool totpOnly,
             QString const& fieldKind,
             QString const& fieldToken,
@@ -1094,7 +1094,7 @@ void TabManager::bumpTabNavigationGenerationForTesting(int tabId)
 void TabManager::fillAutofillCredential(
     int tabId,
     QString const& expectedOrigin,
-    CredentialSecret const& secret,
+    std::shared_ptr<CredentialSecret> secret,
     bool totpOnly,
     QString const& fieldKind,
     QString const& fieldToken,

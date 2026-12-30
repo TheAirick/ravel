@@ -39,6 +39,7 @@ public:
 
     static bool isIpAddress(QString const& host);
     static bool isKnownPublicSuffix(QString const& normalizedHost);
+    static CredentialHostRule hostRule(QString const& raw);
     static QString normalizeHost(QString const& rawHostOrUrl);
 
     // Strictly fail-closed host matching:

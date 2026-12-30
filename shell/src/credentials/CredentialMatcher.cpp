@@ -60,95 +60,8 @@ bool isIpv6Literal(QString const& host)
 QSet<QString> const& multiPartPublicSuffixes()
 {
     static QSet<QString> const kSuffixes = {
-        // Common ccTLD multi-label public suffixes
-        QStringLiteral("co.uk"),
-        QStringLiteral("org.uk"),
-        QStringLiteral("ac.uk"),
-        QStringLiteral("gov.uk"),
-        QStringLiteral("me.uk"),
-        QStringLiteral("net.uk"),
-        QStringLiteral("ltd.uk"),
-        QStringLiteral("plc.uk"),
-        QStringLiteral("co.at"),
-        QStringLiteral("or.at"),
-        QStringLiteral("gv.at"),
-        QStringLiteral("ac.at"),
-        QStringLiteral("com.es"),
-        QStringLiteral("nom.es"),
-        QStringLiteral("org.es"),
-        QStringLiteral("gob.es"),
-        QStringLiteral("edu.es"),
-        QStringLiteral("co.ke"),
-        QStringLiteral("or.ke"),
-        QStringLiteral("ne.ke"),
-        QStringLiteral("go.ke"),
-        QStringLiteral("ac.ke"),
-        QStringLiteral("com.pk"),
-        QStringLiteral("net.pk"),
-        QStringLiteral("org.pk"),
-        QStringLiteral("edu.pk"),
-        QStringLiteral("gov.pk"),
-        QStringLiteral("com.au"),
-        QStringLiteral("net.au"),
-        QStringLiteral("org.au"),
-        QStringLiteral("edu.au"),
-        QStringLiteral("gov.au"),
-        QStringLiteral("co.nz"),
-        QStringLiteral("org.nz"),
-        QStringLiteral("net.nz"),
-        QStringLiteral("govt.nz"),
-        QStringLiteral("co.jp"),
-        QStringLiteral("ne.jp"),
-        QStringLiteral("or.jp"),
-        QStringLiteral("ac.jp"),
-        QStringLiteral("go.jp"),
-        QStringLiteral("com.br"),
-        QStringLiteral("net.br"),
-        QStringLiteral("org.br"),
-        QStringLiteral("gov.br"),
-        QStringLiteral("com.cn"),
-        QStringLiteral("net.cn"),
-        QStringLiteral("org.cn"),
-        QStringLiteral("gov.cn"),
-        QStringLiteral("com.mx"),
-        QStringLiteral("org.mx"),
-        QStringLiteral("gob.mx"),
-        QStringLiteral("com.sg"),
-        QStringLiteral("org.sg"),
-        QStringLiteral("com.hk"),
-        QStringLiteral("org.hk"),
-        QStringLiteral("co.in"),
-        QStringLiteral("net.in"),
-        QStringLiteral("org.in"),
-        QStringLiteral("gov.in"),
-        QStringLiteral("co.kr"),
-        QStringLiteral("or.kr"),
-        QStringLiteral("go.kr"),
-        QStringLiteral("co.za"),
-        QStringLiteral("org.za"),
-        QStringLiteral("gov.za"),
-        QStringLiteral("co.il"),
-        QStringLiteral("org.il"),
-        QStringLiteral("com.tr"),
-        QStringLiteral("org.tr"),
-        QStringLiteral("com.tw"),
-        QStringLiteral("org.tw"),
-        QStringLiteral("com.ar"),
-        QStringLiteral("com.ua"),
-        QStringLiteral("com.pl"),
-        QStringLiteral("co.id"),
-        QStringLiteral("or.id"),
-        QStringLiteral("com.my"),
-        QStringLiteral("com.ph"),
-        QStringLiteral("com.vn"),
-        QStringLiteral("co.th"),
-        QStringLiteral("com.co"),
-        QStringLiteral("com.pe"),
-        QStringLiteral("com.ve"),
-        QStringLiteral("com.eg"),
-        QStringLiteral("com.ng"),
-        QStringLiteral("com.sa"),
-        QStringLiteral("eu.org"),
+        QStringLiteral("ts.net"), QStringLiteral("supabase.co"),
+        QStringLiteral("hf.space"), QStringLiteral("trycloudflare.com"),
         // High-risk multi-tenant hosting suffixes (PSL private section)
         QStringLiteral("github.io"),
         QStringLiteral("gitlab.io"),
@@ -300,14 +213,20 @@ QString CredentialMatcher::normalizeHost(QString const& rawHostOrUrl)
 
     // FIX-04 (DIFF-07): Canonicalize WHATWG IPv4/IDN forms via Ladybird's URL::Parser so
     // octal/hex/shorthand IPv4 literals (0177.0.0.1, 127.1, 2130706433) never bypass IP matching.
-    if (!isIpv6Literal(host)) {
-        QByteArray const probe = (QStringLiteral("https://") + host + QLatin1Char('/')).toUtf8();
+    {
+        auto const authority = isIpv6Literal(host) ? "[" + host + "]" : host;
+        QByteArray const probe = (QStringLiteral("https://") + authority + QLatin1Char('/')).toUtf8();
         if (auto parsed = URL::Parser::basic_parse(AK::StringView(probe.constData(), static_cast<size_t>(probe.size())));
             parsed.has_value() && !parsed->serialized_host().is_empty()) {
-            AK::StringView const sv = parsed->serialized_host();
+            auto const serialized = parsed->serialized_host();
+            AK::StringView const sv = serialized;
             host = QString::fromUtf8(sv.characters_without_null_termination(), static_cast<qsizetype>(sv.length())).toLower();
+            if (host.startsWith('[') && host.endsWith(']'))
+                host = host.mid(1, host.size() - 2);
             while (host.endsWith(QLatin1Char('.')))
                 host.chop(1);
+        } else {
+            return {};
         }
     }
 
@@ -475,12 +394,36 @@ bool CredentialMatcher::hostsMatch(QString const& pageHostRaw, QString const& en
     return entryHost == QStringLiteral("www.") + pageHost;
 }
 
+CredentialHostRule CredentialMatcher::hostRule(QString const& raw)
+{
+    QString url = raw.trimmed();
+    if (!url.contains("://")) {
+        if (isIpv6Literal(url) && !url.startsWith('['))
+            url = "[" + url + "]";
+        url.prepend("https://");
+    }
+    auto const parsed = parseEligibleOrigin(url);
+    if (!parsed.eligible)
+        return {};
+    return { parsed.scheme, parsed.host, parsed.port };
+}
+
+static QVector<CredentialHostRule> rulesFor(CredentialEntry const& entry)
+{
+    if (!entry.hostRules.isEmpty())
+        return entry.hostRules;
+    QVector<CredentialHostRule> rules;
+    for (auto const& raw : entry.hosts)
+        rules.append(CredentialMatcher::hostRule(raw));
+    return rules;
+}
+
 bool CredentialMatcher::entryMatchesOrigin(CredentialEntry const& entry, ParsedAutofillOrigin const& origin)
 {
     if (!origin.eligible || !isValidItemId(entry.itemId))
         return false;
-    for (QString const& h : entry.hosts) {
-        if (hostsMatch(origin.host, h))
+    for (auto const& h : rulesFor(entry)) {
+        if (origin.scheme == h.scheme && origin.port == h.port && hostsMatch(origin.host, h.host))
             return true;
     }
     return false;
@@ -493,7 +436,7 @@ QString CredentialMatcher::siblingHostOfEntry(CredentialEntry const& entry, Pars
     for (QString const& rawHost : entry.hosts) {
         QString const host = normalizeHost(rawHost);
         if (!host.isEmpty() && isSameSite(host, origin.host))
-            return host;
+            return QStringLiteral("another subdomain");
     }
     return {};
 }
@@ -512,8 +455,10 @@ QVector<CredentialEntry> CredentialMatcher::filterEntriesForOrigin(
             continue;
         bool isExact = false;
         bool isMatch = false;
-        for (QString const& rawHost : entry.hosts) {
-            QString const norm = normalizeHost(rawHost);
+        for (auto const& rule : rulesFor(entry)) {
+            if (rule.scheme != origin.scheme || rule.port != origin.port)
+                continue;
+            QString const& norm = rule.host;
             if (norm.isEmpty())
                 continue;
             if (norm == origin.host && !isKnownPublicSuffix(norm)) {
@@ -549,7 +494,7 @@ bool CredentialMatcher::isValidItemId(QString const& itemId)
 {
     if (itemId.isEmpty() || itemId.size() > 512)
         return false;
-    if (itemId.startsWith(QLatin1Char('-')))
+    if (itemId.startsWith(QLatin1Char('-')) || itemId.split('/').contains("..") || itemId.split('/').contains("."))
         return false;
     if (TomlLite::hasAsciiControlChars(itemId))
         return false;

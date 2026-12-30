@@ -545,9 +545,10 @@ public:
     int vimProbeCountForTesting() const { return m_vimProbeCountForTesting; }
     // Fills the login box of the frame fieldToken names (empty: of the page itself), if its origin is still
     // expectedOrigin and a box in a frame is in sight. `done` is told once the page has answered.
+    bool hasCertificateWarning() const;
     void fillCredentials(
         QString const& expectedOrigin,
-        CredentialSecret const& secret,
+        std::shared_ptr<CredentialSecret> secret,
         bool totpOnly,
         QString const& targetFieldKind,
         QString const& fieldToken,
@@ -631,9 +632,9 @@ public:
         qreal itemHeight);
     static QString buildSafeFillScript(
         QString const& expectedOrigin,
-        QString const& username,
-        QString const& password,
-        QString const& totp,
+        QStringView username,
+        QStringView password,
+        QStringView totp,
         bool totpOnly,
         QString const& targetFieldKind);
 
