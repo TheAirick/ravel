@@ -114,7 +114,7 @@ Popup {
             } else {
                 seen[key] = 0
             }
-            nextKeys.push(key)
+            nextKeys.push(resetAll ? { itemKey: key } : key)
             nextMap[key] = list[i]
         }
         palettePopup._syncingModel = true
@@ -125,8 +125,10 @@ Popup {
                 resultsModel.clear()
             palettePopup._resultMap = nextMap
             if (resetAll) {
-                for (var r = 0; r < nextKeys.length; ++r)
-                    resultsModel.append({ itemKey: nextKeys[r] })
+                // One model notification on open. A close still clears every key
+                // and result synchronously, including on private session reset.
+                if (nextKeys.length)
+                    resultsModel.append(nextKeys)
                 return
             }
 
@@ -200,6 +202,9 @@ Popup {
                 }
             }
             palettePopup.selectedIndex = keep
+            // Both open paths call _syncOpenListLayout after attaching the popup.
+            if (resetAll)
+                return
             _syncListCurrentIndex()
             if (palettePopup.selectedIndex === 0)
                 resultsList.positionViewAtBeginning()
