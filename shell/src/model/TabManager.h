@@ -9,6 +9,7 @@
 #include "importer/ImportTypes.h"
 
 #include <QAbstractListModel>
+#include <QClipboard>
 #include <QColor>
 #include <QHash>
 #include <QJsonObject>
@@ -702,11 +703,10 @@ public:
     Q_INVOKABLE QString sanitizedClipboardAddress() const;
     Q_INVOKABLE QVariantMap prepareClipboardPaste(bool useSelection = false) const;
 #ifdef RAVEL_UNIT_TESTS
-    static QVariantMap prepareClipboardPasteFromValuesForTesting(
+    static QVariantMap prepareClipboardPasteWithReaderForTesting(
         bool useSelection,
         bool supportsSelection,
-        QString const& clipboardText,
-        QString const& selectionText);
+        std::function<QString(QClipboard::Mode)> const& reader);
 #endif
 
     Q_INVOKABLE void setTabPinned(int tabId, bool pinned);

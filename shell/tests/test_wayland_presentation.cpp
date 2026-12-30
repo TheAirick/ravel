@@ -14959,27 +14959,62 @@ Window {
                     check(missingOk,
                         "RAV-497 (UI-06): missing/unloaded view never claims Secure from URL alone");
 
-                    // 2. UI-04: Primary selection vs Clipboard separation + unified paste sanitization
+                    // 2. UI-04: Single-mode clipboard read + Primary selection vs Clipboard isolation
                     {
-                        QVariantMap const selDistinct = Ravel::TabManager::prepareClipboardPasteFromValuesForTesting(
-                            /*useSelection=*/true, /*supportsSelection=*/true,
-                            QStringLiteral("https://regular-clipboard.example/wrong"),
-                            QStringLiteral("https://primary-selection.example/\u061Cok"));
-                        QVariantMap const selEmpty = Ravel::TabManager::prepareClipboardPasteFromValuesForTesting(
-                            /*useSelection=*/true, /*supportsSelection=*/true,
-                            QStringLiteral("https://regular-clipboard.example/wrong"),
-                            QString());
-                        QVariantMap const clipMode = Ravel::TabManager::prepareClipboardPasteFromValuesForTesting(
+                        QList<QClipboard::Mode> requestedModes;
+                        auto makeReader = [&](QString const& clipVal, QString const& selVal) {
+                            requestedModes.clear();
+                            return [&requestedModes, clipVal, selVal](QClipboard::Mode mode) -> QString {
+                                requestedModes.append(mode);
+                                return (mode == QClipboard::Selection) ? selVal : clipVal;
+                            };
+                        };
+
+                        // (a) Ordinary paste: strictly 1 read of Clipboard, 0 reads of Selection
+                        QVariantMap const clipMode = Ravel::TabManager::prepareClipboardPasteWithReaderForTesting(
                             /*useSelection=*/false, /*supportsSelection=*/true,
-                            QStringLiteral("https://regular-clipboard.example/ok"),
-                            QStringLiteral("https://primary-selection.example/other"));
-                        check(selDistinct.value(QStringLiteral("clean")).toString() == QStringLiteral("https://primary-selection.example/ok")
-                                && !selDistinct.value(QStringLiteral("blocked")).toBool()
-                                && selEmpty.value(QStringLiteral("clean")).toString().isEmpty()
-                                && !selEmpty.value(QStringLiteral("blocked")).toBool()
-                                && !selEmpty.value(QStringLiteral("rawNonEmpty")).toBool()
-                                && clipMode.value(QStringLiteral("clean")).toString() == QStringLiteral("https://regular-clipboard.example/ok"),
-                            "RAV-497 (UI-04): middle-click reads ONLY primary selection when supported and never falls back to Clipboard when empty");
+                            makeReader(QStringLiteral("https://regular-clipboard.example/ok"),
+                                QStringLiteral("https://primary-selection.example/wrong")));
+                        bool const clipOk = (requestedModes.size() == 1
+                            && requestedModes.first() == QClipboard::Clipboard
+                            && clipMode.value(QStringLiteral("clean")).toString() == QStringLiteral("https://regular-clipboard.example/ok")
+                            && clipMode.value(QStringLiteral("rawNonEmpty")).toBool()
+                            && !clipMode.value(QStringLiteral("blocked")).toBool());
+
+                        // (b) Middle-click with supported non-empty Selection: strictly 1 read of Selection, 0 reads of Clipboard
+                        QVariantMap const selDistinct = Ravel::TabManager::prepareClipboardPasteWithReaderForTesting(
+                            /*useSelection=*/true, /*supportsSelection=*/true,
+                            makeReader(QStringLiteral("https://regular-clipboard.example/wrong"),
+                                QStringLiteral("https://primary-selection.example/\u061Cok")));
+                        bool const selDistinctOk = (requestedModes.size() == 1
+                            && requestedModes.first() == QClipboard::Selection
+                            && selDistinct.value(QStringLiteral("clean")).toString() == QStringLiteral("https://primary-selection.example/ok")
+                            && selDistinct.value(QStringLiteral("rawNonEmpty")).toBool()
+                            && !selDistinct.value(QStringLiteral("blocked")).toBool());
+
+                        // (c) Middle-click with supported EMPTY Selection: strictly 1 read of Selection, 0 reads of Clipboard
+                        QVariantMap const selEmpty = Ravel::TabManager::prepareClipboardPasteWithReaderForTesting(
+                            /*useSelection=*/true, /*supportsSelection=*/true,
+                            makeReader(QStringLiteral("https://regular-clipboard.example/wrong"),
+                                QString()));
+                        bool const selEmptyOk = (requestedModes.size() == 1
+                            && requestedModes.first() == QClipboard::Selection
+                            && selEmpty.value(QStringLiteral("clean")).toString().isEmpty()
+                            && !selEmpty.value(QStringLiteral("rawNonEmpty")).toBool()
+                            && !selEmpty.value(QStringLiteral("blocked")).toBool());
+
+                        // (d) Middle-click when platform does NOT support Selection: strictly 0 reads, empty result
+                        QVariantMap const selUnsupported = Ravel::TabManager::prepareClipboardPasteWithReaderForTesting(
+                            /*useSelection=*/true, /*supportsSelection=*/false,
+                            makeReader(QStringLiteral("https://regular-clipboard.example/wrong"),
+                                QStringLiteral("https://primary-selection.example/wrong")));
+                        bool const selUnsupportedOk = (requestedModes.isEmpty()
+                            && selUnsupported.value(QStringLiteral("clean")).toString().isEmpty()
+                            && !selUnsupported.value(QStringLiteral("rawNonEmpty")).toBool()
+                            && !selUnsupported.value(QStringLiteral("blocked")).toBool());
+
+                        check(clipOk && selDistinctOk && selEmptyOk && selUnsupportedOk,
+                            "RAV-497 (UI-04): prepareClipboardPaste chooses mode before a single text(mode) call (1 read for chosen mode, 0 reads when Selection unsupported)");
                     }
 
                     auto* urlInput = pill ? pill->findChild<QQuickItem*>(QStringLiteral("urlInput")) : nullptr;
@@ -15054,19 +15089,21 @@ Window {
                         QPointF const midPt = input->mapToScene(QPointF(input->width() * 0.5, input->height() * 0.5));
                         QMetaObject::invokeMethod(input, "selectAll");
                         bool const supportsSel = QGuiApplication::clipboard()->supportsSelection();
-                        if (supportsSel) {
-                            QGuiApplication::clipboard()->setText(QStringLiteral("https://regular-clipboard.example/wrong"), QClipboard::Clipboard);
+                        QGuiApplication::clipboard()->setText(QStringLiteral("https://regular-clipboard.example/wrong"), QClipboard::Clipboard);
+                        if (supportsSel)
                             QGuiApplication::clipboard()->setText(QStringLiteral("https://mid.example/\u061Cok"), QClipboard::Selection);
-                        } else {
-                            QGuiApplication::clipboard()->setText(QStringLiteral("https://mid.example/\u061Cok"), QClipboard::Clipboard);
-                        }
+                        ui06Win->setProperty("editSignalCount", 0);
                         QMouseEvent midDown(QEvent::MouseButtonPress, midPt, hostWin->mapToGlobal(midPt), Qt::MiddleButton, Qt::MiddleButton, Qt::NoModifier);
                         QMouseEvent midUp(QEvent::MouseButtonRelease, midPt, hostWin->mapToGlobal(midPt), Qt::MiddleButton, Qt::NoButton, Qt::NoModifier);
                         QCoreApplication::sendEvent(hostWin, &midDown);
                         QCoreApplication::sendEvent(hostWin, &midUp);
                         QCoreApplication::processEvents();
                         QString const afterMid = input->property("text").toString();
-                        bool midSanitized = (afterMid == QStringLiteral("https://mid.example/ok"));
+                        QString const expectedAfterMid = supportsSel
+                            ? QStringLiteral("https://mid.example/ok")
+                            : QStringLiteral("https://ok.example/path");
+                        bool midSanitized = (afterMid == expectedAfterMid)
+                            && (supportsSel || ui06Win->property("editSignalCount").toInt() == 0);
                         if (supportsSel) {
                             // Empty supported primary selection MUST NOT fall back to regular Clipboard!
                             QGuiApplication::clipboard()->setText(QString(), QClipboard::Selection);
@@ -15076,7 +15113,7 @@ Window {
                             QCoreApplication::sendEvent(hostWin, &midUp);
                             QCoreApplication::processEvents();
                             midSanitized = midSanitized
-                                && input->property("text").toString() == QStringLiteral("https://mid.example/ok")
+                                && input->property("text").toString() == expectedAfterMid
                                 && ui06Win->property("editSignalCount").toInt() == 0;
                         }
 
@@ -15086,7 +15123,7 @@ Window {
                         QCoreApplication::processEvents();
                         QString const afterBidiKey = input->property("text").toString();
                         bool const strippedSingleCharBidiKey = !afterBidiKey.contains(QChar(0x202E))
-                            && (afterBidiKey == QStringLiteral("https://mid.example/ok"));
+                            && (afterBidiKey == expectedAfterMid);
 
                         // (vii) Normal character-by-character typing of trusted "file:///a" stays smooth!
                         QMetaObject::invokeMethod(input, "selectAll");

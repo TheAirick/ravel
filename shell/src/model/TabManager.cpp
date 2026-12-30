@@ -2492,16 +2492,21 @@ QString TabManager::sanitizedClipboardAddress() const
 
 namespace {
 
-QVariantMap prepareClipboardPasteFromValues(
+QVariantMap prepareClipboardPasteWithReader(
     bool useSelection,
     bool supportsSelection,
-    QString const& clipboardText,
-    QString const& selectionText)
+    std::function<QString(QClipboard::Mode)> const& reader)
 {
     QVariantMap out;
-    // UI-04: When primary selection is supported and middle-click requested Selection mode,
-    // read ONLY Selection — NEVER fall back to regular Clipboard if primary selection is empty.
-    QString const raw = (useSelection && supportsSelection) ? selectionText : clipboardText;
+    QString raw;
+    // UI-04: Choose the single target clipboard mode BEFORE reading so ordinary paste never reads
+    // Selection and middle-click never reads Clipboard (0 reads if Selection is unsupported).
+    if (useSelection) {
+        if (supportsSelection && reader)
+            raw = reader(QClipboard::Selection);
+    } else if (reader) {
+        raw = reader(QClipboard::Clipboard);
+    }
     QString const clean = RavelConfig::sanitizePastedAddress(raw);
     bool const rawNonEmpty = !raw.isEmpty();
     out.insert(QStringLiteral("rawNonEmpty"), rawNonEmpty);
@@ -2516,21 +2521,20 @@ QVariantMap TabManager::prepareClipboardPaste(bool useSelection) const
 {
     auto const* clipboard = QGuiApplication::clipboard();
     if (!clipboard)
-        return prepareClipboardPasteFromValues(useSelection, false, QString(), QString());
-    bool const supportsSel = clipboard->supportsSelection();
-    QString const clipText = clipboard->text(QClipboard::Clipboard);
-    QString const selText = supportsSel ? clipboard->text(QClipboard::Selection) : QString();
-    return prepareClipboardPasteFromValues(useSelection, supportsSel, clipText, selText);
+        return prepareClipboardPasteWithReader(useSelection, false, {});
+    return prepareClipboardPasteWithReader(
+        useSelection,
+        clipboard->supportsSelection(),
+        [clipboard](QClipboard::Mode mode) { return clipboard->text(mode); });
 }
 
 #ifdef RAVEL_UNIT_TESTS
-QVariantMap TabManager::prepareClipboardPasteFromValuesForTesting(
+QVariantMap TabManager::prepareClipboardPasteWithReaderForTesting(
     bool useSelection,
     bool supportsSelection,
-    QString const& clipboardText,
-    QString const& selectionText)
+    std::function<QString(QClipboard::Mode)> const& reader)
 {
-    return prepareClipboardPasteFromValues(useSelection, supportsSelection, clipboardText, selectionText);
+    return prepareClipboardPasteWithReader(useSelection, supportsSelection, reader);
 }
 #endif
 
