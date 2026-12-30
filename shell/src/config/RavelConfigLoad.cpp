@@ -121,7 +121,7 @@ QByteArray RavelConfig::automationPolicy(ConfigState const& state)
     for (auto it = state.automationSpaces.cbegin(); it != state.automationSpaces.cend(); ++it) {
         spaces.insert(it.key(), QJsonObject {
             { "trust", it->trust.value_or("") }, { "logins", it->logins.value_or("") },
-            { "web", it->web.value_or("") }, { "allow_agent_auth", it->allowAgentAuth },
+            { "web", it->web.value_or("") }, { "allow_agent_auth", it->allowAgentAuth }, { "allow_silent_upload", it->allowSilentUpload },
             { "allowed_domains", ordered(it->allowedDomains) } });
     }
     QJsonObject policy {
@@ -159,6 +159,7 @@ void RavelConfig::checkLocalChanges(ConfigState& state)
         for (auto& space : state.automationSpaces) {
             space.trust.reset();
             space.allowAgentAuth = false;
+            space.allowSilentUpload = false;
             space.allowedDomains.clear();
             space.web.reset();
             if (space.logins != "sandboxed")

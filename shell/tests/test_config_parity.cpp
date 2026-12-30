@@ -68,6 +68,12 @@ bool loadTempConfig(QTemporaryDir const& dir, QString const& fileName, QByteArra
     }
     f.close();
     cfg.loadFromPaths(path, QString(), /*watchFiles=*/false);
+    // Compare parsed settings after the fixture's local permission review.
+    for (auto const& review : cfg.localReviews()) {
+        auto const row = review.toMap();
+        if (row.value("group").toString() == "automation")
+            expect(cfg.approveLocalChange(row.value("token").toString()), QStringLiteral("approve temporary automation fixture"));
+    }
     return true;
 }
 
@@ -388,6 +394,10 @@ void testUploadFoldersParity(QTemporaryDir const& dir)
 
 int main(int argc, char** argv)
 {
+    QTemporaryDir state;
+    if (!state.isValid())
+        return 2;
+    qputenv("XDG_STATE_HOME", QFile::encodeName(state.path()));
     QCoreApplication app(argc, argv);
     QTemporaryDir dir;
     expect(dir.isValid(), QStringLiteral("temp dir"));

@@ -279,6 +279,8 @@ QString RavelConfig::spaceAutomationTrust(QString const& spaceKey, QString const
     auto const policy = rawSpaceAutomationPolicy(spaceKey);
     if (policy.has_value() && policy->trust.has_value())
         return *policy->trust;
+    if (!isAutomationSpaceKey(spaceKey) && spaceLoginsMode(spaceKey) == QStringLiteral("sandboxed"))
+        return QStringLiteral("off");
     return m_state.automationDefaultTrust;
 }
 
@@ -484,6 +486,17 @@ void RavelConfig::setSpaceAutomationAllowAuth(QString const& spaceKey, bool allo
         [cleanKey, allow](ConfigState& s) { s.automationSpaces[cleanKey].allowAgentAuth = allow; });
 }
 
+void RavelConfig::setSpaceSilentUpload(QString const& spaceKey, bool allow)
+{
+    bool valid = false;
+    auto const key = normalizeSpaceAutomationKey(spaceKey, &valid);
+    if (!valid)
+        return;
+    commitSetting(QStringLiteral("automation.spaces.") + key, QStringLiteral("allow_silent_upload"),
+        ConfigTomlValue::fromLiteral(allow ? QStringLiteral("true") : QStringLiteral("false")),
+        [key, allow](ConfigState& s) { s.automationSpaces[key].allowSilentUpload = allow; });
+}
+
 void RavelConfig::setSpaceLoginsMode(QString const& spaceKey, QString const& mode)
 {
     bool ok = false;
@@ -631,6 +644,7 @@ bool RavelConfig::removeSpaceAutomationPolicy(QString const& spaceKey)
     QList<ConfigEditKey> const keys = {
         { section, QStringLiteral("trust") },
         { section, QStringLiteral("allow_agent_auth") },
+        { section, QStringLiteral("allow_silent_upload") },
         { section, QStringLiteral("allowed_domains") },
         { section, QStringLiteral("logins") },
         { section, QStringLiteral("web") },
@@ -711,11 +725,14 @@ bool RavelConfig::migrateSpaceAutomationPolicy(QString const& fromSpaceKey, QStr
     auto& targetMap = m_persistenceEnabled ? m_pendingEdits : m_sessionOverrides;
     targetMap.insert({ fromSec, QStringLiteral("trust") }, ConfigTomlValue::remove());
     targetMap.insert({ fromSec, QStringLiteral("allow_agent_auth") }, ConfigTomlValue::remove());
+    targetMap.insert({ fromSec, QStringLiteral("allow_silent_upload") }, ConfigTomlValue::remove());
     targetMap.insert({ fromSec, QStringLiteral("allowed_domains") }, ConfigTomlValue::remove());
     targetMap.insert({ fromSec, QStringLiteral("logins") }, ConfigTomlValue::remove());
     targetMap.insert({ fromSec, QStringLiteral("web") }, ConfigTomlValue::remove());
     if (policy.trust.has_value())
         targetMap.insert({ toSec, QStringLiteral("trust") }, ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(*policy.trust)));
+    if (policy.allowSilentUpload)
+        targetMap.insert({ toSec, QStringLiteral("allow_silent_upload") }, ConfigTomlValue::fromLiteral(QStringLiteral("true")));
     if (policy.allowAgentAuth)
         targetMap.insert({ toSec, QStringLiteral("allow_agent_auth") }, ConfigTomlValue::fromLiteral(QStringLiteral("true")));
     if (!policy.allowedDomains.isEmpty())

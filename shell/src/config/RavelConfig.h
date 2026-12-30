@@ -310,6 +310,7 @@ public:
     struct SpaceAutomationPolicy {
         std::optional<QString> trust; // "off" | "read-only" | "full-control"
         bool allowAgentAuth { false };
+        bool allowSilentUpload { false };
         QStringList allowedDomains;
         std::optional<QString> logins; // "shared" | "sandboxed"
         std::optional<QString> web; // "allowed-only" | "public" (RAV-49)
@@ -672,6 +673,7 @@ public:
     // The optional display name remains for existing QML and C++ callers.
     // Only the stable Space ID participates in policy lookup.
     Q_INVOKABLE QString spaceAutomationTrust(QString const& spaceKey, QString const& spaceName = QString()) const;
+    void setSpaceSilentUpload(QString const& spaceKey, bool allow);
     Q_INVOKABLE bool spaceAutomationAllowAuth(QString const& spaceKey, QString const& spaceName = QString()) const;
     Q_INVOKABLE QString spaceLoginsMode(QString const& spaceKey, QString const& spaceName = QString()) const;
     // RAV-130: true when the Space has logins of its own that Ravel keeps (the Automation Space's default).

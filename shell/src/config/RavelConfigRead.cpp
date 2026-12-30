@@ -1314,6 +1314,9 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                         fail(QStringLiteral("automation.spaces.%1.allow_agent_auth must be a boolean").arg(cleanSpaceKey));
                     else
                         policy.allowAgentAuth = b;
+                } else if (key == QStringLiteral("allow_silent_upload")) {
+                    if (!parse_toml_bool(rawValue, policy.allowSilentUpload))
+                        fail(QStringLiteral("allow_silent_upload must be a boolean"));
                 } else if (key == QStringLiteral("allowed_domains")) {
                     QStringList rawDomains;
                     if (!parse_toml_string_array(rawValue, rawDomains)) {

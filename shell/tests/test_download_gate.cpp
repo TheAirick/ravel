@@ -573,6 +573,7 @@ void test_one_file_by_itself()
     int worstBesidesClicks = 0;
     int failures = 0;
     int runsThatSaved = 0;
+    int agentSaves = 0;
     for (int run = 0; run < 20000; ++run) {
         bool const agent = rnd(4) == 0;
         bool const clicks = rnd(2) == 1;
@@ -626,12 +627,15 @@ void test_one_file_by_itself()
         }
         saved += static_cast<int>(running.size());
         runsThatSaved += saved > 0;
+        if (agent)
+            agentSaves += saved;
         if (clicks)
             worstBesidesClicks = std::max(worstBesidesClicks, saved - (agent ? 0 : clicked));
         else
             worst = std::max(worst, saved);
     }
-    check(failures > 20000 && runsThatSaved > 15000 && worst == 1, "mixed: a page saves at most one file by itself");
+    check(agentSaves == 0, "mixed: agents never save files");
+    check(failures > 10000 && runsThatSaved > 10000 && worst == 1, "mixed: a page saves at most one file by itself");
     check(worstBesidesClicks == 1, "mixed: and one more per click");
 }
 
