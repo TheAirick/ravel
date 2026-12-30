@@ -905,6 +905,10 @@
         {
           "type": "patch",
           "path": "../../../patches/0004-webview-prewire-redirect-veto.patch"
+        },
+        {
+          "type": "patch",
+          "path": "../../../patches/0005-mailto-always-prompt.patch"
         }
       ],
       "build-options": {

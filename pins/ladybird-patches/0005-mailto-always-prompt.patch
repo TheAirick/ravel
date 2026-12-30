@@ -1,0 +1,25 @@
+Why: An activated email link bypasses confirmation and loses the verified initiating origin.
+Upstream: not filed yet
+Test: tests/ladybird-regressions/mailto/run.sh
+Drop-when: activated email links always follow the verified confirmation path.
+
+diff --git a/Libraries/LibWebView/ExternalURLHandler.cpp b/Libraries/LibWebView/ExternalURLHandler.cpp
+--- a/Libraries/LibWebView/ExternalURLHandler.cpp
++++ b/Libraries/LibWebView/ExternalURLHandler.cpp
+@@ -43,5 +43,5 @@
+ static constexpr auto request_allowance_lifetime = AK::Duration::from_seconds(5);
+ 
+-ExternalURLAction ExternalURLRequestPolicy::decide(URL::URL const& url, bool has_transient_activation, MonotonicTime now)
++ExternalURLAction ExternalURLRequestPolicy::decide(URL::URL const& url, bool, MonotonicTime now)
+ {
+     if (is_denied_scheme(url.scheme()))
+@@ -59,9 +59,4 @@
+         && m_request_allowance->expected_url != url)
+         return ExternalURLAction::Block;
+-
+-    // Don't prompt when the user activated a mailto: link. This matches other browsers.
+-    if (url.scheme() == "mailto"sv
+-        && (has_transient_activation || m_request_allowance->source == ExternalURLRequestSource::BrowserUI))
+-        return ExternalURLAction::Launch;
+ 
+     return ExternalURLAction::Prompt;
