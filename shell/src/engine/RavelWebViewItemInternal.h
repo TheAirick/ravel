@@ -35,6 +35,9 @@ struct RavelWebViewItem::RenderSideState {
 
 namespace RavelWebViewItemInternal {
 
+// Shared visibility and Space checks for page prompts and the user's file picker.
+bool isForegroundPage(RavelWebViewItem const&);
+
 #ifdef RAVEL_SCROLL_BENCH
 inline double scroll_bench_trace_ms()
 {

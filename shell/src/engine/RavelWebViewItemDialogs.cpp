@@ -1,6 +1,7 @@
 #include "RavelWebViewItem.h"
 
 #include "RavelPageView.h"
+#include "RavelWebViewItemInternal.h"
 #include "StringUtils.h"
 #include "config/ExternalProtocolHandler.h"
 #include "model/TabManager.h"
@@ -138,22 +139,27 @@ void RavelWebViewItem::handleExternalUrlConfirmationRequestForTesting(
 
 bool RavelWebViewItem::isEligibleForegroundPromptSurface() const
 {
-    if (!isVisible() || m_crashed || m_pipHosted || m_agentLive || recentAutomationInput())
+    if (m_agentLive || recentAutomationInput() || !RavelWebViewItemInternal::isForegroundPage(*this))
+        return false;
+    auto const* tabs = qobject_cast<TabManager const*>(ExternalProtocolHandler::instance()->tabManager());
+    return !tabs || !tabs->isTabAgentDriven(m_tabId);
+}
+
+bool RavelWebViewItemInternal::isForegroundPage(RavelWebViewItem const& view)
+{
+    if (!view.isVisible() || view.crashed() || view.pipHosted())
         return false;
     // FIX-04 (L4-51): Require an attached, visible, non-minimized window that IS the actual
     // foreground focusWindow() (QWindow::isActive() is true for BOTH a main window and its
     // transient-parent Mini Ravel child). Preserves visible Split View panes in the focus window.
-    auto const* win = window();
+    auto const* win = view.window();
     if (!win || !win->isVisible() || win->visibility() == QWindow::Minimized || !win->isActive())
         return false;
     if (QGuiApplication::focusWindow() != win)
         return false;
     if (QObject const* tm = ExternalProtocolHandler::instance()->tabManager()) {
-        auto const* tabs = qobject_cast<TabManager const*>(tm);
-        if (tabs && tabs->isTabAgentDriven(m_tabId))
-            return false;
         QString const activeWs = tm->property("activeWorkspaceId").toString().trimmed();
-        QString const myWs = m_workspaceId.trimmed();
+        QString const myWs = view.workspaceId().trimmed();
         bool const isMiniRavelWindow = win->property("peekWindow").toBool()
             || win->objectName().contains(QStringLiteral("peek"), Qt::CaseInsensitive);
         if (!isMiniRavelWindow && !activeWs.isEmpty() && !myWs.isEmpty() && myWs != activeWs)

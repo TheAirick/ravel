@@ -1595,7 +1595,14 @@ void RavelWebViewItem::ensurePageView()
             return;
         }
 
-        if (!safeThis->isEligibleForegroundPromptSurface() || !qobject_cast<QApplication*>(QCoreApplication::instance())) {
+        // A person interrupting an upload disarms it before the page answers.
+        // The tab can still carry its assistant marker. Only a fresh local
+        // press in the foreground may open the person's own picker then.
+        bool const personPicking = safeThis->recentUserGestureForLinkRouting()
+            && safeThis->m_lastLinkGestureTimer.elapsed() <= 250 && isForegroundPage(*safeThis);
+        if (personPicking)
+            safeThis->consumeRecentUserGestureForLinkRouting();
+        if ((!personPicking && !safeThis->isEligibleForegroundPromptSurface()) || !qobject_cast<QApplication*>(QCoreApplication::instance())) {
             safeThis->m_pageView->file_picker_closed({});
             return;
         }
