@@ -1174,7 +1174,7 @@ void restartAndKeyringTrouble(Scenario& s)
         s.report(QStringLiteral("2.key-nowhere-on-disk"), keyFiles.isEmpty(), keyFiles.join(QStringLiteral(", ")));
         QByteArray opened;
         if (!s.sandbox.keyring.items().isEmpty())
-            opened = AgentSessionFile::open(s.sandbox.fileBytes(), QByteArray::fromBase64(s.sandbox.keyring.items().first().secret)).value_or(QByteArray());
+            opened = AgentSessionFile::open(s.sandbox.fileBytes(), QByteArray::fromBase64(s.sandbox.keyring.items().first().secret), s.sandbox.file().toUtf8()).value_or(QByteArray());
         AgentSessionFile::Contents contents;
         bool const decoded = AgentSessionFile::decodeContents(opened, contents);
         bool onlyAgents = decoded && contents.cookies.size() == 2 && contents.localStorage.size() == 1;

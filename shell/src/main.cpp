@@ -1097,6 +1097,18 @@ int main(int argc, char* argv[])
             config->migrateAutomationSpaceLoginsOffOnce(Ravel::RavelConfig::defaultMigrationStatePath());
     }
 
+#if RAVEL_BUILD_TESTS
+    // The login gate writes its own tiny config before each child starts. Exercise
+    // local permission review only inside the validated throwaway child profile.
+    if (!verifyAgentLoginsPhase.isEmpty()) {
+        for (auto const& review : config->localReviews()) {
+            auto const row = review.toMap();
+            if (row.value("group").toString() == "automation"
+                && !config->approveLocalChange(row.value("token").toString()))
+                return 2;
+        }
+    }
+#endif
     Ravel::OnboardingManager::instance()->setPersistenceEnabled(sessionPersistenceEnabled || verifyConfigSandboxDir.has_value());
     Ravel::LauncherHookup::setLaunchWrapper(launchWrapperBinary);
 
