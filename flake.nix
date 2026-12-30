@@ -882,6 +882,12 @@ EOF
             NIX_CFLAGS_COMPILE = "-ffile-prefix-map=/build/source=. -fmacro-prefix-map=/build/source=.";
             preFixup = wrapperHardening;
             qtWrapperArgs = [
+              "--set"
+              "QT_ENABLE_REGEXP_JIT"
+              "0"
+              "--set"
+              "QV4_FORCE_INTERPRETER"
+              "1"
               "--unset"
               "QT_QPA_GENERIC_PLUGINS"
               "--set"

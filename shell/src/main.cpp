@@ -318,6 +318,8 @@ static void removeAbandonedPrivateStorage()
 
 int main(int argc, char* argv[])
 {
+    qputenv("QT_ENABLE_REGEXP_JIT", "0");
+    qputenv("QV4_FORCE_INTERPRETER", "1");
     Ravel::HostEnvironment::scrubSecrets();
     // Separate desktop targets before any pre-parser or Qt (which also
     // consumes its own options) sees argv. Never reparse these as switches.
