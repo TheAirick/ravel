@@ -534,6 +534,17 @@ void childLeavesNothing(Child& c)
     if (agentSession)
         agentSession->remove_browsing_owner();
 
+    // The simultaneous edit came from disk. Verify isolation before accepting
+    // it, then restore from the reviewed policy. Otherwise a delayed file watch
+    // can revoke the new session while its first page is loading.
+    if (c.phase == QStringLiteral("ai-off-and-sandboxed-at-once")) {
+        for (auto const& review : c.config->localReviews()) {
+            auto const row = review.toMap();
+            if (row.value("group").toString() == "automation")
+                c.check(QStringLiteral("review-edited-settings"), c.config->approveLocalChange(row.value("token").toString()));
+        }
+    }
+
     // The agents' logins were only put away.
     c.config->setSpaceLoginsMode(research, QStringLiteral("shared"));
     if (share) {
