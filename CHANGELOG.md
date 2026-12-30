@@ -4,6 +4,29 @@ Every Ravel build, newest first, in plain words. Each build names the Ladybird
 engine it was built with, and a build with a newer engine also has highlights
 from the Ladybird team's work on it.
 
+## 0.1.0-nightly.16 · December 30, 2026 · Ladybird engine of December 24, 2026
+
+### Fixed
+
+- **The address bar no longer marks failed connections or special pages as secure.** Ravel checks site rules more carefully and keeps local file paths and passwords out of searches. Clicking a downloaded script or app opens its folder instead of running it.
+- **Links from other apps can no longer run browser commands.** Ravel treats incoming links as addresses. The browser you install also leaves out internal tests, and the rules editor opens only files in your rules folders.
+- **Switching Spaces is smoother with many tabs open.** Ravel reuses more of the sidebar during a switch and stops moving pages once they are out of sight.
+- **The portable download now starts from a shortcut even when its folder name contains spaces.** On Ubuntu, you can allow Ravel to start without changing the rules for every other app.
+- **Websites have less control over what an assistant can read or click.** Ravel keeps page scripts separate from assistant commands, filters hidden text and sensitive fields, and checks that a button still matches the one the assistant saw. Replies label page content as untrusted.
+- **Ravel stays responsive when a page rapidly changes its title or icon.** Ravel keeps recent downloads and site settings while making room for new ones.
+- **Ravel shows page and download names as plain text and blocks web requests from browser controls.** Media artwork now comes through the playing page. Ravel checks image sizes before using site icons or copying PNGs, and keeps desktop file lists out of web clipboard reads.
+- **You can open several links in quick succession again.** Each click can open its own tab, sign-in window or Mini Ravel. Ravel still blocks bursts of unwanted pop-ups.
+- **Ravel checks login fields, local scripts and imported bookmarks more carefully.** Autofill checks that fields are visible and that the login matches the site's address. Review scripts, browser controls and automation added outside Ravel in Settings → Rules.
+- **Ravel checks where assistants can browse and which files they can share.** Assistant tabs block automatic downloads, and uploads require permission in each Space. Email links ask before opening another app.
+- **Ravel is less likely to crash when you organize tabs or quit with several windows open.** Saved browser data stays private, and an older version of Ravel leaves newer settings intact.
+- **Ravel now forgets where you paused a video once you resume it.** If the tab goes to sleep later, its player no longer reappears in the Space where you paused it.
+- **Ravel keeps Sandboxed tabs, downloads and suggestions out of shared Spaces.** Ravel asks before moving tabs between different logins. In Privacy settings, you can now clear browsing data or forget one site.
+- **A stray click is less likely to approve a page request or fill a login.** Ravel waits half a second before accepting either action, and you can still cancel right away. You can also see when a tab uses your camera, microphone, location or screen and stop screen sharing from the browser.
+- **Ravel tells assistants when you stop sharing logins.** If a request is still running, Ravel cancels it and explains that access to signed-in pages has ended.
+- **Long dropdown lists now open with the first 2,000 rows.** A field partly off the edge of the page keeps its menu wide enough to read. The menu stays inside the page.
+- **Ravel recognizes all the Quit shortcuts your desktop offers.** Previously, only the first one worked.
+- **You can now look up the Quit shortcut in Settings.** Press Ctrl+Q to quit Ravel.
+
 ## 0.1.0-nightly.15 · December 29, 2026 · Ladybird engine of December 24, 2026
 
 ### New
