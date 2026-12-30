@@ -448,6 +448,7 @@ void testPaletteServerSecurityPermissionsAndSub10msLatency()
     expect(tmp.isValid(), QStringLiteral("temp dir valid"));
 
     RavelConfig cfg(false);
+    cfg.setPaletteEnabled(true);
     // palette.sock follows only the launcher switch (RAV-57 M5): automation stays off here.
     TabManager mgr;
     mgr.setConfigForTesting(&cfg);
@@ -688,6 +689,7 @@ QJsonObject socketRequest(QString const& sockPath, QByteArray const& req)
 void testArchivePaletteLookup()
 {
     RavelConfig cfg(false);
+    cfg.setPaletteEnabled(true);
     TabManager mgr;
     mgr.setConfigForTesting(&cfg);
     QString const bank = mgr.createWorkspace(QStringLiteral("Bank"));
@@ -742,14 +744,16 @@ void testArchivePaletteLookup()
     expect(mgr.deleteWorkspace(gone) && mgr.switchWorkspace(bank) && mgr.isWorkspaceSandboxed(bank),
         QStringLiteral("remove a Space and activate a private one"));
     int const before = mgr.archivedCount();
-    expect(ids("Vault").isEmpty() && provider.search("Vault", "archive").size() == 2
+    expect(ids("Vault").isEmpty() && provider.search("Vault", "archive").isEmpty()
             && !run("archive:bank") && !run("archive:private"),
         QStringLiteral("the socket refuses both current and remembered private matches"));
     expect(ids("Moved").isEmpty() && !run("archive:deleted")
             && !run("archive:") && !run("archive:missing") && !run("archive:old\n")
             && mgr.archivedCount() == before && mgr.activeWorkspaceId() == bank,
         QStringLiteral("deleted and invalid IDs leave the archive and private Space alone"));
-    expect(run("archive:orphan") && activeUrl() == "https://fallback.example/page"
+    expect(!run("archive:orphan") && mgr.activeWorkspaceId() == bank && mgr.archivedCount() == before,
+        QStringLiteral("restoring a shared archive cannot cross a Sandboxed boundary"));
+    expect(mgr.switchWorkspace("default") && run("archive:orphan") && activeUrl() == "https://fallback.example/page"
             && mgr.activeWorkspaceId() == "default",
         QStringLiteral("a repaired orphan opens in its assigned shared Space"));
     expect(run("archive:archive-1") && activeUrl() == "https://public.example/page"
@@ -778,8 +782,9 @@ void testPaletteSocketTrustAndTitles()
     int const privateTab = mgr.createTabInWorkspace(privateId, QStringLiteral("https://private.example/secret57"), false);
     int const workTab = mgr.createTabInWorkspace(workId, QStringLiteral("https://work.example/secret57"), false);
     expect(mgr.isWorkspaceSandboxed(bankId), QStringLiteral("Bank Space is Sandboxed"));
-    expect(!cfg.automationEnabled() && cfg.paletteEnabled(),
-        QStringLiteral("defaults: automation off, desktop launcher search on"));
+    expect(!cfg.automationEnabled() && !cfg.paletteEnabled(),
+        QStringLiteral("defaults: automation and desktop launcher search off"));
+    cfg.setPaletteEnabled(true);
 
     PaletteProvider provider(/*standaloneForTesting=*/true);
     provider.bind(&mgr, &cfg);
@@ -831,6 +836,13 @@ void testPaletteSocketTrustAndTitles()
     mgr.switchWorkspace(bankId);
     mgr.activateTab(bankTab);
     expect(mgr.activeTabId() == bankTab, QStringLiteral("the Sandboxed tab is active (set by the user)"));
+    for (auto const* action : { "reader-mode", "move-tab-to-space", "split-new-tab", "site-controls", "open-peek", "new-space" }) {
+        auto const denied = provider.executeFromSocket(QStringLiteral("action:") + QLatin1String(action));
+        expect(!denied.value("ok").toBool() && denied.value("message") == QStringLiteral("error")
+                && denied.value("itemId").toString().isEmpty() && denied.value("action").toString().isEmpty()
+                && mgr.activeTabId() == bankTab,
+            QStringLiteral("Sandboxed socket action returns a generic error: ") + QLatin1String(action));
+    }
     QVariantMap const fbHidden = provider.executeFromSocket(QStringLiteral("action:open-fallback"));
     expect(!fbHidden.value(QStringLiteral("ok")).toBool() && fallbackRequests == 0,
         QStringLiteral("socket open-fallback refused while a Sandboxed tab is active"));
@@ -862,7 +874,7 @@ void testPaletteSocketTrustAndTitles()
         QStringLiteral("socket history: opens in an ordinary active Space"));
     provider.setHistoryStoreForTesting(nullptr);
 
-    // Archived Sandboxed tabs remember it: hidden from the socket even once the Space isn't Sandboxed.
+    // Sandboxed browsing never enters the archive, even for a long-idle tab.
     int const bankOld = mgr.createTabInWorkspace(bankId, QStringLiteral("https://bank.example/archived57"), false);
     qint64 const nowMs = QDateTime::currentMSecsSinceEpoch();
     QVector<int> allIds;
@@ -870,27 +882,14 @@ void testPaletteSocketTrustAndTitles()
         allIds.append(t.id);
     for (int id : allIds)
         mgr.setTabLastActiveMsForTesting(id, id == bankOld ? 1 : nowMs);
-    expect(mgr.runAutoArchivePass(nowMs) == 1 && mgr.tabById(bankOld) == nullptr,
-        QStringLiteral("the old Sandboxed tab is archived"));
-    QString bankArchiveId;
-    for (QVariant const& v : mgr.archivedTabs()) {
-        QVariantMap const m = v.toMap();
-        if (m.value(QStringLiteral("url")).toString().contains(QStringLiteral("archived57"))) {
-            bankArchiveId = m.value(QStringLiteral("archiveId")).toString();
-            expect(m.value(QStringLiteral("sandboxed")).toBool(), QStringLiteral("the archive entry remembers it was Sandboxed"));
-        }
-    }
+    int const beforeArchive = mgr.archivedCount();
+    expect(mgr.runAutoArchivePass(nowMs) == 0 && mgr.tabById(bankOld) && mgr.archivedCount() == beforeArchive,
+        QStringLiteral("the old Sandboxed tab is excluded from the archive"));
     cfg.setSpaceLoginsMode(bankId, QStringLiteral("shared"));
     QString const archListed = listedUrls(provider.searchJson(QString(), QStringLiteral("archive"), 50));
-    expect(!bankArchiveId.isEmpty() && !archListed.contains(QStringLiteral("archived57")) && !archListed.contains(bankArchiveId),
-        QStringLiteral("socket never lists an archived Sandboxed tab, even after its Space is shared: %1").arg(archListed));
-    int const tabsBeforeArch = mgr.rowCount();
-    QVariantMap const archHidden = provider.executeFromSocket(QStringLiteral("archive:%1").arg(bankArchiveId));
-    expect(!archHidden.value(QStringLiteral("ok")).toBool() && mgr.rowCount() == tabsBeforeArch
-            && archHidden.value(QStringLiteral("message")).toString() == QStringLiteral("Archived tab not found"),
-        QStringLiteral("socket archive: refuses an archived Sandboxed tab"));
-    expect(provider.search(QStringLiteral("bank"), QStringLiteral("archive"), 20).size() == 1,
-        QStringLiteral("the built-in palette still finds the archived Sandboxed tab"));
+    expect(!archListed.contains(QStringLiteral("archived57"))
+            && provider.search(QStringLiteral("archived57"), QStringLiteral("archive"), 20).isEmpty(),
+        QStringLiteral("neither palette exposes private history after its Space becomes shared"));
     cfg.setSpaceLoginsMode(bankId, QStringLiteral("sandboxed"));
 
     // Launcher switch off: nothing over the socket path, every exec refused.
@@ -955,6 +954,22 @@ void testPaletteSocketTrustAndTitles()
         QStringLiteral(R"({"version":1,"id":2,"command":{"type":"palette_exec","item_id":"space:%1"}})").arg(bankId).toUtf8());
     expect(execRes.value(QStringLiteral("status")).toString() == QStringLiteral("error"),
         QStringLiteral("palette_exec space:<sandboxed> over the socket is refused"));
+    mgr.switchWorkspace(bankId);
+    QJsonObject reference;
+    bool uniform = true;
+    for (auto const* action : { "reader-mode", "move-tab-to-space", "split-new-tab", "site-controls", "open-peek", "new-space" }) {
+        auto const reply = socketRequest(sockPath, QStringLiteral(R"({"version":1,"id":4,"command":{"type":"palette_exec","item_id":"action:%1"}})")
+                .arg(QLatin1String(action)).toUtf8());
+        if (reference.isEmpty())
+            reference = reply;
+        uniform &= reply == reference && reply.value("status").toString() == "error" && !reply.contains("payload");
+    }
+    expect(uniform, QStringLiteral("all six actions return the same error over palette.sock"));
+    mgr.switchWorkspace(workId);
+    auto const create = QStringLiteral("action:new-space");
+    expect(provider.executeFromSocket(create).value("ok").toBool()
+            && !provider.executeFromSocket(create).value("ok").toBool(),
+        QStringLiteral("the socket cannot create two Spaces in a burst"));
     cfg.setPaletteEnabled(false);
     expect(!server.isListening() && !QFileInfo::exists(sockPath),
         QStringLiteral("palette.sock is unbound when desktop launcher search is switched off"));

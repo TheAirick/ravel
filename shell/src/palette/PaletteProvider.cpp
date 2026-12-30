@@ -1,4 +1,5 @@
 #include "palette/PaletteProvider.h"
+#include <QElapsedTimer>
 
 #include "config/FallbackLauncher.h"
 #include "config/RavelConfig.h"
@@ -993,6 +994,21 @@ QVariantMap PaletteProvider::executeFromSocket(QString const& itemId)
     // is a Sandboxed Space, or any local process could load shared-history pages into the
     // Sandboxed session.
     bool const activeSpaceHidden = m_tabManager && isWorkspaceHiddenFromSocket(m_tabManager->activeWorkspaceId());
+
+    if (prefix == QStringLiteral("action")) {
+        bool const createSpace = target == QStringLiteral("new-space");
+        if (activeSpaceHidden && (createSpace || target == QStringLiteral("reader-mode")
+                || target == QStringLiteral("move-tab-to-space") || target == QStringLiteral("split-new-tab")
+                || target == QStringLiteral("site-controls") || target == QStringLiteral("open-peek")))
+            return makeExecResult(false, {}, {}, QStringLiteral("error"));
+        if (createSpace) {
+            // All local clients share the same allowance on the GUI thread.
+            static QElapsedTimer lastCreation;
+            if (lastCreation.isValid() && lastCreation.elapsed() < 1000)
+                return makeExecResult(false, {}, {}, QStringLiteral("error"));
+            lastCreation.start();
+        }
+    }
 
     // Same answer as for an id that doesn't exist, so the socket can't probe hidden Spaces.
     if (prefix == QStringLiteral("tab") && m_tabManager) {
