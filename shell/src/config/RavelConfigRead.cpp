@@ -21,6 +21,24 @@ namespace Ravel {
 
 using namespace RavelConfigInternal;
 
+bool RavelConfigInternal::allowedThemePath(QString const& path)
+{
+    auto const cache = QDir::homePath() + "/.cache";
+    QStringList const roots { QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation),
+        QDir::homePath() + "/.config", cache + "/wal", cache + "/matugen", "/nix/store" };
+    auto const parent = QFileInfo(nearestExistingFolder(QFileInfo(path).absolutePath())).canonicalFilePath();
+    auto const target = QFileInfo(path).canonicalFilePath();
+    auto allowed = [&](QString const& location) {
+        for (auto const& root : roots) {
+            if (!root.isEmpty() && (location == root || location.startsWith(root + '/')))
+                return true;
+        }
+        return false;
+    };
+    return !path.split('/').contains("..") && allowed(QDir::cleanPath(path)) && allowed(parent)
+        && (target.isEmpty() ? !QFileInfo(path).isSymLink() : allowed(target) && QFileInfo(target).isFile());
+}
+
 namespace {
 
 constexpr int kMaxThemeIncludeDepth = 4;
@@ -38,24 +56,6 @@ bool unsafeFont(QString const& family)
 {
     static QRegularExpression const unsafe(QStringLiteral("[,:=\\\\\u202a-\u202e\u2066-\u2069]"));
     return family.size() > 128 || TomlLite::hasAsciiControlChars(family) || unsafe.match(family).hasMatch();
-}
-
-bool allowedThemePath(QString const& path)
-{
-    auto const cache = QDir::homePath() + "/.cache";
-    QStringList const roots { QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation),
-        QDir::homePath() + "/.config", cache + "/wal", cache + "/matugen", "/nix/store" };
-    auto const parent = QFileInfo(nearestExistingFolder(QFileInfo(path).absolutePath())).canonicalFilePath();
-    auto const target = QFileInfo(path).canonicalFilePath();
-    auto allowed = [&](QString const& location) {
-        for (auto const& root : roots) {
-            if (!root.isEmpty() && (location == root || location.startsWith(root + '/')))
-                return true;
-        }
-        return false;
-    };
-    return !path.split('/').contains("..") && allowed(QDir::cleanPath(path)) && allowed(parent)
-        && (target.isEmpty() ? !QFileInfo(path).isSymLink() : allowed(target) && QFileInfo(target).isFile());
 }
 
 // The top-level sections of config.toml, in the same order as Rust's KNOWN_SECTION_FIELDS
@@ -1407,7 +1407,12 @@ bool RavelConfig::loadThemeFile(ConfigState& target, QString const& path, int in
 {
     QFileInfo const info(path);
     QString const canonical = info.exists() ? info.canonicalFilePath() : info.absoluteFilePath();
-    if (includeDepth > 0 && (!allowedThemePath(path) || !allowedThemePath(canonical) || includeDepth > kMaxThemeIncludeDepth || includes.size() >= kMaxTotalThemeIncludes)) {
+    if (info.exists() && !info.isFile()) {
+        errorOut = QStringLiteral("The theme must be a regular file.");
+        return false;
+    }
+    if (((includeDepth > 0 || info.isSymLink()) && (!allowedThemePath(path) || !allowedThemePath(canonical)))
+        || includeDepth > kMaxThemeIncludeDepth || includes.size() >= kMaxTotalThemeIncludes) {
         errorOut = QStringLiteral("Theme include is outside the allowed folders or exceeds the limit.");
         return false;
     }

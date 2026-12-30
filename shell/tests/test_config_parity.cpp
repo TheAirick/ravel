@@ -234,6 +234,8 @@ void testWriterEditsKeysInPlace()
             "\"sandboxed\"", "[automation]\nspaces = { x = { trust = \"off\", logins = \"sandboxed\" } }\n" },
         { "remove from an inline table", "[automation]\nspaces = { x = { trust = \"off\", web = \"public\" } }\n", "automation.spaces.x",
             "web", nullptr, "[automation]\nspaces = { x = { trust = \"off\" } }\n" },
+        { "remove the last nested inline key", "[automation]\nspaces = { x = { trust = \"off\" } }\n", "automation.spaces.x",
+            "trust", nullptr, "[automation]\n" },
         { "quoted header", "[\"automation\"]\nenabled = false\n", "automation", "enabled", "true", "[\"automation\"]\nenabled = true\n" },
         { "spaced header, new key", "[ automation ]\nenabled = false\n\n[theme]\nmode = \"dark\"\n", "automation", "default_trust",
             "\"read-only\"", "[ automation ]\nenabled = false\ndefault_trust = \"read-only\"\n\n[theme]\nmode = \"dark\"\n" },

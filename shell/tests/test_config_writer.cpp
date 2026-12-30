@@ -255,6 +255,7 @@ void testGoldenFixtureParity()
     cfg.setLifecyclePsiStallMs(250);
     cfg.setLifecycleExemptPinned(false);
     cfg.setLifecycleExemptAudio(false);
+    cfg.setPaletteEnabled(true);
     cfg.setPaletteEnabled(false);
     cfg.setPaletteProvider(QStringLiteral("runic"));
     cfg.setPaletteDisableBuiltinWhenExternal(false);
@@ -364,7 +365,7 @@ void testGoldenFixtureParity()
 
     // Verify derived effectivePaletteProvider & builtinPaletteActive rules.
     RavelConfig derived(false);
-    expect(derived.paletteEnabled(), QStringLiteral("default paletteEnabled is true"));
+    expect(!derived.paletteEnabled(), QStringLiteral("launcher access defaults to off"));
     expect(derived.paletteProvider() == QStringLiteral("builtin"), QStringLiteral("default paletteProvider is builtin"));
     expect(derived.paletteDisableBuiltinWhenExternal(), QStringLiteral("default disable_builtin_when_external is true"));
     expect(derived.paletteShortcut() == QStringLiteral("Ctrl+K"), QStringLiteral("default paletteShortcut is Ctrl+K"));
@@ -570,8 +571,8 @@ void testEscapingAndTableDrivenSetters()
             QStringLiteral("[lifecycle]"), QStringLiteral("memory_budget = \"3gb\"") },
         { QStringLiteral("palette.enabled"),
             [](RavelConfig&) {},
-            [](RavelConfig& c) { c.setPaletteEnabled(false); },
-            QStringLiteral("[palette]"), QStringLiteral("enabled = false") },
+            [](RavelConfig& c) { c.setPaletteEnabled(true); },
+            QStringLiteral("[palette]"), QStringLiteral("enabled = true") },
         { QStringLiteral("palette.provider"),
             [](RavelConfig& c) { c.setPaletteProvider(QStringLiteral("dmenu")); },
             [](RavelConfig& c) { c.setPaletteProvider(QStringLiteral("fuzzel")); },
@@ -699,7 +700,7 @@ void testAtomicPermissionsSymlinksFifoAndOversize()
 {
     QTemporaryDir tmp;
 
-    // 1. Existing 0644 file stays 0644.
+    // 1. The private state writer restricts a previously world-readable file.
     QString const p644 = tmp.filePath(QStringLiteral("c644.toml"));
     expect(writeTextFile(p644, "[theme]\nmode = \"dark\"\n"), QStringLiteral("seed 0644 file"));
     ::chmod(QFile::encodeName(p644).constData(), 0644);
@@ -708,7 +709,7 @@ void testAtomicPermissionsSymlinksFifoAndOversize()
     c1.setPersistenceEnabled(true);
     c1.setThemeMode(QStringLiteral("light"));
     c1.flushPendingWrites();
-    expect(fileMode(p644) == 0644, QStringLiteral("existing 0644 file preserves 0644 mode"));
+    expect(fileMode(p644) == 0600, QStringLiteral("settings writes restrict access to the owner"));
 
     // 2. Symlink to writable target updates target and preserves symlink.
     QString const targetW = tmp.filePath(QStringLiteral("dotfile.toml"));
@@ -742,7 +743,13 @@ void testAtomicPermissionsSymlinksFifoAndOversize()
         QStringLiteral("read-only symlink target unchanged"));
     expect(c3.pendingTomlSnippet().contains(QStringLiteral("mode = \"light\"")),
         QStringLiteral("pendingTomlSnippet includes session-only changes"));
-    ::chmod(QFile::encodeName(targetRo).constData(), 0644); // allow cleanup
+    ::chmod(QFile::encodeName(targetRo).constData(), 0644);
+    expect(writeTextFile(targetRo, "[theme]\nmode = \"system\"\n"), QStringLiteral("replace managed configuration"));
+    ::chmod(QFile::encodeName(targetRo).constData(), 0444);
+    c3.reload();
+    expect(c3.themeMode() == "system" && !c3.pendingTomlSnippet().contains("light"),
+        QStringLiteral("a changed managed configuration clears stale overrides"));
+    ::chmod(QFile::encodeName(targetRo).constData(), 0644);
 
     // 4. FIFO -> blocked, no hang.
     QString const fifoPath = tmp.filePath(QStringLiteral("config.fifo"));
@@ -906,7 +913,7 @@ void testBrokenConfigFailsClosedForAutomation()
     // keeps its last good value, so the launcher keeps working.
     ::chmod(QFile::encodeName(themePath).constData(), 0600);
     QFile::remove(themePath);
-    expect(writeTextFile(cfgPath, "[palette]\nprovider = \"walker\"\ndisable_builtin_when_external = true\n"
+    expect(writeTextFile(cfgPath, "[palette]\nenabled = true\nprovider = \"walker\"\ndisable_builtin_when_external = true\n"
                                   "[automation]\nenabled = true\n"),
         QStringLiteral("M1: seed an external-launcher config"));
     cfg.reload();

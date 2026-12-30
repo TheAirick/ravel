@@ -74,9 +74,16 @@ QMap<QString, QByteArray> RavelConfig::computeCurrentFileDigests(bool* allReadab
     auto digestPath = [&](QString const& path, qint64 maxBytes) {
         if (path.isEmpty() || digests.contains(path))
             return;
+        QFileInfo const info(path);
+        bool const theme = path != m_configPath && path != LocalTrustStore::path();
+        if (theme && (path != m_themePath || info.isSymLink()) && !allowedThemePath(path)) {
+            allReadable = false;
+            digests.insert(path, QByteArrayLiteral("<error>"));
+            return;
+        }
         ReadFileResult const res = path == m_configPath ? readConfig(path) : path == LocalTrustStore::path()
             ? LocalTrustStore::read(path, maxBytes, QFileInfo(path).absolutePath())
-            : readRegularFileUtf8(path, maxBytes);
+            : readRegularFileUtf8(info.exists() ? info.canonicalFilePath() : path, maxBytes, { .noFollow = true });
         if (res.status == ReadFileStatus::Ok) {
             digests.insert(path, sha256_bytes(res.rawBytes));
         } else if (res.status == ReadFileStatus::NotFound) {
@@ -422,7 +429,7 @@ void RavelConfig::reloadInternal(bool preservePreviousOnError, bool allowDigestS
         } else {
             if (preservePreviousOnError)
                 static_cast<ThemePalette&>(candidate) = m_state;
-            emit configReloadWarning(tr("Could not load the theme (%1)").arg(err));
+            emit configReloadWarning(tr("Could not load theme.toml (%1)").arg(err));
         }
         std::cerr << "ravel-shell: invalid " << failedFileLabel.toStdString() << "\n";
     } else {

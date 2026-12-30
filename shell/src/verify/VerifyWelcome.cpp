@@ -4,6 +4,7 @@
 #include "model/TabManager.h"
 #include "motion/FixedStepAnimationDriver.h"
 #include "palette/PaletteProvider.h"
+#include "palette/LauncherHookup.h"
 #include "ribbon/RibbonItem.h"
 #include "model/AgentSessionStore.h"
 #include "verify/VerifyContext.h"
@@ -344,7 +345,11 @@ void Welcome::paths()
 
     ok = chosen("welcomeBox_builtin") && item("welcomeBox_fuzzel") && item("welcomeBox_walker") && !item("welcomeBox_rofi") && text("welcomeBox_walker") == QStringLiteral("Walker");
     check(ok, QStringLiteral("all.only-launchers-on-this-computer"));
-    ok = click("welcomeBox_fuzzel") && !QFile::exists(hookupLog) && clickTo("welcomeNext", 4);
+    check(!config->paletteEnabled(), QStringLiteral("all.builtin-keeps-launcher-access-off"));
+    ok = click("welcomeBox_fuzzel") && !QFile::exists(hookupLog);
+    check(ok && text("welcomeBoxDisclosure", "about").contains(QStringLiteral("Other programs running as you")),
+        QStringLiteral("all.launcher-discloses-local-access"));
+    ok = ok && clickTo("welcomeNext", 4);
     disk = onDisk();
     check(ok && disk->paletteProvider() == QStringLiteral("fuzzel") && read(hookupLog) == "--json launchers connect -- fuzzel\n", QStringLiteral("all.launcher-set-and-connected"),
         QString::fromUtf8(read(hookupLog)).trimmed());
@@ -1170,7 +1175,8 @@ bool runVerifyWelcome(VerifyContext& ctx)
         for (char const* name : { "walker", "fuzzel" })
             write(bin + QLatin1Char('/') + QString::fromUtf8(name), "#!/bin/sh\nexit 0\n", true);
         write(bin + QStringLiteral("/ravel"), "#!/bin/sh\n[ -z \"$RAVEL_TEST_HOOKUP_FAILS\" ] || { sleep \"$RAVEL_TEST_HOOKUP_FAILS\"; exit 1; }\necho \"$*\" >> '" + w.hookupLog.toUtf8() + "'\necho '{\"changed\":true}'\n", true);
-        qputenv("RAVEL_BIN", QFile::encodeName(bin + QStringLiteral("/ravel")));
+        // Use the same adjacent-companion lookup as production, isolated to the fixture.
+        LauncherHookup::setLaunchWrapper(bin + QStringLiteral("/ravel-shell"));
         PaletteProvider::instance()->setLauncherSearchDirsForTesting({ bin }, {});
         w.window->requestActivate();
         until([&] { return w.window->isExposed(); });

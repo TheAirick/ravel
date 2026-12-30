@@ -12,6 +12,8 @@ namespace Ravel::RavelConfigInternal {
 constexpr qint64 kMaxConfigFileBytes = 1024 * 1024;
 constexpr qint64 kMaxThemeFileBytes = 256 * 1024;
 
+bool allowedThemePath(QString const& path);
+
 inline bool is_valid_hex_rgb(QString const& value)
 {
     if (value.size() != 7 || value.at(0) != QLatin1Char('#'))

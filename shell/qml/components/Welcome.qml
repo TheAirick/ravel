@@ -1141,6 +1141,7 @@ T.Popup {
     Component {
         id: boxStep
         Step {
+            objectName: "welcomeBoxDisclosure"
             title: qsTr("Find anything with one shortcut")
             titleWidth: 306
             about: RavelConfig.paletteProvider === "builtin"

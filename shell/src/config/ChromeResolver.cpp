@@ -207,8 +207,10 @@ QUrl ChromeResolver::resolveComponent(QString const& slotName)
     if (auto it = m_cache.constFind(slotName); it != m_cache.constEnd())
         return it->url;
     QUrl const builtinUrl = builtinUrlForSlot(slotName);
-    if (!m_allowCustomQml)
+    if (!m_allowCustomQml) {
+        m_cache.insert(slotName, { builtinUrl, false });
         return builtinUrl;
+    }
     QString const overridePath = overridePathForSlot(slotName);
     auto const read = LocalTrustStore::read(overridePath, 256 * 1024, m_overrideDir);
     if (read.status != ReadFileStatus::Ok || !LocalTrustStore::check("chrome_qml", slotName, overridePath,

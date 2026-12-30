@@ -669,6 +669,9 @@ void testInFlightCancelReturnsShellNotRunningAndSpaceMigration()
         QStringLiteral("strict ID lookup does not silently match renamed display name"));
     expect(!diskCfg.automationEnabled() && !diskCfg.spaceAutomationAllowAuth("space-1"),
         QStringLiteral("External name-based policy cannot enable automation or pass permissions to a Space"));
+    expect(diskCfg.spaceAutomationTrust("space-1", "work") == "off"
+            && diskCfg.spaceAutomationAllowedDomains("space-1", "work").isEmpty(),
+        QStringLiteral("matching the old slug exactly never transfers trust or allowed sites"));
     diskCfg.removeSpaceAutomationPolicy(QStringLiteral("work"));
     diskCfg.flushPendingWrites();
     RavelConfig reloadedAfterDelete(false);
