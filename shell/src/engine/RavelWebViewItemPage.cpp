@@ -2,6 +2,7 @@
 
 #include "ContentBlockerBridge.h"
 #include "CrashDiagnostics.h"
+#include "PageExtractScripts.h"
 #include "RavelPageView.h"
 #include "RavelWebApplication.h"
 #include "RavelWebViewItemInternal.h"
@@ -790,6 +791,11 @@ void RavelWebViewItem::ensurePageView()
         safeCommitThis->m_hasRecentCtrlWheel = false;
         safeCommitThis->m_pageView->has_committed_document = true;
         safeCommitThis->m_pendingNavigationUnverified = false;
+        // Remember password inputs before a reveal button changes their
+        // type to text. The isolated observer never reads their values.
+        if (!safeCommitThis->m_privateSession)
+            safeCommitThis->evaluateJavaScriptIsolated(QStringLiteral("(() => {" RAVEL_SAFE_DOM_JS
+                "__S.state.observe(document); return ''; })()"));
         safeCommitThis->m_zoomCameWithPage = false;
         safeCommitThis->updateConnectionSecure();
         if (!committed.isEmpty())

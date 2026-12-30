@@ -1027,13 +1027,14 @@ bool CredentialBackends::fetchSecretForBackend(
     if (providerId == "pass") {
         QString const file = QDir(passStoreDirectory()).filePath(itemId + ".gpg");
         int fd = openStrictRead(file);
-        if (fd < 0)
-            return false;
         struct stat st {};
-        bool const regular = ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode);
-        ::close(fd);
-        if (!regular)
+        bool const regular = fd >= 0 && ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode);
+        if (fd >= 0)
+            ::close(fd);
+        if (!regular) {
+            errorOut = QStringLiteral("This pass entry is missing or unsafe. Choose another login.");
             return false;
+        }
     }
     auto fetchTotp = [&](QStringList const& args, int timeoutMs) {
         QByteArray stdoutBuf;

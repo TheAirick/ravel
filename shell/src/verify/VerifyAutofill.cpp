@@ -209,7 +209,6 @@ bool runVerifyAutofill(VerifyContext& ctx)
                 };
 
                 auto mockBackend = std::make_shared<VerifyAutofillBackend>();
-                mockBackend->origin = QStringLiteral("http://127.0.0.1:%1").arg(verifyPeekHttpServer.port());
                 mockBackend->user = testUser;
                 mockBackend->pass = testPass;
                 mockBackend->totp = testTotp;
@@ -300,6 +299,7 @@ bool runVerifyAutofill(VerifyContext& ctx)
                 QString const loginUrl = QStringLiteral("http://127.0.0.1:%1/autofill-login").arg(verifyPeekHttpServer.port());
                 QString const spaUrl = QStringLiteral("http://127.0.0.1:%1/autofill-spa").arg(verifyPeekHttpServer.port());
                 QString const loginOrigin = QStringLiteral("http://127.0.0.1:%1").arg(verifyPeekHttpServer.port());
+                mockBackend->origin = loginOrigin;
                 QString const otherUrl = QStringLiteral("http://127.0.0.1:%1/autofill-other").arg(verifyLifecycleServerB.port());
 
                 int const tabId = tabMgr->createTab(loginUrl, true, -1, true);
@@ -328,6 +328,58 @@ bool runVerifyAutofill(VerifyContext& ctx)
                     waitUntil([&]() { return done; }, 2000);
                     return QJsonDocument::fromJson(raw.toUtf8()).object();
                 };
+
+                // Exercise the real isolated-world fill against the same form after
+                // each change. A script that simply cannot run fails the positive
+                // control below as well.
+                if (webView && loadedLogin) {
+                    auto attempt = [&](QString const& label, QString const& setup) {
+                        auto const ready = evalJson(QStringLiteral(R"JS((() => {
+                            const f = document.getElementById('login-form'), p = document.getElementById('pass');
+                            f.removeAttribute('style'); f.removeAttribute('action'); p.value = '';
+                            for (const n of document.querySelectorAll('.extra')) n.remove();
+                            %1
+                            return JSON.stringify({ready:true});
+                        })())JS").arg(setup));
+                        auto secret = std::make_shared<Ravel::CredentialSecret>();
+                        secret->password = testPass;
+                        auto completed = std::make_shared<bool>(false);
+                        webView->fillCredentials(loginOrigin, secret, false, {}, {},
+                            [completed](auto outcome, auto const&) { *completed = outcome == Ravel::CredentialFillOutcome::Failed; });
+                        waitUntil([&] { return *completed; }, 1500);
+                        auto const after = evalJson(QStringLiteral("JSON.stringify({empty:document.getElementById('pass').value.length===0})"));
+                        reportStep(label, ready.value("ready").toBool() && *completed && after.value("empty").toBool()
+                                && secret->password.isEmpty(), QStringLiteral("password withheld and secret cleared"));
+                    };
+                    attempt("1a.hidden-clobbered", QStringLiteral(R"JS(
+                        f.style.opacity='0';
+                        f.insertAdjacentHTML('beforeend','<input class=extra type=hidden name=nodeType><input class=extra type=hidden name=parentNode><input class=extra type=hidden name=getAttribute>');
+                    )JS"));
+                    attempt("1b.clip", "f.style.clipPath='inset(100%)';");
+                    attempt("1c.overlay", QStringLiteral(R"JS(
+                        const r = p.getBoundingClientRect(), n = document.createElement('div');
+                        n.className='extra'; n.style.cssText='position:fixed;z-index:99;left:'+r.left+'px;top:'+r.top+'px;width:'+r.width+'px;height:'+r.height+'px';
+                        document.body.append(n);
+                    )JS"));
+                    attempt("1d.action", "f.setAttribute('action','https://other.invalid/');");
+                    attempt("1e.formaction", "f.insertAdjacentHTML('beforeend','<button class=extra formaction=https://other.invalid/>Send</button>');");
+                    evalJson(QStringLiteral(R"JS((() => {
+                        document.querySelector('.extra').remove();
+                        const group = document.createElement('div');
+                        group.id = 'snapshot';
+                        group.innerHTML = '<input id="entry42" type="password" value="withhold"><textarea name="recovery">withhold</textarea><textarea id="draft">remember</textarea>';
+                        document.body.append(group);
+                        document.getElementById('entry42').type = 'text';
+                        return JSON.stringify({});
+                    })())JS"));
+                    auto captured = std::make_shared<Ravel::DiscardSnapshot>();
+                    webView->captureDiscardSnapshot([captured](auto snapshot) { *captured = std::move(snapshot); }, 1000);
+                    waitUntil([&] { return captured->valid || captured->captureTimedOut; }, 1200);
+                    reportStep("1f.resume-privacy", captured->valid && captured->fields.size() == 1
+                            && captured->fields.first().value == QStringLiteral("remember"),
+                        QStringLiteral("only the ordinary draft survives a revealed password and recovery field"));
+                    evalJson(QStringLiteral("(() => { document.getElementById('snapshot').remove(); return JSON.stringify({}); })()"));
+                }
 
                 // Step 1: Focus login field -> probe detects eligible field, opens AutofillPopup with overlayCovered=true
                 bool popupOpened = false;
@@ -362,6 +414,12 @@ bool runVerifyAutofill(VerifyContext& ctx)
                             loginFilledSignal = true;
                     });
                 if (popupOpened) {
+                    QVariant early;
+                    bool const invoked = QMetaObject::invokeMethod(autofillPopup, "activateEntry", Q_RETURN_ARG(QVariant, early),
+                        Q_ARG(QVariant, 0), Q_ARG(QVariant, false));
+                    reportStep("2a.activation-delay", invoked && !early.toBool() && autofillPopup->property("visible").toBool(),
+                        QStringLiteral("early activation ignored"));
+                    waitUntil([] { return false; }, 450);
                     QVariant res;
                     QMetaObject::invokeMethod(autofillPopup, "activateEntry", Q_RETURN_ARG(QVariant, res),
                         Q_ARG(QVariant, 0), Q_ARG(QVariant, false));
@@ -730,6 +788,7 @@ bool runVerifyAutofill(VerifyContext& ctx)
                             return totpBtn != nullptr && totpBtn->isVisible() && totpBtn->width() > 4.0 && totpBtn->height() > 4.0;
                         }, 1500);
                         if (totpBtn) {
+                            waitUntil([] { return false; }, 450);
                             bool clickTotpSignal = false;
                             QObject totpConnGuard;
                             QObject::connect(credMgr, &Ravel::CredentialManager::autofillSucceeded, &totpConnGuard,
@@ -787,6 +846,7 @@ bool runVerifyAutofill(VerifyContext& ctx)
                                 if (tid == tabId && !totpOnly)
                                     manualFillSignal = true;
                             });
+                        waitUntil([] { return false; }, 450);
                         sendKeyToWin(Qt::Key_Return, Qt::NoModifier, QStringLiteral("\r"));
                         waitUntil([&]() { return manualFillSignal && !autofillPopup->property("visible").toBool(); }, 3000);
                         QCoreApplication::processEvents(QEventLoop::AllEvents, 60);

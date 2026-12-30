@@ -1560,6 +1560,10 @@ void testPlainMessagesNeverRawToolText()
         { QStringLiteral("pass"), "gpg: decryption failed: No secret key hunter2", QStringLiteral("pass couldn't unlock"), again },
     };
 
+    qputenv("PASSWORD_STORE_DIR", QFile::encodeName(tmp.path()));
+    QFile passItem(tmp.filePath(QStringLiteral("item-1.gpg")));
+    expect(passItem.open(QIODevice::WriteOnly), QStringLiteral("regular pass fixture"));
+    passItem.close();
     qputenv("KEEPASSXC_DB", QFile::encodeName(tmp.path()));
     QtMessageHandler const previous = qInstallMessageHandler([](QtMsgType, QMessageLogContext const&, QString const& text) {
         QMutexLocker const lock(&g_logMutex);
@@ -1604,6 +1608,7 @@ void testPlainMessagesNeverRawToolText()
 
     qInstallMessageHandler(previous);
     qunsetenv("KEEPASSXC_DB");
+    qunsetenv("PASSWORD_STORE_DIR");
     QMutexLocker const lock(&g_logMutex);
     expect(g_log.contains(QStringLiteral("1password: refused")) && !g_log.contains(QStringLiteral("hunter2")) && !g_log.contains(QStringLiteral("connecting to")),
         QStringLiteral("the log says what kind of problem it was, never the tool's own text (got '%1')").arg(g_log));

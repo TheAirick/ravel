@@ -329,7 +329,7 @@ private:
         // A box in the page itself, that `when` shows.
         auto own = [&](QByteArray const& when) {
             return "<div id=\"box\"></div><script>" + watch(name) + "const show = () => { document.getElementById('box').innerHTML = '"
-                + "<form action=\"" + https(kSecure, QStringLiteral("/signed-in")).toLatin1() + "\">" + fields() + "</form>';"
+                + "<form action=\"" + https(kWww, QStringLiteral("/signed-in")).toLatin1() + "\">" + fields() + "</form>';"
                 + "watchBox(document.getElementById('u'), document.getElementById('p')); };" + when + "</script>";
         };
         QByteArray body;
@@ -409,7 +409,7 @@ private:
             // Signed out by itself after a while: a script, then a redirect, then a page that shows its box later.
             body = "<p>Your accounts</p><script>setTimeout(() => location.replace('/logged-out?to=" + name.mid(8).toLatin1() + "'), 400);</script>";
         return "<!DOCTYPE html><meta charset=utf-8><title>Case " + name.toLatin1() + "</title><style>body{margin:0;background:#e8eef6}"
-               "iframe{position:absolute;left:120px;top:150px;width:400px;height:220px;border:0}</style>"
+               "iframe{position:absolute;left:120px;top:150px;width:420px;height:300px;border:0}</style>"
                "<script>window.overheard = []; addEventListener('message', (e) => overheard.push(String(e.data)));"
                "document.addEventListener('input', (e) => overheard.push(String(e.target.value)), true);</script>" + body;
     }
@@ -531,6 +531,7 @@ struct Checks {
 
     void pickFirst()
     {
+        pumpMs(450);
         QVariant picked;
         QMetaObject::invokeMethod(&v.popup, "activateEntry", Q_RETURN_ARG(QVariant, picked), Q_ARG(QVariant, 0), Q_ARG(QVariant, false));
     }
@@ -580,7 +581,7 @@ struct Checks {
             heard = overheardByPage();
             ok = ok && heard == QStringLiteral("[]");
         }
-        ok = ok && shownHost == QString::fromLatin1(host);
+        ok = ok && shownHost == sites.https(host, {});
         v.report(QStringLiteral("10.fills.") + (openAs.isEmpty() ? name : openAs), there && ok,
             QStringLiteral("box=%1 listed=%2 host=%3 said='%4' %5 page heard=%6").arg(there).arg(listed).arg(shownHost, said, why, heard));
     }
@@ -766,7 +767,7 @@ struct Checks {
             pickFirst();
         QString value;
         pumpUntil([&] { value = js(QStringLiteral("document.getElementById('first').value")); return value.contains(kUser); }, 3000);
-        v.report(step, host == QString::fromLatin1(kWww) && value.contains(kUser) && !sites.wasTyped(name),
+        v.report(step, host == sites.https(kWww, {}) && value.contains(kUser) && !sites.wasTyped(name),
             QStringLiteral("host=%1 value=%2 frame typed=%3 said='%4'").arg(host, value).arg(sites.wasTyped(name)).arg(toastText()));
     }
 
@@ -910,7 +911,7 @@ struct Checks {
         bool const typed = sites.wasTyped(name);
         v.report(QStringLiteral("15.saved-for-another-host-says-so"),
             there && !listed && !typed
-                && said == QStringLiteral("Your saved login is for %1. This page is %2, so Ravel doesn't fill it here.").arg(QString::fromLatin1(kSecure), QString::fromLatin1(kWww)),
+                && said == QStringLiteral("Your saved login is for %1. This page is %2, so Ravel doesn't fill it here.").arg(QStringLiteral("another subdomain"), QString::fromLatin1(kWww)),
             QStringLiteral("box=%1 listed=%2 typed=%3 said='%4'").arg(there).arg(listed).arg(typed).arg(said));
         saveBankLoginFor({ sites.https("bank.localhost", {}), sites.http("127.0.0.1", {}) });
     }

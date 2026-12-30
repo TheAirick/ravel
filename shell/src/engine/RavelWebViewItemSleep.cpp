@@ -128,7 +128,7 @@ void RavelWebViewItem::captureDiscardSnapshot(std::function<void(DiscardSnapshot
         (*cb)(std::move(fallback));
     });
 
-    evaluateJavaScript(DiscardSnapshot::buildCaptureScript(), [completed, cb, capturedUrl](QString const& result) {
+    evaluateJavaScriptIsolated(DiscardSnapshot::buildCaptureScript(), [completed, cb, capturedUrl](QString const& result) {
         if (*completed)
             return;
         *completed = true;
