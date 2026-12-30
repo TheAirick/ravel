@@ -322,10 +322,10 @@ RibbonMesh const& RibbonItem::mesh()
 
 void RibbonItem::assumeGraphics(Graphics graphics)
 {
-    if (m_graphics == graphics)
+    if (this->graphics() == graphics)
         return;
     bool const wasReady = isReady();
-    m_graphics = graphics;
+    m_graphics.store(graphics, std::memory_order_release);
     emit graphicsChanged();
     if (isReady() != wasReady)
         emit readyChanged();
@@ -334,9 +334,9 @@ void RibbonItem::assumeGraphics(Graphics graphics)
 QSGNode* RibbonItem::updatePaintNode(QSGNode* old, UpdatePaintNodeData*)
 {
     // The first frame tells what draws this window. Nothing is drawn here.
-    if (m_graphics == Graphics::Unknown && window()) {
+    if (graphics() == Graphics::Unknown && window()) {
         QMetaObject::invokeMethod(this, [this, found = readGraphics(window())] {
-            if (m_graphics == Graphics::Unknown)
+            if (graphics() == Graphics::Unknown)
                 assumeGraphics(found);
         }, Qt::QueuedConnection);
     }

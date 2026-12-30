@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+
 #include "ribbon/RibbonLook.h"
 #include "ribbon/RibbonMesh.h"
 
@@ -51,9 +53,9 @@ public:
     double markDim() const { return m_look.markDim; }
     void setMarkDim(double dim);
 
-    bool isReady() const { return m_track && m_graphics != Graphics::Unknown; }
+    bool isReady() const { return m_track && graphics() != Graphics::Unknown; }
     bool isRunning() const { return m_running; }
-    Graphics graphics() const { return m_graphics; }
+    Graphics graphics() const { return m_graphics.load(std::memory_order_acquire); }
 
     // For RibbonLayer, on the render thread while the GUI thread waits.
     std::shared_ptr<RibbonTrack const> const& track() const { return m_track; }
@@ -111,7 +113,7 @@ private:
 
     QPointer<QQuickWindow> m_window;
     QMetaObject::Connection m_frames;
-    Graphics m_graphics { Graphics::Unknown };
+    std::atomic<Graphics> m_graphics { Graphics::Unknown };
     bool m_running { false }, m_waiting { false }, m_clockByHand { false };
 
     QElapsedTimer m_clock;

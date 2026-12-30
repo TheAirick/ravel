@@ -211,8 +211,17 @@ int openPidfd(pid_t pid)
     return fd >= 0 ? static_cast<int>(fd) : -1;
 #else
     Q_UNUSED(pid);
+    errno = ENOSYS;
     return -1;
 #endif
+}
+
+quint64 processStartTime(pid_t pid)
+{
+    auto const stat = readSmallProcOrSysFile(QStringLiteral("/proc/%1/stat").arg(pid));
+    auto const end = stat.lastIndexOf(')');
+    // Field 3 (state) immediately follows the parenthesized command.
+    return end < 0 ? 0 : stat.mid(end + 2).split(' ').value(22 - 3).toULongLong();
 }
 
 QSet<pid_t> parsePidList(QByteArray const& content)
@@ -299,6 +308,7 @@ CgroupFreezer::~CgroupFreezer()
         if (it->frozen || it->wantFrozen)
             writeScopeFreeze(it.value(), false);
     }
+    releaseAllScopes();
     for (int fd : std::as_const(m_pidfds)) {
         if (fd >= 0)
             ::close(fd);
@@ -666,6 +676,8 @@ void CgroupFreezer::releaseScopeUnit(ScopeRecord& rec, bool blocking)
 
 void CgroupFreezer::releaseAllScopes()
 {
+    m_directPlacementWanted = false;
+    m_directPlacement = false;
     for (auto it = m_scopes.begin(); it != m_scopes.end(); ++it) {
         killPlaceholder(it->placeholder, it->placeholderStack);
         it->placeholder = 0;
@@ -967,8 +979,10 @@ bool CgroupFreezer::isPidAlive(pid_t pid) const
     if (m_backendKind != Backend::Systemd)
         return !m_pidAliveForTesting || m_pidAliveForTesting(pid);
     int const fd = m_pidfds.value(pid, -1);
-    if (fd < 0)
-        return ::kill(pid, 0) == 0 || errno == EPERM;
+    if (fd < 0) {
+        quint64 const start = m_startTimes.value(pid);
+        return start && processStartTime(pid) == start;
+    }
     // A pidfd becomes readable once its process has exited; the fd keeps naming the original
     // process even if the PID number is recycled, so a reused PID is never mistaken for it.
     struct pollfd pfd { fd, POLLIN, 0 };
@@ -981,20 +995,26 @@ bool CgroupFreezer::trackPidIfTrusted(pid_t pid)
     if (pid <= 1 || pid == m_shellPid)
         return false;
     if (m_pidfds.contains(pid) || m_pidTabs.contains(pid))
-        return true; // trust is decided once per process; the pidfd then pins its identity
+        return isPidAlive(pid);
     if (m_backendKind != Backend::Systemd)
         return true;
     // Pin the process first, then check that it descends from this shell, then check the pinned
     // process is still alive: a PID number recycled at any point in between can't slip through
     // (a live pidfd means the number still names the process whose ancestry was checked).
     int const fd = openPidfd(pid);
+    quint64 const start = fd < 0 && errno == ENOSYS ? processStartTime(pid) : 0;
+    if (fd < 0 && !start)
+        return false;
     if (!isProcessOwnedByShell(pid, m_shellPid)) {
         if (fd >= 0)
             ::close(fd);
         return false;
     }
     m_pidfds.insert(pid, fd);
+    if (start)
+        m_startTimes.insert(pid, start);
     if (!isPidAlive(pid)) {
+        m_startTimes.remove(pid);
         m_pidfds.remove(pid);
         if (fd >= 0)
             ::close(fd);
@@ -1007,12 +1027,17 @@ void CgroupFreezer::trackPid(pid_t pid)
 {
     if (m_pidfds.contains(pid) || m_backendKind != Backend::Systemd)
         return;
-    m_pidfds.insert(pid, openPidfd(pid));
+    int const fd = openPidfd(pid);
+    if (fd < 0 && errno == ENOSYS)
+        m_startTimes.insert(pid, processStartTime(pid));
+    m_pidfds.insert(pid, fd);
 }
 
 void CgroupFreezer::untrackPid(pid_t pid)
 {
-    int const fd = m_pidfds.take(pid);
+    m_startTimes.remove(pid);
+    int const fd = m_pidfds.value(pid, -1);
+    m_pidfds.remove(pid);
     if (fd >= 0)
         ::close(fd);
     m_pidTabs.remove(pid);
@@ -2617,12 +2642,32 @@ namespace {
 
 constexpr size_t kPlaceholderStackBytes = 64 * 1024;
 
+struct Placeholder {
+    pid_t parent;
+    int pidfd;
+    int exitRead;
+    int exitWrite;
+    quint64 start;
+    int descriptorLimit;
+};
+
 // The placeholder runs in the shell's address space (CLONE_VM) on its own small stack, so it costs
 // no memory and no copy-on-write: raw system calls only, no libc state. It blocks every signal it
 // can, dies with the shell's main thread (PR_SET_PDEATHSIG), and sleeps until it is killed.
 int placeholderMain(void* arg)
 {
-    pid_t const parent = static_cast<pid_t>(reinterpret_cast<intptr_t>(arg));
+    auto const& child = *static_cast<Placeholder*>(arg);
+    // The child alone holds the write end. Do not keep inherited IPC sockets
+    // alive while waiting. close_range was added after pidfds.
+    unsigned const keep = child.exitWrite;
+    if ((keep && ::syscall(SYS_close_range, 0u, keep - 1, 0) < 0)
+        || ::syscall(SYS_close_range, keep + 1, ~0u, 0) < 0) {
+        for (int fd = 0; fd < child.descriptorLimit; ++fd) {
+            if (fd != child.exitWrite)
+                ::syscall(SYS_close, fd);
+        }
+    }
+    pid_t const parent = child.parent;
     unsigned long allSignals = ~0UL;
     ::syscall(SYS_rt_sigprocmask, SIG_BLOCK, &allSignals, nullptr, sizeof(allSignals));
     ::syscall(SYS_prctl, PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0);
@@ -2658,16 +2703,26 @@ pid_t CgroupFreezer::spawnPlaceholder(void** stackOut)
     void* stack = ::mmap(nullptr, kPlaceholderStackBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
     if (stack == MAP_FAILED)
         return -1;
-    // Keep the pidfd at the bottom of the downward-growing mapping. Acquiring
-    // it in clone avoids a race with the engine's independent SIGCHLD reaper.
-    auto* pidfd = static_cast<int*>(stack);
-    // CLONE_FILES: shares the fd table, so the placeholder never holds a copy of an IPC socket.
-    pid_t const pid = ::clone(placeholderMain, static_cast<char*>(stack) + kPlaceholderStackBytes,
-        CLONE_VM | CLONE_FILES | CLONE_PIDFD | SIGCHLD, reinterpret_cast<void*>(static_cast<intptr_t>(::getpid())), pidfd);
-    if (pid <= 0) {
+    int ends[2];
+    if (::pipe2(ends, O_CLOEXEC) < 0) {
         ::munmap(stack, kPlaceholderStackBytes);
         return -1;
     }
+    auto* child = new (stack) Placeholder { ::getpid(), -1, ends[0], ends[1], 0, static_cast<int>(::sysconf(_SC_OPEN_MAX)) };
+    auto* top = static_cast<char*>(stack) + kPlaceholderStackBytes;
+    pid_t pid = ::clone(placeholderMain, top, CLONE_VM | CLONE_PIDFD | SIGCHLD, child, &child->pidfd);
+    if (pid < 0 && (errno == EINVAL || errno == ENOSYS)) {
+        pid = ::clone(placeholderMain, top, CLONE_VM | SIGCHLD, child);
+        if (pid > 1)
+            child->pidfd = openPidfd(pid);
+    }
+    ::close(ends[1]);
+    if (pid <= 0) {
+        ::close(ends[0]);
+        ::munmap(stack, kPlaceholderStackBytes);
+        return -1;
+    }
+    child->start = processStartTime(pid);
     *stackOut = stack;
     return pid;
 }
@@ -2676,20 +2731,28 @@ void CgroupFreezer::killPlaceholder(pid_t pid, void* stack)
 {
     if (pid <= 1 || !stack)
         return;
-    int const pidfd = *static_cast<int*>(stack);
-    // Never signal a recycled number. Only reclaim this CLONE_VM stack
-    // once the pinned task has exited, even if another thread reaped it.
-    if (::syscall(SYS_pidfd_send_signal, pidfd, SIGKILL, nullptr, 0) < 0 && errno != ESRCH)
-        return;
-    siginfo_t info {};
-    int result;
+    auto const child = *static_cast<Placeholder*>(stack);
+    if (child.pidfd < 0 || (::syscall(SYS_pidfd_send_signal, child.pidfd, SIGKILL, nullptr, 0) < 0 && errno == ENOSYS)) {
+        if (child.start && processStartTime(pid) == child.start)
+            (void)::kill(pid, SIGKILL);
+    }
+    // Another reaper can win waitpid. EOF still proves the CLONE_VM child
+    // has left userspace and can never run on this stack again.
+    pollfd exited { child.exitRead, POLLIN, 0 };
+    int rc;
     do {
-        result = ::waitid(P_PIDFD, static_cast<id_t>(pidfd), &info, WEXITED | __WALL);
-    } while (result < 0 && errno == EINTR);
-    pollfd exited { pidfd, POLLIN, 0 };
-    if (result == 0 || (::poll(&exited, 1, 0) == 1 && (exited.revents & POLLIN)))
+        rc = ::poll(&exited, 1, 1000);
+    } while (rc < 0 && errno == EINTR);
+    if (rc > 0 && (exited.revents & POLLHUP)) {
+        int status;
+        do {
+            rc = ::waitpid(pid, &status, __WALL);
+        } while (rc < 0 && errno == EINTR);
         ::munmap(stack, kPlaceholderStackBytes);
-    ::close(pidfd);
+    }
+    ::close(child.exitRead);
+    if (child.pidfd >= 0)
+        ::close(child.pidfd);
 }
 
 bool CgroupFreezer::moveShellUnderUserManager()
@@ -2709,20 +2772,32 @@ bool CgroupFreezer::moveShellUnderUserManager()
         QList<quint32> { static_cast<quint32>(::getpid()) },
         QStringLiteral("Ravel"),
         /*delegate=*/false);
-    QDBusMessage const reply = bus.call(msg, QDBus::Block, 2000);
-    if (reply.type() == QDBusMessage::ErrorMessage)
-        return false;
-    QElapsedTimer t;
-    t.start();
-    while (t.elapsed() < 1000) {
-        if (inUserTree().contains(userManager)) {
-            std::cerr << "ravel-shell: moved into ravel-shell-" << ::getpid() << ".scope so tab processes can be placed directly\n";
-            return true;
-        }
-        ::usleep(10 * 1000);
-    }
+    m_movePending = true;
+    auto* watcher = new QDBusPendingCallWatcher(bus.asyncCall(msg, 2000), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher] {
+        watcher->deleteLater();
+        checkShellPlacement(watcher->isError() ? 0 : 50);
+    });
 #endif
     return false;
+}
+
+void CgroupFreezer::checkShellPlacement(int remaining)
+{
+    if (!m_directPlacementWanted || !m_available || m_loggedDirectOff) {
+        m_movePending = false;
+        return;
+    }
+    auto const tree = parseCgroupV2RelativePath(readSmallProcOrSysFile(QStringLiteral("/proc/self/cgroup")));
+    if (tree.contains(QStringLiteral("/user@%1.service/").arg(::getuid()))) {
+        m_movePending = false;
+        prepareDirectPlacement();
+    } else if (remaining > 0) {
+        QTimer::singleShot(20, this, [this, remaining] { checkShellPlacement(remaining - 1); });
+    } else {
+        m_movePending = false;
+        disableDirectPlacement(QStringLiteral("the shell is outside the user manager's cgroup tree"));
+    }
 }
 
 void CgroupFreezer::prepareDirectPlacement()
@@ -2730,7 +2805,11 @@ void CgroupFreezer::prepareDirectPlacement()
     m_directPlacementWanted = true;
     if (m_backendKind != Backend::Systemd || !m_available || m_directPlacement || m_loggedDirectOff)
         return;
+    if (m_movePending)
+        return;
     if (!moveShellUnderUserManager()) {
+        if (m_movePending)
+            return;
         disableDirectPlacement(QStringLiteral("the shell is outside the user manager's cgroup tree"));
         return;
     }

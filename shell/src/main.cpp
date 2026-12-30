@@ -35,6 +35,8 @@
 #include "media/MediaController.h"
 #include "media/PipGeometryStore.h"
 #include "model/DownloadsManager.h"
+#include "model/DownloadGuard.h"
+#include "config/ExternalProtocolHandler.h"
 #include "model/HistoryStore.h"
 #include "model/PeekGeometryStore.h"
 #include "model/AgentSessionStore.h"
@@ -1173,6 +1175,8 @@ int main(int argc, char* argv[])
     Ravel::AppIconManager::instance()->bind(config, appIconDesktopWritesAllowed);
     Ravel::SystemThemeBridge::instance()->bindAndStart(config);
     QObject::connect(&app, &QCoreApplication::aboutToQuit, config, &Ravel::RavelConfig::flushPendingWrites);
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, Ravel::DownloadGuard::instance(), &Ravel::DownloadGuard::detachFromWebApplication);
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, Ravel::ExternalProtocolHandler::instance(), &Ravel::ExternalProtocolHandler::detachFromWebApplication);
     QObject::connect(&app, &QCoreApplication::aboutToQuit, Ravel::DownloadsManager::instance(), &Ravel::DownloadsManager::detachFromWebApplication);
     QObject::connect(&app, &QCoreApplication::aboutToQuit, Ravel::HistoryStore::instance(), []() {
         auto* hs = Ravel::HistoryStore::instance();
@@ -2080,7 +2084,11 @@ int main(int argc, char* argv[])
         Ravel::PrivateSessionKeeper privateSessionKeeper;
         privateSessionKeeper.setConfig(config);
         Ravel::SessionCookiesStore sessionCookiesStore;
+        Ravel::AutomationServer automationServer;
+        QObject::connect(&app, &QCoreApplication::aboutToQuit, &automationServer, &Ravel::AutomationServer::stop);
         if (auto* tabMgr = engine.rootObjects().first()->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"))) {
+            if (sessionPersistenceEnabled)
+                QObject::connect(&app, &QCoreApplication::aboutToQuit, tabMgr, &Ravel::TabManager::saveSessionNow);
             authReadService.setTabManager(tabMgr);
             agentBridgeService.setTabManager(tabMgr);
             privateSessionKeeper.setTabManager(tabMgr);
@@ -2106,13 +2114,11 @@ int main(int argc, char* argv[])
             });
         }
 
-        Ravel::AutomationServer automationServer;
         automationServer.setConfig(config);
         automationServer.setAuthReadService(&authReadService);
         automationServer.setAgentBridgeService(&agentBridgeService);
         if (!smokeTest && !activeAutomationSocketPath.isEmpty()) {
             automationServer.bindDynamicConfig(activeAutomationSocketPath, config);
-            QObject::connect(&app, &QCoreApplication::aboutToQuit, &automationServer, &Ravel::AutomationServer::stop);
         }
 
         if (sessionPersistenceEnabled) {
@@ -2120,10 +2126,6 @@ int main(int argc, char* argv[])
             if (auto* tabMgr = engine.rootObjects().first()->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"))) {
                 QPointer<QObject> safeRootObj(engine.rootObjects().first());
                 QPointer<Ravel::TabManager> safeTabMgr(tabMgr);
-                QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, [safeTabMgr]() {
-                    if (safeTabMgr)
-                        safeTabMgr->saveSessionNow();
-                });
                 updateWatcher->setSaveSessionCallback([safeTabMgr]() {
                     if (safeTabMgr)
                         safeTabMgr->saveSessionNow();
@@ -2186,13 +2188,25 @@ int main(int argc, char* argv[])
 
             // Each Mini Ravel window has blur of its own (RAV-305).
             auto blurMiniRavel = [config](QQuickWindow* window) {
+                if (!window || window->findChild<Ravel::GlassBridge*>())
+                    return;
+                QPointer<QQuickWindow> safeWindow(window);
                 auto* blur = new Ravel::GlassBridge(window);
                 QPointer<QQuickItem> const canvas(window->findChild<QQuickItem*>(QStringLiteral("peekCanvasContainer")));
                 QPointer<QQuickItem> const frame(window->findChild<QQuickItem*>(QStringLiteral("peekWindowFrame")));
-                auto sync = [blur, window, canvas, frame, config]() {
+                QObject::connect(window, &QObject::destroyed, blur, [blur, config, canvas, frame] {
+                    QObject::disconnect(config, nullptr, blur, nullptr);
+                    if (canvas)
+                        QObject::disconnect(canvas, nullptr, blur, nullptr);
+                    if (frame)
+                        QObject::disconnect(frame, nullptr, blur, nullptr);
+                });
+                auto sync = [blur, safeWindow, canvas, frame, config]() {
+                    if (!safeWindow || !safeWindow->isVisible())
+                        return;
                     // The compositor's blur can't fade, so it goes once Mini Ravel is mostly faded out
                     // instead of leaving a blurred shape behind (RAV-192).
-                    if (!window->isVisible() || (frame && frame->opacity() < 0.5)) {
+                    if (frame && frame->opacity() < 0.5) {
                         blur->clearBlurRegion();
                         return;
                     }
@@ -2204,7 +2218,7 @@ int main(int argc, char* argv[])
                             static_cast<int>(std::lround(canvas->width())),
                             static_cast<int>(std::lround(canvas->height())));
                     }
-                    blur->updateBlurRegion(window, canvasRect, config->glassAvailable());
+                    blur->updateBlurRegion(safeWindow, canvasRect, config->glassAvailable());
                 };
                 QObject::connect(window, &QWindow::widthChanged, blur, sync);
                 QObject::connect(window, &QWindow::heightChanged, blur, sync);
@@ -2521,16 +2535,19 @@ int main(int argc, char* argv[])
         // Synchronously thaw any frozen WebContent processes before tearing down views so zero orphans remain.
         Ravel::TabLifecycleManager::instance()->thawAllAndShutdown();
 
+        QList<QPointer<Ravel::RavelWebViewItem>> views;
+        for (auto* view : Ravel::RavelWebViewRegistry::instance()->views())
+            views.append(view);
+        // Include deferred views that have not registered a page yet.
         for (auto* rootObj : engine.rootObjects()) {
-            if (auto* tabMgr = rootObj->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"))) {
-                for (int i = 0; i < tabMgr->rowCount(); ++i) {
-                    if (auto const* tab = tabMgr->tabAt(i); tab && tab->webView)
-                        tab->webView->shutdown();
-                }
+            for (auto* view : rootObj->findChildren<Ravel::RavelWebViewItem*>()) {
+                if (!views.contains(view))
+                    views.append(view);
             }
-            auto const webViews = rootObj->findChildren<Ravel::RavelWebViewItem*>();
-            for (auto* webView : webViews)
-                webView->shutdown();
+        }
+        for (auto const& view : std::as_const(views)) {
+            if (view)
+                view->shutdown();
         }
         Ravel::RavelWebViewItem::shutdownAllDetachedClosingViews();
     }

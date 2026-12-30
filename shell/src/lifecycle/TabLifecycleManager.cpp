@@ -1,3 +1,4 @@
+#include "model/DownloadGuard.h"
 #include "lifecycle/TabLifecycleManager.h"
 
 #include "config/RavelConfig.h"
@@ -1364,14 +1365,18 @@ quint32 TabLifecycleManager::rawDiscardBlockers(int tabId, DiscardReason reason)
     auto const* tab = m_tabManager->tabById(tabId);
     if (!tab || !tab->webView || !tab->webView->hasLivePageView())
         return DiscardBlocker::None;
-    return tab->webView->discardBlockers(reason);
+    quint32 blockers = tab->webView->discardBlockers(reason);
+    if (tab->webView->beforeUnloadPending() || tab->webView->externalAppPromptPending()
+        || DownloadGuard::instance()->promptPending(tab->webView))
+        blockers |= DiscardBlocker::AwaitingPermissionPrompt;
+    return blockers;
 }
 
 quint32 TabLifecycleManager::keptAwakeBlockers(TabEntry const& tab) const
 {
     if (!tab.isLoaded)
         return DiscardBlocker::None;
-    quint32 mask = DiscardBlocker::CapturingAudio | DiscardBlocker::CapturingVideo
+    quint32 mask = DiscardBlocker::AwaitingPermissionPrompt | DiscardBlocker::CapturingAudio | DiscardBlocker::CapturingVideo
         | DiscardBlocker::SharingDisplay | DiscardBlocker::UsingLocation | DiscardBlocker::OwnsAView;
     auto* cfg = effectiveConfig();
     if (!cfg || cfg->lifecycleExemptAudio())
@@ -1729,10 +1734,16 @@ void TabLifecycleManager::discardTabAsync(int tabId, DiscardReason reason)
     }
 
     // Pages must run to save where the user was: thaw before anything else.
+    QString const startWorkspaceId = tab->workspaceId;
+    bool const startPrivateSession = tab->webView && tab->webView->privateSession();
     thawTabSync(tabId);
+    tab = m_tabManager ? m_tabManager->tabById(tabId) : nullptr;
+    if (!tab || tab->workspaceId != startWorkspaceId || isTabExemptEntry(*tab)
+        || (tab->webView && tab->webView->privateSession()) != startPrivateSession)
+        return;
 
     if (!tab->webView || !tab->webView->hasLivePageView()) {
-        finishDiscard(tabId, reason, DiscardPreparation::NothingToSave, DiscardSnapshot {}, stopIfStillLoading);
+        finishDiscard(tabId, reason, DiscardPreparation::NothingToSave, DiscardSnapshot {}, stopIfStillLoading, startWorkspaceId, startPrivateSession);
         return;
     }
 
@@ -1743,27 +1754,29 @@ void TabLifecycleManager::discardTabAsync(int tabId, DiscardReason reason)
     QPointer<RavelWebViewItem> view = tab->webView;
     qint64 const activation = tab->lastActivatedMs;
     quint64 const navigation = view->navigationGeneration();
-    view->beginDiscard(reason, [this, tabId, reason, view, stopIfStillLoading, activation, navigation](DiscardPreparation preparation, DiscardSnapshot snap) {
-        if (!m_discardInFlightTabs.contains(tabId)) {
-            // Cancelled meanwhile (the tab was closed, woken or unloaded another way).
+    QPointer<TabLifecycleManager> safeThis(this);
+    view->beginDiscard(reason, [safeThis, tabId, reason, view, stopIfStillLoading, activation, navigation,
+                                  startWorkspaceId, startPrivateSession](DiscardPreparation preparation, DiscardSnapshot snap) {
+        if (!safeThis || !safeThis->m_discardInFlightTabs.contains(tabId)) {
             if (view && (preparation == DiscardPreparation::Ready || preparation == DiscardPreparation::CaptureTimedOut))
                 view->declineDiscard();
             return;
         }
-        auto const* current = m_tabManager ? m_tabManager->tabById(tabId) : nullptr;
-        if (stopIfStillLoading && (!current || current->lastActivatedMs != activation
-                || !view || current->webView != view || view->navigationGeneration() != navigation)) {
-            m_discardInFlightTabs.remove(tabId);
-            m_discardInFlightSinceMs.remove(tabId);
+        auto const* current = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(tabId) : nullptr;
+        if (!current || !view || current->webView != view || view->navigationGeneration() != navigation
+            || current->lastActivatedMs != activation) {
+            safeThis->m_discardInFlightTabs.remove(tabId);
+            safeThis->m_discardInFlightSinceMs.remove(tabId);
             if (view)
                 view->declineDiscard();
             return;
         }
-        finishDiscard(tabId, reason, preparation, std::move(snap), stopIfStillLoading);
+        safeThis->finishDiscard(tabId, reason, preparation, std::move(snap), stopIfStillLoading, startWorkspaceId, startPrivateSession);
     });
 }
 
-void TabLifecycleManager::finishDiscard(int tabId, DiscardReason reason, DiscardPreparation preparation, DiscardSnapshot snapshot, bool stopIfStillLoading)
+void TabLifecycleManager::finishDiscard(int tabId, DiscardReason reason, DiscardPreparation preparation, DiscardSnapshot snapshot, bool stopIfStillLoading,
+    QString const& startWorkspaceId, bool startPrivateSession)
 {
     m_discardInFlightTabs.remove(tabId);
     m_discardInFlightSinceMs.remove(tabId);
@@ -1771,14 +1784,19 @@ void TabLifecycleManager::finishDiscard(int tabId, DiscardReason reason, Discard
     if (!m_tabManager)
         return;
     auto const* cur = m_tabManager->tabById(tabId);
-    RavelWebViewItem* view = cur ? cur->webView.data() : nullptr;
+    QPointer<RavelWebViewItem> view = cur ? cur->webView.data() : nullptr;
     bool const automatic = reason != DiscardReason::UserRequest;
     bool const upstreamReady = preparation == DiscardPreparation::Ready || preparation == DiscardPreparation::CaptureTimedOut;
 
     // Re-check full exemptions right before teardown: a tab that started playing audio, became
     // visible, entered PiP or became agent-active while its state was saved is spared (and not
     // refrozen: it has a reason to be awake).
-    if (!cur || !cur->isLoaded || isTabExemptEntry(*cur)) {
+    auto sameSession = [&] {
+        auto const* current = m_tabManager ? m_tabManager->tabById(tabId) : nullptr;
+        return current && current->workspaceId == startWorkspaceId && current->webView == view
+            && (view && view->privateSession()) == startPrivateSession;
+    };
+    if (!sameSession() || !cur->isLoaded || isTabExemptEntry(*cur)) {
         if (view)
             view->declineDiscard();
         return;
@@ -1853,6 +1871,11 @@ void TabLifecycleManager::finishDiscard(int tabId, DiscardReason reason, Discard
 
     // Asked before the page goes: a form result unloaded automatically says so.
     bool const formResult = automatic && (discardBlockersForTab(tabId, reason) & DiscardBlocker::PostResult);
+    if (!sameSession()) {
+        if (view)
+            view->declineDiscard();
+        return;
+    }
     if (m_tabManager->discardTabWithSnapshot(tabId, std::move(snapshot))) {
         if (formResult) {
             bool const forMemory = reason == DiscardReason::MemoryPressure;

@@ -359,7 +359,8 @@ private:
     bool compressFrozen(int tabId, qint64 now, bool force = false);
     void enforceLevelsNow();
     void discardTabAsync(int tabId, DiscardReason reason);
-    void finishDiscard(int tabId, DiscardReason reason, DiscardPreparation preparation, DiscardSnapshot snapshot, bool stopIfStillLoading);
+    void finishDiscard(int tabId, DiscardReason reason, DiscardPreparation preparation, DiscardSnapshot snapshot, bool stopIfStillLoading,
+        QString const& startWorkspaceId, bool startPrivateSession);
     // A declined automatic unload: the tab stays loaded, is frozen again if its level says so,
     // and isn't tried again for kDiscardDeclinedRetryMs.
     // Freezes a tab again after an unload thawed it and then didn't happen, if its level says so.

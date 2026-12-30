@@ -98,13 +98,18 @@ class SignalHandlerSet final : public RefCounted<SignalHandlerSet> {
 public:
     SignalHandlerSet(int signal_number, void (*handler)(int))
         : m_signal_number(signal_number)
-        , m_original_handler(std::signal(signal_number, handler))
     {
+        struct sigaction action {};
+        action.sa_handler = handler;
+        ::sigemptyset(&action.sa_mask);
+        action.sa_flags = SA_RESTART;
+        m_installed = ::sigaction(signal_number, &action, &m_original_handler) == 0;
     }
 
     ~SignalHandlerSet()
     {
-        (void)std::signal(m_signal_number, m_original_handler);
+        if (m_installed)
+            (void)::sigaction(m_signal_number, &m_original_handler, nullptr);
     }
 
     void dispatch()
@@ -169,7 +174,8 @@ public:
 
 private:
     int m_signal_number { 0 };
-    void (*m_original_handler)(int) { nullptr };
+    struct sigaction m_original_handler {};
+    bool m_installed { false };
     HashMap<int, Function<void(int)>> m_handlers;
     HashMap<int, Function<void(int)>> m_pending;
     bool m_dispatching { false };
@@ -394,10 +400,12 @@ bool EventLoopManagerQt::event_target_received_event(Badge<EventLoopEventTarget>
 
 void EventLoopManagerQt::handle_signal(int signal_number)
 {
+    int const saved = errno;
     auto& manager = static_cast<EventLoopManagerQt&>(Core::EventLoopManager::the());
     if (manager.m_signal_sockets[1].is_valid()) {
         [[maybe_unused]] auto written = ::write(manager.m_signal_sockets[1].native(), &signal_number, sizeof(signal_number));
     }
+    errno = saved;
 }
 
 int EventLoopManagerQt::register_signal(int signal_number, Function<void(int)> handler)
@@ -436,7 +444,7 @@ void EventLoopManagerQt::install_main_loop_signal_notifier(Badge<EventLoopImplem
     if (m_signal_socket_notifier)
         return;
 
-    m_signal_sockets = MUST(Core::System::socketpair(AF_LOCAL, SOCK_STREAM | SOCK_CLOEXEC, 0));
+    m_signal_sockets = MUST(Core::System::socketpair(AF_LOCAL, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0));
     m_signal_socket_notifier = new QSocketNotifier(static_cast<qintptr>(m_signal_sockets[0].native()), QSocketNotifier::Read);
     QObject::connect(m_signal_socket_notifier, &QSocketNotifier::activated, [this] {
         int signal_number = 0;

@@ -35,7 +35,7 @@ public:
 
     static RibbonTrack build(RibbonLayout const& layout); // quick: a millisecond or so
 
-    bool isEmpty() const { return m_samples.empty(); }
+    bool isEmpty() const { return m_samples.size() < 2; }
     std::vector<Sample> const& samples() const { return m_samples; }
     double length() const { return m_samples.empty() ? 0 : (m_samples.size() - 1) * Step; }
     RibbonLayout const& layout() const { return m_layout; }

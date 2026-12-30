@@ -175,7 +175,7 @@ public:
     QSet<pid_t> placeholderPids() const;
     // Their name in /proc/<pid>/comm (15 characters, the kernel's limit).
     static constexpr char kPlaceholderComm[] = "ravel-scopehold";
-    // A placeholder: a CLONE_VM | CLONE_FILES child that blocks every signal, dies with the shell
+    // A placeholder: a CLONE_VM child that blocks every signal, dies with the shell
     // and sleeps until killPlaceholder. Public for the tests.
     static pid_t spawnPlaceholder(void** stackOut);
     static void killPlaceholder(pid_t pid, void* stack);
@@ -358,6 +358,8 @@ private:
     bool placeDirectly(ScopeRecord const& rec, pid_t pid);
     void disableDirectPlacement(QString const& reason);
     bool moveShellUnderUserManager();
+    void checkShellPlacement(int remaining);
+    bool m_movePending { false };
 
     void releaseScopeUnit(ScopeRecord& rec, bool blocking);
 
@@ -440,6 +442,7 @@ private:
     std::function<void(bool)> m_directPlacementListener;
     QSet<pid_t> m_placedDirectly;
     QHash<pid_t, int> m_pidfds;
+    QHash<pid_t, quint64> m_startTimes;
 
     QHash<int, bool> m_lastTabFrozen;
     QHash<pid_t, bool> m_lastPidFrozen;
