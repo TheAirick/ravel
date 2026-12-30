@@ -1766,6 +1766,14 @@ target_link_libraries(ravel-tabmodel-tests PRIVATE ${_ravel_test_tabmodel_objs} 
 _ravel_configure_full_test(ravel-tabmodel-tests)
 add_test(NAME ravel-tabmodel-tests COMMAND ravel-tabmodel-tests)
 
+add_executable(ravel-secret-hygiene-and-trust-tests
+    tests/test_secret_hygiene_and_trust.cpp
+    ${_ravel_actions_sources}
+    src/boosts/BoostsManager.h src/boosts/BoostsManager.cpp
+)
+_ravel_copy_test_settings(ravel-secret-hygiene-and-trust-tests ravel-tabmodel-tests)
+add_test(NAME ravel-secret-hygiene-and-trust-tests COMMAND ravel-secret-hygiene-and-trust-tests)
+
 add_executable(ravel-config-writer-tests tests/test_config_writer.cpp)
 target_compile_definitions(ravel-config-writer-tests PRIVATE ${_ravel_repo_root_def})
 _ravel_configure_config_test(ravel-config-writer-tests)
