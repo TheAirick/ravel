@@ -546,6 +546,7 @@ public:
     // Fills the login box of the frame fieldToken names (empty: of the page itself), if its origin is still
     // expectedOrigin and a box in a frame is in sight. `done` is told once the page has answered.
     bool hasCertificateWarning() const;
+    void runBoostScript(QString script);
     void fillCredentials(
         QString const& expectedOrigin,
         std::shared_ptr<CredentialSecret> secret,

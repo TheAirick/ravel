@@ -679,8 +679,8 @@ Item {
             if (nextSidebarGen !== host.trackedSidebarGen) {
                 host.trackedSidebarGen = nextSidebarGen
                 if (sidebarLoader.active) {
-                    sidebarLoader.source = ""
-                    sidebarLoader.source = Chrome.resolveComponent("Sidebar")
+                    sidebarLoader.sourceComponent = null
+                    sidebarLoader.sourceComponent = Chrome.loadComponent("Sidebar")
                 }
             }
         }
@@ -1029,7 +1029,7 @@ Item {
                 anchors.fill: parent
                 active: !host.isZeroChrome
                 asynchronous: false
-                source: Chrome.resolveComponent("Sidebar")
+                sourceComponent: Chrome.loadComponent("Sidebar")
 
                 onLoaded: {
                     if (!item)

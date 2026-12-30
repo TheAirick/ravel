@@ -1,3 +1,4 @@
+#include "config/LocalTrustStore.h"
 #include "config/ChromeResolver.h"
 
 #include <QCryptographicHash>
@@ -108,12 +109,21 @@ bool ChromeResolver::isSupportedSlot(QString const& slotName)
     return supported_slot_list().contains(slotName);
 }
 
+void ChromeResolver::clearCache()
+{
+    for (auto const& item : std::as_const(m_cache)) {
+        if (item.compiled)
+            item.compiled->deleteLater();
+    }
+    m_cache.clear();
+}
+
 void ChromeResolver::setQmlEngine(QQmlEngine* engine)
 {
     if (m_engine == engine)
         return;
     m_engine = engine;
-    m_cache.clear();
+    clearCache();
 }
 
 void ChromeResolver::setOverrideDirForTesting(QString const& dir, bool watch)
@@ -121,7 +131,7 @@ void ChromeResolver::setOverrideDirForTesting(QString const& dir, bool watch)
     m_debounceTimer.stop();
     m_overrideDir = dir;
     m_watchEnabled = watch;
-    m_cache.clear();
+    clearCache();
     m_lastError.clear();
     for (QString const& slot : supported_slot_list())
         m_slotFingerprints.insert(slot, readSlotFingerprint(slot));
@@ -133,7 +143,7 @@ void ChromeResolver::setBuiltinBaseUrlForTesting(QUrl const& baseUrl)
     if (m_builtinBaseUrl == baseUrl)
         return;
     m_builtinBaseUrl = baseUrl;
-    m_cache.clear();
+    clearCache();
 }
 
 void ChromeResolver::resetForTesting()
@@ -142,7 +152,7 @@ void ChromeResolver::resetForTesting()
     m_overrideDir = defaultOverrideDir();
     m_builtinBaseUrl = QUrl(QStringLiteral("qrc:/qt/qml/Ravel/Shell/components/"));
     m_watchEnabled = false;
-    m_cache.clear();
+    clearCache();
     m_lastError.clear();
     m_reloadGeneration = 0;
     for (QString const& slot : supported_slot_list()) {
@@ -172,10 +182,11 @@ QByteArray ChromeResolver::readSlotFingerprint(QString const& slotName) const
     QString const path = overridePathForSlot(slotName);
     if (path.isEmpty())
         return {};
-    QFile file(path);
-    if (!file.exists() || !file.open(QIODevice::ReadOnly))
+    auto const read = LocalTrustStore::read(path, 256 * 1024, m_overrideDir);
+    if (read.status != ReadFileStatus::Ok)
         return {};
-    return QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256);
+    auto const hash = LocalTrustStore::digest(read.rawBytes);
+    return hash + (LocalTrustStore::approved("chrome_qml", slotName, path, hash) ? '+' : '-');
 }
 
 QUrl ChromeResolver::resolveComponent(QString const& slotName)
@@ -185,16 +196,15 @@ QUrl ChromeResolver::resolveComponent(QString const& slotName)
 
     if (auto it = m_cache.constFind(slotName); it != m_cache.constEnd())
         return it->url;
-
     QUrl const builtinUrl = builtinUrlForSlot(slotName);
     QString const overridePath = overridePathForSlot(slotName);
-
-    if (overridePath.isEmpty() || !QFileInfo::exists(overridePath)) {
+    auto const read = LocalTrustStore::read(overridePath, 256 * 1024, m_overrideDir);
+    if (read.status != ReadFileStatus::Ok || !LocalTrustStore::check("chrome_qml", slotName, overridePath,
+            LocalTrustStore::digest(read.rawBytes), tr("Allow %1 to run with full browser access. Review its code first.").arg(overridePath))) {
         m_cache.insert(slotName, { builtinUrl, false });
         return builtinUrl;
     }
-
-    QUrl const overrideUrl = QUrl::fromLocalFile(QFileInfo(overridePath).absoluteFilePath());
+    QUrl const overrideUrl("qrc:/ravel-chrome/override/" + slotName + ".qml");
     if (!m_engine) {
         // Without an attached QQmlEngine we cannot pre-validate safely; fall back to built-in.
         QString const msg = QStringLiteral("Custom chrome: %1.qml — QML engine unavailable for validation. Using default.").arg(slotName);
@@ -204,18 +214,32 @@ QUrl ChromeResolver::resolveComponent(QString const& slotName)
         return builtinUrl;
     }
 
-    QQmlComponent component(m_engine, overrideUrl, QQmlComponent::PreferSynchronous);
+    auto* compiled = new QQmlComponent(m_engine, this);
+    auto& component = *compiled;
+    component.setData(read.rawBytes, overrideUrl);
     if (component.status() == QQmlComponent::Ready && !component.isError()) {
-        m_cache.insert(slotName, { overrideUrl, true });
+        m_cache.insert(slotName, { overrideUrl, true, compiled });
         return overrideUrl;
     }
 
+    compiled->deleteLater();
     QString const errMsg = format_compile_error(slotName, component);
     std::cerr << "ravel-shell: " << errMsg.toStdString() << '\n';
     m_cache.insert(slotName, { builtinUrl, false });
     m_lastError = errMsg;
     emit errorOccurred(errMsg);
     return builtinUrl;
+}
+
+QQmlComponent* ChromeResolver::loadComponent(QString const& slotName)
+{
+    auto const url = resolveComponent(slotName);
+    if (!m_engine || url.isEmpty())
+        return nullptr;
+    auto& item = m_cache[slotName];
+    if (!item.compiled)
+        item.compiled = new QQmlComponent(m_engine, url, QQmlComponent::PreferSynchronous, this);
+    return item.compiled;
 }
 
 bool ChromeResolver::hasValidOverride(QString const& slotName)
@@ -235,13 +259,12 @@ int ChromeResolver::slotGeneration(QString const& slotName) const
 void ChromeResolver::reload()
 {
     m_debounceTimer.stop();
-    m_cache.clear();
-    if (m_engine)
-        m_engine->clearComponentCache();
-
+    // Keep components that are still in use by an unchanged Loader.
     for (QString const& slot : supported_slot_list()) {
         QByteArray const nextFp = readSlotFingerprint(slot);
         if (m_slotFingerprints.value(slot) != nextFp) {
+            if (auto component = m_cache.take(slot).compiled)
+                component->deleteLater();
             m_slotFingerprints.insert(slot, nextFp);
             m_slotGenerations.insert(slot, m_slotGenerations.value(slot, 0) + 1);
         }
@@ -274,6 +297,11 @@ void ChromeResolver::updateWatchers()
     if (!m_watchEnabled || m_overrideDir.isEmpty())
         return;
 
+    QFileInfo const store(LocalTrustStore::path());
+    if (store.isFile() && !store.isSymLink())
+        m_watcher.addPath(store.absoluteFilePath());
+    if (store.dir().exists())
+        m_watcher.addPath(store.absolutePath());
     QFileInfo const dirInfo(m_overrideDir);
     if (dirInfo.exists() && dirInfo.isDir()) {
         m_watcher.addPath(dirInfo.absoluteFilePath());

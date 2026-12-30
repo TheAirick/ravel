@@ -47,22 +47,40 @@ SettingsRows {
     }
 
     readonly property Component row_boosts_allow_js: SettingsRow {
+        id: scriptsRow
+        property int reviewedRevision: -1
+        property var reviewedDomains: []
+        readonly property bool confirming: reviewedRevision === BoostsManager.scriptRevision && !RavelConfig.boostsAllowJs
+        function changeScripts() {
+            if (RavelConfig.boostsAllowJs) {
+                reviewedRevision = -1
+                RavelConfig.setBoostsAllowJs(false)
+            } else if (!confirming) {
+                reviewedDomains = BoostsManager.scriptDomains()
+                reviewedRevision = BoostsManager.scriptRevision
+            } else if (BoostsManager.confirmScripts(reviewedDomains, reviewedRevision)) {
+                reviewedRevision = -1
+                RavelConfig.setBoostsAllowJs(true)
+            }
+        }
         objectName: "settingsRow_boosts_allow_js"
         showHelpInSearch: true
-        title: qsTr("Allow custom scripts")
-        subtitle: qsTr("Off by default for safety. Lets matching script files run when a page finishes loading.")
+        title: confirming ? qsTr("Confirm custom scripts") : qsTr("Allow custom scripts")
+        subtitle: confirming
+            ? qsTr("These scripts can read and change pages. Click again to allow %1 scripts. %2").arg(reviewedDomains.length).arg(reviewedDomains.join(", "))
+            : qsTr("Off by default for safety. Lets matching script files run when a page finishes loading.")
         stacked: boostsRoot.stacked
         showDivider: true
         clickableRow: true
         rowEnabled: boostsRoot.controlsEnabled && RavelConfig.boostsEnabled
-        onRowClicked: RavelConfig.setBoostsAllowJs(!RavelConfig.boostsAllowJs)
+        onRowClicked: scriptsRow.changeScripts()
 
         SettingsToggle {
             objectName: "settingsControl_boosts_allow_js"
             enabled: boostsRoot.controlsEnabled && RavelConfig.boostsEnabled
             currentValue: RavelConfig.boostsAllowJs
             onActivated: function(val) {
-                RavelConfig.setBoostsAllowJs(Boolean(val))
+                scriptsRow.changeScripts()
             }
         }
     }

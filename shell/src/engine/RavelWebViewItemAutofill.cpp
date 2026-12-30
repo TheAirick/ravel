@@ -51,12 +51,12 @@ QString const& findFieldsJs()
     __S.state.observe(document);
     const SKIP_TYPES = new Set(['hidden','checkbox','radio','button','submit','reset','file','image','range','color','date','datetime-local','month','week','time','search']);
     const isShown = (el) => {
-      const r = el.getBoundingClientRect();
+      const r = __S.call(el,'getBoundingClientRect');
       if (r.width < 4 || r.height < 4) return false;
       const cs = window.getComputedStyle(el);
       return !cs || (cs.visibility !== 'hidden' && cs.display !== 'none');
     };
-    const isUsable = (el) => !el.disabled && !el.readOnly && isShown(el);
+    const isUsable = (el) => !__S.get(el,'disabled') && !__S.get(el,'readOnly') && isShown(el);
     const deepActiveElement = () => {
       let el = __S.get(document,'activeElement');
       let guard = 0;
@@ -100,7 +100,7 @@ QString const& findFieldsJs()
         const dest = new URL(url || location.href, __S.get(document,'baseURI'));
         return dest.origin === location.origin && dest.protocol === location.protocol;
       };
-      if (!same(__S.get(form,'action'))) return false;
+      if (!same(__S.get(form,'action') || __S.call(form,'getAttribute','action'))) return false;
       for (const button of __S.call(__S.call(form,'getRootNode'),'querySelectorAll','button[formaction],input[formaction]')) {
         if (__S.get(button,'form') === form && !same(__S.get(button,'formAction') || __S.call(button,'getAttribute','formaction'))) return false;
       }
@@ -109,39 +109,39 @@ QString const& findFieldsJs()
     const labelTextFor = (el) => {
       let txt = '';
       try {
-        const root = el.getRootNode();
-        if (el.labels && el.labels.length) {
-          for (const lb of el.labels) txt += ' ' + (lb.textContent || '');
+        const root = __S.call(el,'getRootNode');
+        if (__S.get(el,'labels') && __S.get(el,'labels').length) {
+          for (const lb of __S.get(el,'labels')) txt += ' ' + (__S.get(lb,'textContent') || '');
         } else {
-          const parentLabel = el.closest('label');
-          if (parentLabel) txt += ' ' + (parentLabel.textContent || '');
-          if (el.id) {
-            const byFor = __S.call(root,'querySelector','label[for="' + CSS.escape(el.id) + '"]');
-            if (byFor) txt += ' ' + (byFor.textContent || '');
+          const parentLabel = __S.call(el,'closest','label');
+          if (parentLabel) txt += ' ' + (__S.get(parentLabel,'textContent') || '');
+          if (__S.get(el,'id')) {
+            const byFor = __S.call(root,'querySelector','label[for="' + CSS.escape(__S.get(el,'id')) + '"]');
+            if (byFor) txt += ' ' + (__S.get(byFor,'textContent') || '');
           }
         }
-        for (const id of (el.getAttribute('aria-labelledby') || '').split(/\s+/)) {
+        for (const id of (__S.call(el,'getAttribute','aria-labelledby') || '').split(/\s+/)) {
           const ref = id ? __S.byId(root,id) : null;
           if (ref) txt += ' ' + (__S.get(ref,'textContent') || '');
         }
       } catch (_) {}
       return txt;
     };
-    const wordsOf = (el) => (String(el.name || '') + ' ' + String(el.id || '') + ' ' + String(el.placeholder || '') + ' ' + String(el.getAttribute('aria-label') || '') + ' ' + labelTextFor(el)).toLowerCase();
-    const autocompleteOf = (el) => String(el.getAttribute('autocomplete') || '').toLowerCase();
-    const isPassword = (el) => String(el.type || '').toLowerCase() === 'password' || autocompleteOf(el).includes('password');
+    const wordsOf = (el) => (String(__S.get(el,'name') || '') + ' ' + String(__S.get(el,'id') || '') + ' ' + String(__S.get(el,'placeholder') || '') + ' ' + String(__S.call(el,'getAttribute','aria-label') || '') + ' ' + labelTextFor(el)).toLowerCase();
+    const autocompleteOf = (el) => String(__S.call(el,'getAttribute','autocomplete') || '').toLowerCase();
+    const isPassword = (el) => String(__S.get(el,'type') || '').toLowerCase() === 'password' || autocompleteOf(el).includes('password');
     // What a field is for: username, password, otp or nothing. A nameless text field ("weak") counts as the username
     // only where there is a password field too.
     const NOTHING = { kind: '', strong: false };
     const classify = (el, hasPassword) => {
       if (!isInput(el)) return NOTHING;
-      const t = String(el.type || 'text').toLowerCase();
+      const t = String(__S.get(el,'type') || 'text').toLowerCase();
       if (SKIP_TYPES.has(t)) return NOTHING;
       const ac = autocompleteOf(el);
-      const role = String(el.getAttribute('role') || '').toLowerCase();
+      const role = String(__S.call(el,'getAttribute','role') || '').toLowerCase();
       const meta = wordsOf(el);
-      const maxLen = typeof el.maxLength === 'number' ? el.maxLength : -1;
-      const im = String(el.inputMode || el.getAttribute('inputmode') || '').toLowerCase();
+      const maxLen = typeof __S.get(el,'maxLength') === 'number' ? __S.get(el,'maxLength') : -1;
+      const im = String(__S.get(el,'inputMode') || __S.call(el,'getAttribute','inputmode') || '').toLowerCase();
       if (ac.includes('one-time-code') || ((t === 'text' || t === 'tel' || t === 'number') && (/(^|[\s_-])(otp|totp|2fa|mfa|passcode|auth.?code|verif.*code|one.?time)/.test(meta) || ((maxLen === 6 || maxLen === 8) && im === 'numeric')))) return { kind: 'otp', strong: true };
       if (t === 'password' || ac.includes('current-password') || ac.includes('new-password')) return { kind: 'password', strong: true };
       if (t === 'email' || ac.includes('username') || ac.includes('email')) return { kind: 'username', strong: true };
@@ -191,7 +191,7 @@ QString const& findFieldsJs()
         return !!at && isIt(at);
       });
     };
-    const isSeen = el => !isSeeThrough(el) && isOnTop(el.getBoundingClientRect(), at =>
+    const isSeen = el => !isSeeThrough(el) && isOnTop(__S.call(el,'getBoundingClientRect'), at =>
       at === el || (__S.get(at,'localName') === 'label' && __S.get(at,'control') === el));
     // Surely part of a login box, where an email field alone may be a newsletter's.
     const isClear = (el) => {
@@ -207,10 +207,11 @@ QString const& findFieldsJs()
       const form = formOf(anchor);
       const members = all.filter((el) => el === anchor || formOf(el) === form);
       const hasPassword = members.some(isPassword);
-      const chain = [];
-      if (!form) { for (let n = anchor; n; n = parentOf(n)) chain.push(n); }
+      const chain = !form ? chainOf(anchor) : [];
       const distance = (el) => {
-        for (let n = el; n && !form; n = parentOf(n)) { const i = chain.indexOf(n); if (i >= 0) return i; }
+        if (!form) {
+          for (const n of chainOf(el)) { const i = chain.indexOf(n); if (i >= 0) return i; }
+        }
         return 0;
       };
       const box = { username: null, password: null, otp: null };
@@ -280,11 +281,11 @@ QString searchScript(QString const& mode)
       if (box) { target = targetOf(box); kind = kindIn(box, target); }
     }
     if (!target) {
-      const readOnly = inputs.some((el) => el.readOnly && !el.disabled && classify(el, false).strong && isShown(el));
+      const readOnly = inputs.some((el) => __S.get(el,'readOnly') && !__S.get(el,'disabled') && classify(el, false).strong && isShown(el));
       return { found: false, readOnly };
     }
     globalThis.ravelLoginField = new WeakRef(target);
-    const r = target.getBoundingClientRect();
+    const r = __S.call(target,'getBoundingClientRect');
     return { found: true, kind, focused: target === active, seen: isSeen(target), clear: !!box.password || isClear(target), x: r.left, y: r.top, width: r.width, height: r.height,
              username: !!box.username, password: !!box.password, otp: !!box.otp };
   } catch (_) { return { failed: true }; }
@@ -298,7 +299,7 @@ QString fieldPlaceScript()
     const all = collectInputs(true).filter(isUsable);
     const target = fieldNow(all) || targetOf(firstBox(all));
     if (!target) return { found: false };
-    const r = target.getBoundingClientRect();
+    const r = __S.call(target,'getBoundingClientRect');
     return { found: true, seen: isSeen(target), x: r.left, y: r.top, width: r.width, height: r.height };
   } catch (_) { return { failed: true }; }
 })())JS");
@@ -316,12 +317,12 @@ QString frameSightScript(QJsonObject const& asked)
     const px = (length) => parseFloat(length) || 0;
     // The frame's viewport: its content box. Its size is told as it is before any transform, its corner after.
     const placeOf = (el) => {
-      const r = el.getBoundingClientRect();
+      const r = __S.call(el,'getBoundingClientRect');
       const cs = window.getComputedStyle(el);
-      const sx = el.offsetWidth ? r.width / el.offsetWidth : 1;
-      const sy = el.offsetHeight ? r.height / el.offsetHeight : 1;
-      return { sx, sy, left: r.left + sx * (el.clientLeft + px(cs.paddingLeft)), top: r.top + sy * (el.clientTop + px(cs.paddingTop)),
-               width: el.clientWidth - px(cs.paddingLeft) - px(cs.paddingRight), height: el.clientHeight - px(cs.paddingTop) - px(cs.paddingBottom) };
+      const sx = __S.get(el,'offsetWidth') ? r.width / __S.get(el,'offsetWidth') : 1;
+      const sy = __S.get(el,'offsetHeight') ? r.height / __S.get(el,'offsetHeight') : 1;
+      return { sx, sy, left: r.left + sx * (__S.get(el,'clientLeft') + px(cs.paddingLeft)), top: r.top + sy * (__S.get(el,'clientTop') + px(cs.paddingTop)),
+               width: __S.get(el,'clientWidth') - px(cs.paddingLeft) - px(cs.paddingRight), height: __S.get(el,'clientHeight') - px(cs.paddingTop) - px(cs.paddingBottom) };
     };
     const isThere = (el) => {
       const at = placeOf(el);
@@ -441,7 +442,7 @@ struct FrameAnswer {
 
 // Runs `script` in the frame's document, and in no other: if the frame shows another one by then, nothing runs.
 // `script` is wiped.
-void runInFrame(RavelPageView& view, LoginFrame const& frame, QString& script, std::function<void(FrameAnswer)> done)
+void runInFrame(RavelPageView& view, LoginFrame const& frame, QString& script, std::function<void(FrameAnswer)> done, bool boost = false)
 {
     QByteArray utf8 = script.toUtf8();
     secureWipeQString(script);
@@ -457,7 +458,7 @@ void runInFrame(RavelPageView& view, LoginFrame const& frame, QString& script, s
     using namespace Web::WebExtensions;
     ContentInjection injection {
         .kind = ContentInjectionKind::Script,
-        .extension_uuid = "ravel-autofill"_string,
+        .extension_uuid = boost ? "ravel-boost"_string : "ravel-autofill"_string,
         // Extensions count from 1.
         .extension_load_serial = 0,
         .api_bootstrap_json = "{}"_string,
@@ -465,7 +466,7 @@ void runInFrame(RavelPageView& view, LoginFrame const& frame, QString& script, s
         .run_at = ContentInjectionTime::DocumentStart,
     };
     // A user script's world has nothing of an extension's in it.
-    injection.files.append({ .url = "ravel-autofill:/"_string, .source = source.release_value(), .world = ContentScriptWorld::UserScript });
+    injection.files.append({ .url = boost ? "ravel-boost:/"_string : "ravel-autofill:/"_string, .source = source.release_value(), .world = ContentScriptWorld::UserScript });
     page->async_inject_extension_content(frame.navigable, frame.document, injection, [done = std::move(done)](IPC::ReplyOr<Messages::WebContentServer::InjectExtensionContentResponse> response) {
         FrameAnswer answer;
         if (!response.is_error() && response.value().outcome() == ContentInjectionOutcome::Done) {
@@ -931,8 +932,8 @@ QString RavelWebViewItem::buildSafeFillScript(
     const setNative = (el, val) => {
       if (!el || typeof val !== 'string' || val.length === 0 || !isUsable(el) || !isSeen(el) || !safeAction(el)) return false;
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, val);
-      el.dispatchEvent(new Event('input', { bubbles: true, cancelable: true }));
-      el.dispatchEvent(new Event('change', { bubbles: true, cancelable: true }));
+      __S.call(el,'dispatchEvent',new Event('input', { bubbles: true, cancelable: true }));
+      __S.call(el,'dispatchEvent',new Event('change', { bubbles: true, cancelable: true }));
       return true;
     };
     const all = collectInputs(true).filter(isUsable);
@@ -956,6 +957,21 @@ QString RavelWebViewItem::buildSafeFillScript(
     script.append(QStringLiteral("(() => { try { const p = ")).append(json.data(), cursor - json.data()).append(suffix);
     json.wipe();
     return script;
+}
+
+void RavelWebViewItem::runBoostScript(QString script)
+{
+    if (!m_pageView || !m_pageView->has_traversable() || hasCertificateWarning())
+        return;
+    auto const& traversable = m_pageView->traversable();
+    auto const& document = traversable.active_document();
+    if (document.origin().is_opaque() || !CredentialMatcher::originsMatchExactly(
+            qstring_from_ak_string(document.origin().serialize()), m_url))
+        return;
+    LoginFrame frame;
+    frame.navigable = traversable.id();
+    frame.document = traversable.active_document().id();
+    runInFrame(*m_pageView, frame, script, [](FrameAnswer const&) {}, true);
 }
 
 bool RavelWebViewItem::hasCertificateWarning() const

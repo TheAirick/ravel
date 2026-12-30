@@ -193,7 +193,7 @@ bool runVerifyRicingOnboarding(VerifyContext& ctx)
                     QStringLiteral("init=%1 hot=%2 disabled=%3 unboosted=%4").arg(bgInitial, bgHotReload, afterDisable, unboostedState));
 
                 // Check 2: Boost JS opt-in & scheme safety
-                writeTextFile(jsPath, "window.__ravelBoostJsRuns = (window.__ravelBoostJsRuns || 0) + 1;\n");
+                writeTextFile(jsPath, "window.__ravelBoostJsRuns = 1; document.body.dataset.runs = String(Number(document.body.dataset.runs || 0) + 1);\n");
                 boostsMgr->reload();
                 bool const allowJsDefaultFalse = !config->boostsAllowJs();
 
@@ -207,9 +207,10 @@ bool runVerifyRicingOnboarding(VerifyContext& ctx)
                 waitUntil([]() { return false; }, 150);
                 QString const jsCountWhenOff = evalJsSync(
                     boostView,
-                    QStringLiteral("String(window.__ravelBoostJsRuns || 0)"));
+                    QStringLiteral("String(window.__ravelBoostJsRuns ? -1 : (document.body.dataset.runs || 0))"));
 
                 // Enable allow_js=true -> reload -> JS runs once on http://
+                boostsMgr->confirmScripts(boostsMgr->scriptDomains(), boostsMgr->scriptRevision());
                 config->setBoostsAllowJs(true);
                 quint64 const genBeforeOn = boostView ? boostView->navigationGeneration() : 0;
                 if (boostView)
@@ -221,7 +222,7 @@ bool runVerifyRicingOnboarding(VerifyContext& ctx)
                 bool const jsRanOnce = waitUntil([&]() {
                     jsCountWhenOn = evalJsSync(
                         boostView,
-                        QStringLiteral("String(window.__ravelBoostJsRuns || 0)"),
+                        QStringLiteral("String(window.__ravelBoostJsRuns ? -1 : (document.body.dataset.runs || 0))"),
                         1500);
                     return jsCountWhenOn == QStringLiteral("1");
                 }, 4000);

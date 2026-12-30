@@ -1,3 +1,5 @@
+#include "config/LocalTrustStore.h"
+#include <QScopeGuard>
 #include "config/ChromeResolver.h"
 #include "config/FallbackLauncher.h"
 #include "config/RavelConfig.h"
@@ -808,6 +810,9 @@ family = "Inter Variable"
         check(cfg.sidebarWidth() == 308 && cfg.darkMode(),
             "loadFromPaths falls back cleanly to defaults when files are absent");
 
+        auto const configHome = qgetenv("XDG_CONFIG_HOME");
+        auto restoreConfigHome = qScopeGuard([&] { qputenv("XDG_CONFIG_HOME", configHome); });
+        qputenv("XDG_CONFIG_HOME", tempDir.path().toUtf8());
         QString const includedTheme = tempDir.filePath(QStringLiteral("palette.toml"));
         {
             QFile f(includedTheme);
@@ -827,6 +832,7 @@ family = "Inter Variable"
 
     // Verify shared config fixtures match Rust ravel-ipc schema and validation bounds 100%.
     QString const fixturesDir = QStringLiteral(RAVEL_REPO_ROOT_DIR "/tests/fixtures");
+    Ravel::LocalTrustStore::approve("commands", "fallback.browser", {}, Ravel::LocalTrustStore::digest("firefox"));
     cfg.loadFromPaths(fixturesDir + QStringLiteral("/config-valid.toml"), QString(), false);
     check(cfg.lastConfigValid(), "shared config-valid.toml passes RavelConfig validation");
     check(cfg.chromeMode() == QStringLiteral("sidebar"), "shared fixture parses [chrome] mode");
@@ -1782,17 +1788,22 @@ void test_chrome_resolver()
         if (f.open(QIODevice::WriteOnly | QIODevice::Text))
             f.write("import QtQuick\nItem { property string url: \"\" }\n");
     }
+    auto approve = [&](QString const& slot, QString const& path) {
+        auto const file = Ravel::LocalTrustStore::read(path, 256 * 1024, tempDir.path());
+        Ravel::LocalTrustStore::approve("chrome_qml", slot, path, Ravel::LocalTrustStore::digest(file.rawBytes));
+    };
+    check(!resolver.hasValidOverride("UrlPill"), "Unapproved overrides stay off");
+    approve("UrlPill", validOverridePath);
     int const genBeforeValid = resolver.reloadGeneration();
     int const slotGenBefore = resolver.slotGeneration(QStringLiteral("UrlPill"));
     int const canvasGenBefore = resolver.slotGeneration(QStringLiteral("WebCanvasFrame"));
     resolver.reload();
 
     QUrl const validResolved = resolver.resolveComponent(QStringLiteral("UrlPill"));
-    check(validResolved.isLocalFile()
-            && validResolved.toLocalFile() == validOverridePath
+    check(validResolved == QUrl("qrc:/ravel-chrome/override/UrlPill.qml")
             && resolver.hasValidOverride(QStringLiteral("UrlPill"))
             && receivedErrors.isEmpty(),
-        "ChromeResolver resolves valid custom QML override to user file URL");
+        "ChromeResolver resolves approved QML using an isolated URL");
     check(resolver.reloadGeneration() == genBeforeValid + 1
             && resolver.slotGeneration(QStringLiteral("UrlPill")) == slotGenBefore + 1
             && resolver.slotGeneration(QStringLiteral("WebCanvasFrame")) == canvasGenBefore,
@@ -1807,6 +1818,7 @@ void test_chrome_resolver()
     }
     resolver.reload();
 
+    approve("TabRow", brokenOverridePath);
     QUrl const brokenResolved = resolver.resolveComponent(QStringLiteral("TabRow"));
     check(brokenResolved == QUrl(QStringLiteral("qrc:/qt/qml/Ravel/Shell/components/TabRow.qml"))
             && !resolver.hasValidOverride(QStringLiteral("TabRow")),
@@ -4573,6 +4585,9 @@ auto_redirect = false
 
     // 2. Include cycle protection & live QFileSystemWatcher atomic hot-reload (preserving previous valid config on error!).
     QTemporaryDir tempDir;
+    auto const configHome = qgetenv("XDG_CONFIG_HOME");
+    auto restoreConfigHome = qScopeGuard([&] { qputenv("XDG_CONFIG_HOME", configHome); });
+    qputenv("XDG_CONFIG_HOME", tempDir.path().toUtf8());
     check(tempDir.isValid(), "RAV-6: created temp dir for dotfiles hot-reload tests");
     if (tempDir.isValid()) {
         auto atomicWrite = [](QString const& path, QByteArray const& bytes) {
@@ -4905,14 +4920,19 @@ auto_redirect = false
             "RAV-6: auto-redirect leaves active Ravel tab untouched");
 
         // Auto-redirect via middle-click openUrlFromSource -> preserves fromNewTab=true, sourceTabId, activate=false!
-        int const midResult = tabMgr.openUrlFromSource(QStringLiteral("https://netflix.com/watch/99"), false, tabId);
+        QString const next = QStringLiteral("https://netflix.com/watch/99");
+        check(!launcher->tryAutoRedirect(next, true, tabId, false, false, true), "Repeat auto-redirect waits for cooldown");
+        int const other = tabMgr.createTab(QStringLiteral("https://example.org"), false);
+        check(!launcher->tryAutoRedirect(next, true, other, false, false, false), "No redirect without user activation");
+        check(!launcher->tryAutoRedirect(next, true, other, false, true, true), "No redirect from a private tab");
+        int const midResult = tabMgr.openUrlFromSource(next, false, other, false, true);
         check(midResult == -1
                 && launchedHost == QStringLiteral("netflix.com")
                 && launchedAuto
                 && launchedFromNewTab
-                && launchedSourceTabId == tabId
+                && launchedSourceTabId == other
                 && !launchedActivate
-                && tabMgr.rowCount() == 1
+                && tabMgr.rowCount() == 2
                 && tabMgr.activeUrl() == QStringLiteral("https://example.com"),
             "RAV-6: middle-click auto-redirect preserves new-tab origin metadata and leaves active tab untouched");
 
@@ -15759,6 +15779,10 @@ static void testResourceLimits()
 
 int main(int argc, char* argv[])
 {
+    QTemporaryDir trustHome;
+    if (!trustHome.isValid())
+        return 2;
+    qputenv("XDG_STATE_HOME", QFile::encodeName(trustHome.path()));
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QGuiApplication app(argc, argv);
 

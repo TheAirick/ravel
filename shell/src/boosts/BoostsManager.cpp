@@ -1,3 +1,4 @@
+#include "config/LocalTrustStore.h"
 #include "boosts/BoostsManager.h"
 #include "config/HostEnvironment.h"
 #include "config/PrivateFolders.h"
@@ -458,24 +459,21 @@ QVariantMap BoostsManager::createStarterBoost(QString const& rawDomain)
             result.insert(QStringLiteral("error"), QStringLiteral("Could not create boosts folder."));
             return result;
         }
-        ::chmod(QFile::encodeName(dirPath).constData(), 0700);
+
     }
 
     QString const filePath = dir.filePath(domain + QStringLiteral(".css"));
     bool created = false;
+    if (QFileInfo(filePath).isSymLink()) {
+        result.insert("error", tr("Choose a regular boost file."));
+        return result;
+    }
     if (!QFileInfo::exists(filePath)) {
-        QSaveFile sf(filePath);
-        if (!sf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-            result.insert(QStringLiteral("error"), QStringLiteral("Could not create boost file."));
+        created = SafeStateFile::write(filePath, starterBoostTemplate(domain).toUtf8(), true);
+        if (!created) {
+            result.insert("error", tr("Could not create boost file."));
             return result;
         }
-        QByteArray const bytes = starterBoostTemplate(domain).toUtf8();
-        if (sf.write(bytes) != bytes.size() || !sf.commit()) {
-            result.insert(QStringLiteral("error"), QStringLiteral("Could not write boost file."));
-            return result;
-        }
-        ::chmod(QFile::encodeName(filePath).constData(), 0600);
-        created = true;
     }
 
     reload();
@@ -523,7 +521,7 @@ bool BoostsManager::openBoostsFolder()
     QString const dirPath = boostsDirPath();
     if (!makePrivateFolder(dirPath))
         return false;
-    ::chmod(QFile::encodeName(dirPath).constData(), 0700);
+
 
     if (m_openFolderHook)
         return m_openFolderHook(dirPath);
@@ -544,6 +542,7 @@ void BoostsManager::reload()
 
 void BoostsManager::loadFromDisk()
 {
+    ++m_scriptRevision;
     m_boosts.clear();
     m_watchedFilePaths.clear();
 
@@ -563,8 +562,7 @@ void BoostsManager::loadFromDisk()
             continue;
 
         QString const absPath = info.absoluteFilePath();
-        // SafeFileRead follows normal symlinks (NixOS/dotfiles) while checking S_ISREG and 256 KiB cap.
-        ReadFileResult const read = readRegularFileUtf8(absPath, kMaxBoostFileBytes);
+        auto const read = LocalTrustStore::read(absPath, kMaxBoostFileBytes, dirPath);
         if (read.status != ReadFileStatus::Ok)
             continue;
 
@@ -577,6 +575,9 @@ void BoostsManager::loadFromDisk()
             slot.hasJs = true;
             slot.jsContent = read.content;
             slot.jsPath = absPath;
+            slot.jsHash = LocalTrustStore::digest(read.rawBytes);
+            LocalTrustStore::check("boosts_js", domain, absPath, slot.jsHash,
+                tr("Allow %1 to run on %2 and its subdomains. Review the script first.").arg(absPath, domain));
         }
         m_watchedFilePaths.append(absPath);
     }
@@ -622,6 +623,28 @@ QString BoostsManager::combinedJsForUrl(QString const& rawUrl) const
     return combinedForUrl(rawUrl, BoostKind::Js);
 }
 
+QStringList BoostsManager::scriptDomains() const
+{
+    QStringList domains;
+    for (auto it = m_boosts.cbegin(); it != m_boosts.cend(); ++it) {
+        if (it->hasJs)
+            domains.append(it.key());
+    }
+    return domains;
+}
+
+bool BoostsManager::confirmScripts(QStringList const& domains, int revision)
+{
+    if (revision != m_scriptRevision || domains != scriptDomains())
+        return false;
+    for (auto const& domain : domains) {
+        auto const& boost = m_boosts.value(domain);
+        if (!LocalTrustStore::approve("boosts_js", domain, boost.jsPath, boost.jsHash))
+            return false;
+    }
+    return true;
+}
+
 QString BoostsManager::combinedForUrl(QString const& rawUrl, BoostKind kind) const
 {
     bool const js = kind == BoostKind::Js;
@@ -633,6 +656,8 @@ QString BoostsManager::combinedForUrl(QString const& rawUrl, BoostKind kind) con
     if (!isWebBoostEligibleUrl(rawUrl, &host))
         return {};
 
+    if (QUrl(rawUrl).scheme() != "https" && !(m_boostsDirOverride && host == "127.0.0.1"))
+        return {};
     QStringList const domains = matchingDomainsForHost(host);
     QStringList parts;
     for (QString const& dom : domains) {
@@ -641,7 +666,15 @@ QString BoostsManager::combinedForUrl(QString const& rawUrl, BoostKind kind) con
         auto const it = m_boosts.constFind(dom);
         if (it == m_boosts.constEnd() || !(js ? it->hasJs : it->hasCss))
             continue;
-        QString const& content = js ? it->jsContent : it->cssContent;
+        if (js) {
+            auto const current = LocalTrustStore::read(it->jsPath, kMaxBoostFileBytes, boostsDirPath());
+            if (current.status != ReadFileStatus::Ok || LocalTrustStore::digest(current.rawBytes) != it->jsHash
+                || !LocalTrustStore::approved("boosts_js", dom, it->jsPath, it->jsHash))
+                continue;
+            parts.append(current.content);
+            continue;
+        }
+        QString const& content = it->cssContent;
         if (!content.isEmpty())
             parts.append(content);
     }
@@ -664,7 +697,7 @@ void BoostsManager::applyCssToView(RavelWebViewItem* view)
     } else {
         m_viewsWithBoostCss.insert(view);
     }
-    view->runJavaScript(buildCssInjectionScript(css));
+    view->runBoostScript(buildCssInjectionScript(css));
 }
 
 void BoostsManager::applyBoostsOnLoadFinished(RavelWebViewItem* view, QString const& loadedUrl)
@@ -682,9 +715,9 @@ void BoostsManager::applyBoostsOnLoadFinished(RavelWebViewItem* view, QString co
     QString const css = combinedCssForUrl(effectiveUrl);
     if (!css.isEmpty()) {
         m_viewsWithBoostCss.insert(view);
-        view->runJavaScript(buildCssInjectionScript(css));
+        view->runBoostScript(buildCssInjectionScript(css));
     } else if (m_viewsWithBoostCss.remove(view)) {
-        view->runJavaScript(buildCssInjectionScript(css));
+        view->runBoostScript(buildCssInjectionScript(css));
     }
 
     QString const js = combinedJsForUrl(effectiveUrl);
@@ -693,7 +726,7 @@ void BoostsManager::applyBoostsOnLoadFinished(RavelWebViewItem* view, QString co
         auto const prevIt = m_jsAppliedGeneration.constFind(view);
         if (prevIt == m_jsAppliedGeneration.constEnd() || prevIt.value() != navGen) {
             m_jsAppliedGeneration.insert(view, navGen);
-            view->runJavaScript(buildJsInjectionScript(js));
+            view->runBoostScript(buildJsInjectionScript(js));
         }
     }
 }

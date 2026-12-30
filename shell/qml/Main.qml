@@ -231,7 +231,7 @@ Window {
             fallbackToast.showToast(qsTr("No web page open to launch in fallback browser."), false, "", "")
             return false
         }
-        return FallbackLauncher.openInFallback(activeUrl)
+        return FallbackLauncher.openInFallback(activeUrl, tabManager.isActiveContextSandboxed())
     }
 
     function triggerAutofill() {
@@ -1106,7 +1106,25 @@ Window {
             actionToast.pendingSecondaryAction = ""
             actionToast.showToast(tabManager.sessionNotice, true, "", "", "info")
             tabManager.clearSessionNotice()
+        } else {
+            root.showLocalReviews()
         }
+    }
+
+    property string lastLocalReview: ""
+    function showLocalReviews() {
+        const pending = RavelConfig.localReviews()
+        const signature = pending.map(item => item.token).join(",")
+        if (signature === root.lastLocalReview)
+            return
+        root.lastLocalReview = signature
+        if (pending.length === 0)
+            return
+        const first = pending[0]
+        const message = first.notice ? first.text : qsTr("Changes from your settings files need approval before they can run.")
+        actionToast.pendingPrimaryAction = "open-rules"
+        actionToast.pendingSecondaryAction = ""
+        actionToast.showToast(message, true, qsTr("Review"), "", "info")
     }
 
     PipWindow {
@@ -1520,7 +1538,7 @@ Window {
             anchors.fill: parent
             z: 20
             asynchronous: false
-            source: Chrome.resolveComponent("ChromeHost")
+            sourceComponent: Chrome.loadComponent("ChromeHost")
 
             onLoaded: {
                 if (!item)
@@ -1580,8 +1598,8 @@ Window {
             var nextGen = Chrome.slotGeneration("ChromeHost")
             if (nextGen !== root.trackedChromeHostGen) {
                 root.trackedChromeHostGen = nextGen
-                chromeHostLoader.source = ""
-                chromeHostLoader.source = Chrome.resolveComponent("ChromeHost")
+                chromeHostLoader.sourceComponent = null
+                chromeHostLoader.sourceComponent = Chrome.loadComponent("ChromeHost")
             }
         }
         function onErrorOccurred(message) {
@@ -1591,6 +1609,7 @@ Window {
 
     Connections {
         target: RavelConfig
+        function onConfigChanged() { Qt.callLater(root.showLocalReviews) }
         function onConfigReloadWarning(message) {
             chromeToast.showMessage(message)
         }

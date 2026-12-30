@@ -73,6 +73,10 @@ public:
     Q_INVOKABLE bool openBoostFile(QString const& domain);
     Q_INVOKABLE bool openBoostsFolder();
     Q_INVOKABLE void reload();
+    Q_INVOKABLE QStringList scriptDomains() const;
+    Q_INVOKABLE bool confirmScripts(QStringList const& domains, int revision);
+    Q_PROPERTY(int scriptRevision READ scriptRevision NOTIFY boostsChanged)
+    int scriptRevision() const { return m_scriptRevision; }
 
     QString combinedCssForUrl(QString const& rawUrl) const;
     QString combinedJsForUrl(QString const& rawUrl) const;
@@ -100,6 +104,7 @@ private:
         QString jsContent;
         QString cssPath;
         QString jsPath;
+        QByteArray jsHash;
     };
 
     RavelConfig* effectiveConfig() const;
@@ -108,6 +113,7 @@ private:
     void loadFromDisk();
     void updateFileWatchers();
 
+    int m_scriptRevision { 0 };
     QMap<QString, DomainBoostFiles> m_boosts;
     QStringList m_watchedFilePaths;
     QString m_folderAboveBoosts; // watched for boosts/, or a folder above it, to appear

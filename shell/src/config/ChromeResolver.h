@@ -6,6 +6,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QQmlEngine>
+#include <QQmlComponent>
 #include <QString>
 #include <QStringList>
 #include <QTimer>
@@ -28,7 +29,7 @@ class ChromeResolver : public QObject {
     Q_PROPERTY(QString overrideDir READ overrideDir CONSTANT)
 
 public:
-    explicit ChromeResolver(bool autoWatch = true, QObject* parent = nullptr);
+    explicit ChromeResolver(bool autoWatch, QObject* parent = nullptr);
     ~ChromeResolver() override = default;
 
     static ChromeResolver* instance();
@@ -46,6 +47,7 @@ public:
     QString lastError() const { return m_lastError; }
     QString overrideDir() const { return m_overrideDir; }
 
+    Q_INVOKABLE QQmlComponent* loadComponent(QString const& slotName);
     Q_INVOKABLE QUrl resolveComponent(QString const& slotName);
     Q_INVOKABLE QUrl component(QString const& slotName) { return resolveComponent(slotName); }
     Q_INVOKABLE bool hasValidOverride(QString const& slotName);
@@ -61,6 +63,7 @@ private:
     QUrl builtinUrlForSlot(QString const& slotName) const;
     QString overridePathForSlot(QString const& slotName) const;
     QByteArray readSlotFingerprint(QString const& slotName) const;
+    void clearCache();
     void scheduleReload();
     void updateWatchers();
 
@@ -77,6 +80,7 @@ private:
     struct CachedResolution {
         QUrl url;
         bool isOverride { false };
+        QPointer<QQmlComponent> compiled {};
     };
     QHash<QString, CachedResolution> m_cache;
     QHash<QString, QByteArray> m_slotFingerprints;

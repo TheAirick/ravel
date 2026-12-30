@@ -157,8 +157,8 @@ void testBoostsManagerLoadingCapSymlinksAndStarterCreation()
 
     // Oversized excluded, symlink included
     QString const linkedCss = mgr.combinedCssForUrl(QStringLiteral("https://linked.example.org/"));
-    expect(linkedCss.contains(QStringLiteral("background: green")),
-        QStringLiteral("dotfiles symlink boost loaded cleanly"));
+    expect(linkedCss.isEmpty(),
+        QStringLiteral("symlinked boost outside the directory refused"));
     expect(mgr.combinedCssForUrl(QStringLiteral("https://oversized.com/")).isEmpty(),
         QStringLiteral("oversized >256 KiB boost rejected"));
 
@@ -181,6 +181,8 @@ void testBoostsManagerLoadingCapSymlinksAndStarterCreation()
     expect(mgr.combinedJsForUrl(QStringLiteral("https://example.com/")).isEmpty(),
         QStringLiteral("JS boost blocked while allow_js=false"));
     cfg.setBoostsAllowJs(true);
+    expect(mgr.combinedJsForUrl("https://example.com/").isEmpty(), QStringLiteral("JS requires content approval"));
+    expect(mgr.confirmScripts(mgr.scriptDomains(), mgr.scriptRevision()), QStringLiteral("approve reviewed JS"));
     expect(mgr.combinedJsForUrl(QStringLiteral("https://example.com/")).contains(QStringLiteral("__boostJs")),
         QStringLiteral("JS boost enabled when allow_js=true on https://"));
     expect(mgr.combinedJsForUrl(QStringLiteral("ravel://settings")).isEmpty(),
@@ -518,6 +520,10 @@ void testOnboardingPersistenceAndReadOnlyConfig()
 
 int main(int argc, char* argv[])
 {
+    QTemporaryDir trustHome;
+    if (!trustHome.isValid())
+        return 2;
+    qputenv("XDG_STATE_HOME", QFile::encodeName(trustHome.path()));
     QCoreApplication app(argc, argv);
 
     testBoostDomainValidationAndMatching();
