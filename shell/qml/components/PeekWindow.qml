@@ -1609,7 +1609,6 @@ Window {
                             font.pixelSize: 12
                             font.weight: peekWin.hostLabel.length > 0 ? Theme.fontWeightSemiBold : Theme.fontWeightRegular
                             font.hintingPreference: Font.PreferNoHinting
-                            textFormat: Text.PlainText
                             elide: Text.ElideLeft
                             Layout.maximumWidth: peekUrlPill.width * 0.48
                         }
@@ -1635,7 +1634,6 @@ Window {
                             font.pixelSize: 12
                             font.weight: Theme.fontWeightRegular
                             font.hintingPreference: Font.PreferNoHinting
-                            textFormat: Text.PlainText
                             elide: Text.ElideRight
                         }
 

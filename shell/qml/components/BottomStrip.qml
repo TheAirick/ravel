@@ -803,7 +803,6 @@ Item {
                                     font.pixelSize: Theme.fontSmall + 1
                                     font.weight: Theme.fontWeightMedium
                                     font.hintingPreference: Font.PreferNoHinting
-                                    textFormat: Text.PlainText
                                     elide: Text.ElideMiddle
                                 }
 
