@@ -246,14 +246,21 @@ int EventLoopImplementationQt::exec()
 size_t EventLoopImplementationQt::pump(PumpMode mode)
 {
     auto processed = Core::ThreadEventQueue::current().process();
-    auto const qt_mode = (mode == PumpMode::WaitForEvents)
+    // A pending Ladybird-side event (e.g. a deferred promise continuation from a fetch that
+    // completed on this thread) must not be left behind a Qt wait: drain what is available
+    // before sleeping, so the loop never starves with work already queued.
+    auto& queue = Core::ThreadEventQueue::current();
+    auto const qt_mode = (mode == PumpMode::WaitForEvents && queue.is_empty())
         ? QEventLoop::WaitForMoreEvents
         : QEventLoop::AllEvents;
     if (is_main_loop())
         QCoreApplication::processEvents(qt_mode);
     else
         m_event_loop->processEvents(qt_mode);
-    processed += Core::ThreadEventQueue::current().process();
+    processed += queue.process();
+    // Anything the Qt handling queued itself gets drained without going back to sleep.
+    while (!queue.is_empty())
+        processed += queue.process();
     return processed;
 }
 
@@ -280,7 +287,9 @@ void EventLoopImplementationQt::quit(int code)
 
 void EventLoopImplementationQt::wake()
 {
-    if (!is_main_loop() && m_event_dispatcher)
+    // A posted Ladybird event must wake the loop regardless of which loop posted it: the
+    // main loop's Qt wait otherwise sleeps past queued work with no Qt event to end it.
+    if (m_event_dispatcher)
         m_event_dispatcher->wakeUp();
 }
 
