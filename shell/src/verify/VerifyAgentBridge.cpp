@@ -591,7 +591,10 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                 auto* agentPill = findVisualItem(webCanvas, QStringLiteral("agentControlPill_%1").arg(fullTabId));
                 auto* pauseBtn = findVisualItem(webCanvas, QStringLiteral("agentPauseButton_%1").arg(fullTabId));
                 auto* takeOverBtn = findVisualItem(webCanvas, QStringLiteral("agentTakeOverButton_%1").arg(fullTabId));
-                bool const rimAndPillVisible = agentRim && agentRim->isVisible()
+                auto* status = findVisualItem(webCanvas, QStringLiteral("agentStatusLabel_%1").arg(fullTabId));
+                bool const rimAndPillVisible = status && status->property("textFormat").toInt() == Qt::PlainText
+                    && status->property("text").toString().contains(tabMgr->workspaceNameForId(fullSpaceId) + QStringLiteral(" · Full/"))
+                    && agentRim && agentRim->isVisible()
                     && agentPill && agentPill->isVisible()
                     && pauseBtn && pauseBtn->isVisible()
                     && takeOverBtn && takeOverBtn->isVisible();

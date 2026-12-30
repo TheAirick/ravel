@@ -797,6 +797,11 @@ Item {
                     // 14px favicon (Ardia split pane metric, dimmed when pane is frozen/unloaded)
                     Item {
                         id: miniFavicon
+                        CaptureBadge {
+                            tabId: miniPill.tabId
+                            anchors.bottom: parent.bottom
+                            anchors.right: parent.right
+                        }
                         x: 6
                         width: 14
                         height: 14

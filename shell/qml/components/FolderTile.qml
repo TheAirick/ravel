@@ -519,6 +519,11 @@ Item {
         // Centered single 16x16 favicon block (plain tab, loaded stack, or narrow split, §3.3)
         Item {
             id: faviconBlock
+            CaptureBadge {
+                tabId: tile.tabId
+                anchors.bottom: parent.bottom
+                anchors.right: parent.right
+            }
             objectName: "folderTileFaviconBlock"
             visible: !tile.showStackSideBySide && !tile.showSplitSideBySide && !splitMap.visible
             width: Theme.favicon
@@ -602,6 +607,16 @@ Item {
             anchors.fill: parent
             panes: visible ? tile.splitPanes : []
             opacity: !tile.isLoaded ? 0.55 : 1.0
+        }
+
+        Row {
+            anchors.bottom: parent.bottom
+            anchors.horizontalCenter: parent.horizontalCenter
+            visible: tile.isSplit
+            Repeater {
+                model: tile.isSplit ? tile.splitPanes : []
+                CaptureBadge { tabId: Number(modelData.tabId) }
+            }
         }
 
         // Loaded Stack corner badge (20x20 hit zone, MicroFolderGlyph anchored right 6 / bottom 5, §3.3)

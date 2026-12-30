@@ -76,6 +76,11 @@ Item {
     // Single favicon (16x16 logical, 32x32 HiDPI sourceSize, letter fallback when not ready)
     Item {
         visible: !row.isStack
+        CaptureBadge {
+            tabId: row.tabId
+            anchors.bottom: parent.bottom
+            anchors.right: parent.right
+        }
         x: row.faviconX
         width: Theme.favicon
         height: Theme.favicon

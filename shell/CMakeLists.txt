@@ -278,7 +278,7 @@ set(_ravel_reader_js ReaderPalette.js)
 set(_ravel_settings_index_js SettingsIndex.js)
 set(_ravel_shortcuts_js SettingsShortcutCatalog.js)
 set(_ravel_sleep_js SleepMenu.js)
-set(_ravel_split_js SplitReorder.js SplitWords.js)
+set(_ravel_split_js SplitReorder.js SplitWords.js DisplayText.js)
 set(_ravel_start_js StartSuggestions.js)
 set(_ravel_tile_js TileReflow.js)
 
@@ -346,6 +346,7 @@ set(_ravel_page_components
     PageProblemCard.qml
     PageDropZone.qml
     PageQuestions.qml
+    CaptureBadge.qml
     PagerTabRow.qml
 )
 set(_ravel_palette_and_settings

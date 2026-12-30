@@ -150,12 +150,10 @@ PopoverCard {
 
     function _openInMainFromMini(url, foreground) {
         if (menu.mini.mainWindow && menu.mini.mainWindow.openUrlFromPeekInMainWindow) {
-            menu.mini.mainWindow.openUrlFromPeekInMainWindow(url)
+            menu.mini.mainWindow.openUrlFromPeekInMainWindow(url, menu.mini.activeSpaceId)
         } else if (menu.resolvedTabManager) {
-            if (foreground)
-                menu.resolvedTabManager.createTabInWorkspace(menu.mini.activeSpaceId, url, true)
-            else
-                menu.resolvedTabManager.openUrlFromSource(url, false, menu.resolvedTabManager.activeTabId, false)
+            if (menu.mini.activeSpaceId && menu.resolvedTabManager.workspaceNameForId(menu.mini.activeSpaceId))
+                menu.resolvedTabManager.createTabInWorkspace(menu.mini.activeSpaceId, url, foreground)
         }
     }
 
@@ -251,7 +249,7 @@ PopoverCard {
             if (menu.isMiniRavel)
                 _openInMainFromMini(linkUrl, false)
             else if (tm)
-                tm.openUrlFromSource(linkUrl, false, tabId, false)
+                tm.openUrlFromSource(linkUrl, false, effectiveTabId, false)
         } else if (actionId === "web:open-link-peek") {
             if (!menu.isMiniRavel && tm && isHttpUrl(linkUrl))
                 tm.openInPeekFromSource(linkUrl, false, effectiveTabId)
@@ -264,7 +262,7 @@ PopoverCard {
             if (menu.isMiniRavel)
                 _openInMainFromMini(imageUrl, false)
             else if (tm)
-                tm.openUrlFromSource(imageUrl, false, tabId, false)
+                tm.openUrlFromSource(imageUrl, false, effectiveTabId, false)
         } else if (actionId === "web:copy-image") {
             if (view && view.copyContextMenuImage) {
                 view.copyContextMenuImage()

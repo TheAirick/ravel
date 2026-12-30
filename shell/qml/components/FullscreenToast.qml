@@ -7,6 +7,7 @@ import Ravel.Shell
 Item {
     id: toastRoot
 
+    property string originLabel: ""
     property bool showing: false
     readonly property string message: qsTr("Press Esc to exit full screen")
     readonly property int autoDismissMs: 2500
@@ -91,6 +92,18 @@ Item {
             anchors.centerIn: parent
             spacing: 6
 
+            Text {
+                objectName: "fullscreenOrigin"
+                visible: text.length > 0
+                Layout.maximumWidth: toastRoot.parent ? toastRoot.parent.width / 3 : 0
+                text: toastRoot.originLabel
+                textFormat: Text.PlainText
+                elide: Text.ElideLeft
+                color: Theme.iconOnMedia
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSmall
+                font.weight: Theme.fontWeightSemiBold
+            }
             Text {
                 text: qsTr("Press")
                 color: Qt.rgba(0.94, 0.96, 0.99, 0.92)

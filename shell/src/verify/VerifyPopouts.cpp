@@ -1,3 +1,4 @@
+#include "actions/ContextActionParser.h"
 #include "actions/ContextActionsManager.h"
 #include "boosts/BoostsManager.h"
 #include "config/RavelConfig.h"
@@ -56,7 +57,6 @@ bool runVerifyPopouts(VerifyContext& ctx)
 {
     QTimer::singleShot(150, ctx.app, [ctxPtr = &ctx]() {
         auto& ctx = *ctxPtr;
-        auto& app = *ctx.app;
         auto& engine = *ctx.engine;
         auto& qmlWarnings = *ctx.qmlWarnings;
         auto* config = ctx.config;
@@ -120,9 +120,14 @@ bool runVerifyPopouts(VerifyContext& ctx)
                         f.close();
                     }
                 }
+                ContextActionParser::allowLoopbackForTesting = true; // Only this gate’s local page.
                 actionsMgr->setActionsDirForTesting(actionsDir, /*watchDir=*/false);
                 QString lastActionSucceededId;
-                QObject::connect(actionsMgr, &Ravel::ContextActionsManager::actionSucceeded, &app,
+                QString lastActionError;
+                QObject actionGuard;
+                QObject::connect(actionsMgr, &Ravel::ContextActionsManager::actionFailed, &actionGuard,
+                    [&](QString const&, QString const&, QString const& message) { lastActionError = message; });
+                QObject::connect(actionsMgr, &Ravel::ContextActionsManager::actionSucceeded, &actionGuard,
                     [&](QString const& actionId, QString const&, QString const&) {
                         lastActionSucceededId = actionId;
                     });
@@ -177,6 +182,7 @@ bool runVerifyPopouts(VerifyContext& ctx)
 
                 qreal const step1IdleX = idleText ? idleText->mapToItem(urlPill, QPointF(0, 0)).x() : -1.0;
                 bool const step1Ok = pageLoaded && idleText && pathText && pillMore && pillActions
+                    && idleText->property("textFormat").toInt() == Qt::PlainText
                     && idleText->property("text").toString() == QStringLiteral("127.0.0.1")
                     && pathText->property("text").toString() == QStringLiteral("/popouts-page")
                     && qAbs(pillMore->opacity() - 1.0) < 0.05
@@ -445,8 +451,10 @@ bool runVerifyPopouts(VerifyContext& ctx)
                         && !siteControls->property("visible").toBool();
                 }, 1500);
                 reportStep(QStringLiteral("10.site-controls-send-to"), step10Ok,
-                    QStringLiteral("action='%1' cardVisible=%2")
-                        .arg(lastActionSucceededId).arg(siteControls->property("visible").toBool()));
+                    QStringLiteral("action='%1' cardVisible=%2 error='%3' actions=%4 loaded=%5")
+                        .arg(lastActionSucceededId).arg(siteControls->property("visible").toBool())
+                        .arg(lastActionError).arg(actionsMgr->customActions().size())
+                        .arg(actionsMgr->loadErrors().join(QLatin1Char(' '))));
 
                 // Step 11: Status pill ("Not Secure" on http, "Ravel Page" on ravel://settings with Zoom/Fallback disabled & Tools hidden)
                 waitMs(240);

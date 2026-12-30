@@ -2,6 +2,8 @@
 
 #include "engine/DmaBufTextureImporter.h"
 #include "engine/RavelWebViewItem.h"
+#include <LibWebView/ViewImplementation.h>
+#include "model/DownloadGuard.h"
 #include "ipc/ShellHandoff.h"
 #include "model/PeekGeometryStore.h"
 #include "model/TabManager.h"
@@ -248,6 +250,26 @@ struct VerifyPeekState final : std::enable_shared_from_this<VerifyPeekState> {
                         return;
                     }
 
+                    bool denied = false;
+                    peekView->pageViewPtr()->on_request_paste_confirmation([&](bool allowed) { denied = !allowed; });
+                    bool const covered = peekWin->property("pageCovered").toBool() && peekWin->property("pageInputBlocked").toBool();
+                    QMetaObject::invokeMethod(peekWin, "handleEscapeAction");
+                    if (!covered || !denied || !peekWin->isVisible() || peekView->pasteConfirmationPending()) {
+                        failPeek(QStringLiteral("Escape must deny paste and keep Mini Ravel open"));
+                        return;
+                    }
+                    auto* downloads = DownloadGuard::instance();
+                    for (int i = 0; i < 9; ++i)
+                        downloads->decideDownload(QStringLiteral("https://files.example/%1.zip").arg(i),
+                            QStringLiteral("%1.zip").arg(i), false, peekView->engineViewId(), true);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    bool const asked = peekWin->property("downloadPromptVisible").toBool()
+                        && peekWin->property("pageCovered").toBool();
+                    QMetaObject::invokeMethod(peekWin, "handleEscapeAction");
+                    if (!asked || downloads->promptCount(peekView) || !peekWin->isVisible()) {
+                        failPeek(QStringLiteral("Escape must block downloads and keep Mini Ravel open"));
+                        return;
+                    }
                     peekPresentationMode = peekView->presentationMode();
                     peekDmaBufImports = peekView->qtDmaBufImportCount();
                     peekVerifyStage = 2;

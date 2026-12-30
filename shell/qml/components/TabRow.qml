@@ -643,6 +643,11 @@ Item {
     // Standard single favicon (16x16 logical, 32x32 HiDPI sourceSize, dimmed when frozen/unloaded)
     Item {
         id: faviconSlot
+        CaptureBadge {
+            tabId: tabRow.tabId
+            anchors.bottom: parent.bottom
+            anchors.right: parent.right
+        }
         visible: !tabRow.isStack
         x: tabRow.faviconX
         width: Theme.favicon

@@ -597,6 +597,8 @@ struct RenderCheckState final : std::enable_shared_from_this<RenderCheckState> {
                             || std::abs(webCanvasItem->y()) >= 1.0
                             || std::abs(webCanvasItem->width() - static_cast<qreal>(rootWindow->width())) >= 1.0
                             || std::abs(webCanvasItem->height() - static_cast<qreal>(rootWindow->height())) >= 1.0
+                            || !webCanvasItem->property("externalOverlayOpen").toBool()
+                            || fsToastItem->property("originLabel").toString() != RavelConfig::urlDisplayParts(tabMgr->activeUrl()).value("host").toString()
                             || !fsToastItem->property("showing").toBool()
                             || fsToastItem->isEnabled()) {
                             failHtmlFs(QStringLiteral("fullscreen chrome/geometry/toast invariant failed on enter"));

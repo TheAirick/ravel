@@ -2448,6 +2448,15 @@ void SplitViewVerify::theQuestions(int a, int b, int c)
     tabs->activateTab(one);
     askPaste(one);
     look(QStringLiteral("the clipboard, in front"), paste, { one });
+    if (auto const* page = view(b) ? view(b)->pageViewPtr() : nullptr) {
+        page->on_activate_tab();
+        if (tabs->activeTabId() != one)
+            bad << QStringLiteral("a page took focus from the selected pane");
+    }
+    if (auto* window = canvas->window())
+        QMetaObject::invokeMethod(window, "handleEscapeAction");
+    look(QStringLiteral("Escape denies paste"), paste, {});
+    askPaste(one);
     tabs->activateTab(b);
     pump(200);
     look(QStringLiteral("the clipboard, another in front"), paste, { one });
@@ -2462,8 +2471,12 @@ void SplitViewVerify::theQuestions(int a, int b, int c)
     downloads->resetSitePermissions(site);
     askDownload(one, false);
     answer(one, "downloadPromptAllowButton");
+    look(QStringLiteral("a quick click cannot allow downloads"), files, { one });
+    pump(550);
+    answer(one, "downloadPromptAllowButton");
     look(QStringLiteral("files that couldn't be saved"), lost, { one });
     shot(QStringLiteral("question-lost-files"));
+    pump(550);
     answer(one, "downloadNoticeOkButton");
     look(QStringLiteral("files that couldn't be saved, answered"), lost, {});
     report(QStringLiteral("the clipboard, several downloads and lost files are asked over the page that asks, with another in front"), bad.isEmpty(), bad.join(QStringLiteral("; ")));

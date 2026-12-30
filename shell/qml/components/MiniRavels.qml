@@ -1,3 +1,4 @@
+import "DisplayText.js" as DisplayText
 import QtQuick
 import Ravel.Shell
 
@@ -156,7 +157,7 @@ Item {
         if (!row || !_settle(id))
             return ""
         var title = row.title.length > 40 ? row.title.slice(0, 39) + "\u2026" : row.title
-        return qsTr("%1 is the most at once, so \u201C%2\u201D is now a tab in %3").arg(tabManager.miniRavelLimit).arg(title).arg(row.spaceName)
+        return DisplayText.format(qsTr("%1 is the most at once, so \u201C%2\u201D is now a tab in %3"), tabManager.miniRavelLimit, title, row.spaceName)
     }
 
     function _settle(id): bool {
@@ -190,7 +191,7 @@ Item {
             return
         if (!mainWindow.visible)
             showMainWindow()
-        var where = names.map(function(name) { return qsTr("%1 in %2").arg(perSpace[name]).arg(name) }).join(", ")
+        var where = names.map(function(name) { return DisplayText.format(qsTr("%1 in %2"), perSpace[name], name) }).join(", ")
         _tell(fromWindow, (done === 1 ? qsTr("1 page opened as a tab") : qsTr("%1 pages opened as tabs").arg(done)) + ": " + where, 0)
     }
 
@@ -214,7 +215,7 @@ Item {
     function closeThese(ids, fromWindow) {
         var text = ""
         if (ids.length === 1 && keptIds.length === 0)
-            text = qsTr("Closed \u201C%1\u201D").arg(_row(ids[0]) ? _row(ids[0]).title : "")
+            text = DisplayText.format(qsTr("Closed \u201C%1\u201D"), _row(ids[0]) ? _row(ids[0]).title : "")
         else if (ids.length > 0)
             text = ids.length === 1 ? qsTr("Closed 1 page.") : qsTr("Closed %1 pages.").arg(ids.length)
         if (keptIds.length > 0) {

@@ -483,7 +483,7 @@ void runBeforeUnloadVerify(
     auto* stayBtn = findVisibleItem(window->contentItem(), QStringLiteral("beforeUnloadStayButton"));
     QString const msgText = msgItem ? msgItem->property("text").toString() : QString();
     bool const copyOk = stayPromptShown && msgText == QStringLiteral("This page has changes that may not be saved.")
-        && leaveBtn && stayBtn
+        && leaveBtn && stayBtn && bar()->property("activationDwellMs").toInt() == 500
         && bar()->property("allowText").toString() == QStringLiteral("Leave")
         && bar()->property("denyText").toString() == QStringLiteral("Stay");
     h.step(QStringLiteral("3.prompt-bar-shown-and-copy"), copyOk, QStringLiteral("\"%1\"").arg(msgText));

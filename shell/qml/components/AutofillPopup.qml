@@ -8,6 +8,7 @@ import Ravel.Shell
 GlassPopup {
     id: popup
 
+    clip: true
     property var credentials: []
     property string displayHost: ""
     property string fieldKind: "username"
@@ -35,9 +36,16 @@ GlassPopup {
     z: zAutofill
 
     onPopupAboutToShow: {
+        dwell.restart()
         closedBySelection = false
         closedByEscape = false
         closedInternally = false
+    }
+
+    Connections {
+        target: popup.visible ? popup.anchorView : null
+        function onWidthChanged() { popup.closeInternally() }
+        function onHeightChanged() { popup.closeInternally() }
     }
 
     onClosed: {
@@ -72,10 +80,13 @@ GlassPopup {
         selectedIndex = (selectedIndex - 1 + entryCount) % entryCount
     }
 
-    Timer { id: dwell; interval: 400; repeat: false }
+    property int activationDwellMs: 500
+    readonly property bool ready: visible && (activationDwellMs === 0 || !dwell.running)
+    property int fieldRevision: 0
+    Timer { id: dwell; interval: popup.activationDwellMs; repeat: false }
 
     function activateEntry(idx, totpOnly) {
-        if (dwell.running || !popup.visible)
+        if (!popup.ready)
             return false
         if (!credentials || idx < 0 || idx >= credentials.length)
             return false
@@ -107,6 +118,7 @@ GlassPopup {
         var shouldFocus = Boolean(takeFocus)
         popup.anchorView = anchorItem
         popup.manualFocus = shouldFocus
+        ++fieldRevision
         dwell.restart()
         popup.displayHost = String(targetOrigin || targetHost || "")
         popup.credentials = entries || []
@@ -140,31 +152,41 @@ GlassPopup {
 
         var mappedTopLeft = anchorItem.mapToItem(overlayParent, fx, fy)
         var margin = popup.margins
+        var pane = anchorItem.mapToItem(overlayParent, 0, 0, anchorItem.width, anchorItem.height)
+        var left = Math.ceil(Math.max(0, pane.x) + margin)
+        var top = Math.ceil(Math.max(0, pane.y) + margin)
+        var right = Math.floor(Math.min(overlayParent.width, pane.x + pane.width) - margin)
+        var bottom = Math.floor(Math.min(overlayParent.height, pane.y + pane.height) - margin)
+        if (![fx, fy, fw, fh, mappedTopLeft.x, mappedTopLeft.y].every(Number.isFinite)
+                || right - left < Theme.settingsControlH * 4 || bottom - top < Theme.settingsControlH * 3) {
+            popup.closeInternally()
+            return
+        }
 
         var headerH = 28
         var cardW = Math.round(Math.max(popup.cardMinWidth, Math.min(popup.cardMaxWidth, Math.max(fw, popup.cardMinWidth))))
-        cardW = Math.min(cardW, Math.max(200, overlayParent.width - 2 * margin))
+        cardW = Math.min(cardW, right - left)
         // Before reading statusItem.height: the card is as tall as the whole message needs.
         popup.statusWidth = cardW - popup.leftPadding - popup.rightPadding - 16
         var rowsH = popup.credentials.length > 0
             ? Math.min(220, popup.credentials.length * Theme.glassRowHTwoLine + Math.max(0, popup.credentials.length - 1) * 2)
             : Math.max(Theme.glassRowHTwoLine, statusItem.height)
-        var cardH = Math.round(Math.min(headerH + rowsH + popup.topPadding + popup.bottomPadding + 6, Math.max(80, overlayParent.height - 2 * margin)))
+        var cardH = Math.round(Math.min(headerH + rowsH + popup.topPadding + popup.bottomPadding + 6, bottom - top))
 
         var belowY = mappedTopLeft.y + fh + 4
         var aboveY = mappedTopLeft.y - cardH - 4
-        var chosenY = (belowY + cardH <= overlayParent.height - margin)
+        var chosenY = (belowY + cardH <= bottom)
             ? belowY
-            : ((aboveY >= margin) ? aboveY : Math.max(margin, overlayParent.height - cardH - margin))
+            : ((aboveY >= top) ? aboveY : bottom - cardH)
 
-        var maxX = Math.max(margin, overlayParent.width - cardW - margin)
-        var maxY = Math.max(margin, overlayParent.height - cardH - margin)
+        var maxX = right - cardW
+        var maxY = bottom - cardH
 
         popup.parent = overlayParent
         popup.width = cardW
         popup.height = cardH
-        popup.x = Math.round(Math.max(margin, Math.min(mappedTopLeft.x, maxX)))
-        popup.y = Math.round(Math.max(margin, Math.min(chosenY, maxY)))
+        popup.x = Math.round(Math.max(left, Math.min(mappedTopLeft.x, maxX)))
+        popup.y = Math.round(Math.max(top, Math.min(chosenY, maxY)))
         popup.updateAnchorOrigin(
             mappedTopLeft.x + Math.min(fw, cardW) * 0.5,
             (chosenY >= mappedTopLeft.y) ? (mappedTopLeft.y + fh) : mappedTopLeft.y,
@@ -192,8 +214,16 @@ GlassPopup {
             popup.selectNext()
             event.accepted = true
         }
-        Keys.onReturnPressed: popup.activateSelectedOrTryAgain()
-        Keys.onEnterPressed: popup.activateSelectedOrTryAgain()
+        Keys.onReturnPressed: function(event) {
+            event.accepted = true
+            if (!event.isAutoRepeat && popup.ready)
+                popup.activateSelectedOrTryAgain()
+        }
+        Keys.onEnterPressed: function(event) {
+            event.accepted = true
+            if (!event.isAutoRepeat && popup.ready)
+                popup.activateSelectedOrTryAgain()
+        }
         Keys.onEscapePressed: function(event) {
             popup.closedByEscape = true
             popup.close()
@@ -232,7 +262,7 @@ GlassPopup {
                     font.pixelSize: Theme.fontSmall
                     font.weight: Theme.fontWeightSemiBold
                     font.hintingPreference: Font.PreferNoHinting
-                    elide: Text.ElideRight
+                    elide: Text.ElideLeft
                 }
 
                 Rectangle {
@@ -320,11 +350,13 @@ GlassPopup {
 
                                 MouseArea {
                                     id: rowMouse
+                                    property int pressedField: -1
+                                    onPressed: pressedField = popup.ready ? popup.fieldRevision : -1
                                     anchors.fill: parent
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
                                     onEntered: popup.selectedIndex = credRow.index
-                                    onClicked: popup.activateEntry(credRow.index, false)
+                                    onClicked: if (pressedField === popup.fieldRevision) popup.activateEntry(credRow.index, false)
                                 }
 
                                 RowLayout {
@@ -425,12 +457,15 @@ GlassPopup {
 
                                         MouseArea {
                                             id: totpMouse
+                                            property int pressedField: -1
+                                            onPressed: pressedField = popup.ready ? popup.fieldRevision : -1
                                             anchors.fill: parent
                                             hoverEnabled: true
                                             cursorShape: Qt.PointingHandCursor
                                             onClicked: function(mouse) {
                                                 mouse.accepted = true
-                                                popup.activateEntry(credRow.index, true)
+                                                if (pressedField === popup.fieldRevision)
+                                                    popup.activateEntry(credRow.index, true)
                                             }
                                         }
                                     }

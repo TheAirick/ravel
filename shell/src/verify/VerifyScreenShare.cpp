@@ -98,6 +98,9 @@ bool runVerifyScreenShare(VerifyContext& ctx)
         QString const granted = result("granted");
         step("4.no-screen-was-shared", granted == QStringLiteral("none") && !isSharing(),
             QStringLiteral("granted=%1 tab sharing=%2").arg(granted).arg(isSharing()));
+        auto* view = tabs->webViewForTab(tab);
+        step("4b.no-capture-indicators", view && !view->sharingDisplay() && !view->usingCamera()
+                && !view->usingMicrophone() && !view->usingLocation(), QString());
         step("5.qml-warnings", qmlWarnings.isEmpty(), qmlWarnings.isEmpty() ? QString() : qmlWarnings.first().toString());
 
         server.stop();

@@ -531,7 +531,7 @@ struct Checks {
 
     void pickFirst()
     {
-        pumpMs(450);
+        pumpUntil([&] { return v.popup.property("ready").toBool(); }, 1500);
         QVariant picked;
         QMetaObject::invokeMethod(&v.popup, "activateEntry", Q_RETURN_ARG(QVariant, picked), Q_ARG(QVariant, 0), Q_ARG(QVariant, false));
     }

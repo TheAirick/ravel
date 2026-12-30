@@ -1247,6 +1247,19 @@ struct Moves {
         };
         g.check(m.windows().size() == 2 && belongs(mine, home, false) && belongs(boxed, box, true),
             QStringLiteral("14.each-keeps-its-own-space-and-logins"), joined(m.open()));
+        int const essential = open(QStringLiteral("essential-source"));
+        tabs->setTabEssential(essential, true);
+        tabs->activateTab(essential);
+        QVariant created;
+        bool const routed = QMetaObject::invokeMethod(g.window, "openUrlFromPeekInMainWindow", Q_RETURN_ARG(QVariant, created),
+            Q_ARG(QVariant, g.server.url(QStringLiteral("boxed-child"), QStringLiteral("quiet"))), Q_ARG(QVariant, box));
+        g.check(routed && created.toInt() > 0 && tabs->workspaceIdForTab(created.toInt()) == box
+                && tabs->isTabInSandboxedSpace(created.toInt()),
+            QStringLiteral("14.sandboxed-link-stays-in-its-space-with-an-essential-in-front"));
+        if (created.toInt() > 0)
+            tabs->closeTab(created.toInt());
+        tabs->setTabEssential(essential, false);
+        tabs->closeTab(essential);
         boxed.openAsTab();
         windowCount(1);
         g.check(tabs->currentWorkspaceId() == box && tabs->activeTabId() == boxed.tab && boxed.livesIn(g.window) && isPrivate(boxed)

@@ -419,7 +419,7 @@ bool runVerifyAutofill(VerifyContext& ctx)
                         Q_ARG(QVariant, 0), Q_ARG(QVariant, false));
                     reportStep("2a.activation-delay", invoked && !early.toBool() && autofillPopup->property("visible").toBool(),
                         QStringLiteral("early activation ignored"));
-                    waitUntil([] { return false; }, 450);
+                    waitUntil([] { return false; }, 550);
                     QVariant res;
                     QMetaObject::invokeMethod(autofillPopup, "activateEntry", Q_RETURN_ARG(QVariant, res),
                         Q_ARG(QVariant, 0), Q_ARG(QVariant, false));
@@ -614,6 +614,10 @@ bool runVerifyAutofill(VerifyContext& ctx)
                         .arg(ctxMenuHiddenWhenDisabledOrIneligible ? "true" : "false")
                         .arg(ctxMenuTriggeredPopup ? "true" : "false"));
 
+                // The earlier success toast also covers a Wayland page until its fade finishes.
+                QMetaObject::invokeMethod(actionToast, "dismiss");
+                waitUntil([&] { return !actionToast->property("visible").toBool(); }, 1000);
+
                 // Step 5: RAV-9 (#bug-01a27583-5617-7776-b54d-0ed30b3a4b8f):
                 //   (a) Inline auto-open does NOT steal focus from RavelWebViewItem; typing "123456" auto-dismisses popup with zero lost chars.
                 //   (b) OTP click with hasTotp=false (or credentialsFillTotp=false) does NOT auto-open popup; typing "654321" enters verbatim.
@@ -788,7 +792,6 @@ bool runVerifyAutofill(VerifyContext& ctx)
                             return totpBtn != nullptr && totpBtn->isVisible() && totpBtn->width() > 4.0 && totpBtn->height() > 4.0;
                         }, 1500);
                         if (totpBtn) {
-                            waitUntil([] { return false; }, 450);
                             bool clickTotpSignal = false;
                             QObject totpConnGuard;
                             QObject::connect(credMgr, &Ravel::CredentialManager::autofillSucceeded, &totpConnGuard,
@@ -800,6 +803,12 @@ bool runVerifyAutofill(VerifyContext& ctx)
                             QPointF const btnGlob = quickWin->mapToGlobal(btnScene);
                             QMouseEvent bp(QEvent::MouseButtonPress, btnScene, btnGlob, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
                             QMouseEvent br(QEvent::MouseButtonRelease, btnScene, btnGlob, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                            QCoreApplication::sendEvent(quickWin, &bp);
+                            QCoreApplication::sendEvent(quickWin, &br);
+                            reportStep("5a.early-code-click", autofillPopup->property("visible").toBool()
+                                    && autofillPopup->property("activationDwellMs").toInt() == 500 && !clickTotpSignal,
+                                QStringLiteral("a quick click cannot fill a code"));
+                            waitUntil([] { return false; }, 550);
                             QCoreApplication::sendEvent(quickWin, &bp);
                             QCoreApplication::sendEvent(quickWin, &br);
                             waitUntil([&]() { return clickTotpSignal && !autofillPopup->property("visible").toBool(); }, 3000);
@@ -846,7 +855,13 @@ bool runVerifyAutofill(VerifyContext& ctx)
                                 if (tid == tabId && !totpOnly)
                                     manualFillSignal = true;
                             });
-                        waitUntil([] { return false; }, 450);
+                        sendKeyToWin(Qt::Key_Return, Qt::NoModifier, QStringLiteral("\r"));
+                        bool const earlyIgnored = autofillPopup->property("visible").toBool() && !manualFillSignal;
+                        waitUntil([] { return false; }, 550);
+                        QKeyEvent repeat(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, QString(), true);
+                        QCoreApplication::sendEvent(quickWin, &repeat);
+                        reportStep("5a.held-return", earlyIgnored && !manualFillSignal && autofillPopup->property("visible").toBool(),
+                            QStringLiteral("early and held Return do not select a login"));
                         sendKeyToWin(Qt::Key_Return, Qt::NoModifier, QStringLiteral("\r"));
                         waitUntil([&]() { return manualFillSignal && !autofillPopup->property("visible").toBool(); }, 3000);
                         QCoreApplication::processEvents(QEventLoop::AllEvents, 60);
@@ -881,11 +896,11 @@ bool runVerifyAutofill(VerifyContext& ctx)
                         .arg(manualFilledUserVal));
 
                 // Step 5b (RAV-160): Non-input clicks skip JS autofill probes, while slow mousedown
-                // handlers (120 ms, 300 ms) and slow Tab keydown (150 ms) still open the inline popup
+                // handlers within the gesture window and slow Tab keydown (150 ms) still open the inline popup
                 // once focus lands in the login input.
                 bool nonInputSkippedProbe = false;
                 bool slowMouse120Opened = false;
-                bool slowMouse300Opened = false;
+                bool lateMouseRejected = false;
                 bool slowTab150Opened = false;
                 bool vimEditableShortCircuit = false;
                 int nonInputProbesDelta = -1;
@@ -931,17 +946,13 @@ bool runVerifyAutofill(VerifyContext& ctx)
                             && webView->hasActiveFocus();
                     }, 3000);
 
-                    // (iii) Slow capturing mousedown (300 ms) still opens inline autofill popup
+                    // (iii) A 300 ms delay outlives the gesture window
                     blurAndClosePopup();
                     webView->runJavaScript(QStringLiteral("window.__slowMouseDownMs = 300;"));
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
                     bool const clicked300 = clickElementById(QStringLiteral("user"));
-                    slowMouse300Opened = clicked300 && waitUntil([&]() {
-                        return autofillPopup->property("visible").toBool()
-                            && autofillPopup->property("entryCount").toInt() == 1
-                            && !autofillPopup->property("manualFocus").toBool()
-                            && webView->hasActiveFocus();
-                    }, 3000);
+                    lateMouseRejected = clicked300 && waitUntil([&] { return webView->editableFieldFocused(); }, 3000)
+                        && !waitUntil([&] { return autofillPopup->property("visible").toBool(); }, 500);
 
                     // (iv) Slow capturing Tab keydown (150 ms) from blurred document into #user still opens inline popup
                     blurAndClosePopup();
@@ -982,12 +993,12 @@ bool runVerifyAutofill(VerifyContext& ctx)
                 }
                 reportStep(
                     QStringLiteral("5b.slow-page-inline-autofill-and-non-input-skip"),
-                    nonInputSkippedProbe && slowMouse120Opened && slowMouse300Opened
+                    nonInputSkippedProbe && slowMouse120Opened && lateMouseRejected
                         && slowTab150Opened && vimEditableShortCircuit,
-                    QStringLiteral("nonInputDelta=%1 slow120=%2 slow300=%3 slowTab150=%4 vimSkip=%5")
+                    QStringLiteral("nonInputDelta=%1 slow120=%2 lateRejected=%3 slowTab150=%4 vimSkip=%5")
                         .arg(nonInputProbesDelta)
                         .arg(slowMouse120Opened ? "true" : "false")
-                        .arg(slowMouse300Opened ? "true" : "false")
+                        .arg(lateMouseRejected ? "true" : "false")
                         .arg(slowTab150Opened ? "true" : "false")
                         .arg(vimEditableShortCircuit ? "true" : "false"));
 
@@ -1047,6 +1058,7 @@ bool runVerifyAutofill(VerifyContext& ctx)
                         stayedOpen = waitUntil([&]() { return shows(message) && button->isVisible(); }, 2000);
 
                         mockBackend->failList.store(false);
+                        waitUntil([&] { return autofillPopup->property("ready").toBool(); }, 1500);
                         QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier); // the keyboard works too
                         QCoreApplication::sendEvent(quickWin, &enter);
                         recovered = waitUntil([&]() {

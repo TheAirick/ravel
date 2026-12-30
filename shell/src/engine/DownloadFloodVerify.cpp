@@ -300,7 +300,7 @@ void runDownloadFloodVerify(QQmlApplicationEngine& engine, DownloadFloodFixtureS
         QStringLiteral("\"%1\"").arg(message));
     QQuickItem* allowButton = findVisibleItem(window->contentItem(), QStringLiteral("downloadPromptAllowButton"));
     QQuickItem* blockButton = findVisibleItem(window->contentItem(), QStringLiteral("downloadPromptBlockButton"));
-    h.step(QStringLiteral("4.prompt-buttons"), allowButton && blockButton && bar()
+    h.step(QStringLiteral("4.prompt-buttons"), allowButton && blockButton && bar() && bar()->property("activationDwellMs").toInt() == 500
             && bar()->property("allowText").toString() == QStringLiteral("Allow")
             && bar()->property("denyText").toString() == QStringLiteral("Block"));
     shoot(QStringLiteral("download-prompt"));

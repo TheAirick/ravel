@@ -23,6 +23,29 @@ Item {
     property bool compact: false
     property bool emphasizeDeny: false
     property bool autoFocusOnOpen: false
+    property int activationDwellMs: 500
+    readonly property bool ready: visible && (activationDwellMs === 0 || !activationDelay.running)
+    property int requestRevision: 0
+    property bool takesInput: false
+    property alias response: responseInput.text
+    readonly property real inputSpace: takesInput ? Theme.settingsControlH + Theme.spaceSm : 0
+
+    Timer {
+        id: activationDelay
+        interval: promptBar.activationDwellMs
+    }
+
+    function restartDwell() {
+        ++requestRevision
+        rememberChecked = false
+        if (visible)
+            activationDelay.restart()
+    }
+
+    Component.onCompleted: restartDwell()
+    onSubjectChanged: restartDwell()
+    onMessageChanged: restartDwell()
+    onBackdropSourceChanged: restartDwell()
     property Item _previousFocusItem: null
     property string subjectObjectName: ""
     property string messageObjectName: ""
@@ -48,8 +71,11 @@ Item {
     readonly property real fixedWidth: promptIcon.width + buttons.width + 2 * promptBar.spacing + 2 * promptBar.sidePadding
     readonly property real textRoom: Math.max(80, promptBar.maxWidth - promptBar.fixedWidth
         - (promptBar.hasSubject ? textBlock.columnSpacing : 0))
-    readonly property bool wrapped: promptBar.wraps && promptBar.textRoom
-        < promptMessage.implicitWidth + (promptBar.hasSubject ? promptSubject.implicitWidth : 0)
+    // Measure the single line independently of the wrapped, line-limited text.
+    TextMetrics { id: subjectMetrics; font: promptSubject.font; text: promptBar.subject }
+    TextMetrics { id: messageMetrics; font: promptMessage.font; text: promptBar.message }
+    readonly property bool wrapped: takesInput || (promptBar.wraps && promptBar.textRoom
+        < messageMetrics.advanceWidth + (promptBar.hasSubject ? subjectMetrics.advanceWidth : 0))
     readonly property real wrappedRoom: Math.max(80, promptBar.maxWidth - promptIcon.width - promptBar.spacing - 2 * promptBar.sidePadding)
     readonly property real textWidth: promptBar.wrapped
         ? Math.max(promptBar.hasSubject ? promptSubject.width : 0, promptMessage.width)
@@ -69,12 +95,13 @@ Item {
 
     z: 25
     height: promptBar.wrapped
-        ? (promptBar.textHeight + buttons.height + (promptBar.hasRemember ? rememberToggle.height + Theme.spaceSm : 0) + 2 * promptBar.topPadding + Theme.spaceSm)
+        ? (promptBar.textHeight + inputSpace + buttons.height + (promptBar.hasRemember ? rememberToggle.height + Theme.spaceSm : 0) + 2 * promptBar.topPadding + Theme.spaceSm)
         : (promptBar.singleRowHeight + (promptBar.hasRemember ? rememberToggle.height + Theme.spaceSm : 0))
-    width: Math.min(promptBar.maxWidth, Math.max(promptBar.mainWidth, promptBar.rememberTotalWidth))
+    width: takesInput ? maxWidth : Math.min(promptBar.maxWidth, Math.max(promptBar.mainWidth, promptBar.rememberTotalWidth))
 
     onVisibleChanged: {
-        if (!promptBar.autoFocusOnOpen)
+        restartDwell()
+        if (visible && !promptBar.autoFocusOnOpen)
             return
         if (visible) {
             var cur = promptBar.Window.window ? promptBar.Window.window.activeFocusItem : null
@@ -87,7 +114,8 @@ Item {
         } else {
             var prev = promptBar._previousFocusItem
             promptBar._previousFocusItem = null
-            if (prev && prev.visible)
+            if (prev && prev.visible && (!promptBar.Window.window || !promptBar.Window.window.activeFocusItem
+                    || [allowBtn, denyBtn, rememberToggle, promptBar.Window.window.contentItem].includes(promptBar.Window.window.activeFocusItem)))
                 prev.forceActiveFocus()
         }
     }
@@ -135,7 +163,8 @@ Item {
                 : Math.max(60, promptBar.textRoom - promptMessage.implicitWidth))
             text: promptBar.subject
             wrapMode: promptBar.wrapped ? Text.WrapAnywhere : Text.NoWrap
-            elide: promptBar.wrapped ? Text.ElideNone : Text.ElideMiddle
+            maximumLineCount: promptBar.wrapped ? 2 : 1
+            elide: Text.ElideLeft
             textFormat: Text.PlainText
             color: Theme.textPrimary
             font.family: Theme.fontFamily
@@ -151,7 +180,8 @@ Item {
                 : Math.max(80, promptBar.textRoom - (promptBar.hasSubject ? promptSubject.width : 0)))
             text: promptBar.message
             wrapMode: promptBar.wrapped ? Text.Wrap : Text.NoWrap
-            elide: promptBar.wrapped ? Text.ElideNone : (promptBar.hasSubject ? Text.ElideRight : Text.ElideMiddle)
+            maximumLineCount: promptBar.wrapped ? 3 : 1
+            elide: Text.ElideRight
             textFormat: Text.PlainText
             color: Theme.textPrimary
             font.family: Theme.fontFamily
@@ -173,19 +203,22 @@ Item {
         width: rememberBox.width + Theme.iconTextGap + rememberLabel.width
         height: Math.max(rememberBox.height, rememberLabel.implicitHeight)
         Keys.onSpacePressed: function(event) {
-            promptBar.rememberChecked = !promptBar.rememberChecked
+            if (!event.isAutoRepeat && promptBar.ready)
+                promptBar.rememberChecked = !promptBar.rememberChecked
             event.accepted = true
         }
         Keys.onReturnPressed: function(event) {
-            promptBar.rememberChecked = !promptBar.rememberChecked
+            if (!event.isAutoRepeat && promptBar.ready)
+                promptBar.rememberChecked = !promptBar.rememberChecked
             event.accepted = true
         }
         Keys.onEnterPressed: function(event) {
-            promptBar.rememberChecked = !promptBar.rememberChecked
+            if (!event.isAutoRepeat && promptBar.ready)
+                promptBar.rememberChecked = !promptBar.rememberChecked
             event.accepted = true
         }
         Keys.onEscapePressed: function(event) {
-            if (promptBar.hasDeny)
+            if (!event.isAutoRepeat && promptBar.hasDeny)
                 promptBar.denyClicked()
             event.accepted = true
         }
@@ -223,6 +256,8 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             width: Math.min(implicitWidth, Math.max(40, promptBar.rememberMaxWidth - rememberBox.width - Theme.iconTextGap))
             text: promptBar.rememberText
+            wrapMode: Text.WrapAnywhere
+            maximumLineCount: 2
             elide: Text.ElideRight
             textFormat: Text.PlainText
             color: Theme.textSecondary
@@ -237,7 +272,39 @@ Item {
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
-            onClicked: promptBar.rememberChecked = !promptBar.rememberChecked
+            property int pressedRequest: -1
+            onPressed: pressedRequest = promptBar.ready ? promptBar.requestRevision : -1
+            onClicked: {
+                if (promptBar.ready && pressedRequest === promptBar.requestRevision)
+                    promptBar.rememberChecked = !promptBar.rememberChecked
+            }
+        }
+    }
+
+    Rectangle {
+        visible: promptBar.takesInput
+        x: textBlock.x
+        y: textBlock.y + promptBar.textHeight + Theme.spaceXs
+        width: promptBar.wrappedRoom
+        height: Theme.settingsControlH
+        color: Theme.fillMuted
+        radius: Theme.radiusControl
+        TextInput {
+            id: responseInput
+            anchors.fill: parent
+            anchors.margins: Theme.spaceXs
+            clip: true
+            maximumLength: 1024
+            color: Theme.textPrimary
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSmall
+            verticalAlignment: TextInput.AlignVCenter
+            inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+            Keys.onReturnPressed: function(event) {
+                if (!event.isAutoRepeat && promptBar.ready)
+                    promptBar.allowClicked()
+                event.accepted = true
+            }
         }
     }
 
@@ -250,11 +317,12 @@ Item {
             ? (promptBar.width - width - promptBar.sidePadding)
             : Math.max(textBlock.x + promptBar.textWidth + promptBar.spacing, promptBar.width - width - promptBar.sidePadding)
         y: promptBar.wrapped
-            ? ((promptBar.hasRemember ? (rememberToggle.y + rememberToggle.height) : (textBlock.y + promptBar.textHeight)) + Theme.spaceSm)
+            ? ((promptBar.hasRemember ? (rememberToggle.y + rememberToggle.height) : (textBlock.y + promptBar.textHeight)) + promptBar.inputSpace + Theme.spaceSm)
             : Math.round((promptBar.singleRowHeight - height) / 2)
 
         Rectangle {
             id: allowBtn
+            opacity: promptBar.ready ? 1 : 0.6
             objectName: promptBar.allowObjectName
             activeFocusOnTab: promptBar.visible
             x: 0
@@ -272,19 +340,22 @@ Item {
                 ? Theme.focusRing
                 : (promptBar.emphasizeDeny ? Theme.stroke : Theme.withA(Theme.workspaceAccent, 0.55))
             Keys.onReturnPressed: function(event) {
-                promptBar.allowClicked()
+                if (!event.isAutoRepeat && promptBar.ready)
+                    promptBar.allowClicked()
                 event.accepted = true
             }
             Keys.onEnterPressed: function(event) {
-                promptBar.allowClicked()
+                if (!event.isAutoRepeat && promptBar.ready)
+                    promptBar.allowClicked()
                 event.accepted = true
             }
             Keys.onSpacePressed: function(event) {
-                promptBar.allowClicked()
+                if (!event.isAutoRepeat && promptBar.ready)
+                    promptBar.allowClicked()
                 event.accepted = true
             }
             Keys.onEscapePressed: function(event) {
-                if (promptBar.hasDeny)
+                if (!event.isAutoRepeat && promptBar.hasDeny)
                     promptBar.denyClicked()
                 event.accepted = true
             }
@@ -311,7 +382,12 @@ Item {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onClicked: promptBar.allowClicked()
+                property int pressedRequest: -1
+                onPressed: pressedRequest = promptBar.ready ? promptBar.requestRevision : -1
+                onClicked: {
+                    if (promptBar.ready && pressedRequest === promptBar.requestRevision)
+                        promptBar.allowClicked()
+                }
             }
         }
 
@@ -335,19 +411,23 @@ Item {
                 ? Theme.focusRing
                 : (promptBar.emphasizeDeny ? Theme.withA(Theme.workspaceAccent, 0.55) : Theme.stroke)
             Keys.onReturnPressed: function(event) {
-                promptBar.denyClicked()
+                if (!event.isAutoRepeat)
+                    promptBar.denyClicked()
                 event.accepted = true
             }
             Keys.onEnterPressed: function(event) {
-                promptBar.denyClicked()
+                if (!event.isAutoRepeat)
+                    promptBar.denyClicked()
                 event.accepted = true
             }
             Keys.onSpacePressed: function(event) {
-                promptBar.denyClicked()
+                if (!event.isAutoRepeat)
+                    promptBar.denyClicked()
                 event.accepted = true
             }
             Keys.onEscapePressed: function(event) {
-                promptBar.denyClicked()
+                if (!event.isAutoRepeat)
+                    promptBar.denyClicked()
                 event.accepted = true
             }
             KeyNavigation.tab: promptBar.hasRemember ? rememberToggle : allowBtn

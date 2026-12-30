@@ -543,7 +543,7 @@ void runExternalSchemeVerify(
     sendEscape(window);
     bool const mailCancelled = EngineHarness::pumpUntil([&] { return !mainBar() && !mainView->externalAppPromptPending(); }, 4000)
         && !QFileInfo::exists(unityOut) && handler->launchAttemptCountForTesting() == 0;
-    bool const secondMail = mailPrompt();
+    bool const secondMail = mailPrompt() && mainBar() && mainBar()->property("activationDwellMs").toInt() == 500;
     if (auto* bar = mainBar())
         QMetaObject::invokeMethod(bar, "allowClicked");
     int mailArgc = 0;

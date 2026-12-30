@@ -1,3 +1,4 @@
+import "DisplayText.js" as DisplayText
 import QtQuick
 import Ravel.Shell
 
@@ -16,6 +17,9 @@ Item {
     property bool compact: false
     property bool wraps: !compact
 
+    readonly property string pageHost: view && view.url ? String(RavelConfig.urlDisplayParts(view.url).host || "") : ""
+    readonly property bool sharing: Boolean(view && view.sharingDisplay)
+    readonly property bool asksDialog: Boolean(view && view.pageDialog && view.pageDialog.kind)
     readonly property bool asksPaste: Boolean(view && view.pasteConfirmationPending)
     readonly property bool asksLeave: Boolean(view && view.beforeUnloadPending)
     readonly property bool asksExternalApp: Boolean(view && view.externalAppPromptPending)
@@ -75,7 +79,43 @@ Item {
         const list = names.length > 0 && names.length <= 60 ? " (" + names + ")" : ""
         return count === 1
             ? qsTr("1 file from this page couldn't be saved%1. Start it again from the page.").arg(list)
-            : qsTr("%1 files from this page couldn't be saved%2. Start them again from the page.").arg(count).arg(list)
+            : DisplayText.format(qsTr("%1 files from this page couldn't be saved%2. Start them again from the page."), count, list)
+    }
+
+    PermissionPromptBar {
+        id: shareBar
+        objectName: questions._named("screenSharingBar")
+        visible: questions.sharing
+        backdropSource: questions.view
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: Theme.spaceSm
+        anchors.horizontalCenter: parent.horizontalCenter
+        iconName: "warning"
+        message: qsTr("Sharing screen")
+        allowText: qsTr("Stop")
+        denyText: ""
+        activationDwellMs: 0
+        onAllowClicked: if (questions.view) questions.view.stopScreenSharing()
+    }
+
+    PermissionPromptBar {
+        id: pageDialog
+        readonly property var request: questions.asksDialog ? questions.view.pageDialog : ({})
+        visible: questions.asksDialog && !questions.asksPaste && !questions.asksDownload
+            && !questions.tellsDownload && !questions.asksExternalApp && !questions.asksLeave
+        backdropSource: questions.view
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: questions.first
+        wraps: true
+        iconName: "warning"
+        subject: String(request.origin || qsTr("This page"))
+        message: String(request.message || "")
+        takesInput: request.kind === "prompt" || request.kind === "date"
+        onRequestChanged: response = String(request.value || "")
+        allowText: qsTr("OK")
+        denyText: request.kind === "alert" ? "" : qsTr("Cancel")
+        onAllowClicked: if (questions.view) questions.view.answerPageDialog(true, response)
+        onDenyClicked: if (questions.view) questions.view.answerPageDialog(false, "")
     }
 
     // Only for a page's own script that reads the clipboard (navigator.clipboard.read*()).
@@ -89,6 +129,7 @@ Item {
         y: questions.first
         anchors.horizontalCenter: parent.horizontalCenter
         iconName: "copy"
+        subject: questions.pageHost
         message: qsTr("Allow this page to read your clipboard?")
         allowText: qsTr("Allow Paste")
         denyText: qsTr("Deny")
@@ -162,7 +203,7 @@ Item {
         visible: questions.asksExternalApp && questions.fits(y, height)
         compact: questions.compact
         wraps: true
-        autoFocusOnOpen: true
+        autoFocusOnOpen: Boolean(questions.view && questions.view.activeFocus)
         y: questions.third
         anchors.horizontalCenter: parent.horizontalCenter
         iconName: "external-link"
@@ -173,7 +214,7 @@ Item {
         subject: promptSite.length > 0 ? promptSite : qsTr("This page")
         message: promptApp.length > 0
             ? (promptScheme.length > 0
-                ? qsTr("wants to open %1 (%2://)").arg(promptApp).arg(promptScheme)
+                ? DisplayText.format(qsTr("wants to open %1 (%2://)"), promptApp, promptScheme)
                 : qsTr("wants to open %1").arg(promptApp))
             : (promptScheme.length > 0
                 ? qsTr("wants to open %1://").arg(promptScheme)
@@ -182,8 +223,8 @@ Item {
         denyText: qsTr("Cancel")
         rememberText: canRemember && promptApp.length > 0
             ? (promptScheme.length > 0
-                ? qsTr("Always allow %1 to open %2 (%3://)").arg(promptSite).arg(promptApp).arg(promptScheme)
-                : qsTr("Always allow %1 to open %2").arg(promptSite).arg(promptApp))
+                ? DisplayText.format(qsTr("Always allow %1 to open %2 (%3://)"), promptSite, promptApp, promptScheme)
+                : DisplayText.format(qsTr("Always allow %1 to open %2"), promptSite, promptApp))
             : ""
         subjectObjectName: questions._named("externalAppPromptSite")
         messageObjectName: questions._named("externalAppPromptMessage")
@@ -218,6 +259,7 @@ Item {
         anchors.horizontalCenter: parent.horizontalCenter
         iconName: "warning"
         emphasizeDeny: true
+        subject: questions.pageHost
         message: qsTr("This page has changes that may not be saved.")
         allowText: qsTr("Leave")
         denyText: qsTr("Stay")

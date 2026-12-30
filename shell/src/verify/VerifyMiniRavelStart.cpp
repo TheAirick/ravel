@@ -855,7 +855,7 @@ void refusedAndPeek(Scenario& s)
     }
 }
 
-// GOAL 7: the logins of the last active Space.
+// Desktop links use a shared Space. A link opened explicitly in a Sandboxed Space stays private.
 void logins(Scenario& s)
 {
     s.saveTabs();
@@ -866,12 +866,24 @@ void logins(Scenario& s)
         shell.tell("close-main");
         s.report(QStringLiteral("signed-in-with-the-full-ravel"), shell.ended() == 0 && s.pages.count(QStringLiteral("saved-active")) == 1, shell);
     }
-    auto cookiesSent = [&](bool wantPrivate) {
+    auto cookiesSent = [&](bool openPrivate) {
         s.pages.forget();
         Shell shell(s.env, { s.pages.url(QStringLiteral("check")) });
         bool const shown = shell.until([](QJsonObject const& st) { return onlyMini(st) && st.value(QStringLiteral("title")).toString() == QStringLiteral("check"); });
-        s.report(wantPrivate ? QStringLiteral("sandboxed-page-is-private") : QStringLiteral("shared-page-is-not-private"),
-            shown && shell.state().value(QStringLiteral("private")).toBool() == wantPrivate, shell);
+        s.report(openPrivate ? QStringLiteral("desktop-link-avoids-last-sandbox") : QStringLiteral("shared-page-is-not-private"),
+            shown && !shell.state().value(QStringLiteral("private")).toBool()
+                && shell.state().value(QStringLiteral("miniSpace")).toString() == "default", shell);
+        if (openPrivate) {
+            s.pages.forget();
+            shell.tell("open-sandboxed-copy");
+            bool const ready = shell.until([](QJsonObject const& st) {
+                return st.value("minis").toInt() == 2 && st.value("title").toString() == "check"
+                    && st.value("miniSpace").toString() == "space-1" && st.value("private").toBool();
+            });
+            s.report(QStringLiteral("sandboxed-page-is-private"), ready && s.pages.count("check") == 1, shell);
+            shell.tell("dismiss");
+            shell.until([](QJsonObject const& st) { return st.value("minis").toInt() == 1; });
+        }
         shell.tell("dismiss");
         shell.ended();
         return s.pages.cookiesOfLast(QStringLiteral("check"));
@@ -1240,6 +1252,7 @@ bool runVerifyMiniRavelStartChild(VerifyContext& ctx)
             { QStringLiteral("standalone"), mini->property("standaloneMode").toBool() },
             { QStringLiteral("title"), mini->property("currentTitle").toString() },
             { QStringLiteral("private"), mini->property("peekPrivateSession").toBool() },
+            { QStringLiteral("miniSpace"), mini->property("activeSpaceId").toString() },
             { QStringLiteral("loading"), mini->property("isLoading").toBool() },
             { QStringLiteral("minis"), openMinis().size() },
             { QStringLiteral("storeOpen"), store() != nullptr },
@@ -1278,7 +1291,14 @@ bool runVerifyMiniRavelStartChild(VerifyContext& ctx)
                 window->close();
             else if (order == "open-as-tab") // Ctrl+O
                 QMetaObject::invokeMethod(mini, "promoteToSpace", Q_ARG(QVariant, mini->property("activeSpaceId")));
-            else if (order == "add-tab")
+            else if (order == "open-sandboxed-copy") {
+                auto const url = mini->property("currentUrl").toString();
+                if (QUrl(url).host() == "127.0.0.1" && QUrl(url).path() == "/check") {
+                    int const id = tabs->openMiniRavelLink(url, QStringLiteral("space-1"), true, false);
+                    if (id >= 0)
+                        QMetaObject::invokeMethod(window->findChild<QObject*>("miniRavels"), "showNew", Q_ARG(QVariant, id));
+                }
+            } else if (order == "add-tab")
                 tabs->createTabInWorkspace(QStringLiteral("space-1"), QStringLiteral("http://127.0.0.1:9/added"), false);
             else if (order.startsWith("click ") || order.startsWith("store-click ")) {
                 auto* source = order.startsWith("store-click ") ? store() : mini;

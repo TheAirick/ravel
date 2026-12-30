@@ -1,9 +1,11 @@
+import "components/DisplayText.js" as DisplayText
 import QtQuick
 import Ravel.Shell
 import "components"
 
 Window {
     id: root
+    readonly property var captureViews: webCanvas.captureViews
 
     SpaceMoveConfirmCard {
         id: boundaryCard
@@ -450,7 +452,7 @@ Window {
     }
 
     function _elideToastTitle(raw, maxLen) {
-        var s = String(raw || "").trim()
+        var s = DisplayText.clean(raw).trim()
         if (s.length <= maxLen)
             return s
         return s.slice(0, Math.max(1, maxLen - 1)) + "\u2026"
@@ -470,16 +472,18 @@ Window {
         root.requestActivate()
     }
 
-    function openUrlFromPeekInMainWindow(url) {
+    function openUrlFromPeekInMainWindow(url, sourceSpaceId) {
         if (!url || !tabManager || !tabManager.isWebNavigableUrl(url))
             return -1
-        if (tabManager.openNewTabInMiniRavel(url.trim(), miniRavels.current.activeSpaceId))
+        var targetSpace = String(sourceSpaceId || "")
+        if (!targetSpace || !tabManager.workspaceNameForId(targetSpace))
+            return -1
+        if (tabManager.openNewTabInMiniRavel(url.trim(), targetSpace))
             return -1
         peekWindow.standaloneMode = false
         if (!root.visible)
             root.visible = true
-        var targetSpace = miniRavels.current.activeSpaceId
-        var createdId = (targetSpace && targetSpace.length > 0 && targetSpace !== tabManager.activeWorkspaceId)
+        var createdId = (targetSpace !== tabManager.activeWorkspaceId || tabManager.isWorkspaceSandboxed(targetSpace))
             ? tabManager.createTabInWorkspace(targetSpace, url.trim(), false)
             : tabManager.openUrlFromSource(url.trim(), false, tabManager.activeTabId, false)
         root.raise()
@@ -788,7 +792,27 @@ Window {
         }
     }
 
+    function dismissPageQuestion(answer) {
+        const page = tabManager.activeWebView
+        if (!page || page.pipHosted || !page.visible)
+            return false
+        if (page.pasteConfirmationPending) {
+            if (answer) page.answerPasteConfirmation(false)
+        } else if (DownloadGuard.promptCount(page) > 0) {
+            if (answer) DownloadGuard.answerPrompt(page, false)
+        } else if (DownloadGuard.noticeCount(page) > 0) {
+            if (answer) DownloadGuard.dismissNotice(page)
+        } else if (page.pageDialog.kind) {
+            if (answer) page.answerPageDialog(false, "")
+        } else {
+            return false
+        }
+        return true
+    }
+
     function hasEscapeAction() {
+        if (root.dismissPageQuestion(false))
+            return true
         if (webCanvas.pageDragActive)
             return true
         if (webCanvas.selectPopupOpen)
@@ -857,6 +881,8 @@ Window {
             webCanvas.cancelPageDrag()
             return
         }
+        if (root.dismissPageQuestion(true))
+            return
         if (webCanvas.selectPopupOpen && webCanvas.selectPopupItem) {
             webCanvas.selectPopupItem.dismissByKeyboard()
             return
@@ -978,11 +1004,11 @@ Window {
             var leadId = count > 0 ? Number(tabIds[0]) : -1
             var line1 = ""
             if (isFolder) {
-                line1 = qsTr("Moved folder \u201C%1\u201D to %2").arg(root._elideToastTitle(title || qsTr("Folder"), 32)).arg(destName)
+                line1 = DisplayText.format(qsTr("Moved folder \u201C%1\u201D to %2"), root._elideToastTitle(title || qsTr("Folder"), 32), destName)
             } else if (count > 1) {
                 line1 = qsTr("Moved %n tabs to %1", "", count).arg(destName)
             } else {
-                line1 = qsTr("Moved \u201C%1\u201D to %2").arg(root._elideToastTitle(title || qsTr("Tab"), 32)).arg(destName)
+                line1 = DisplayText.format(qsTr("Moved \u201C%1\u201D to %2"), root._elideToastTitle(title || qsTr("Tab"), 32), destName)
             }
             var fullMsg = crossedBoundary
                 ? (line1 + "\n" + qsTr("It will reopen without the old Space's cookies."))
@@ -1420,6 +1446,8 @@ Window {
                 sidebarPeeking: root.sidebarPeeking
                 sidebarHasOpenOverlay: chromeHost && chromeHost.canvasHasOpenOverlay !== undefined ? Boolean(chromeHost.canvasHasOpenOverlay) : false
                 externalOverlayOpen: commandPalette.isOpen || historyPopover.isOpen || OnboardingManager.open
+                    || fullscreenExitToast.visible || fallbackToast.visible || actionToast.visible || chromeToast.visible
+                    || backgroundCapture.visible
                 welcomeIconTravels: Boolean(welcomeLoader.item && welcomeLoader.item.iconTravels)
                 zoomIndicatorVisible: zoomIndicator.visible
                 onMoveSettingsToPeekRequested: function(tid) {
@@ -1645,7 +1673,7 @@ Window {
             fallbackToast.lastFallbackFromNewTab = Boolean(fromNewTab)
             fallbackToast.lastFallbackSourceTabId = Number(sourceTabId)
             fallbackToast.lastFallbackActivateNewTab = Boolean(activateNewTab)
-            var text = qsTr("Opened %1 in %2").arg(host).arg(browserName)
+            var text = DisplayText.format(qsTr("Opened %1 in %2"), host, browserName)
             if (wasAutoRedirect) {
                 fallbackToast.showToast(text, true, qsTr("Keep in Ravel"), qsTr("Disable for site"))
             } else {
@@ -1706,8 +1734,28 @@ Window {
     }
 
     // Brief top-center frosted dark-glass pill for HTML5 fullscreen exit hint (RAV-24).
+    PermissionPromptBar {
+        id: backgroundCapture
+        readonly property var page: Object.values(root.captureViews).find(function(view) {
+            return view && (!view.visible || view.pipHosted) && view.sharingDisplay
+        }) || null
+        visible: page !== null
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: Theme.spaceMd
+        z: fullscreenExitToast.z
+        subject: page ? String(RavelConfig.urlDisplayParts(page.url).host || "") : ""
+        message: qsTr("Sharing screen")
+        allowText: qsTr("Stop")
+        denyText: ""
+        iconName: "warning"
+        activationDwellMs: 0
+        onAllowClicked: if (page) page.stopScreenSharing()
+    }
+
     FullscreenToast {
         id: fullscreenExitToast
+        originLabel: String(RavelConfig.urlDisplayParts(tabManager.activeUrl).host || "")
         objectName: "fullscreenExitToast"
     }
 

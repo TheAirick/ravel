@@ -29,6 +29,8 @@
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QTimer>
+#include <QEventLoop>
 #include <QUrl>
 
 #include <atomic>
@@ -1221,6 +1223,18 @@ void testQmlPageQuestionsMainNarrowMiniRavelAndKeyboard()
         QString const oauthUrl = QStringLiteral("unityhub://login?code=SECRET_OAUTH_TOKEN_999#frag=SECRET_FRAG_999");
         QString const hUnity = QStringLiteral("desktop:unityhub.desktop:/opt/unityhub/unityhub");
         QString const hAlt = QStringLiteral("desktop:unityhub-alt.desktop:/opt/alt/alt");
+        view->requestExternalAppConfirmationForTesting(oauthUrl, QStringLiteral("https://other.example"),
+            QStringLiteral("Unity Hub"), hUnity, [](bool) {});
+        QCoreApplication::processEvents();
+        check(win->activeFocusItem() == pageFocusTarget && bar->isVisible(),
+            label + QStringLiteral(" prompt does not steal keyboard focus from another control"));
+        view->answerExternalAppPrompt(false, false);
+        view->forceActiveFocus();
+        auto waitForDwell = [&] {
+            QEventLoop loop;
+            QTimer::singleShot(550, &loop, &QEventLoop::quit);
+            loop.exec();
+        };
         view->requestExternalAppConfirmationForTesting(
             oauthUrl,
             QStringLiteral("https://www.api.unity.com:8443"),
@@ -1267,6 +1281,11 @@ void testQmlPageQuestionsMainNarrowMiniRavelAndKeyboard()
         check(win->activeFocusItem() == rememberItem,
             QStringLiteral("%1: window-level Tab moves from Cancel to Always-allow checkbox").arg(label));
 
+        QKeyEvent earlyRemember(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier);
+        QCoreApplication::sendEvent(win, &earlyRemember);
+        check(!bar->property("rememberChecked").toBool() && bar->property("activationDwellMs").toInt() == 500,
+            label + QStringLiteral(" ignores a quick press on Remember"));
+        waitForDwell();
         QKeyEvent spaceOnRemember(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier, QStringLiteral(" "));
         QCoreApplication::sendEvent(win, &spaceOnRemember);
         QCoreApplication::processEvents();
@@ -1288,7 +1307,7 @@ void testQmlPageQuestionsMainNarrowMiniRavelAndKeyboard()
         QKeyEvent escKey(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
         QCoreApplication::sendEvent(win, &escKey);
         QCoreApplication::processEvents();
-        check(!bar->isVisible() && callbackCount == 1 && !lastAccepted && win->activeFocusItem() == pageFocusTarget,
+        check(!bar->isVisible() && callbackCount == 1 && !lastAccepted && win->activeFocusItem() == view,
             QStringLiteral("%1: window-level Escape cancels prompt and restores focus to page").arg(label));
 
         // Long origin + very long app name: complete origin stays visible without truncation,
@@ -1328,6 +1347,15 @@ void testQmlPageQuestionsMainNarrowMiniRavelAndKeyboard()
         // Window-level keyboard-only approval (Cancel -> Tab -> Space on Remember -> Tab -> Return on Open)!
         check(win->activeFocusItem() == cancelBtn,
             QStringLiteral("%1: second prompt also enters safely on Cancel button").arg(label));
+        allowBtn->forceActiveFocus();
+        QKeyEvent earlyOpen(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+        QCoreApplication::sendEvent(win, &earlyOpen);
+        check(bar->isVisible() && callbackCount == 1, label + QStringLiteral(" ignores immediate Return"));
+        waitForDwell();
+        QKeyEvent repeatedOpen(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, QString(), true);
+        QCoreApplication::sendEvent(win, &repeatedOpen);
+        check(bar->isVisible() && callbackCount == 1, label + QStringLiteral(" ignores held Return after dwell"));
+        cancelBtn->forceActiveFocus();
         QKeyEvent tabA(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
         QCoreApplication::sendEvent(win, &tabA);
         QKeyEvent spaceCheck(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier, QStringLiteral(" "));
@@ -1342,7 +1370,7 @@ void testQmlPageQuestionsMainNarrowMiniRavelAndKeyboard()
         QCoreApplication::processEvents();
         check(!bar->isVisible() && callbackCount == 2 && lastAccepted
                 && !bar->property("rememberChecked").toBool()
-                && win->activeFocusItem() == pageFocusTarget,
+                && win->activeFocusItem() == view,
             QStringLiteral("%1: window-level Return on Open + Always allow accepts, resets checkbox, and restores page focus").arg(label));
 
         // Same handlerId auto-allows

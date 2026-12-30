@@ -11,6 +11,7 @@ import Ravel.Shell
 Window {
     id: peekWin
     objectName: "peekWindow"
+    readonly property bool peekWindow: true
 
     property var tabManager: null
     property var geometryStore: null
@@ -72,13 +73,15 @@ Window {
     property real cardOpacity: 1.0
     property real cardScale: 1.0
     readonly property bool pageInputBlocked: Boolean(peekSelectPopup.visible
+        || peekPageQuestions.asksPaste || peekPageQuestions.asksDialog
+        || downloadPromptVisible || downloadNoticeVisible || noticeToast.visible
         || peekPageQuestions.beforeUnloadVisible
         || peekPageQuestions.externalAppVisible
         || (peekWin.activeWebView && (peekWin.activeWebView.crashed || peekWin.activeWebView.unresponsive)))
     readonly property bool pageCovered: Boolean(peekWin.spacePickerOpen || spacePickerPopover.visible
         || miniRavelNumber.list.visible
         || peekWebContextMenu.visible || peekWin.downloadPromptVisible || peekWin.downloadNoticeVisible
-        || peekWin.pageInputBlocked)
+        || peekWin.pageInputBlocked || peekPageQuestions.sharing)
 
     readonly property bool isSettingsMode: internalPage === "settings"
     // RAV-92: true only when Peek actually owns QGuiApplication::focusWindow() (not merely
@@ -1187,12 +1190,23 @@ Window {
         return requestCloseWithAction("promote", workspaceId || "", "", false)
     }
 
+    Connections {
+        target: peekWin.activeWebView
+        function onHtmlFullscreenChanged() {
+            if (peekWin.activeWebView && peekWin.activeWebView.htmlFullscreen)
+                peekWin.activeWebView.exitHtmlFullscreen()
+        }
+    }
+
     function hasEscapeAction() {
         if (!peekWin.visible)
             return false
         if (peekSelectPopup.visible)
             return true
         if (peekWebContextMenu.visible || miniRavelNumber.list.visible)
+            return true
+        if (peekPageQuestions.asksPaste || downloadPromptVisible || downloadNoticeVisible
+                || noticeToast.visible || peekPageQuestions.asksDialog)
             return true
         if (peekWin.activeWebView && peekWin.activeWebView.beforeUnloadPending)
             return true
@@ -1225,6 +1239,26 @@ Window {
         }
         if (miniRavelNumber.list.visible) {
             miniRavelNumber.list.close()
+            return
+        }
+        if (peekPageQuestions.asksPaste) {
+            peekWin.activeWebView.answerPasteConfirmation(false)
+            return
+        }
+        if (downloadPromptVisible) {
+            DownloadGuard.answerPrompt(peekWin.activeWebView, false)
+            return
+        }
+        if (downloadNoticeVisible) {
+            DownloadGuard.dismissNotice(peekWin.activeWebView)
+            return
+        }
+        if (peekPageQuestions.asksDialog) {
+            peekWin.activeWebView.answerPageDialog(false, "")
+            return
+        }
+        if (noticeToast.visible) {
+            noticeToast.dismiss()
             return
         }
         if (peekWin.activeWebView && peekWin.activeWebView.beforeUnloadPending) {
@@ -1600,6 +1634,7 @@ Window {
                             color: Theme.inkA(0.55)
                         }
 
+                        CaptureBadge { view: peekWin.activeWebView }
                         Text {
                             id: hostText
                             objectName: "peekHostLabel"

@@ -133,6 +133,23 @@ Item {
             mainStartPage.focusSearch(Boolean(selectText))
     }
 
+    // Capture updates are rare. Share just the active views with the sidebar and
+    // the background stop control, without polling or scanning every tab per frame.
+    property var captureViews: ({})
+    function updateCapture(view, remove) {
+        if (!view || view.tabId < 0)
+            return
+        const active = !remove && (view.sharingDisplay || view.usingCamera || view.usingMicrophone || view.usingLocation)
+        if (!active && captureViews[view.tabId] !== view)
+            return
+        const next = Object.assign({}, captureViews)
+        if (active)
+            next[view.tabId] = view
+        else
+            delete next[view.tabId]
+        captureViews = next
+    }
+
     property var _activeAutofillContext: null
     property bool _autofillTryingAgain: false // "Try again" was clicked for the current field
     property Item _activeAutofillView: null
@@ -646,12 +663,13 @@ Item {
                     || (canvasFrame.pipTransitionExiting && canvasFrame.pipTransitionTabId === tabSlot.tabId)))
 
                 // What this page asks the person, shown over this page only. Mini Ravel shows its own.
-                readonly property Item askingView: tabSlot && tabSlot.paneVisible && !isInMiniRavel
+                readonly property Item askingView: tabSlot && tabSlot.paneVisible && !isInMiniRavel && !isInPip
                     && tabSlot.internalPage === "" ? webViewItem : null
                 readonly property int askedDownloads: askingView && DownloadGuard.revision >= 0
                     ? DownloadGuard.promptCount(askingView) + DownloadGuard.noticeCount(askingView) : 0
+                readonly property bool sharing: Boolean(askingView && askingView.sharingDisplay)
                 readonly property bool asks: Boolean(askingView && (askingView.pasteConfirmationPending
-                    || askingView.externalAppPromptPending
+                    || askingView.externalAppPromptPending || askingView.pageDialog.kind
                     || askingView.beforeUnloadPending || askedDownloads > 0))
 
                 // RAV-491: Hold the PiP placeholder cover briefly after tabWebView returns
@@ -755,8 +773,21 @@ Item {
                     if (showAgentChrome)
                         agentChromeEverShown = true
                 }
+                function dismissBorrowedOverlays() {
+                    if (!webViewItem)
+                        return
+                    if (canvasFrame._activeAutofillView === webViewItem) {
+                        canvasFrame._activeAutofillContext = null
+                        canvasFrame._activeAutofillView = null
+                        autofillPopup.closeInternally()
+                    }
+                    if (webContextMenu.visible)
+                        webContextMenu.closeInternally()
+                }
+                onIsInMiniRavelChanged: if (isInMiniRavel) dismissBorrowedOverlays()
                 onIsInPipChanged: {
                     if (isInPip) {
+                        dismissBorrowedOverlays()
                         pipPlaceholderEverShown = true
                         cancelPipReturnCover()
                         _pipEnteredView = paneBody.webViewItem
@@ -939,7 +970,7 @@ Item {
                                         || canvasFrame.autofillPopupOpen
                                         || canvasFrame.selectPopupOpen
                                         || canvasFrame.findBarOpen
-                                        || paneBody.asks
+                                        || paneBody.asks || paneBody.sharing
                                         || mainStartPage.visible
                                         || VimHintController.active
                                         || canvasFrame.isSplitView
@@ -953,7 +984,7 @@ Item {
 
                             // While the page is in Mini Ravel, that window shows its menus and lists.
                             onContextMenuRequested: function(ctx) {
-                                if (paneBody.isInMiniRavel)
+                                if (!tabWebView.visible || paneBody.isInMiniRavel || paneBody.isInPip)
                                     return
                                 if (autofillPopup.visible)
                                     autofillPopup.closeInternally()
@@ -967,7 +998,7 @@ Item {
                             }
 
                             onAutofillFieldDetected: function(ctx) {
-                                if (!paneBody.isInMiniRavel)
+                                if (tabWebView.visible && !paneBody.isInMiniRavel && !paneBody.isInPip)
                                     canvasFrame.handleAutofillFieldDetected(tabWebView, ctx)
                             }
 
@@ -1024,7 +1055,9 @@ Item {
                                     canvasFrame.tabManager.attachWebView(paneBody.tabSlot.tabId, tabWebView)
                             }
 
+                            onCaptureChanged: canvasFrame.updateCapture(tabWebView, false)
                             Component.onDestruction: {
+                                canvasFrame.updateCapture(tabWebView, true)
                                 if (canvasFrame.tabManager && paneBody.tabSlot)
                                     canvasFrame.tabManager.detachWebView(paneBody.tabSlot.tabId, tabWebView)
                             }
@@ -1213,7 +1246,7 @@ Item {
                 Loader {
                     anchors.fill: parent
                     z: 25
-                    active: paneBody.asks
+                    active: paneBody.asks || paneBody.sharing
                     sourceComponent: Component {
                         PageQuestions {
                             view: paneBody.askingView
@@ -1448,6 +1481,7 @@ Item {
                                     Text {
                                         objectName: "agentStatusLabel_" + (paneBody.tabSlot ? paneBody.tabSlot.tabId : -1)
                                         anchors.verticalCenter: parent.verticalCenter
+                                        textFormat: Text.PlainText
                                         readonly property string space: paneBody.tabSlot ? paneBody.tabSlot.workspaceId : ""
                                         text: (paneBody.tabSlot && paneBody.tabSlot.agentPaused ? qsTr("Assistant paused") : qsTr("Assistant active"))
                                             + " · " + (canvasFrame.tabManager ? canvasFrame.tabManager.workspaceNameForId(space) : space)
@@ -1955,6 +1989,11 @@ Item {
     Connections {
         target: canvasFrame.tabManager
         function onActiveTabChanged() {
+            const win = canvasFrame.Window.window
+            const focused = win ? win.activeFocusItem : null
+            if (canvasFrame.isSplitView && focused instanceof RavelWebViewItem
+                    && focused.tabId !== canvasFrame.tabManager.activeTabId)
+                canvasFrame.tabManager.focusActiveWebView()
             if (autofillPopup.visible)
                 autofillPopup.closeInternally()
         }
@@ -1965,7 +2004,7 @@ Item {
         function onOriginQueryReady(tabId, origin, entries, statusMessage) {
             var ctx = canvasFrame._activeAutofillContext
             var view = canvasFrame._activeAutofillView
-            if (!ctx || !view)
+            if (!ctx || !view || !view.visible || view.pipHosted || view.Window.window !== canvasFrame.Window.window)
                 return
             var ctxTabId = Number(ctx.tabId !== undefined ? ctx.tabId : -1)
             if (ctxTabId !== tabId || String(ctx.origin || "") !== String(origin || ""))
