@@ -1,6 +1,7 @@
 #include "config/RavelConfig.h"
 #include "engine/DownloadFloodVerify.h"
 #include "engine/RavelWebViewItem.h"
+#include "engine/StringUtils.h"
 #include "model/DownloadGuard.h"
 #include "model/TabManager.h"
 #include "verify/VerifyContext.h"
@@ -114,10 +115,15 @@ struct SplitViewVerify {
     // What the page counted: 'c' clicks on its bar, 'd' all clicks, 'm' pointer moves, 'r' resizes, 'q' turns of the wheel, 'w' and 'h' its size.
     int counted(int id, QChar what) const
     {
-        auto const* t = tabs->tabById(id);
-        if (!t)
+        // The sidebar coalesces titles until the page goes quiet. A stream of
+        // mouse moves can postpone that indefinitely. Read the fixture's latest
+        // report at the page boundary so each drag starts with fresh counters.
+        auto const* item = view(id);
+        auto const* page = item ? item->pageViewPtr() : nullptr;
+        if (!page)
             return -1;
-        auto const hit = QRegularExpression(QStringLiteral(" %1(\\d+)").arg(what)).match(t->title);
+        auto const title = qstring_from_utf16_view(page->title().utf16_view());
+        auto const hit = QRegularExpression(QStringLiteral(" %1(\\d+)").arg(what)).match(title);
         return hit.hasMatch() ? hit.captured(1).toInt() : -1;
     }
 
