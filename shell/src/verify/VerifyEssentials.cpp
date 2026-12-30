@@ -354,6 +354,29 @@ bool runVerifyEssentials(VerifyContext& ctx)
                         return tabMgr->privateContext() && rootWindow->property("title").toString() == "Ravel"
                             && !tabMgr->suggestionAllowed(QStringLiteral("tab:%1").arg(essTabId));
                     }, 2000);
+                    auto* card = rootWindow->findChild<QObject*>(QStringLiteral("boundaryCard"));
+                    if (card) {
+                        card->setProperty("isFolder", true);
+                        card->setProperty("destOwnLogins", true);
+                        card->setProperty("tabCount", 3);
+                        card->setProperty("folderTitle", QStringLiteral("Old folder"));
+                        card->setProperty("unstackBeforeMove", true);
+                        card->setProperty("unsplitBeforeMove", true);
+                        card->setProperty("pendingOptions", QVariantMap { { "old", true } });
+                    }
+                    tabMgr->setTabEssential(tab, true);
+                    bool const fresh = card && waitUntil([&] {
+                        auto* focus = QGuiApplication::focusObject();
+                        return card->property("visible").toBool() && focus && focus->objectName() == "spaceMoveCancelButton";
+                    }, 2000) && card->property("pendingKind").toString() == "promote"
+                        && !card->property("isFolder").toBool() && !card->property("destOwnLogins").toBool()
+                        && card->property("tabCount").toInt() == 1 && card->property("folderTitle").toString().isEmpty()
+                        && !card->property("unstackBeforeMove").toBool() && !card->property("unsplitBeforeMove").toBool()
+                        && card->property("pendingOptions").toMap().isEmpty();
+                    if (card)
+                        QMetaObject::invokeMethod(card, "cancelMove");
+                    reportStep(QStringLiteral("5d.boundary-card-resets-and-focuses-cancel"),
+                        fresh && tabMgr->tabById(tab) && !tabMgr->tabById(tab)->isEssential, {});
                     findBar->setProperty("query", QStringLiteral("personal"));
                     tabMgr->switchWorkspace(shared);
                     reportStep(QStringLiteral("5c.private-title-find-and-suggestions"), hidden && findBar->property("query").toString().isEmpty()

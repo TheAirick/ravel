@@ -58,6 +58,31 @@ GlassPopup {
         unstackBeforeMove = Boolean(opts._unstackBeforeMove)
         unsplitBeforeMove = Boolean(opts._unsplitBeforeMove)
 
+        showAt(anchorItem, false)
+    }
+
+    function openForOperation(operation, tabId, destination, anchorItem) {
+        if (!tabManager || !destination)
+            return
+        pendingKind = operation
+        pendingId = String(tabId)
+        pendingWorkspaceId = destination
+        pendingOptions = ({})
+        sourceSpace = tabManager.workspaceIdForTab(tabId)
+        sourceJar = tabManager.sessionJarForWorkspace(sourceSpace)
+        targetJar = tabManager.sessionJarForWorkspace(destination)
+        destName = operation === "promote" ? qsTr("Essentials") : tabManager.workspaceNameForId(destination)
+        destSandboxed = tabManager.isWorkspaceSandboxed(destination)
+        destOwnLogins = Boolean(RavelConfig.spaceKeepsLogins(destination))
+        isFolder = false
+        tabCount = 1
+        folderTitle = ""
+        unstackBeforeMove = false
+        unsplitBeforeMove = false
+        showAt(anchorItem, true)
+    }
+
+    function showAt(anchorItem, centered) {
         confirmCard.resolveBackdropFrom(anchorItem)
 
         var targetParent = Overlay.overlay
@@ -77,10 +102,10 @@ GlassPopup {
         var cardW = confirmCard.width
         var cardH = confirmCard.height
         var margin = confirmCard.margins
-        var px = margin
-        var py = margin
-        if (anchorItem) {
-            var mapped = anchorItem.mapToItem(targetParent, 0, 0)
+        var px = centered ? (targetParent.width - cardW) / 2 : margin
+        var py = centered ? (targetParent.height - cardH) / 2 : margin
+        var mapped = !centered && anchorItem ? anchorItem.mapToItem(targetParent, 0, 0) : null
+        if (mapped) {
             px = mapped.x
             var aboveY = mapped.y - cardH - 8
             var belowY = mapped.y + anchorItem.height + 8
@@ -90,8 +115,8 @@ GlassPopup {
         var maxY = Math.max(margin, targetParent.height - cardH - margin)
         confirmCard.x = Math.round(Math.max(margin, Math.min(px, maxX)))
         confirmCard.y = Math.round(Math.max(margin, Math.min(py, maxY)))
-        var ax = anchorItem ? (mapped.x + anchorItem.width * 0.5) : (confirmCard.x + cardW * 0.5)
-        var ay = anchorItem ? ((confirmCard.y < mapped.y) ? mapped.y : (mapped.y + anchorItem.height)) : (confirmCard.y + cardH * 0.5)
+        var ax = mapped ? (mapped.x + anchorItem.width * 0.5) : (confirmCard.x + cardW * 0.5)
+        var ay = mapped ? ((confirmCard.y < mapped.y) ? mapped.y : (mapped.y + anchorItem.height)) : (confirmCard.y + cardH * 0.5)
         confirmCard.updateAnchorOrigin(ax, ay, confirmCard.x, confirmCard.y)
         confirmCard.open()
         cancelBtn.forceActiveFocus()

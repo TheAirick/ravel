@@ -8,8 +8,7 @@ Window {
     SpaceMoveConfirmCard {
         id: boundaryCard
         tabManager: tabManager
-        x: (root.width - width) / 2
-        y: (root.height - height) / 2
+        objectName: "boundaryCard"
     }
     Connections {
         target: tabManager
@@ -18,15 +17,7 @@ Window {
                 boundaryCard.cancelMove()
         }
         function onBoundaryConfirmationRequested(operation, tid, destination) {
-            boundaryCard.pendingKind = operation
-            boundaryCard.pendingId = String(tid)
-            boundaryCard.pendingWorkspaceId = destination
-            boundaryCard.sourceSpace = tabManager.workspaceIdForTab(tid)
-            boundaryCard.sourceJar = tabManager.sessionJarForWorkspace(boundaryCard.sourceSpace)
-            boundaryCard.targetJar = tabManager.sessionJarForWorkspace(destination)
-            boundaryCard.destName = operation === "promote" ? qsTr("Essentials") : tabManager.workspaceNameForId(destination)
-            boundaryCard.destSandboxed = tabManager.isWorkspaceSandboxed(destination)
-            boundaryCard.open()
+            boundaryCard.openForOperation(operation, tid, destination, windowContentLayer)
         }
     }
 
