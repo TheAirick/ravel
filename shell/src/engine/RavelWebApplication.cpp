@@ -13,11 +13,25 @@
 #include <AK/Vector.h>
 #include <LibCore/Environment.h>
 #include <LibCore/System.h>
+#include <LibCore/Promise.h>
 #include <LibFileSystem/FileSystem.h>
 #include <LibGfx/Palette.h>
 #include <LibGfx/SystemTheme.h>
 #include <LibWebCommon/CSS/SystemColor.h>
 #include <LibWebCommon/WebView/Utilities.h>
+#include <LibURL/Parser.h>
+#include <LibURL/Site.h>
+#include <LibWebCommon/StorageAPI/StorageKey.h>
+#include <LibWebView/BrowsingSession.h>
+#include <LibWebView/CanonicalTraversable.h>
+#include <LibWebView/CookieJar.h>
+#include <LibWebView/FileDownloader.h>
+#include <LibWebView/FileSystemStore.h>
+#include <LibWebView/IndexedDBRegistry.h>
+#include <LibWebView/PermissionManager.h>
+#include <LibWebView/RequestServerManager.h>
+#include <LibWebView/ServiceWorkerRegistry.h>
+#include <LibWebView/StorageJar.h>
 #include <LibWebView/UpdateCheck.h>
 #include <LibWebView/ViewImplementation.h>
 
@@ -370,8 +384,66 @@ void RavelWebApplication::open_url_in_new_tab(
         m_active_view->load_from_browser_ui(url);
 }
 
-void RavelWebApplication::open_url_in_new_window(URL::URL const& url, WebView::IsPrivate)
+void RavelWebApplication::clearBrowsingData(std::function<void(bool)> const& finished)
 {
+    using Delete = ClearBrowsingDataOptions::Delete;
+    auto const since = UnixDateTime::earliest();
+    auto clearing = clear_browsing_data({ .since = since, .delete_cached_files = Delete::Yes, .delete_history = Delete::Yes,
+        .delete_download_history = Delete::Yes, .delete_site_data = Delete::Yes });
+    clearing->when_resolved([finished](auto&) { finished(true); });
+    clearing->when_rejected([finished](auto&) { finished(false); });
+    file_downloader().remove_inactive_downloads_created_since(since);
+    auto reset = [](WebView::BrowsingSession& session) {
+        for (auto name : Web::Permissions::PERMISSION_NAMES) {
+            for (auto const& entry : session.permission_manager->site_decisions(name))
+                session.permission_manager->reset_origin(entry.origin);
+        }
+    };
+    reset(default_session());
+    if (auto session = private_session_if_open())
+        reset(*session);
+    WebView::ViewImplementation::for_each_view([&](auto& view) {
+        if (view.has_traversable())
+            view.traversable().session_storage().remove_items_accessed_since(since);
+        return IterationDecision::Continue;
+    });
+}
+
+bool RavelWebApplication::forgetOrigin(QString const& origin)
+{
+    auto url = URL::Parser::basic_parse(ak_string_from_qstring(origin));
+    if (!url.has_value() || (url->scheme() != "https"sv && url->scheme() != "http"sv))
+        return false;
+    auto key = Web::StorageAPI::obtain_a_storage_key_for_non_storage_purposes(url->origin());
+    auto keyString = key.to_string();
+    using Endpoint = Web::StorageAPI::StorageEndpointType;
+    auto forget = [&](WebView::BrowsingSession& session) {
+        session.cookie_jar->delete_all_cookies(*url);
+        session.storage_jar->clear_storage_key(Endpoint::LocalStorage, keyString);
+        if (session.file_system_store)
+            session.file_system_store->clear_storage_key(keyString);
+        WebView::IndexedDBRegistry::the().clear_site_data_of(session, keyString);
+        session.service_worker_registry->clear_site_data_of(key);
+        session.permission_manager->reset_origin(url->origin());
+    };
+    forget(default_session());
+    if (auto session = private_session_if_open())
+        forget(*session);
+    if (auto site = URL::Site::serialize_for_partitioning(url->origin()); site.has_value())
+        WebView::RequestServerManager::the().clear_cache_of_site(*site);
+    WebView::ViewImplementation::for_each_view([&](auto& view) {
+        if (view.has_traversable())
+            view.traversable().session_storage().clear_storage_key(Endpoint::SessionStorage, keyString);
+        return IterationDecision::Continue;
+    });
+    return true;
+}
+
+void RavelWebApplication::open_url_in_new_window(URL::URL const& url, WebView::IsPrivate privacy)
+{
+    // The new-tab callback inherits the source view's session. Never fall back to a shared view.
+    if (privacy == WebView::IsPrivate::Yes && (!m_active_view || m_active_view->is_private() != privacy))
+        return;
     QString const sourceUrl = m_active_view ? qstring_from_ak_string(m_active_view->url().serialize()) : QString();
     if (is_blocked_page_initiated_url(qstring_from_ak_string(url.serialize()), sourceUrl))
         return;
@@ -471,7 +543,7 @@ Web::Clipboard::SystemClipboardItem RavelWebApplication::read_qt_clipboard_item(
     return item;
 }
 
-void RavelWebApplication::write_qt_clipboard_item(Web::Clipboard::SystemClipboardItem const& item)
+void RavelWebApplication::write_qt_clipboard_item(Web::Clipboard::SystemClipboardItem const& item, bool isPrivate)
 {
     if (!QGuiApplication::instance())
         return;
@@ -503,6 +575,8 @@ void RavelWebApplication::write_qt_clipboard_item(Web::Clipboard::SystemClipboar
         addedAny = true;
     }
 
+    if (isPrivate)
+        mime->setData("x-kde-passwordManagerHint", "secret");
     if (addedAny)
         clipboard->setMimeData(mime, QClipboard::Clipboard);
     else
@@ -542,7 +616,11 @@ void RavelWebApplication::set_clipboard_text(String text, ClipboardType type)
     auto const mode = (type == ClipboardType::Selection && clipboard->supportsSelection())
         ? QClipboard::Selection
         : QClipboard::Clipboard;
-    clipboard->setText(qstring_from_ak_string(text), mode);
+    auto* mime = new QMimeData;
+    mime->setText(qstring_from_ak_string(text));
+    if (m_active_view && m_active_view->is_private() == WebView::IsPrivate::Yes)
+        mime->setData("x-kde-passwordManagerHint", "secret");
+    clipboard->setMimeData(mime, mode);
 }
 
 Web::Clipboard::SystemClipboardItem RavelWebApplication::clipboard_item() const
@@ -569,7 +647,7 @@ void RavelWebApplication::read_clipboard_item(Function<void(Web::Clipboard::Syst
 void RavelWebApplication::insert_clipboard_item(Web::Clipboard::SystemClipboardItem item)
 {
     if (QGuiApplication::instance() && QGuiApplication::clipboard())
-        write_qt_clipboard_item(item);
+        write_qt_clipboard_item(item, m_active_view && m_active_view->is_private() == WebView::IsPrivate::Yes);
     WebView::Application::insert_clipboard_item(move(item));
 }
 

@@ -1265,7 +1265,7 @@ std::optional<TabManager::ClosedTabRecord> TabManager::closedRecordForTab(int ta
 
     ClosedTabRecord rec;
     rec.url = sanitizedUrl;
-    rec.title = closing.title;
+    rec.title = closing.title == trimmedUrl ? sanitizedUrl : closing.title;
     rec.faviconSource = closing.faviconSource;
     rec.workspaceId = closing.workspaceId;
     rec.groupId = closing.groupId;
@@ -1416,8 +1416,10 @@ TabManager::ClosedTabsStep TabManager::closedStepForFolder(QString const& groupI
 
 void TabManager::forgetClosedSteps(std::function<bool(ClosedTabRecord const&)> const& matches)
 {
-    // The tabs of one step share a Space and its logins, so the first one speaks for all.
-    if (m_closedTabs.removeIf([&](ClosedTabsStep const& step) { return matches(step.first()); }) == 0)
+    // A grouped step can contain several sites. Never bring a forgotten site back with a sibling.
+    if (m_closedTabs.removeIf([&](ClosedTabsStep const& step) {
+            return std::any_of(step.tabs.cbegin(), step.tabs.cend(), matches);
+        }) == 0)
         return;
     ++m_closedTabsRevision;
     emit closedTabsChanged();
@@ -1445,6 +1447,8 @@ int TabManager::reopenLastClosedTab()
     int matchIdx = -1;
     for (int i = static_cast<int>(m_closedTabs.size()) - 1; i >= 0; --i) {
         ClosedTabRecord const& candidate = m_closedTabs.at(i).first();
+        if (candidate.sessionJar != sessionJarForWorkspace(m_currentWorkspaceId))
+            continue;
         bool const sameSpace = (candidate.workspaceId == m_currentWorkspaceId);
         if ((sameSpace && (!candidate.sandboxed || activeSandboxed))
             || (!activeSandboxed && !candidate.sandboxed
@@ -1898,7 +1902,7 @@ QString TabManager::formatClosedRelativeTime(qint64 closedAtMs, qint64 nowMs)
 QVariantList TabManager::closedTabsForWorkspace(QString const& workspaceId, int limit) const
 {
     QString const wsId = workspaceId.isEmpty() ? m_currentWorkspaceId : workspaceId;
-    if (isWorkspaceSandboxed(wsId))
+    if (jarFor(wsId, false) != SessionJar::Shared)
         return {};
     int const maxRows = std::max(0, limit);
     if (maxRows == 0 || m_closedTabs.isEmpty())
@@ -1909,7 +1913,7 @@ QVariantList TabManager::closedTabsForWorkspace(QString const& workspaceId, int 
     for (int i = static_cast<int>(m_closedTabs.size()) - 1; i >= 0 && out.size() < maxRows; --i) {
         ClosedTabsStep const& step = m_closedTabs.at(i);
         ClosedTabRecord const& rec = step.first();
-        if (rec.sandboxed)
+        if (rec.sessionJar != "shared" || rec.sandboxed)
             continue;
         if (rec.workspaceId != wsId && !(rec.isEssential || workspaceById(rec.workspaceId) == nullptr))
             continue;

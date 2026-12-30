@@ -73,7 +73,7 @@ void TabManager::computeArchiveWarning(
     outFraction = 0.0;
     outMinutesRemaining = -1;
 
-    if (tab.isEssential || tab.isPinned)
+    if (tab.isEssential || tab.isPinned || jarForTab(tab) != SessionJar::Shared)
         return;
 
     auto* cfg = effectiveConfig();
@@ -191,8 +191,8 @@ int TabManager::runAutoArchivePass(qint64 nowMs)
 
         ArchivedTabEntry archived;
         archived.archiveId = QStringLiteral("archive-%1").arg(m_nextArchiveId++);
-        archived.title = tab.title;
         archived.url = SessionStore::sanitizeSessionUrl(tab.url);
+        archived.title = tab.title == tab.url ? archived.url : tab.title;
         archived.faviconSource = tab.faviconSource;
         archived.groupId = tab.groupId;
         archived.workspaceId = tab.workspaceId;
@@ -236,7 +236,8 @@ int TabManager::undoLastArchive()
     m_archiveNoticeTimer.stop();
     for (auto const& entry : m_archivedTabs) {
         if (m_lastArchivedIds.contains(entry.archiveId)
-            && (!workspaceById(entry.workspaceId) || entry.sessionJar != sessionJarForWorkspace(entry.workspaceId)))
+            && (!workspaceById(entry.workspaceId) || entry.sessionJar != sessionJarForWorkspace(entry.workspaceId)
+                || entry.sessionJar != sessionJarForWorkspace(m_currentWorkspaceId)))
             return 0;
     }
     QStringList const idsToRestore = m_lastArchivedIds;
@@ -536,8 +537,8 @@ int TabManager::clearTodayTabsByIds(QSet<int> const* onlyTabIds, int restoreActi
 
         ArchivedTabEntry archived;
         archived.archiveId = QStringLiteral("archive-%1").arg(m_nextArchiveId++);
-        archived.title = tab.title;
         archived.url = SessionStore::sanitizeSessionUrl(tab.url);
+        archived.title = tab.title == tab.url ? archived.url : tab.title;
         archived.faviconSource = tab.faviconSource;
         archived.groupId = tab.groupId;
         archived.workspaceId = tab.workspaceId;

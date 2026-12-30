@@ -426,7 +426,7 @@ QString SessionStore::sanitizeSessionUrl(QString const& rawUrl)
         auto clean = parsed.adjusted(QUrl::RemoveUserInfo | QUrl::RemoveFragment);
         if (clean.hasQuery()) {
             static QRegularExpression const sensitive(
-                "(?:token|auth|code|api_key|apikey|key|sig|signature|secret|session|session_id|password|passwd|jwt)$",
+                "^(?:token|access_token|id_token|refresh_token|oauth_token|auth|code|api_key|apikey|key|sig|signature|secret|session|session_id|password|passwd|jwt|x-amz-signature|x-amz-security-token)$",
                 QRegularExpression::CaseInsensitiveOption);
             QUrlQuery filtered;
             for (auto const& pair : QUrlQuery(clean).queryItems(QUrl::FullyEncoded)) {

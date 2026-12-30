@@ -830,6 +830,24 @@ family = "Inter Variable"
             "theme.toml supports relative include = \"...\" files");
     }
 
+    {
+        QTemporaryDir state;
+        QTemporaryDir profile;
+        auto const session = state.filePath("session.json");
+        auto const cookies = profile.filePath("session-cookies.json");
+        QStringList const paths { session, session + ".daily-2026-01-01", session + ".damaged-123", session + ".last-good",
+            cookies, cookies + ".old", profile.filePath("agent-session.bin"), profile.filePath("agent-session.bin.set-aside") };
+        bool ready = state.isValid() && profile.isValid();
+        for (auto const& path : paths) {
+            QFile file(path);
+            ready &= file.open(QIODevice::WriteOnly);
+        }
+        QFile other(profile.filePath("other"));
+        check(ready && other.open(QIODevice::WriteOnly) && Ravel::SessionStore::resetSession(session, cookies)
+                && std::none_of(paths.begin(), paths.end(), [](auto const& file) { return QFile::exists(file); }) && other.exists(),
+            "Reset removes every session recovery file and both login snapshots while preserving unrelated files");
+    }
+
     // Verify shared config fixtures match Rust ravel-ipc schema and validation bounds 100%.
     QString const fixturesDir = QStringLiteral(RAVEL_REPO_ROOT_DIR "/tests/fixtures");
     Ravel::LocalTrustStore::approve("commands", "fallback.browser", {}, Ravel::LocalTrustStore::digest("firefox"));
@@ -1794,10 +1812,10 @@ void test_chrome_resolver()
     };
     check(!resolver.hasValidOverride("UrlPill"), "Unapproved overrides stay off");
     approve("UrlPill", validOverridePath);
+    resolver.reload();
     int const genBeforeValid = resolver.reloadGeneration();
     int const slotGenBefore = resolver.slotGeneration(QStringLiteral("UrlPill"));
     int const canvasGenBefore = resolver.slotGeneration(QStringLiteral("WebCanvasFrame"));
-    resolver.reload();
     check(!resolver.hasValidOverride("UrlPill"), "Approved chrome still requires explicit opt-in");
     resolver.setAllowCustomQml(true);
 
@@ -2208,6 +2226,11 @@ void test_session_persistence_and_lazy_restore()
         }
         check(allowedOk, "RAV-99: sanitizeSessionUrl allows http, https, ravel, non-blank about, file, and safe view-source URLs");
 
+        for (QString const& key : QStringLiteral("token access_token id_token refresh_token auth code api_key apikey key sig signature secret session session_id password passwd jwt oauth_token x-amz-signature x-amz-security-token").split(' ')) {
+            QString const safe = QStringLiteral("https://example.com/watch?v=1&q=2&page=3&t=4&list=5");
+            check(Ravel::SessionStore::sanitizeSessionUrl(QStringLiteral("https://user:pass@example.com/watch?v=1&q=2&page=3&t=4&list=5&%1=private#fragment").arg(key.toUpper())) == safe,
+                "Session persistence removes sensitive data while retaining ordinary search and playback parameters");
+        }
         QStringList const rejected {
             QStringLiteral("javascript:alert(1)"),
             QStringLiteral("  JaVaScRiPt:alert(1)"),
@@ -3726,7 +3749,7 @@ void test_media_controller_mpris_and_pip_geometry()
         check(mpris.playbackStatus() == QStringLiteral("Playing")
                 && meta.value(QStringLiteral("xesam:title")).toString() == QStringLiteral("MPRIS Test Track")
                 && meta.value(QStringLiteral("xesam:artist")).toStringList() == QStringList { QStringLiteral("Ravel Orchestra") }
-                && meta.value(QStringLiteral("mpris:artUrl")).toString() == testPng
+                && !meta.contains(QStringLiteral("mpris:artUrl"))
                 && meta.value(QStringLiteral("mpris:length")).toLongLong() == 240000000LL
                 && mpris.positionMicroseconds() == 30000000LL
                 && std::abs(mpris.volume() - 0.75) < 0.001,
@@ -4088,7 +4111,8 @@ void test_rav192_tab_in_mini_ravel()
     bool const crossed = mgr.moveTabToWorkspace(u, boxed, { { QStringLiteral("confirmBoundary"), true } })
                              .value(QStringLiteral("ok")).toBool();
     mgr.hostTabInMiniRavel(u);
-    check(crossed && mgr.miniRavelTabId() == u && mgr.undoLastWorkspaceMove() && mgr.miniRavelTabId() < 0
+    check(crossed && mgr.miniRavelTabId() == u && !mgr.undoLastWorkspaceMove()
+            && mgr.miniRavelTabId() == u && mgr.undoLastWorkspaceMove(true) && mgr.miniRavelTabId() < 0
             && !mgr.tabById(u)->inMiniRavel && mgr.tabById(u)->workspaceId == home,
         "RAV-192: Undo of a move between different logins closes Mini Ravel and brings the tab home");
 
@@ -4191,11 +4215,11 @@ void test_rav120_workspace_id_for_tab()
 
     // openUrlFromSource from an Essential while a Sandboxed Space is active must place the new tab
     // in the shared default Space (never the Sandboxed Space):
-    // - background spawn (middle/Ctrl-click) stays on Essential in the Sandboxed Space without jumping to sbTab
+    // - background spawn leaves the private tab active
     // - foreground spawn switches to the shared default Space and activates the new tab
     mgr.switchWorkspace(sbWs);
     mgr.activateTab(sbTab);
-    mgr.activateTab(essTab);
+    check(!mgr.activateTab(essTab), "A Shared Essential cannot be activated in a private Space");
     int const essBgSpawn = mgr.openUrlFromSource(QStringLiteral("https://example.com/ess-bg"), false, essTab, false);
     auto const* essBgTab = mgr.tabById(essBgSpawn);
     check(essBgSpawn >= 0
@@ -4203,8 +4227,8 @@ void test_rav120_workspace_id_for_tab()
             && essBgTab->workspaceId == defaultWs
             && !mgr.isTabInSandboxedSpace(essBgSpawn)
             && mgr.activeWorkspaceId() == sbWs
-            && mgr.activeTabId() == essTab,
-        "RAV-120: background openUrlFromSource from Essential in Sandboxed Space lands in shared Space without leaving Essential");
+            && mgr.activeTabId() == sbTab,
+        "RAV-120: background opening from a Shared Essential leaves the private tab active");
 
     int const essFgSpawn = mgr.openUrlFromSource(QStringLiteral("https://example.com/ess-fg"), true, essTab, false);
     auto const* essFgTab = mgr.tabById(essFgSpawn);
@@ -4704,6 +4728,22 @@ auto_redirect = false
                 && !watchedCfg.darkMode()
                 && watchedCfg.accent() == QColor(QStringLiteral("#BB9AF7")),
             "RAV-6: broken theme.toml preserves previous valid config/theme and emits configReloadWarning");
+
+        check(atomicWrite(cfgPath, "[sidebar]\nwidth = 376\n[automation.spaces.test]\nlogins = \"sandboxed\"\n"),
+            "change Space settings while the theme is broken");
+        watchedCfg.reload();
+        check(watchedCfg.sidebarWidth() == 376 && watchedCfg.spaceLoginsMode("test") == "sandboxed"
+                && watchedCfg.accent() == QColor("#BB9AF7"),
+            "A broken theme does not roll back new Space settings");
+        QTemporaryDir outside;
+        QString const remote = outside.filePath("outside.toml");
+        check(atomicWrite(remote, "[colors]\naccent = \"#112233\"\n")
+                && QFile::link(remote, tempDir.filePath("escape.toml"))
+                && atomicWrite(themePath, "include = \"escape.toml\"\n"),
+            "set up a theme link leaving the configuration folder");
+        watchedCfg.reload();
+        check(!watchedCfg.lastConfigValid() && watchedCfg.accent() == QColor("#BB9AF7"),
+            "A symlink cannot take a theme include outside the allowed folders");
 
         // FIFO & oversized file guards (Must-Fix 2): must NEVER hang on a FIFO and must reject >256 KiB theme files!
         QString const fifoPath = tempDir.filePath(QStringLiteral("trap-fifo.toml"));
@@ -5424,7 +5464,7 @@ void test_rav42_background_agent_tabs_and_guards()
         tm.pauseAgentOnTab(promoTab);
         tm.setTabAgentLive(promoTab, true);
         tm.setTabAgentBusy(promoTab, true);
-        tm.setTabEssential(promoTab, true);
+        tm.setTabEssential(promoTab, true, true);
         auto const* pe = tm.tabById(promoTab);
         check(pe && pe->isEssential
                 && !pe->agentActive && !pe->agentPaused && !pe->agentOpened && !pe->agentLive && !pe->agentBusy,
@@ -5517,11 +5557,12 @@ void test_rav146_left_for_user_tabs()
     qreal warnFrac = 0.0;
     int warnMins = -1;
     tm.computeArchiveWarning(*tm.tabById(leftTab), farFuture, warnFrac, warnMins);
+    int const sharedOld = tm.createTabInWorkspace(personalId, QStringLiteral("https://old.example/"), false);
     int const archivedCount = tm.runAutoArchivePass(farFuture);
     check(warnMins == -1 && warnFrac == 0.0 && archivedCount > 0
             && tm.tabById(leftTab) != nullptr && tm.tabById(leftOnOpenTab) != nullptr
-            && tm.tabById(ephTab) == nullptr,
-        "RAV-146: left-for-you tabs are protected from auto-archive and warnings");
+            && tm.tabById(ephTab) != nullptr && tm.tabById(sharedOld) == nullptr,
+        "RAV-146: auto-archive skips Automation tabs and still archives Shared tabs");
 
     QJsonObject const saved = tm.serializeSessionToJson();
     TabManager restored;
@@ -7085,6 +7126,17 @@ void test_workspace_moves_and_session_boundary()
     check(tm.moveTabToWorkspace(pAutoTest, personalWs).value(QStringLiteral("needsConfirm")).toBool()
             && tm.moveTabToWorkspace(pAutoTest, personalWs, approved).value(QStringLiteral("ok")).toBool(),
         "RAV-492: leaving own logins requires approval too");
+    int const isolated = tm.createTabInWorkspace(researchWs, QStringLiteral("https://private.example/"), false);
+    check(tm.sessionJarForWorkspace(autoWs) == "automation" && tm.sessionJarForWorkspace(researchWs) == "sandbox"
+            && tm.moveTabToWorkspace(isolated, autoWs).value("needsConfirm").toBool()
+            && tm.tabById(isolated)->workspaceId == researchWs && tm.tabById(isolated)->isLoaded,
+        "Private to Automation waits for approval");
+    check(tm.moveTabToWorkspace(isolated, autoWs, approved).value("ok").toBool()
+            && !tm.tabById(isolated)->isLoaded && !tm.undoLastWorkspaceMove()
+            && tm.tabById(isolated)->workspaceId == autoWs && tm.undoLastWorkspaceMove(true)
+            && tm.tabById(isolated)->workspaceId == researchWs && !tm.tabById(isolated)->isLoaded,
+        "Private to Automation unloads and undo must ask again");
+    tm.closeTab(isolated);
     int const fromAutoTab = tm.createTabInWorkspace(autoWs, QStringLiteral("https://rescue.example.com"), false);
     QVariantMap const r14Out = tm.moveTabToWorkspace(fromAutoTab, workWs, { { QStringLiteral("confirmBoundary"), true } });
     check(r14Out.value(QStringLiteral("ok")).toBool()
@@ -7187,15 +7239,10 @@ void test_cross_space_mutators_refuse()
     check(tm.moveTabToToday(tabB) && tm.tabById(tabB)->workspaceId == space2 && !tm.tabById(tabB)->isPinned,
         "RAV-47 mutator guard: moveTabToToday keeps non-Essential tab in its own Space");
 
-    // Essential demote via reorderTabRelative(essential, tabB) still works, lands in space2, and unloads (B6)!
     int const ess = tm.createTab(QStringLiteral("https://ess-demote.example.com"), false);
     tm.setTabEssential(ess, true);
-    check(tm.tabById(ess)->isLoaded, "RAV-47 mutator guard: Essential starts loaded");
-    check(tm.reorderTabRelative(ess, tabB, true)
-            && !tm.tabById(ess)->isEssential
-            && tm.tabById(ess)->workspaceId == space2
-            && !tm.tabById(ess)->isLoaded,
-        "RAV-47 mutator guard: Essential demote via reorderTabRelative lands in space2 and unloads on Sandboxed jar (B6)");
+    check(!tm.reorderTabRelative(ess, tabB, true) && tm.tabById(ess)->isEssential && tm.tabById(ess)->isLoaded,
+        "Reorder cannot silently move a Shared Essential to a Sandboxed Space");
 }
 
 void test_sidebar_list_model_workspace_targeting()
@@ -7369,7 +7416,7 @@ void test_rav47_review_probes_and_undo_safety()
         check(tm.moveTabToWorkspace(tD1, research2Ws).value(QStringLiteral("ok")).toBool()
                 && tm.tabById(tD1)->isLoaded,
             "RAV-47 Probe D1: Sandboxed -> Sandboxed stays loaded (crossedBoundary=false)");
-        tm.setTabEssential(tD1, true);
+        tm.setTabEssential(tD1, true, true);
         check(!tm.tabById(tD1)->isLoaded && tm.tabById(tD1)->isEssential,
             "RAV-47 Probe D1: promote to Essential unloads across Sandboxed -> Shared (B6)");
         tm.setTabLoaded(tD1, true);
@@ -7383,15 +7430,10 @@ void test_rav47_review_probes_and_undo_safety()
         check(tm.moveTabToWorkspace(tD2, research2Ws).value(QStringLiteral("ok")).toBool()
                 && tm.tabById(tD2)->isLoaded,
             "RAV-47 Probe D2: Research -> Research2 stays loaded (crossedBoundary=false)");
-        // Switch Research2 to Shared so tD2 is now live in the Shared cookie jar while structural fingerprint still matches.
         cfg.setSpaceLoginsMode(research2Ws, QStringLiteral("shared"));
-        check(tm.undoLastWorkspaceMove()
-                && tm.tabById(tD2)->workspaceId == researchWs
-                && tm.isWorkspaceSandboxed(tm.tabById(tD2)->workspaceId)
-                && !tm.tabById(tD2)->isLoaded
-                && tm.tabById(tD2)->lifecycleState == Ravel::LifecycleState::Discarded
-                && !tm.tabById(tD2)->explicitlyUnloaded,
-            "RAV-47 Probe D2 (B-1): undo compares current jar vs restored jar and unloads loaded Shared tab before flipping back to Sandboxed");
+        check(!tm.undoLastWorkspaceMove() && !tm.hasWorkspaceMoveUndo()
+                && tm.tabById(tD2)->workspaceId == research2Ws && !tm.tabById(tD2)->isLoaded,
+            "Changing the destination login policy unloads the page and dismisses stale undo");
         cfg.setSpaceLoginsMode(research2Ws, QStringLiteral("sandboxed"));
     }
 
@@ -7851,25 +7893,36 @@ void test_archived_sandboxed_tabs_remember_it()
     for (int id : { plainOld, bankOld })
         src.setTabLastActiveMsForTesting(id, nowMs - 20LL * 3600LL * 1000LL);
     src.activateTab(keep);
-    check(src.runAutoArchivePass(nowMs) == 2, "RAV-57: archived one ordinary and one Sandboxed tab");
+    src.setTabFaviconForTesting(bankOld, testPng, QColor("#336699"));
+    check(src.runAutoArchivePass(nowMs) == 1 && src.tabById(bankOld), "RAV-57: only ordinary tabs are auto-archived");
+    src.switchWorkspace(bankId);
+    src.activateTab(bankOld);
+    for (auto const& value : src.serializeSessionToJson().value("tabs").toArray()) {
+        auto const tab = value.toObject();
+        if (tab.value("id").toInt() == bankOld)
+            check(!tab.contains("faviconSource") && !tab.contains("themeColor"), "Private session rows contain no artwork or theme color");
+    }
     check(src.saveSessionNow(), "RAV-57: session with archived tabs saves");
 
     Ravel::RavelConfig dstCfg(/*autoLoadFromDisk=*/false);
     Ravel::TabManager dst;
     dst.setConfigForTesting(&dstCfg);
+    dstCfg.setSpaceLoginsMode(bankId, "sandboxed");
     dst.setSessionPathForTesting(sessionFile);
     check(dst.loadSession(), "RAV-57: session with archived tabs loads");
+    check(dst.tabById(bankOld) && !dst.tabById(bankOld)->isLoaded && dst.activeWorkspaceId() != bankId,
+        "Restoring the session keeps private tabs asleep and opens a Shared Space");
     bool bankSandboxed = false;
     bool plainSandboxed = true;
     for (QVariant const& v : dst.archivedTabs()) {
         QVariantMap const m = v.toMap();
         if (m.value(QStringLiteral("url")).toString().contains(QStringLiteral("bank-old")))
-            bankSandboxed = m.value(QStringLiteral("sandboxed")).toBool();
+            bankSandboxed = true;
         if (m.value(QStringLiteral("url")).toString().contains(QStringLiteral("plain-old")))
             plainSandboxed = m.value(QStringLiteral("sandboxed")).toBool();
     }
-    check(bankSandboxed && !plainSandboxed,
-        "RAV-57: archived tabs keep whether they were Sandboxed across a session save and load");
+    check(!bankSandboxed && !plainSandboxed,
+        "RAV-57: private pages never reappear in the Shared Archive");
 }
 
 // RAV56-CFG-1..4, moved from test_known_bugs.cpp once RAV-57 C1/M2 (toml++) fixed them: the
@@ -14388,7 +14441,7 @@ void test_rav281_cleared_sandbox_forgets_closed_tabs()
         closeOneOfEach(m, QStringLiteral("one"));
         // An Essential belongs to no Space and uses the ordinary logins.
         int const essential = m.createTab(url(QStringLiteral("essential")), false);
-        m.setTabEssential(essential, true);
+        m.setTabEssential(essential, true, true);
         m.closeTab(essential);
         m.switchWorkspace(s.two);
         closeOneOfEach(m, QStringLiteral("two"));
@@ -14401,10 +14454,10 @@ void test_rav281_cleared_sandbox_forgets_closed_tabs()
     {
         TabManager m;
         Spaces const s = prepare(m);
-        check(m.closedTabCount() == 14, "RAV-281: a tab, split, stack and folder closed in each Space are remembered");
+        check(m.closedTabCount() == 13, "RAV-281: a tab, split, stack and folder closed in each Space are remembered");
         int const revision = m.closedTabsRevision();
         m.clearSandbox();
-        check(m.closedTabCount() == 6 && m.closedTabsRevision() != revision,
+        check(m.closedTabCount() == 5 && m.closedTabsRevision() != revision,
             "RAV-281: clearing the logins forgets everything closed with them");
         check(countBack(m, s.two) == 0, "RAV-281: nothing comes back in a cleared Sandboxed Space");
         check(countBack(m, s.plain) == 5, "RAV-281: an ordinary Space keeps all of its closed tabs, and the Essential is kept");
@@ -14426,7 +14479,7 @@ void test_rav281_cleared_sandbox_forgets_closed_tabs()
     {
         TabManager m;
         Spaces const s = prepare(m);
-        check(m.deleteWorkspace(s.plain) && m.closedTabCount() == 14 && countBack(m, QStringLiteral("default")) == 5,
+        check(m.deleteWorkspace(s.plain) && m.closedTabCount() == 13 && countBack(m, QStringLiteral("default")) == 5,
             "RAV-281: deleting an ordinary Space forgets nothing: its closed tabs come back in another one");
     }
 }
@@ -14450,7 +14503,7 @@ void test_rav282_cleared_sandbox_forgets_archived_tabs()
         TabManager m;
         QString plain, one, two;
     };
-    // One tab auto-archived in each Space, then Clear in `last`, with a tab in a folder.
+    // Auto-archive runs in Shared Spaces only. Explicit Clear also works in a private Space.
     auto prepare = [&](Fixture& f, QString Fixture::* last) {
         TabManager& m = f.m;
         m.setConfigForTesting(&f.cfg);
@@ -14487,9 +14540,14 @@ void test_rav282_cleared_sandbox_forgets_archived_tabs()
     {
         Fixture f;
         prepare(f, &Fixture::two);
-        check(archived(f.m) == QStringLiteral("inside loose one plain two") && f.m.lastArchivedCount() == 2, "RAV-282: archived in every Space");
+        check(archived(f.m) == QStringLiteral("inside loose two") && f.m.lastArchivedCount() == 3,
+            "RAV-282: Private Archive shows only the three explicitly cleared tabs");
+        check(archivedOnDisk(f) == "plain", "RAV-282: a private Archive stays in memory");
         f.m.clearSandbox();
-        check(archived(f.m) == QStringLiteral("plain"), "RAV-282: clearing the logins forgets what Sandboxed Spaces archived, and nothing else");
+        check(archived(f.m).isEmpty(), "RAV-282: clearing the logins empties the Private Archive");
+        f.m.switchWorkspace(f.plain);
+        check(archived(f.m) == QStringLiteral("plain"), "RAV-282: clearing the logins preserves Shared archives");
+        f.m.switchWorkspace(f.two);
         check(archivedOnDisk(f) == QStringLiteral("plain"), "RAV-282: on disk too");
         int const before = f.m.rowCount();
         check(f.m.lastArchivedCount() == 0 && f.m.undoLastArchive() == 0 && f.m.rowCount() == before && f.m.groups().isEmpty(),
@@ -14512,13 +14570,13 @@ void test_rav282_cleared_sandbox_forgets_archived_tabs()
         Fixture f;
         prepare(f, &Fixture::two);
         f.m.replaceSandboxLogins();
-        check(archived(f.m) == QStringLiteral("inside loose one plain two") && f.m.lastArchivedCount() == 2,
+        check(archived(f.m) == QStringLiteral("inside loose two") && f.m.lastArchivedCount() == 3,
             "RAV-282: a changed setting that replaces the logins leaves the Archive alone");
     }
     {
         Fixture f;
         prepare(f, &Fixture::two);
-        check(f.m.deleteWorkspace(f.two) && archived(f.m) == QStringLiteral("one plain") && archivedOnDisk(f) == QStringLiteral("one plain"),
+        check(f.m.deleteWorkspace(f.two) && f.m.switchWorkspace(f.plain) && archived(f.m) == "plain" && archivedOnDisk(f) == "plain",
             "RAV-282: deleting a Sandboxed Space forgets its archived tabs, and only those");
         check(f.m.lastArchivedCount() == 0 && f.m.undoLastArchive() == 0 && f.m.groups().isEmpty(), "RAV-282: and Undo has nothing left to offer");
     }

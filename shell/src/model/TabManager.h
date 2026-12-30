@@ -301,6 +301,7 @@ class TabManager : public QAbstractListModel {
     Q_PROPERTY(QString todaySortMode READ todaySortMode NOTIFY structureChanged)
 
     // Workspaces / Spaces (§4.3)
+    Q_PROPERTY(bool privateContext READ privateContext NOTIFY privateContextChanged)
     Q_PROPERTY(QString activeWorkspaceId READ activeWorkspaceId NOTIFY activeWorkspaceChanged)
     Q_PROPERTY(QString activeWorkspaceName READ activeWorkspaceName NOTIFY activeWorkspaceChanged)
     Q_PROPERTY(QColor activeWorkspaceAccent READ activeWorkspaceAccent NOTIFY activeWorkspaceChanged)
@@ -444,7 +445,9 @@ public:
         std::optional<quint64> expectedSourceNavGen = std::nullopt) const;
     Q_INVOKABLE bool isAutomationWorkspace(QString const& workspaceId) const;
     Q_INVOKABLE bool isTabInSandboxedSpace(int tabId) const;
+    bool privateContext() const { return isActiveContextSandboxed() || isAutomationWorkspace(m_currentWorkspaceId); }
     Q_INVOKABLE bool isActiveContextSandboxed() const;
+    Q_INVOKABLE bool suggestionAllowed(QString const& id) const;
     Q_INVOKABLE QString workspaceIdForTab(int tabId) const;
     Q_INVOKABLE bool switchOnMiddleClick(int sourceTabId) const;
     Q_INVOKABLE QString defaultSharedWorkspaceId() const;
@@ -453,6 +456,9 @@ public:
     // Someone asked to clear the Sandboxed logins: replaceSandboxLogins(), and the tabs archived in
     // Sandboxed Spaces are forgotten (RAV-282).
     Q_INVOKABLE void clearSandbox();
+    Q_INVOKABLE bool clearBrowsingHistory();
+    Q_INVOKABLE bool clearBrowsingData();
+    Q_INVOKABLE bool forgetOrigin(QString const& address);
     // Starts a new private session. Every page of the old one moves to it, in tabs and in Mini Ravel, or
     // goes if its Space has none any more. The Archive stays: a changed setting can lead here too.
     void replaceSandboxLogins();
@@ -1088,6 +1094,7 @@ signals:
     void pinnedCollapsedChanged();
     void structureChanged();
     void activeWorkspaceChanged();
+    void privateContextChanged();
     void workspacesChanged();
     void workspaceDeleted(QString const& workspaceId);
     void workspaceLeftSandbox(QString const& workspaceId);
@@ -1158,6 +1165,8 @@ signals:
     void sessionBoundaryUnloaded(int tabId, bool fromSandboxed);
     // RAV-54: Clear Sandbox replaced the private session; PrivateSessionKeeper drops the old one.
     void boundaryConfirmationRequested(QString const& operation, int tabId, QString const& destination);
+    void browsingDataCleared();
+    void browsingDataClearFinished(bool success);
     void privateSessionReset();
     // RAV-130: a settings change arrived and no tab has moved to its new session yet.
     void loginsPolicyAboutToApply();

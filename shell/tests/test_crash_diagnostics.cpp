@@ -329,6 +329,11 @@ int main(int argc, char* argv[])
             && !details.contains(QStringLiteral("sandboxed log"))
             && !details.contains(QStringLiteral("ravel-shell: tab 1")));
 
+    QString const diagnostic = QStringLiteral("/home/example/report at https://user:password@private.example/path?token=secret#part");
+    check("private-diagnostics-mask-home-and-address", !redactUrlsInLine(diagnostic).contains("example")
+        && redactUrlsInLine(diagnostic).contains("~/report") && !sanitizeUrlsInLine(diagnostic).contains("/home/")
+        && !sanitizeUrlsInLine(diagnostic).contains("password") && !sanitizeUrlsInLine(diagnostic).contains("secret"));
+
     // 3. Item 3: Two-crash Sandboxed + Shared isolation (even for untagged lines).
     resetForTesting();
     recordStderrLine(QStringLiteral("VERIFICATION FAILED: sandbox_only at LibWeb/Foo.cpp:10"), t0);

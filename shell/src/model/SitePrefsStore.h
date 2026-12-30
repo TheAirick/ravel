@@ -56,8 +56,8 @@ public:
     void setPrefsPathForTesting(QString const& path);
     Q_INVOKABLE bool load();
     Q_INVOKABLE bool saveNow();
-    void clearAll();
-    void forgetOrigin(QString const&);
+    bool clearAll();
+    bool forgetOrigin(QString const&);
     Q_INVOKABLE QVariant sitePref(QString const& siteKey, QString const& key, QVariant const& defaultValue = QVariant()) const;
     Q_INVOKABLE void setSitePref(QString const& siteKey, QString const& key, QVariant const& value);
     Q_INVOKABLE void removeSitePref(QString const& siteKey, QString const& key);

@@ -13,6 +13,7 @@
 #include <LibWebView/Application.h>
 
 #include <QClipboard>
+#include <QMimeData>
 #include <QDateTime>
 #include <QGuiApplication>
 #include <QWindow>
@@ -99,6 +100,9 @@ TabManager::TabManager(QObject* parent)
     connect(this, &TabManager::activeTabStateChanged, this, &TabManager::refreshActiveLayoutSignals);
     connect(this, &TabManager::pinnedCollapsedChanged, this, &TabManager::scheduleSessionSave);
     connect(this, &TabManager::activeWorkspaceChanged, this, &TabManager::scheduleSessionSave);
+    connect(this, &TabManager::activeWorkspaceChanged, this, &TabManager::privateContextChanged);
+    connect(this, &TabManager::workspacesChanged, this, &TabManager::privateContextChanged);
+    connect(this, &TabManager::activeTabChanged, this, &TabManager::privateContextChanged);
     connect(this, &TabManager::workspacesChanged, this, &TabManager::scheduleSessionSave);
     connect(this, &TabManager::archiveNoticeChanged, this, &TabManager::scheduleSessionSave);
     connect(this, &TabManager::archiveChanged, this, &TabManager::scheduleSessionSave);
@@ -1079,7 +1083,11 @@ bool TabManager::copyTextToClipboard(QString const& text) const
     auto* clipboard = QGuiApplication::clipboard();
     if (!clipboard)
         return false;
-    clipboard->setText(text, QClipboard::Clipboard);
+    auto* mime = new QMimeData;
+    mime->setText(text);
+    if (isActiveContextSandboxed() || isPeekViewPrivate())
+        mime->setData("x-kde-passwordManagerHint", "secret");
+    clipboard->setMimeData(mime, QClipboard::Clipboard);
     return true;
 }
 

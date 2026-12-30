@@ -1,3 +1,4 @@
+#include "config/RavelConfig.h"
 #include "engine/RavelWebViewItem.h"
 #include "model/DownloadsManager.h"
 #include "model/HistoryStore.h"
@@ -323,6 +324,43 @@ bool runVerifyEssentials(VerifyContext& ctx)
                     step5Detail = QStringLiteral("pickedName='%1'").arg(pickedName);
                 }
                 reportStep(QStringLiteral("5.native-file-picker"), step5Ok, step5Detail);
+
+                if (view && pageReady) {
+                    auto seed = [&] {
+                        return evalJs(view, QStringLiteral("sessionStorage.setItem('keep','yes'); localStorage.setItem('keep','yes'); document.cookie='keep=yes; path=/'; sessionStorage.getItem('keep')")) == "yes";
+                    };
+                    auto cleared = [&] {
+                        return evalJs(view, QStringLiteral("String(!sessionStorage.getItem('keep') && !localStorage.getItem('keep') && !document.cookie.includes('keep=yes'))")) == "true";
+                    };
+                    sitePrefs->setZoomForUrl(essUrl, 1.5);
+                    bool const forgot = seed() && tabMgr->forgetOrigin(essUrl) && cleared()
+                        && sitePrefs->zoomForUrl(essUrl) == 1.0 && !tabMgr->forgetOrigin(QStringLiteral("file:///tmp"));
+                    reportStep(QStringLiteral("5a.forget-site-live-storage"), forgot, {});
+                    bool finished = false;
+                    auto connection = QObject::connect(tabMgr, &TabManager::browsingDataClearFinished, tabMgr,
+                        [&](bool success) { finished = success; });
+                    bool const wiped = seed() && tabMgr->clearBrowsingData() && waitUntil([&] { return finished; }, 6000)
+                        && cleared() && historyStore->count() == 0 && tabMgr->closedTabCount() == 0;
+                    QObject::disconnect(connection);
+                    reportStep(QStringLiteral("5b.clear-all-live-storage"), wiped, {});
+                    auto const shared = tabMgr->activeWorkspaceId();
+                    auto const sandbox = tabMgr->createWorkspace(QStringLiteral("Private"));
+                    ctx.config->setSpaceLoginsMode(sandbox, QStringLiteral("sandboxed"));
+                    tabMgr->switchWorkspace(sandbox);
+                    auto const tab = tabMgr->createTabInWorkspace(sandbox, essUrl, true);
+                    bool const hidden = waitUntil([&] {
+                        return tabMgr->privateContext() && rootWindow->property("title").toString() == "Ravel"
+                            && !tabMgr->suggestionAllowed(QStringLiteral("tab:%1").arg(essTabId));
+                    }, 2000);
+                    findBar->setProperty("query", QStringLiteral("personal"));
+                    tabMgr->switchWorkspace(shared);
+                    reportStep(QStringLiteral("5c.private-title-find-and-suggestions"), hidden && findBar->property("query").toString().isEmpty()
+                        && !tabMgr->suggestionAllowed(QStringLiteral("tab:%1").arg(tab)), {});
+                    tabMgr->closeTab(tab);
+                    tabMgr->deleteWorkspace(sandbox);
+                } else {
+                    reportStep(QStringLiteral("5a.live-storage-fixture"), false, {});
+                }
 
                 // Step 6: Zero QML warnings & zero touches to real ~/.config/ravel, ~/.local/state/ravel, or ~/Downloads
                 bool const cfgUntouched = ctx.snapshots.ravelConfigDir.isUntouched();

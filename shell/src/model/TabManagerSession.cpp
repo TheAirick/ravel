@@ -1,4 +1,9 @@
 #include "model/SafeStateFile.h"
+#include "engine/RavelWebApplication.h"
+#include "model/DownloadGuard.h"
+#include "model/DownloadsManager.h"
+#include "model/HistoryStore.h"
+#include "model/SitePrefsStore.h"
 #include "model/TabManager.h"
 #include "model/TabManagerInternal.h"
 
@@ -297,7 +302,7 @@ QJsonObject TabManager::sessionSnapshotToJson(SessionSnapshot const& snap)
             for (auto const& sc : ws.startPageShortcuts) {
                 QJsonObject scObj;
                 scObj.insert(QStringLiteral("url"), SessionStore::sanitizeSessionUrl(sc.url));
-                scObj.insert(QStringLiteral("title"), sc.title);
+                scObj.insert(QStringLiteral("title"), sc.title == sc.url ? SessionStore::sanitizeSessionUrl(sc.url) : sc.title);
                 if (isValidFaviconDataUrl(sc.faviconSource))
                     scObj.insert(QStringLiteral("faviconSource"), sc.faviconSource);
                 shortcutsArr.append(scObj);
@@ -391,7 +396,7 @@ QJsonObject TabManager::sessionSnapshotToJson(SessionSnapshot const& snap)
     for (auto const& tab : snap.tabs) {
         QJsonObject obj;
         obj.insert(QStringLiteral("id"), tab.id);
-        obj.insert(QStringLiteral("title"), tab.title);
+        obj.insert(QStringLiteral("title"), tab.title == tab.url ? SessionStore::sanitizeSessionUrl(tab.url) : tab.title);
         obj.insert(QStringLiteral("url"), SessionStore::sanitizeSessionUrl(tab.url));
         if (!tab.faviconSource.isEmpty())
             obj.insert(QStringLiteral("faviconSource"), validatedFavicon(tab.faviconSource));
@@ -440,7 +445,7 @@ QJsonObject TabManager::sessionSnapshotToJson(SessionSnapshot const& snap)
             continue;
         QJsonObject obj;
         obj.insert(QStringLiteral("archiveId"), arch.archiveId);
-        obj.insert(QStringLiteral("title"), arch.title);
+        obj.insert(QStringLiteral("title"), arch.title == arch.url ? SessionStore::sanitizeSessionUrl(arch.url) : arch.title);
         obj.insert(QStringLiteral("url"), sanitizedArchUrl);
         obj.insert(QStringLiteral("faviconSource"), validatedFavicon(arch.faviconSource));
         obj.insert(QStringLiteral("workspaceId"), arch.workspaceId);
@@ -635,7 +640,9 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         maxTabId = std::max(maxTabId, id);
 
         QString const rawUrl = obj.value(QStringLiteral("url")).toString().trimmed();
-        QString const sanitizedUrl = SessionStore::sanitizeSessionUrl(rawUrl);
+        // Resolve known legacy Settings fragments to routes before dropping URL fragments.
+        auto const route = rawUrl.startsWith("ravel://settings#") ? settingsUrlForRoute(rawUrl) : rawUrl;
+        QString const sanitizedUrl = SessionStore::sanitizeSessionUrl(route);
         QString const rawTitle = obj.value(QStringLiteral("title")).toString().left(512).trimmed();
         QString const parsedInternal = internalPageForUrl(sanitizedUrl);
         // RAV-67 session migration: drop legacy empty / "Ravel — Start" / blank / about:srcdoc tabs
@@ -1185,6 +1192,88 @@ bool TabManager::loadSession(bool deferAllTabs)
 
     std::cerr << "; starting fresh\n";
     return false;
+}
+
+bool TabManager::clearBrowsingData()
+{
+    if (!WebView::Application::is_initialized())
+        return false;
+    auto localSuccess = std::make_shared<bool>(false);
+    RavelWebApplication::the().clearBrowsingData([self = QPointer<TabManager>(this), localSuccess](bool ok) {
+        if (self) {
+            // A completed promise can call us synchronously, before the local stores have flushed.
+            QMetaObject::invokeMethod(self, [self, ok, localSuccess] {
+                emit self->browsingDataClearFinished(ok && *localSuccess);
+            }, Qt::QueuedConnection);
+        }
+    });
+    clearSandbox();
+    DownloadsManager::instance()->clearCompleted();
+    bool ok = true;
+    if (auto* prefs = qobject_cast<SitePrefsStore*>(DownloadGuard::instance()->sitePrefsStore()))
+        ok = prefs->clearAll();
+    *localSuccess = clearBrowsingHistory() && ok;
+    return *localSuccess;
+}
+
+bool TabManager::clearBrowsingHistory()
+{
+    dismissWorkspaceMoveUndo();
+    dismissTidyNotice();
+    auto* history = HistoryStore::instance();
+    history->clearHistory();
+    bool ok = !history->persistenceEnabled() || history->saveNow();
+    forgetClosedSteps([](auto const&) { return true; });
+    forgetArchivedTabsOf([](auto const&) { return true; });
+    // Dropping the last KeptDiscardState calls forget_state_of_discarded_tab.
+    for (auto& tab : m_tabs) {
+        tab.discardSnapshot.reset();
+        if (tab.webView)
+            tab.webView->setPendingDiscardRestore(nullptr, {}, {});
+    }
+    emit browsingDataCleared();
+    if (m_autoSaveEnabled) {
+        ok = saveSessionNow() && ok;
+        ok = SessionStore::purgeBackups(sessionPath()) && ok;
+    }
+    return ok;
+}
+
+bool TabManager::forgetOrigin(QString const& address)
+{
+    QUrl const url = QUrl::fromUserInput(address.trimmed());
+    if (!url.isValid() || url.host().isEmpty() || !url.userInfo().isEmpty()
+        || (url.scheme() != "https" && url.scheme() != "http") || !WebView::Application::is_initialized())
+        return false;
+    auto const origin = url.toString(QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment);
+    if (!RavelWebApplication::the().forgetOrigin(origin))
+        return false;
+    bool ok = true;
+    if (auto* prefs = qobject_cast<SitePrefsStore*>(DownloadGuard::instance()->sitePrefsStore()))
+        ok = prefs->forgetOrigin(origin);
+    auto* history = HistoryStore::instance();
+    history->removeOrigin(origin);
+    auto matches = [&](QString const& raw) {
+        return QUrl(raw).toString(QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment) == origin;
+    };
+    for (auto& tab : m_tabs) {
+        if (matches(tab.url)) {
+            tab.discardSnapshot.reset();
+            if (tab.webView)
+                tab.webView->setPendingDiscardRestore(nullptr, {}, {});
+        }
+    }
+    forgetClosedSteps([&](auto const& rec) { return matches(rec.url); });
+    if (m_archivedTabs.removeIf([&](auto const& entry) { return matches(entry.url); }) > 0)
+        dismissArchiveNotice();
+    emit archiveChanged();
+    emit browsingDataCleared();
+    ok = (!history->persistenceEnabled() || history->saveNow()) && ok;
+    if (m_autoSaveEnabled) {
+        ok = saveSessionNow() && ok;
+        ok = SessionStore::purgeBackups(sessionPath()) && ok;
+    }
+    return ok;
 }
 
 bool TabManager::saveSessionNow()

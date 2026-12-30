@@ -282,7 +282,7 @@ void HistoryStore::recordVisit(
     qint64 const stamp = nowMs > 0 ? nowMs : QDateTime::currentMSecsSinceEpoch();
     QString const host = displayHostForUrl(normalizedUrl);
     QString cleanTitle = title.left(512).trimmed();
-    if (cleanTitle.isEmpty())
+    if (cleanTitle.isEmpty() || (title.trimmed() == url.trimmed() && normalizedUrl != url.trimmed()))
         cleanTitle = host.left(512);
 
     if (!faviconSource.trimmed().isEmpty())

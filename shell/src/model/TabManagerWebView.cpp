@@ -934,19 +934,23 @@ void TabManager::bindToWebApplication()
             bool const fromMiniRavelTab = isTabInMiniRavel(sourceId);
             bool const fromPeek = fromMiniRavelTab || ((sourceId < 0) && isPeekPageView(source_view));
             auto* source = fromPeek && !fromMiniRavelTab ? m_peekWebView.data() : webViewForTab(sourceId);
-            if (!budget->allowPopup(sourceId, source))
+            if ((source_view && !source) || !budget->allowPopup(sourceId, source))
                 return;
             bool const activate = !fromPeek && source && source->takeClickForLink() == RavelWebViewItem::LinkClick::PlainMiddle
                 ? switchOnMiddleClick(sourceId) : activate_tab == Web::HTML::ActivateTab::Yes;
-            QString const peekSpaceId = fromMiniRavelTab ? workspaceIdForTab(sourceId)
+            QString const peekSpaceId = sourceId >= 0 ? workspaceIdForTab(sourceId)
                                                          : (fromPeek ? resolvedPeekWorkspaceId() : QString());
-            bool const peekIsPrivate = fromMiniRavelTab ? isTabInPrivateSession(sourceId) : (fromPeek && isPeekViewPrivate());
+            bool const peekIsPrivate = sourceId >= 0 ? isTabInPrivateSession(sourceId) : (fromPeek && isPeekViewPrivate());
             QMetaObject::invokeMethod(
                 this,
-                [this, budget, serialized, activate, sourceId, fromPeek, peekSpaceId, peekIsPrivate]() {
+                [this, budget, serialized, activate, sourceId, fromPeek, peekSpaceId, peekIsPrivate,
+                    original = QPointer<RavelWebViewItem>(source), generation = source ? source->navigationGeneration() : 0]() {
                     if (!PopupLimits::hasRoom(*this, budget->limit, budget->staged))
                         return;
                     if (isInternalUrl(serialized) || is_blocked_about_webui_url(serialized, /*hasCertificateWarning=*/false))
+                        return;
+                    if ((sourceId >= 0 || fromPeek) && (!original || original->navigationGeneration() != generation
+                            || !canPromoteStagedNewTab(sourceId, peekSpaceId, peekIsPrivate, original, generation)))
                         return;
                     if (fromPeek) {
                         openUrlFromPeek(serialized, activate, peekSpaceId, peekIsPrivate);
@@ -970,16 +974,16 @@ void TabManager::bindToWebApplication()
             int const sourceId = selfForPeek->tabIdForPageView(source_view);
             bool const fromMiniRavelTab = selfForPeek->isTabInMiniRavel(sourceId);
             bool const fromPeek = fromMiniRavelTab || ((sourceId < 0) && selfForPeek->isPeekPageView(source_view));
-            QString const peekSpaceId = fromMiniRavelTab ? selfForPeek->workspaceIdForTab(sourceId)
+            QString const peekSpaceId = sourceId >= 0 ? selfForPeek->workspaceIdForTab(sourceId)
                                                          : (fromPeek ? selfForPeek->resolvedPeekWorkspaceId() : QString());
-            bool const peekIsPrivate = fromMiniRavelTab
+            bool const peekIsPrivate = sourceId >= 0
                 ? selfForPeek->isTabInPrivateSession(sourceId)
                 : (fromPeek && selfForPeek->isPeekViewPrivate());
             bool const isUserActivation = (navigation.user_involvement == Web::HTML::UserNavigationInvolvement::Activation);
             bool const isFormSubmission = (navigation.csp_navigation_type == Web::ContentSecurityPolicy::Directives::NavigationType::FormSubmission);
             bool const hasDocumentResource = !navigation.document_resource.has<Empty>();
             auto* sourceViewItem = fromPeek && !fromMiniRavelTab ? selfForPeek->m_peekWebView.data() : selfForPeek->webViewForTab(sourceId);
-            if (!budget->allowPopup(sourceId, sourceViewItem))
+            if ((source_view && !sourceViewItem) || !budget->allowPopup(sourceId, sourceViewItem))
                 return;
             auto const click = !fromPeek && !isFormSubmission && !hasDocumentResource && sourceViewItem
                 ? sourceViewItem->takeClickForLink()
@@ -993,10 +997,14 @@ void TabManager::bindToWebApplication()
             auto linkNavigation = activate && !fromPeek ? RavelWebViewItem::makeLinkNavigation(navigation) : nullptr;
             QMetaObject::invokeMethod(
                 selfForPeek.data(),
-                [selfForPeek, budget, serialized, activate, sourceId, fromPeek, peekSpaceId, peekIsPrivate, isUserActivation, isFormSubmission, hasDocumentResource, hadCtrlOrMiddle, hadAgentInput, linkNavigation = std::move(linkNavigation)]() {
+                [selfForPeek, budget, serialized, activate, sourceId, fromPeek, peekSpaceId, peekIsPrivate,
+                    original = QPointer<RavelWebViewItem>(sourceViewItem), generation = sourceViewItem ? sourceViewItem->navigationGeneration() : 0, isUserActivation, isFormSubmission, hasDocumentResource, hadCtrlOrMiddle, hadAgentInput, linkNavigation = std::move(linkNavigation)]() {
                     if (!selfForPeek || !PopupLimits::hasRoom(*selfForPeek, budget->limit, budget->staged))
                         return;
                     if (isInternalUrl(serialized) || is_blocked_about_webui_url(serialized, /*hasCertificateWarning=*/false))
+                        return;
+                    if ((sourceId >= 0 || fromPeek) && (!original || original->navigationGeneration() != generation
+                            || !selfForPeek->canPromoteStagedNewTab(sourceId, peekSpaceId, peekIsPrivate, original, generation)))
                         return;
                     if (fromPeek) {
                         selfForPeek->openUrlFromPeek(serialized, activate, peekSpaceId, peekIsPrivate);

@@ -12,6 +12,35 @@ namespace Ravel {
 
 using namespace TabManagerInternal;
 
+bool TabManager::suggestionAllowed(QString const& id) const
+{
+    auto const current = jarFor(m_currentWorkspaceId, false);
+    auto const key = id.section(':', 1);
+    if (id.startsWith("history:"))
+        return current == SessionJar::Shared;
+    if (id.startsWith("tab:")) {
+        auto const* tab = tabById(key.toInt());
+        return tab && jarForTab(*tab) == current;
+    }
+    if (id.startsWith("archive:")) {
+        for (auto const& entry : m_archivedTabs) {
+            if (entry.archiveId == key)
+                return entry.sessionJar == sessionJarForWorkspace(m_currentWorkspaceId) && jarFor(entry.workspaceId, false) == current;
+        }
+        return false;
+    }
+    if (id.startsWith("mini:")) {
+        for (auto const& value : miniRavels()) {
+            auto const item = value.toMap();
+            if (item.value("id").toInt() == key.toInt())
+                return jarFor(item.value("workspaceId").toString(), false) == current
+                    && (!item.value("ownLogins").toBool() || current != SessionJar::Shared);
+        }
+        return false;
+    }
+    return true;
+}
+
 int TabManager::newTabInsertIndexForWorkspace(QString const& workspaceId) const
 {
     auto const* cfg = effectiveConfig();

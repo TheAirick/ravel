@@ -1669,13 +1669,13 @@ set(_ravel_test_full_base_objs
     ravel-test-credentials-objs
     ravel-test-engine-base-objs
     ravel-test-shell-core-objs
+    ravel-test-history-objs
+    ravel-test-downloads-siteprefs-objs
     ravel-test-webview-objs
 )
 set(_ravel_test_tabmodel_objs
     ${_ravel_test_full_base_objs}
     ravel-test-launcher-discovery-objs
-    ravel-test-history-objs
-    ravel-test-downloads-siteprefs-objs
     ravel-test-lifecycle-objs
     ravel-test-palette-objs
     ravel-test-tabmodel-extra-objs
@@ -1806,7 +1806,6 @@ set_target_properties(ravel-lifecycle-tests PROPERTIES AUTOMOC ON)
 target_include_directories(ravel-lifecycle-tests PRIVATE ${_ravel_lifecycle_test_dirs})
 target_link_libraries(ravel-lifecycle-tests PRIVATE
     ${_ravel_test_full_base_objs}
-    ravel-test-history-objs
     ravel-test-lifecycle-objs
     ravel-test-lifecycle-extra-objs
 )
@@ -1842,7 +1841,6 @@ target_include_directories(ravel-palette-tests PRIVATE ${_ravel_lifecycle_test_d
 target_link_libraries(ravel-palette-tests PRIVATE
     ${_ravel_test_full_base_objs}
     ravel-test-launcher-discovery-objs
-    ravel-test-history-objs
     ravel-test-lifecycle-objs
     ravel-test-palette-objs
 )
@@ -1892,8 +1890,6 @@ target_include_directories(ravel-essentials-tests PRIVATE
 target_link_libraries(ravel-essentials-tests PRIVATE
     ${_ravel_test_full_base_objs}
     ravel-test-launcher-discovery-objs
-    ravel-test-history-objs
-    ravel-test-downloads-siteprefs-objs
 )
 _ravel_configure_full_test(ravel-essentials-tests)
 add_test(NAME ravel-essentials-tests COMMAND ravel-essentials-tests)

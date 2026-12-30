@@ -1,3 +1,5 @@
+#include "config/RavelConfig.h"
+#include "model/EssentialsModel.h"
 #include "engine/RavelWebViewItem.h"
 #include "engine/StringUtils.h"
 #include "model/DownloadsManager.h"
@@ -562,6 +564,19 @@ void test_downloads_manager()
     }
 
     // 2. Collision deduplication & strict directory containment
+    {
+        Ravel::DownloadsManager manager(true);
+        auto update = [&] {
+            manager.syncFromNativeDownload(17, "https://private.example/download", dlDir + "/private", 1, 2, 0.5, "downloading", {}, 1000, true, 99);
+        };
+        update();
+        auto item = manager.items().value(0).toMap();
+        check(item.value("isPrivate").toBool() && item.value("privateSessionId").toString() == "99",
+            "Download rows retain their private session");
+        manager.forgetDetachedDownloads();
+        update();
+        check(manager.items().isEmpty(), "A late private download update cannot restore cleared records");
+    }
     QString const p0 = Ravel::DownloadsManager::resolveUniqueDestinationPath(dlDir, QStringLiteral("report.pdf"));
     check(p0 == QDir(dlDir).filePath(QStringLiteral("report.pdf"))
             && Ravel::DownloadsManager::isPathInsideDirectory(p0, dlDir),
@@ -995,6 +1010,28 @@ void test_reopen_closed_tab()
             && !tm.activeUrl().contains(QStringLiteral("access_token")),
         "TabManager: closed-tab snapshot strips URL credentials and fragments");
 
+    {
+        Ravel::RavelConfig config(false);
+        Ravel::TabManager spaces;
+        spaces.setConfigForTesting(&config);
+        Ravel::EssentialsModel model;
+        model.setTabManager(&spaces);
+        QString const shared = spaces.activeWorkspaceId();
+        int const mail = spaces.createTab("https://mail.example/", true);
+        spaces.setTabEssential(mail, true);
+        QString const personal = spaces.createWorkspace("Private");
+        config.setSpaceLoginsMode(personal, "sandboxed");
+        spaces.switchWorkspace(personal);
+        int const page = spaces.createTabInWorkspace(personal, "https://personal.example/", false);
+        spaces.setTabEssential(page, true);
+        check(model.rowCount() == 0 && spaces.tabById(page) && !spaces.tabById(page)->isEssential,
+            "Sandboxed Spaces hide Shared Essentials and require approval before sharing a tab");
+        spaces.setTabEssential(page, true, true);
+        spaces.switchWorkspace(shared);
+        check(model.rowCount() == 2 && spaces.tabById(page)->workspaceId == shared && !spaces.tabById(page)->isLoaded,
+            "Confirmed promotion unloads the page and assigns it to the Shared Space");
+    }
+
     // RAV-35 (#bug-01a272dc-ba6e): Essential Stack close + Ctrl+Shift+T restores tab back into its original stack
     // (both 3->2->3 surviving stack AND 2->1->2 dissolved stack!) without creating a standalone Essential tile!
     {
@@ -1067,6 +1104,8 @@ void test_site_prefs_zoom()
     check(std::abs(writer.zoomForUrl(QStringLiteral("https://example.com/other")) - 1.25) < 0.001,
         "SitePrefsStore zoom: normalizes www. host and shares per-host zoom across paths");
 
+    check(writer.zoomForUrlInSession(QStringLiteral("https://example.com/"), true) == 1.0,
+        "Private zoom never inherits a Shared preference");
     writer.setZoomForUrl(QStringLiteral("https://high.example/"), 9.5);
     writer.setZoomForUrl(QStringLiteral("https://low.example/"), 0.1);
     check(std::abs(writer.zoomForUrl(QStringLiteral("https://high.example/")) - 3.0) < 0.001

@@ -340,7 +340,7 @@ QString TabManager::sessionJarForWorkspace(QString const& workspaceId) const
 
 TabManager::SessionJar TabManager::jarFor(QString const& workspaceId, bool) const
 {
-    if (isAutomationWorkspace(workspaceId))
+    if (isAutomationWorkspace(workspaceId) || (effectiveConfig() && effectiveConfig()->spaceKeepsLogins(workspaceId)))
         return SessionJar::AutomationOwn;
     return isWorkspaceSandboxed(workspaceId) ? SessionJar::PrivateSandbox : SessionJar::Shared;
 }
@@ -1334,7 +1334,10 @@ bool TabManager::undoLastWorkspaceMove(bool confirmBoundary)
         return false;
 
     if (!confirmBoundary && m_workspaceMoveUndo.crossedBoundary) {
-        emit boundaryConfirmationRequested("undo", -1, m_workspaceMoveUndo.sourceWorkspaceId);
+        auto const original = m_workspaceMoveUndo.sourceWorkspaceId.isEmpty()
+            ? defaultSharedWorkspaceId() : m_workspaceMoveUndo.sourceWorkspaceId;
+        if (!original.isEmpty())
+            emit boundaryConfirmationRequested("undo", -1, original);
         return false;
     }
 

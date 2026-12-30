@@ -863,15 +863,15 @@ bool SitePrefsStore::load()
     return true;
 }
 
-void SitePrefsStore::clearAll()
+bool SitePrefsStore::clearAll()
 {
     m_sitePrefs.clear();
     m_lastUsedMs.clear();
     m_privateZoom.clear();
-    forgetOrigin({});
+    return forgetOrigin({});
 }
 
-void SitePrefsStore::forgetOrigin(QString const& origin)
+bool SitePrefsStore::forgetOrigin(QString const& origin)
 {
     auto const key = canonicalSiteKey(origin);
     m_sitePrefs.remove(key);
@@ -882,8 +882,7 @@ void SitePrefsStore::forgetOrigin(QString const& origin)
     m_lastAppliedZoomHost.clear();
     m_dirty = true;
     emit prefsChanged();
-    if (m_persistenceEnabled || !m_pathOverride.isEmpty())
-        saveNow();
+    return (!m_persistenceEnabled && m_pathOverride.isEmpty()) || saveNow();
 }
 
 bool SitePrefsStore::saveNow()

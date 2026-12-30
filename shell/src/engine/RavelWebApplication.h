@@ -11,6 +11,7 @@
 #include <LibWebView/Application.h>
 
 #include <QColor>
+#include <functional>
 
 namespace Ravel {
 
@@ -41,7 +42,9 @@ public:
     static ErrorOr<Core::AnonymousBuffer> load_default_system_theme();
     static ErrorOr<Core::AnonymousBuffer> load_system_theme(bool dark, QColor const& accentColor = QColor());
     static Web::Clipboard::SystemClipboardItem read_qt_clipboard_item();
-    static void write_qt_clipboard_item(Web::Clipboard::SystemClipboardItem const& item);
+    static void write_qt_clipboard_item(Web::Clipboard::SystemClipboardItem const& item, bool isPrivate = false);
+    void clearBrowsingData(std::function<void(bool)> const& finished);
+    bool forgetOrigin(QString const& origin);
 
     ~RavelWebApplication() override;
 

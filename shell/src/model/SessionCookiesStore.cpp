@@ -547,6 +547,7 @@ void SessionCookiesStore::bindTabManager(TabManager* tabManager)
     m_tabManagerConns.append(connect(m_tabManager, &TabManager::tabClosed, this, &SessionCookiesStore::handleTabClosed));
     m_tabManagerConns.append(connect(m_tabManager, &QAbstractItemModel::rowsInserted, this, &SessionCookiesStore::updateRefreshTimer));
     m_tabManagerConns.append(connect(m_tabManager, &QAbstractItemModel::rowsRemoved, this, &SessionCookiesStore::updateRefreshTimer));
+    m_tabManagerConns.append(connect(m_tabManager, &TabManager::browsingDataCleared, this, &SessionCookiesStore::saveNow));
     m_tabManagerConns.append(connect(m_tabManager, &QAbstractItemModel::modelReset, this, &SessionCookiesStore::updateRefreshTimer));
     m_tabManagerConns.append(connect(
         m_tabManager,
