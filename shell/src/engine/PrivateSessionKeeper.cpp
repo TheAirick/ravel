@@ -71,8 +71,6 @@ PrivateSessionKeeper::Inputs PrivateSessionKeeper::currentInputs() const
     int const rows = tabs->rowCount();
     for (int row = 0; row < rows; ++row) {
         QModelIndex const index = tabs->index(row, 0);
-        if (tabs->data(index, TabManager::IsEssentialRole).toBool())
-            continue; // Essentials belong to no Space and always use the shared jar.
         QString const workspaceId = tabs->data(index, TabManager::WorkspaceIdRole).toString();
         if (!automationSpaceShown && tabs->isAutomationWorkspace(workspaceId))
             continue;

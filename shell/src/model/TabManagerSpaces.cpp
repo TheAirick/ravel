@@ -298,7 +298,7 @@ void TabManager::replaceSandboxLogins()
         if (tab.webView)
             tabViews.insert(tab.webView);
         // A tab whose Space changes its logins right now moves (or has yet to move) by itself.
-        if (tab.isEssential || !tab.internalPage.isEmpty() || !isTabSandboxedSession(tab))
+        if (!tab.internalPage.isEmpty() || !isTabSandboxedSession(tab))
             continue;
         bool const spaceGone = !automationSpaceShown && isAutomationWorkspace(tab.workspaceId);
         if (tab.isLoaded ? spaceGone : tab.discardSnapshot.has_value())

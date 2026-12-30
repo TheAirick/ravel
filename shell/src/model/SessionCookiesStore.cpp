@@ -503,7 +503,7 @@ bool SessionCookiesStore::hasOpenNonPrivateTab() const
     for (auto const& tab : tabs->tabs()) {
         if (!tab.isLoaded || !tab.internalPage.isEmpty())
             continue;
-        if (!tab.isEssential && tabs->isWorkspaceSandboxed(tab.workspaceId))
+        if (tabs->isWorkspaceSandboxed(tab.workspaceId))
             continue;
         if (tab.webView && tab.webView->privateSession())
             continue;

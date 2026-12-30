@@ -161,7 +161,7 @@ bool TabManager::toggleSettings(QString const& section)
             return true;
         }
         // Switch back to the MRU awake previous non-Settings tab in the current Space (or Essential).
-        bool const activeSandboxed = isWorkspaceSandboxed(m_currentWorkspaceId);
+        auto const activeJar = jarFor(m_currentWorkspaceId, false);
         int bestId = -1;
         qint64 bestStamp = 0;
         for (auto const& tab : m_tabs) {
@@ -169,7 +169,7 @@ bool TabManager::toggleSettings(QString const& section)
                 continue;
             if (!tab.isEssential && tab.workspaceId != m_currentWorkspaceId)
                 continue;
-            if (tab.isEssential && activeSandboxed)
+            if (tab.isEssential && jarForTab(tab) != activeJar)
                 continue;
             if (!tab.userVisited || !isTabAwake(tab) || isTabInCollapsedFolder(tab))
                 continue;

@@ -1902,8 +1902,9 @@ QString TabManager::formatClosedRelativeTime(qint64 closedAtMs, qint64 nowMs)
 QVariantList TabManager::closedTabsForWorkspace(QString const& workspaceId, int limit) const
 {
     QString const wsId = workspaceId.isEmpty() ? m_currentWorkspaceId : workspaceId;
-    if (jarFor(wsId, false) != SessionJar::Shared)
+    if (isWorkspaceSandboxed(wsId))
         return {};
+    auto const requestedJar = sessionJarForWorkspace(wsId);
     int const maxRows = std::max(0, limit);
     if (maxRows == 0 || m_closedTabs.isEmpty())
         return {};
@@ -1913,7 +1914,7 @@ QVariantList TabManager::closedTabsForWorkspace(QString const& workspaceId, int 
     for (int i = static_cast<int>(m_closedTabs.size()) - 1; i >= 0 && out.size() < maxRows; --i) {
         ClosedTabsStep const& step = m_closedTabs.at(i);
         ClosedTabRecord const& rec = step.first();
-        if (rec.sessionJar != "shared" || rec.sandboxed)
+        if (rec.sessionJar != requestedJar || rec.sandboxed)
             continue;
         if (rec.workspaceId != wsId && !(rec.isEssential || workspaceById(rec.workspaceId) == nullptr))
             continue;

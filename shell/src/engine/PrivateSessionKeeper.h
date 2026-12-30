@@ -20,10 +20,9 @@ class TabManager;
 // when the last one goes, even if something still references it, so the next `read --auth` in a
 // Sandboxed Space would be signed out. This keeper gets the session through the public
 // `WebView::Application::session_for_new_view(IsPrivate::Yes)` and is a browsing owner of it
-// (`add_browsing_owner()`), like an open private window, while:
-//
-//   - a Sandboxed Space exists and automation is on (an assistant can read with it), or
-//   - a tab in a Sandboxed Space exists (loaded or unloaded; it can come back and expect its login).
+// (`add_browsing_owner()`), like an open private window, while a Sandboxed Space
+// still has a tab (loaded or unloaded) or Mini Ravel. Turning automation on alone
+// does not keep a private session alive.
 //
 // It lets go otherwise, which keeps the "a Sandboxed jar lives until its tabs are gone or Ravel
 // quits" promise. Holding it costs the in-memory jars only; it starts no process.

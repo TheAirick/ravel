@@ -703,7 +703,9 @@ QString TabManager::addTabToNewGroup(int tabId, QString const& name)
         setTabEssential(tabId, false);
 
     int const updatedRow = findIndexById(tabId);
-    if (updatedRow < 0)
+    // Demotion can still be waiting for confirmation. Leave both the stack
+    // and the destination folder list untouched in that case.
+    if (updatedRow < 0 || m_tabs.at(updatedRow).isEssential)
         return {};
 
     if (!m_tabs.at(updatedRow).stackId.isEmpty())

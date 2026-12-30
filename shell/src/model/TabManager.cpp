@@ -1517,6 +1517,8 @@ int TabManager::duplicateTab(int tabId)
     TabEntry const source = m_tabs.at(sourceIdx);
     // Only a tab on screen hands focus to its copy: duplicating a tab in another Space (API,
     // automation) must not make an off-screen tab the active one (RAV-56 note 11).
+    if (source.isEssential && jarForTab(source) != jarFor(m_currentWorkspaceId, false))
+        return -1;
     bool const sourceOnScreen = source.isEssential || source.workspaceId == m_currentWorkspaceId;
     if (!source.internalPage.isEmpty()) {
         if (sourceOnScreen)
@@ -2004,7 +2006,7 @@ int TabManager::pickNextTabId(
     int immediatePreviousTabId,
     int closingTabId) const
 {
-    bool const sandboxed = isWorkspaceSandboxed(workspaceId);
+    auto const targetJar = jarFor(workspaceId, false);
     QSet<int> const otherWindowTabs = activeTabIdsInOtherWindows(forWindowKey);
 
     auto qualifiesBase = [&](TabEntry const& cand) -> bool {
@@ -2013,7 +2015,7 @@ int TabManager::pickNextTabId(
         if (exclude.contains(cand.id) || otherWindowTabs.contains(cand.id))
             return false;
         bool const inSpace = !cand.isEssential && cand.workspaceId == workspaceId;
-        bool const allowedEssential = allowEssentials && !sandboxed && cand.isEssential;
+        bool const allowedEssential = allowEssentials && cand.isEssential && jarForTab(cand) == targetJar;
         if (!inSpace && !allowedEssential)
             return false;
         return isTabAwake(cand);
@@ -2459,7 +2461,7 @@ double TabManager::resetZoomForTab(int tabId, QString const& source)
     if (tab->webView)
         return tab->webView->resetZoom(source);
     syncTabZoomLevel(tabId, RavelWebViewItem::kDefaultZoomLevel);
-    emit tabZoomResetRequested(tabId, tab->url, !tab->isEssential && isWorkspaceSandboxed(tab->workspaceId));
+    emit tabZoomResetRequested(tabId, tab->url, isTabSandboxedSession(*tab));
     emit tabZoomActionCompleted(tabId, RavelWebViewItem::kDefaultZoomLevel, source);
     return RavelWebViewItem::kDefaultZoomLevel;
 }

@@ -1023,6 +1023,12 @@ void test_reopen_closed_tab()
         config.setSpaceLoginsMode(personal, "sandboxed");
         spaces.switchWorkspace(personal);
         int const page = spaces.createTabInWorkspace(personal, "https://personal.example/", false);
+        check(spaces.duplicateTab(mail) == -1 && !spaces.activateTab(mail),
+            "An off-screen Shared Essential cannot open or duplicate into a Private Space");
+        auto const groupsBefore = spaces.groups().size();
+        check(spaces.addTabToNewGroup(mail, "Pending").isEmpty() && spaces.groups().size() == groupsBefore
+                && spaces.tabById(mail)->isEssential,
+            "A pending promotion or demotion must not detach the Essential or create a folder");
         spaces.setTabEssential(page, true);
         check(model.rowCount() == 0 && spaces.tabById(page) && !spaces.tabById(page)->isEssential,
             "Sandboxed Spaces hide Shared Essentials and require approval before sharing a tab");

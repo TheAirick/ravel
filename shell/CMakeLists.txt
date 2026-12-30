@@ -1882,7 +1882,10 @@ _ravel_test_dbus(ravel-credentials-tests)
 _ravel_test_wayland(ravel-credentials-tests CONFIG)
 add_test(NAME ravel-credentials-tests COMMAND ravel-credentials-tests)
 
-add_executable(ravel-essentials-tests tests/test_essentials.cpp)
+add_executable(ravel-essentials-tests tests/test_essentials.cpp
+    src/model/EssentialsModel.h
+    src/model/EssentialsModel.cpp
+)
 set_target_properties(ravel-essentials-tests PROPERTIES AUTOMOC ON)
 target_include_directories(ravel-essentials-tests PRIVATE
     src src/config src/credentials src/engine src/model src/palette src/reader

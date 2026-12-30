@@ -298,7 +298,7 @@ bool TabManager::cancelDraft()
             return false;
         if (!t->isEssential && t->workspaceId != m_currentWorkspaceId)
             return false;
-        if (t->isEssential && isWorkspaceSandboxed(m_currentWorkspaceId))
+        if (t->isEssential && jarForTab(*t) != jarFor(m_currentWorkspaceId, false))
             return false;
         return isTabAwake(*t);
     };
