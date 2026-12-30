@@ -23,6 +23,11 @@
 #include <iostream>
 
 #include <pthread.h>
+#include "config/PrivateFolders.h"
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace Ravel {
 
@@ -36,10 +41,32 @@ QString const kSetAsidePrefix = QStringLiteral("agent-session.unreadable-");
 // they are tried again at the next start.
 QString const kOldKeysName = QStringLiteral("agent-session.old-keys");
 
+bool openSessionFile(QFile& file, bool lock = false)
+{
+    int const flags = lock ? O_CREAT | O_RDWR : O_RDONLY;
+    int const fd = ::open(QFile::encodeName(file.fileName()).constData(), flags | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
+    if (fd < 0)
+        return false;
+    struct stat st {};
+    if (::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == geteuid() && st.st_nlink == 1
+        && (!lock || ::flock(fd, LOCK_EX | LOCK_NB) == 0)
+        && file.open(fd, lock ? QIODevice::ReadWrite : QIODevice::ReadOnly, QFileDevice::AutoCloseHandle))
+        return true;
+    ::close(fd);
+    return false;
+}
+
+bool lockSession(QFile& lock, QString const& path)
+{
+    auto const dir = QFileInfo(path).absoluteDir();
+    lock.setFileName(dir.filePath(QStringLiteral("agent-session.lock")));
+    return !path.isEmpty() && makePrivateFolder(dir.absolutePath()) && openSessionFile(lock, true);
+}
+
 QByteArray readAll(QString const& path)
 {
     QFile file(path);
-    return file.open(QIODevice::ReadOnly) && file.size() <= AgentSessionFile::kMaxFileBytes * 2 ? file.readAll() : QByteArray();
+    return openSessionFile(file) && file.size() <= AgentSessionFile::kMaxFileBytes * 2 ? file.read(AgentSessionFile::kMaxFileBytes * 2 + 1) : QByteArray();
 }
 
 }
@@ -611,6 +638,9 @@ bool AgentSessionStore::deleteSaved()
         // From here on a save that was already under way writes nothing.
         std::lock_guard lock(m_fileMutex);
         ++m_generation;
+        QFile processLock;
+        if (!lockSession(processLock, m_filePath))
+            return false;
         QStringList paths = setAsideFiles(m_filePath);
         if (QFileInfo::exists(m_filePath))
             paths.prepend(m_filePath);
@@ -813,6 +843,11 @@ AgentSessionStore::LoadResult AgentSessionStore::load()
     m_key.wipe();
     m_keyId.clear();
     m_openedSetAside.clear();
+    QFile processLock;
+    if (!lockSession(processLock, m_filePath)) {
+        result.status = LoadStatus::FileError;
+        return result;
+    }
 
     // Files set aside earlier are tried every time, also next to a current one or without any: people
     // who switch between desktops with different keyrings get them back.
@@ -829,13 +864,13 @@ AgentSessionStore::LoadResult AgentSessionStore::load()
     for (QString const& path : candidates) {
         bool const isCurrent = path == m_filePath;
         QFile file(path);
-        if (!file.open(QIODevice::ReadOnly)) {
+        if (!openSessionFile(file)) {
             if (!isCurrent)
                 continue;
             result.status = LoadStatus::FileError;
             return result;
         }
-        QByteArray const sealed = file.size() <= AgentSessionFile::kMaxFileBytes * 2 ? file.readAll() : QByteArray();
+        QByteArray const sealed = file.size() <= AgentSessionFile::kMaxFileBytes * 2 ? file.read(AgentSessionFile::kMaxFileBytes * 2 + 1) : QByteArray();
         file.close();
 
         auto const keyId = AgentSessionFile::keyIdOf(sealed);
@@ -938,6 +973,14 @@ AgentSessionStore::LoadStatus AgentSessionStore::save(quint64 generation, AgentS
 {
     if (generation != m_generation.load())
         return LoadStatus::Ok;
+    if (!m_key.isEmpty()) {
+        auto const access = fromKeyring(m_keyring->defaultKeyringStatus());
+        if (access != LoadStatus::Ok) {
+            m_key.wipe();
+            m_keyId.clear();
+            return access;
+        }
+    }
     if (m_key.isEmpty()) {
         if (LoadStatus const status = makeKey(); status != LoadStatus::Ok)
             return status;
@@ -949,6 +992,9 @@ AgentSessionStore::LoadStatus AgentSessionStore::save(quint64 generation, AgentS
     std::lock_guard lock(m_fileMutex);
     if (generation != m_generation.load())
         return LoadStatus::Ok; // signed out meanwhile; the key goes with the job behind this one
+    QFile processLock;
+    if (!lockSession(processLock, m_filePath))
+        return LoadStatus::FileError;
     QString error;
     if (sealed.isEmpty() || !SessionStore::saveBytesToFile(m_filePath, sealed, &error, SessionStore::DirSync::Yes)) {
         // It is tried again every few seconds; once in the log is enough.
