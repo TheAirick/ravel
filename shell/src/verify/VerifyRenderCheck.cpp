@@ -1421,7 +1421,12 @@ struct RenderCheckState final : std::enable_shared_from_this<RenderCheckState> {
 
                     // Inject deterministic test state for MPRIS two-way D-Bus PlayPause/Seek assertions
                     // (so the 500ms poll timer does not overwrite the mocked currentTime during Seek verification).
-                    auto const artwork = QStringLiteral("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP438AAAAQBAYDFKhhdAAAAAElFTkSuQmCC");
+                    // Carry the actual poster decoded and resized in this tab through to MPRIS.
+                    if (!verifyWaitUntil([&]() { return !mediaCtrl->artworkUrl().isEmpty(); }, 2500, 5, 15)) {
+                        failMediaVerify(QStringLiteral("page did not provide a bounded PNG poster"));
+                        return;
+                    }
+                    auto const artwork = mediaCtrl->artworkUrl();
                     mediaCtrl->setMediaStateForTesting(videoTabId, {
                         { QStringLiteral("artworkUrl"), artwork },
                         { QStringLiteral("title"), QStringLiteral("Ravel Live Video") },

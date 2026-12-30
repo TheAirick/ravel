@@ -3101,6 +3101,43 @@ QString playerProbeJson(quint64 seq, bool playing, bool muted, double volume, do
     return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
 }
 
+void test_artwork_lifetime()
+{
+    Ravel::RavelConfig config(false);
+    config.setMediaHideWhenWatching(false);
+    Ravel::TabManager tabs;
+    tabs.setConfigForTesting(&config);
+    tabs.createTab(QStringLiteral("https://home.example/"));
+    auto const tab = tabs.createTab(QStringLiteral("https://music.example/a"), false);
+    QVector<ProbeReq> requests;
+    Ravel::MediaController media;
+    media.setConfigForTesting(&config);
+    media.setTabManager(&tabs);
+    captureProbes(media, requests);
+    auto const reply = [](quint64 seq) {
+        auto result = videoProbe(seq, true, false, 1.0, 42.0, 600.0, QStringLiteral("Track"));
+        result.insert(QStringLiteral("artworkUrl"), testPng);
+        return QString::fromUtf8(QJsonDocument(result).toJson(QJsonDocument::Compact));
+    };
+    media.simulateAudioPlayStateForTesting(tab, true);
+    drainProbes(requests, reply);
+    media.advanceClockForTesting(Ravel::MediaController::kMinPlayedMs);
+    media.runHoldTickForTesting();
+    check(media.artworkUrl() == testPng, "RAV-508 shared playback accepts inline artwork");
+    media.probeTabNow(tab);
+    tabs.setTabUrlForTesting(tab, QStringLiteral("https://music.example/b"));
+    bool const cleared = media.artworkUrl().isEmpty() && !requests.isEmpty();
+    drainProbes(requests, reply);
+    check(cleared && media.artworkUrl().isEmpty(), "RAV-508 navigation clears art and discards the previous page's reply");
+    media.probeTabNow(tab);
+    drainProbes(requests, reply);
+    bool const refreshed = media.artworkUrl() == testPng;
+    media.probeTabNow(tab);
+    tabs.closeTab(tab);
+    drainProbes(requests, reply);
+    check(refreshed && media.artworkUrl().isEmpty(), "RAV-508 closing the tab revokes art including queued replies");
+}
+
 void test_media_controller_mpris_and_pip_geometry()
 {
     // 1. PipGeometryStore: defaults, clamping, disabled-persistence safety, and atomic 0700/0600 round-trip
@@ -15666,6 +15703,7 @@ int main(int argc, char* argv[])
     test_rav56_cant_unload_rows();
     test_qml_singleton_members_exist();
     test_html5_fullscreen_tab_lifecycle();
+    test_artwork_lifetime();
     test_media_controller_mpris_and_pip_geometry();
     test_media_controller_rav62_spaces();
     test_mpris_service_rav62_private_media();
