@@ -1838,6 +1838,11 @@ void test_hover_overlay_and_qml_policy()
         }
 
         QQmlApplicationEngine engine;
+        // The adjacent build-tree qmldir redirects imports to resources embedded
+        // only in ravel-shell. Use the source registrations above, as packaged tests do.
+        auto importPaths = engine.importPathList();
+        importPaths.removeAll(QCoreApplication::applicationDirPath());
+        engine.setImportPathList(importPaths);
         Ravel::ChromeResolver::instance()->setQmlEngine(&engine);
         QList<QQmlError> warnings;
         QObject::connect(&engine, &QQmlApplicationEngine::warnings, &app, [&](QList<QQmlError> const& list) {
@@ -6988,6 +6993,19 @@ void test_hover_overlay_and_qml_policy()
                                                 //     cancellation of show poll, RAVEL_DISABLE_HYPRLAND_PIP_IPC=1 fallback, and
                                                 //     plain xdg-Wayland no-fake-coords!
                                                 if (hyprPlacement && pipGeomStore) {
+                                                    // The offscreen runner disables desktop IPC. Enable only the two mock sockets.
+                                                    auto const disableIpc = qgetenv("RAVEL_DISABLE_HYPRLAND_PIP_IPC");
+                                                    auto useMockSocket = [&](QString const& path) {
+                                                        hyprPlacement->setSocketPathOverrideForTesting(path);
+                                                        qunsetenv("RAVEL_DISABLE_HYPRLAND_PIP_IPC");
+                                                        hyprPlacement->setSimulateWaylandForTesting(true);
+                                                    };
+                                                    auto stopMockSocket = [&] {
+                                                        if (!disableIpc.isNull())
+                                                            qputenv("RAVEL_DISABLE_HYPRLAND_PIP_IPC", disableIpc);
+                                                        hyprPlacement->setSimulateWaylandForTesting(false);
+                                                        hyprPlacement->setSocketPathOverrideForTesting(QString());
+                                                    };
                                                     QTemporaryDir mockSockDir(QStringLiteral("/tmp/rav-hypr-XXXXXX"));
                                                     QString const mockSockPath = mockSockDir.filePath(QStringLiteral("hypr.sock"));
                                                     int const listenFd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
@@ -7081,8 +7099,7 @@ void test_hover_overlay_and_qml_policy()
                                                     mediaCtrl->exitPip(false);
                                                     QCoreApplication::processEvents();
                                                     pipGeomStore->resetToDefaults();
-                                                    hyprPlacement->setSimulateWaylandForTesting(true);
-                                                    hyprPlacement->setSocketPathOverrideForTesting(mockSockPath);
+                                                    useMockSocket(mockSockPath);
 
                                                     // First open: should place at DP-1 bottom-right (3440-420-24=2996, 1080+1440-236-24=2260)
                                                     // with floating=true and pinned=true!
@@ -7225,8 +7242,7 @@ void test_hover_overlay_and_qml_policy()
                                                     check(envDisabledFallback && xdgNoFakeCoords,
                                                         "RAV-30 HyprlandIPC QML: RAVEL_DISABLE_HYPRLAND_PIP_IPC=1 falls back to pure xdg_toplevel with zero fake coords");
 
-                                                    hyprPlacement->setSocketPathOverrideForTesting(QString());
-                                                    hyprPlacement->setSimulateWaylandForTesting(false);
+                                                    stopMockSocket();
                                                     stopMock.store(true, std::memory_order_release);
                                                     if (mockThread.joinable())
                                                         mockThread.join();
@@ -7644,8 +7660,7 @@ void test_hover_overlay_and_qml_policy()
                                                                 }
 
                                                                 pipGeomStore->resetToDefaults();
-                                                                hyprPlacement->setSimulateWaylandForTesting(true);
-                                                                hyprPlacement->setSocketPathOverrideForTesting(delaySockPath);
+                                                                useMockSocket(delaySockPath);
 
                                                                 // (a) Correct initial size (420x236) at wrong pos (10,10) with delayed [[BATCH]]
                                                                 mediaCtrl->enterPip(vidTab);
@@ -7935,8 +7950,7 @@ void test_hover_overlay_and_qml_policy()
                                                                 QCoreApplication::processEvents();
                                                                 mediaCtrl->exitPip(false);
                                                                 QCoreApplication::processEvents();
-                                                                hyprPlacement->setSocketPathOverrideForTesting(QString());
-                                                                hyprPlacement->setSimulateWaylandForTesting(false);
+                                                                stopMockSocket();
                                                                 stopDelayMock.store(true, std::memory_order_release);
                                                                 {
                                                                     std::lock_guard<std::mutex> lock(dMtx);

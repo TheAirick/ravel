@@ -136,7 +136,8 @@ class Profile:
         self.name = name
         self.shell = shell
         self.pages = pages
-        self.dir = tempfile.mkdtemp(prefix="ravel-wait-%s-" % name)
+        # Leave room for the Unix socket name under nested Nix and offscreen temp folders.
+        self.dir = tempfile.mkdtemp(prefix="rw-")
         self.launched = []
         self.desktop = None
         self.env = {k: v for k, v in os.environ.items()
