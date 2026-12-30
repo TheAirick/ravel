@@ -4,7 +4,8 @@ use ravel_ipc::{
 };
 use std::fs;
 use std::io::{BufReader, BufWriter, Write};
-
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::{Command as ProcessCommand, Stdio};
 use std::thread;
 
@@ -283,15 +284,67 @@ fn cli_mcp_accepts_forward_compatible_config_without_corrupting_stdout_jsonrpc()
 }
 
 #[test]
+fn socket_environment_overrides_are_debug_only() {
+    for (variable, socket, args) in [
+        (
+            "RAVEL_AUTOMATION_SOCKET",
+            "automation.sock",
+            &["snapshot", "--tab", "5"][..],
+        ),
+        ("RAVEL_PALETTE_SOCKET", "palette.sock", &["palette", "list"]),
+        (
+            "RAVEL_HANDOFF_SOCKET",
+            "shell-handoff.sock",
+            &["pip", "status"],
+        ),
+    ] {
+        let dir = private_runtime();
+        let config = dir.path().join("config.toml");
+        fs::write(
+            &config,
+            "[automation]\nenabled = true\n[palette]\nenabled = true\n",
+        )
+        .unwrap();
+        let standard = dir.path().join("ravel").join(socket);
+        let alternate = dir.path().join("override.sock");
+        // Both paths are live. A fallback after trying the wrong socket must fail too.
+        let listeners = [
+            bind_mock_socket(&standard).unwrap(),
+            bind_mock_socket(&alternate).unwrap(),
+        ];
+        let server = thread::spawn(move || {
+            let stream = accept_any(&listeners);
+            let address = stream.local_addr().unwrap();
+            read_bounded_line(&mut BufReader::new(stream), MAX_FRAME_BYTES)
+                .unwrap()
+                .expect("CLI request");
+            address
+        });
+        let output = cli_in(&dir)
+            .env(variable, &alternate)
+            .arg("--config")
+            .arg(config)
+            .args(args)
+            .output()
+            .unwrap();
+        // The mock closes after reading. We only care where the request went.
+        let address = server.join().unwrap();
+        let expected = if cfg!(debug_assertions) {
+            alternate
+        } else {
+            standard
+        };
+        assert_eq!(
+            address.as_pathname().unwrap(),
+            expected,
+            "{variable}: {output:?}"
+        );
+    }
+}
+
+#[test]
 fn cli_read_tab_and_space_falls_back_to_live_automation_socket_when_raveld_absent() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let runtime_dir = dir.path().join("runtime");
-    fs::create_dir(&runtime_dir).expect("mkdir runtime");
-    fs::set_permissions(
-        &runtime_dir,
-        std::os::unix::fs::PermissionsExt::from_mode(0o700),
-    )
-    .unwrap();
+    let dir = private_runtime();
     let config_path = dir.path().join("config.toml");
     fs::write(
         &config_path,
@@ -308,10 +361,10 @@ fn cli_read_tab_and_space_falls_back_to_live_automation_socket_when_raveld_absen
     )
     .expect("write config");
 
-    let auto_sock = dir.path().join("automation.sock");
+    let auto_sock = dir.path().join("ravel/automation.sock");
     let listener = bind_mock_socket(&auto_sock).expect("bind mock automation.sock");
     let server_thread = thread::spawn(move || {
-        let (stream, _) = listener.accept().expect("accept");
+        let stream = accept_mock(&listener);
         let write_stream = stream.try_clone().expect("clone");
         let mut r = BufReader::new(stream);
         let mut w = BufWriter::new(write_stream);
@@ -358,9 +411,7 @@ fn cli_read_tab_and_space_falls_back_to_live_automation_socket_when_raveld_absen
         write_ndjson_frame(&mut w, &resp, MAX_FRAME_BYTES).expect("write");
     });
 
-    let output = ProcessCommand::new(ravel_bin())
-        .env("XDG_RUNTIME_DIR", &runtime_dir)
-        .env("RAVEL_AUTOMATION_SOCKET", &auto_sock)
+    let output = cli_in(&dir)
         .arg("--config")
         .arg(&config_path)
         .arg("--json")
@@ -861,20 +912,13 @@ fn cli_version_and_status_reject_invalid_runtime_stamp_without_fallback() {
 
 /// Runs `ravel` against a pretend browser that gives `answer` to whatever it is asked.
 fn run_against_browser(answer: serde_json::Value, args: &[&str]) -> std::process::Output {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let runtime_dir = dir.path().join("runtime");
-    fs::create_dir(&runtime_dir).expect("mkdir runtime");
-    fs::set_permissions(
-        &runtime_dir,
-        std::os::unix::fs::PermissionsExt::from_mode(0o700),
-    )
-    .unwrap();
+    let dir = private_runtime();
     let config_path = dir.path().join("config.toml");
     fs::write(&config_path, "[automation]\nenabled = true\n").expect("write config");
-    let auto_sock = dir.path().join("automation.sock");
+    let auto_sock = dir.path().join("ravel/automation.sock");
     let listener = bind_mock_socket(&auto_sock).expect("bind");
     let browser = thread::spawn(move || {
-        let (stream, _) = listener.accept().expect("accept");
+        let stream = accept_mock(&listener);
         let mut w = BufWriter::new(stream.try_clone().expect("clone"));
         let line = read_bounded_line(&mut BufReader::new(stream), MAX_FRAME_BYTES)
             .expect("read")
@@ -886,9 +930,7 @@ fn run_against_browser(answer: serde_json::Value, args: &[&str]) -> std::process
         });
         write_ndjson_frame(&mut w, &resp, MAX_FRAME_BYTES).expect("write");
     });
-    let output = ProcessCommand::new(ravel_bin())
-        .env("XDG_RUNTIME_DIR", &runtime_dir)
-        .env("RAVEL_AUTOMATION_SOCKET", &auto_sock)
+    let output = cli_in(&dir)
         .arg("--config")
         .arg(&config_path)
         .args(args)
@@ -1095,17 +1137,10 @@ fn rav291_choices_of_a_list_are_shown_as_page_text() {
 
 #[test]
 fn rav291_a_snapshot_without_a_tab_says_to_name_one() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    fs::set_permissions(
-        dir.path(),
-        std::os::unix::fs::PermissionsExt::from_mode(0o700),
-    )
-    .unwrap();
+    let dir = private_runtime();
     let config_path = dir.path().join("config.toml");
     fs::write(&config_path, "[automation]\nenabled = true\n").expect("write config");
-    let output = ProcessCommand::new(ravel_bin())
-        .env("XDG_RUNTIME_DIR", dir.path())
-        .env("RAVEL_AUTOMATION_SOCKET", dir.path().join("none.sock"))
+    let output = cli_in(&dir)
         .arg("--config")
         .arg(&config_path)
         .arg("snapshot")
@@ -1119,13 +1154,7 @@ fn rav291_a_snapshot_without_a_tab_says_to_name_one() {
 #[test]
 fn pip_handoff_round_trip() {
     use std::io::BufRead;
-    let dir = tempfile::tempdir().unwrap();
-    fs::set_permissions(
-        dir.path(),
-        std::os::unix::fs::PermissionsExt::from_mode(0o700),
-    )
-    .unwrap();
-    fs::create_dir(dir.path().join("ravel")).unwrap();
+    let dir = private_runtime();
     let path = dir.path().join("ravel/shell-handoff.sock");
     let listener = bind_mock_socket(&path).unwrap();
     let active = r#"{"ok":true,"action":"pip_enter","active":true,"tab_id":42,"title":"Video","is_playing":true,"has_video_candidate":true,"externally_docked":true,"no_focus":true,"window_class":"com.ravelbrowser.ravel","window_title":"Picture-in-Picture \u2014 Ravel"}"#;
@@ -1142,29 +1171,23 @@ fn pip_handoff_round_trip() {
             ),
             (r#"{"action":"pip_toggle"}"#, failed),
         ] {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = accept_mock(&listener);
             let mut line = String::new();
             BufReader::new(&stream).read_line(&mut line).unwrap();
             assert_eq!(line, format!("{request}\n"));
             writeln!(stream, "{reply}").unwrap();
         }
     });
-    let enter = ProcessCommand::new(ravel_bin())
-        .env_remove("RAVEL_HANDOFF_SOCKET")
-        .env("XDG_RUNTIME_DIR", dir.path())
+    let enter = cli_in(&dir)
         .args(["pip", "enter", "--dock-rect", "-20,0,280,158", "--json"])
         .output()
         .unwrap();
     assert!(enter.status.success());
     assert_eq!(enter.stdout, format!("{active}\n").as_bytes());
-    let exit = ProcessCommand::new(ravel_bin())
-        .env("RAVEL_HANDOFF_SOCKET", &path)
-        .args(["pip", "exit"])
-        .output()
-        .unwrap();
+    let exit = cli_in(&dir).args(["pip", "exit"]).output().unwrap();
     assert!(exit.status.success());
     assert!(String::from_utf8_lossy(&exit.stdout).contains("Picture-in-Picture is off"));
-    let toggle = ProcessCommand::new(ravel_bin())
+    let toggle = cli_in(&dir)
         .env("RAVEL_HANDOFF_SOCKET", dir.path().join("wrong"))
         .args(["pip", "toggle", "--json", "--socket"])
         .arg(&path)
@@ -1173,7 +1196,7 @@ fn pip_handoff_round_trip() {
     assert_eq!(toggle.status.code(), Some(1));
     assert_eq!(toggle.stdout, format!("{failed}\n").as_bytes());
     server.join().unwrap();
-    let missing = ProcessCommand::new(ravel_bin())
+    let missing = cli_in(&dir)
         .args(["pip", "status", "--json", "--socket"])
         .arg(&path)
         .output()
@@ -1191,17 +1214,17 @@ fn pip_handoff_distinguishes_shutdown_reset_from_live_reset_and_crash() {
 
     // 1. Browser closes and unlinks its socket before reading a pending request -> shell_not_running.
     {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("shell-handoff.sock");
+        let dir = private_runtime();
+        let path = dir.path().join("ravel/shell-handoff.sock");
         let listener = bind_mock_socket(&path).unwrap();
         let server_path = path.clone();
         let server = thread::spawn(move || {
-            let (client, _) = listener.accept().unwrap();
+            let client = accept_mock(&listener);
             drop(listener);
             fs::remove_file(&server_path).unwrap();
             drop(client);
         });
-        let out = ProcessCommand::new(ravel_bin())
+        let out = cli_in(&dir)
             .args(["pip", "status", "--json", "--socket"])
             .arg(&path)
             .output()
@@ -1216,15 +1239,15 @@ fn pip_handoff_distinguishes_shutdown_reset_from_live_reset_and_crash() {
 
     // 2. Live browser drops the connection while still listening -> real IPC I/O error, never hidden.
     {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("shell-handoff.sock");
+        let dir = private_runtime();
+        let path = dir.path().join("ravel/shell-handoff.sock");
         let listener = bind_mock_socket(&path).unwrap();
         let server = thread::spawn(move || {
-            let (client, _) = listener.accept().unwrap();
+            let client = accept_mock(&listener);
             drop(client);
             listener
         });
-        let out = ProcessCommand::new(ravel_bin())
+        let out = cli_in(&dir)
             .args(["pip", "status", "--json", "--socket"])
             .arg(&path)
             .output()
@@ -1245,18 +1268,18 @@ fn pip_handoff_distinguishes_shutdown_reset_from_live_reset_and_crash() {
 
     // 3. Browser reads the request and crashes without replying -> invalid_shell_reply, not shell_not_running.
     {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("shell-handoff.sock");
+        let dir = private_runtime();
+        let path = dir.path().join("ravel/shell-handoff.sock");
         let listener = bind_mock_socket(&path).unwrap();
         let server = thread::spawn(move || {
-            let (client, _) = listener.accept().unwrap();
+            let client = accept_mock(&listener);
             let mut line = String::new();
             BufReader::new(&client).read_line(&mut line).unwrap();
             assert_eq!(line, "{\"action\":\"pip_status\"}\n");
             drop(client);
             drop(listener);
         });
-        let out = ProcessCommand::new(ravel_bin())
+        let out = cli_in(&dir)
             .args(["pip", "status", "--json", "--socket"])
             .arg(&path)
             .output()
@@ -1273,18 +1296,18 @@ fn pip_handoff_distinguishes_shutdown_reset_from_live_reset_and_crash() {
 #[test]
 fn pip_status_is_one_safe_terminal_line() {
     use std::io::BufRead;
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("shell-handoff.sock");
+    let dir = private_runtime();
+    let path = dir.path().join("ravel/shell-handoff.sock");
     let listener = bind_mock_socket(&path).unwrap();
     let server = thread::spawn(move || {
-        let (mut client, _) = listener.accept().unwrap();
+        let mut client = accept_mock(&listener);
         let mut line = String::new();
         BufReader::new(&client).read_line(&mut line).unwrap();
         assert_eq!(line, "{\"action\":\"pip_status\"}\n");
         let payload = serde_json::json!({"ok":true, "active":true, "title":"\x1b[32mClip\u{202e}\u{2028}One"});
         writeln!(client, "{payload}").unwrap();
     });
-    let out = ProcessCommand::new(ravel_bin())
+    let out = cli_in(&dir)
         .args(["pip", "status", "--socket"])
         .arg(path)
         .output()
@@ -1299,16 +1322,9 @@ fn pip_status_is_one_safe_terminal_line() {
 
 #[test]
 fn report_draft_is_local_bounded_and_never_copies_raw_crashes() {
-    let dir = tempfile::tempdir().unwrap();
-    let socket = dir.path().join("handoff");
-    let server = bind_mock_socket(&socket).unwrap();
+    let dir = private_runtime();
+    let server = bind_mock_socket(&dir.path().join("ravel/shell-handoff.sock")).unwrap();
     server.set_nonblocking(true).unwrap();
-    fs::set_permissions(
-        dir.path(),
-        std::os::unix::fs::PermissionsExt::from_mode(0o700),
-    )
-    .unwrap();
-    fs::create_dir(dir.path().join("ravel")).unwrap();
     let log = dir.path().join("ravel/crash-log.json");
     let record = |private| {
         fs::write(&log, serde_json::json!({"version":1,"crashes":[{
@@ -1318,12 +1334,11 @@ fn report_draft_is_local_bounded_and_never_copies_raw_crashes() {
     };
     record(false);
     let run = |args: &[&str]| {
-        let out = ProcessCommand::new(ravel_bin())
+        let out = cli_in(&dir)
             .env("XDG_DATA_HOME", dir.path())
             .env("USER", "alice")
             .env("XDG_SESSION_DESKTOP", "hidden-login")
             .env("RAVEL_BUILD_REV", "hidden-build")
-            .env("RAVEL_HANDOFF_SOCKET", &socket)
             .args(args)
             .output()
             .unwrap();
@@ -1398,11 +1413,11 @@ fn report_draft_is_local_bounded_and_never_copies_raw_crashes() {
 
 #[test]
 fn report_open_hands_only_the_review_url_to_ravel() {
-    let dir = tempfile::tempdir().unwrap();
-    let socket = dir.path().join("handoff");
+    let dir = private_runtime();
+    let socket = dir.path().join("ravel/shell-handoff.sock");
     let server = bind_mock_socket(&socket).unwrap();
     let peer = thread::spawn(move || {
-        let (mut client, _) = server.accept().unwrap();
+        let mut client = accept_mock(&server);
         let line = read_bounded_line(&mut BufReader::new(&client), MAX_FRAME_BYTES)
             .unwrap()
             .unwrap();
@@ -1410,7 +1425,7 @@ fn report_open_hands_only_the_review_url_to_ravel() {
         client.write_all(b"{\"ok\":true}\n").unwrap();
         request
     });
-    let output = ProcessCommand::new(ravel_bin())
+    let output = cli_in(&dir)
         .arg("--socket")
         .arg(&socket)
         .args(["report-problem", "--json", "--open"])
@@ -1425,14 +1440,56 @@ fn report_open_hands_only_the_review_url_to_ravel() {
     );
 }
 
-#[cfg(test)]
-fn bind_mock_socket(path: &std::path::Path) -> std::io::Result<std::os::unix::net::UnixListener> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(
-        path.parent().unwrap(),
-        std::fs::Permissions::from_mode(0o700),
-    )?;
-    let listener = std::os::unix::net::UnixListener::bind(path)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+fn private_runtime() -> tempfile::TempDir {
+    let dir = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(dir.path().join("ravel"))
+        .unwrap();
+    dir
+}
+
+fn cli_in(dir: &tempfile::TempDir) -> ProcessCommand {
+    let mut cli = ProcessCommand::new(ravel_bin());
+    cli.env("XDG_RUNTIME_DIR", dir.path())
+        .env_remove("RAVEL_AUTOMATION_SOCKET")
+        .env_remove("RAVEL_PALETTE_SOCKET")
+        .env_remove("RAVEL_HANDOFF_SOCKET");
+    cli
+}
+
+fn accept_mock(listener: &UnixListener) -> UnixStream {
+    accept_any(std::slice::from_ref(listener))
+}
+
+// A CLI that exits before connecting must fail the test instead of hanging the server join.
+fn accept_any(listeners: &[UnixListener]) -> UnixStream {
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(10);
+    for listener in listeners {
+        listener.set_nonblocking(true).unwrap();
+    }
+    loop {
+        for listener in listeners {
+            match listener.accept() {
+                Ok((stream, _)) => return stream,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) => panic!("accept on {listener:?}: {e}"),
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no CLI connection to {listeners:?}"
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn bind_mock_socket(path: &std::path::Path) -> std::io::Result<UnixListener> {
+    let listener = UnixListener::bind(path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     Ok(listener)
 }

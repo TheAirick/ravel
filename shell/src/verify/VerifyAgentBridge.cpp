@@ -4285,8 +4285,9 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     auto ravel = [&](QStringList const& words) {
                         QProcess process;
                         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-                        env.insert(QStringLiteral("RAVEL_AUTOMATION_SOCKET"), activeAutomationSocketPath);
-                        env.insert(QStringLiteral("XDG_RUNTIME_DIR"), cliHome.path()); // no raveld here
+                        // The release CLI discovers automation.sock in the shell's private runtime.
+                        env.remove(QStringLiteral("RAVEL_AUTOMATION_SOCKET"));
+                        env.insert(QStringLiteral("XDG_RUNTIME_DIR"), verifyConfigSandboxDir->filePath(QStringLiteral("runtime")));
                         process.setProcessEnvironment(env);
                         // What it says, and then how it ended, kept in files: the engine collects every child
                         // process that ends, so Qt may not get to see the exit code.
