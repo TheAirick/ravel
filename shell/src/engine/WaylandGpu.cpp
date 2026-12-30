@@ -89,6 +89,16 @@ Optional<u64> wayland_modifier_for_layout(u64 modifier, ReadonlySpan<u64> import
     return {};
 }
 
+bool valid_dma_buf_plane(int width, int height, u32 format, u32 pitch, u32 offset, u64 size)
+{
+    if (width < 1 || height < 1 || width > 16384 || height > 16384
+        || pitch == 0 || pitch > 16384 * 8 || offset > INT_MAX)
+        return false;
+    return (format == DRM_FORMAT_ARGB8888 || format == DRM_FORMAT_XRGB8888
+               || format == DRM_FORMAT_ABGR8888 || format == DRM_FORMAT_XBGR8888)
+        && static_cast<u64>(offset) + static_cast<u64>(pitch) * static_cast<u64>(height) <= size;
+}
+
 u32 opaque_drm_format(u32 drm_format)
 {
     if (drm_format == DRM_FORMAT_ARGB8888)

@@ -118,6 +118,7 @@ Optional<u64> wayland_modifier_for_layout(u64 modifier, ReadonlySpan<u64> import
 
 // Maps alpha-bearing 32-bit DRM formats to opaque equivalents so the Wayland compositor can
 // skip blending and enable direct scan-out.
+bool valid_dma_buf_plane(int width, int height, u32 format, u32 pitch, u32 offset, u64 size);
 u32 opaque_drm_format(u32 drm_format);
 
 // Pure helpers for the presentation GPU cache (unit-tested in ravel-presentation-tests).

@@ -844,34 +844,38 @@ QSize RavelWebViewItem::presentCurrentFrame(bool hasNewContent)
 
     auto const* dmabuf = displayed->shared_image_buffer->linux_dmabuf_handle();
 
+    // Validate each plane against its own backing object before either import path.
+    struct stat object_stat {};
+    if (dmabuf) {
+        bool valid = !dmabuf->planes.is_empty() && dmabuf->planes.size() <= 4;
+        for (auto const& plane : dmabuf->planes) {
+            struct stat info {};
+            if (!valid || plane.object_index >= dmabuf->objects.size()
+                || fstat(dmabuf->objects[plane.object_index].fd(), &info) < 0 || info.st_size < 0
+                || !valid_dma_buf_plane(dmabuf->size.width(), dmabuf->size.height(), dmabuf->drm_format,
+                    plane.pitch, plane.offset, static_cast<u64>(info.st_size))) {
+                valid = false;
+                break;
+            }
+            if (plane.object_index == 0)
+                object_stat = info;
+        }
+        if (!valid || !object_stat.st_size) {
+            hideWaylandPageSurface();
+            if (m_qtDmaBufEnabled && !m_qtDmaBufFailed)
+                fallbackFromQtDmaBuf(QStringLiteral("invalid dma-buf layout"));
+            else if (m_pageSurface && !m_waylandSurfaceFailed)
+                fallbackFromWaylandSurface("invalid dma-buf layout");
+            return {};
+        }
+    }
+
     // Tier 1 (Primary on Wayland OpenGL/EGL): Zero-copy EGL dma-buf import into Qt Quick's
     // scene graph + SDF rounded-rectangle shader. QML overlays composite natively above.
     if (dmabuf && m_qtDmaBufEnabled && !m_qtDmaBufFailed) {
         auto* win = window();
         if (!win || !win->isVisible() || width() < 2.0 || height() < 2.0)
             return {};
-
-        if (dmabuf->objects.is_empty() || dmabuf->planes.is_empty() || dmabuf->planes.size() > 4) {
-            fallbackFromQtDmaBuf(QStringLiteral("invalid dma-buf object or plane layout"));
-            return {};
-        }
-        bool planesValid = true;
-        for (auto const& plane : dmabuf->planes) {
-            if (plane.object_index >= dmabuf->objects.size()) {
-                planesValid = false;
-                break;
-            }
-        }
-        if (!planesValid) {
-            fallbackFromQtDmaBuf(QStringLiteral("dma-buf plane object_index out of range"));
-            return {};
-        }
-
-        struct stat object_stat {};
-        if (fstat(dmabuf->objects[0].fd(), &object_stat) < 0) {
-            fallbackFromQtDmaBuf(QStringLiteral("fstat failed on dma-buf fd"));
-            return {};
-        }
 
         double const dpr = displayed->device_pixel_ratio > 0.0
             ? displayed->device_pixel_ratio
