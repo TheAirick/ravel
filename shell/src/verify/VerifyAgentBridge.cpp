@@ -7280,11 +7280,24 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     // 13. Must-fix 2 + Nit f: user mouse click AND user Space key during a LIVE arm immediately
                     // disarm and finish the pending upload op (never hangs, tab never stays busy) AND open the
                     // normal QFileDialog for the user.
+                    // Offscreen Qt can leave no window active after closing a native
+                    // dialog. Re-establish the same foreground a real key press needs.
+                    auto focusUploadPage = [&]() {
+                        auto* window = upView ? upView->window() : nullptr;
+                        if (!window)
+                            return false;
+                        window->requestActivate();
+                        upView->forceActiveFocus();
+                        return waitUntil([&]() {
+                            return window == QGuiApplication::focusWindow() && window->isActive()
+                                && upView->isVisible() && upView->hasActiveFocus();
+                        }, 1000);
+                    };
                     bool liveArmUserClickOk = false;
                     bool liveArmUserKeyOk = false;
                     bool keyAgentClickHandled = false;
                     bool keyFocusOnUserFile = false;
-                    if (upView) {
+                    if (upView && focusUploadPage()) {
                         QString rectJson;
                         bool rectDone = false;
                         upView->evaluateJavaScript(
@@ -7365,7 +7378,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             keyAgentClickHandled = clickCounterReady && waitUntil([&]() {
                                 return evalUploadPage(QStringLiteral("String(window.__noopClicks)")) == QStringLiteral("1");
                             }, 3000);
-                            keyFocusOnUserFile = evalUploadPage(
+                            keyFocusOnUserFile = focusUploadPage() && evalUploadPage(
                                 QStringLiteral("(()=>{const el=document.getElementById('user-file');el.focus();return document.activeElement===el?'ok':'no';})()"))
                                 == QStringLiteral("ok");
                             int const dlgBefore = upView->fileDialogOpenedCountForTesting();
@@ -7414,7 +7427,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             && !upView->hasArmedAgentFilePicker()
                             && agentBridgeService.busyTabCount() == 0;
                         bool newPageUserDialogOpened = false;
-                        if (secondLoaded) {
+                        if (secondLoaded && focusUploadPage()) {
                             bool foc2 = false;
                             upView->evaluateJavaScript(
                                 QStringLiteral("(()=>{const el=document.getElementById('user-file');el.focus();return 'ok';})()"),
