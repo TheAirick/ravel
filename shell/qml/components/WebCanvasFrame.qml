@@ -1643,19 +1643,21 @@ Item {
                         slotMaterialized = true
                 }
 
+                // During sidebar motion only visible panes need a layout object.
+                // Hidden slots follow the canvas width directly, without allocating
+                // a rectangle and re-evaluating all four edges every frame.
                 readonly property var paneGeom: paneVisible
-                    ? canvasFrame.paneRectForTab(tabId, viewStack.width, viewStack.height)
-                    : ({ x: 0, y: 0, width: Math.max(2, viewStack.width), height: viewStack.height })
+                    ? canvasFrame.paneRectForTab(tabId, viewStack.width, viewStack.height) : null
                 readonly property Item pageBody: paneContentLoader.item
                 readonly property Item webViewItem: paneContentLoader.item ? paneContentLoader.item.webViewItem : null
                 readonly property Item internalPageItem: paneContentLoader.item ? paneContentLoader.item.internalPageItem : null
                 readonly property Item readerOverlayItem: paneContentLoader.item ? paneContentLoader.item.readerOverlayItem : null
                 readonly property bool readerCoversWebView: Boolean(paneContentLoader.item && paneContentLoader.item.readerCoversWebView)
 
-                x: paneGeom.x
-                y: paneGeom.y
-                width: paneGeom.width
-                height: paneGeom.height
+                x: paneGeom ? paneGeom.x : 0
+                y: paneGeom ? paneGeom.y : 0
+                width: paneGeom ? paneGeom.width : Math.max(2, viewStack.width)
+                height: paneGeom ? paneGeom.height : viewStack.height
                 visible: paneVisible
                 z: pageBody && pageBody.pageRaised ? 10 : 0
 
