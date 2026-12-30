@@ -845,8 +845,33 @@ void testPrivateSpaceIsolationAndScopeRevalidation()
     check(!handler->isAlwaysAllowed(origin, scheme, hUnity, true, QStringLiteral("space-b")),
         QStringLiteral("clearPrivatePermissions clears all Private Spaces"));
 
-    // 6. RavelWebViewItem scope snapshot & re-validation across Space switch and Private boundary.
-    Ravel::RavelWebViewItem view;
+    // 6. RavelWebViewItem scope snapshot & re-validation across Space switch, Private boundary,
+    //    missing window, and two-window foreground activation changes (L4-51).
+    {
+        Ravel::RavelWebViewItem detachedView;
+        detachedView.setDeferredLoad(true);
+        bool detachedCb = false;
+        bool detachedAllowed = true;
+        detachedView.requestExternalAppConfirmationForTesting(
+            QStringLiteral("unityhub://login?code=DETACHED"),
+            origin,
+            QStringLiteral("Unity Hub"),
+            hUnity,
+            [&](bool allow) {
+                detachedCb = true;
+                detachedAllowed = allow;
+            });
+        check(detachedCb && !detachedAllowed && !detachedView.externalAppPromptPending(),
+            QStringLiteral("L4-51: detached view without an attached active window fails closed"));
+    }
+
+    QQuickWindow scopeWin;
+    scopeWin.setGeometry(0, 0, 800, 600);
+    scopeWin.show();
+    scopeWin.requestActivate();
+    QCoreApplication::processEvents();
+    Ravel::RavelWebViewItem view(scopeWin.contentItem());
+    view.setSize(QSizeF(800, 600));
     view.setDeferredLoad(true);
     view.setPrivateSession(true);
     view.setWorkspaceId(QString()); // Unknown Space ID in private mode -> checkbox disabled!
@@ -1426,15 +1451,21 @@ void testMailtoRequesterOwnershipAndPromptFlow()
     boundMail.argTemplate = { QStringLiteral("%u") };
     boundMail.handlerId = ExternalProtocolHandler::makeHandlerId(boundMail.desktopId, canonMailer);
 
-    // 1. Two distinct visible hosts: Main Window view vs Mini Ravel (peekWindow) view
+    // 1. Two distinct visible hosts: Main Window (with Split View sibling pane) vs Mini Ravel (peekWindow)
     QQuickWindow mainWin;
     mainWin.setGeometry(0, 0, 800, 600);
     mainWin.show();
     Ravel::RavelWebViewItem mainView(mainWin.contentItem());
     mainView.setDeferredLoad(true);
-    mainView.setSize(QSizeF(800, 600));
+    mainView.setSize(QSizeF(400, 600));
     mainView.setVisible(true);
     mainView.setWorkspaceId(QStringLiteral("default"));
+    Ravel::RavelWebViewItem splitSiblingView(mainWin.contentItem());
+    splitSiblingView.setDeferredLoad(true);
+    splitSiblingView.setPosition(QPointF(400, 0));
+    splitSiblingView.setSize(QSizeF(400, 600));
+    splitSiblingView.setVisible(true);
+    splitSiblingView.setWorkspaceId(QStringLiteral("default"));
 
     QQuickWindow peekWin;
     peekWin.setProperty("peekWindow", true);
@@ -1445,11 +1476,75 @@ void testMailtoRequesterOwnershipAndPromptFlow()
     peekView.setSize(QSizeF(420, 520));
     peekView.setVisible(true);
     peekView.setWorkspaceId(QStringLiteral("work"));
+
+    // Activate Main Window (so peekWin is visible but INACTIVE!)
+    mainWin.requestActivate();
     QCoreApplication::processEvents();
 
     QString const mailUrl = QStringLiteral("mailto:team@example.com?subject=Hello");
     QString const mainOrigin = QStringLiteral("https://mail-main.example");
     QString const peekOrigin = QStringLiteral("https://mail-peek.example");
+
+    // 1b. Two-window foreground activation gating (L4-51):
+    //     - Visible INACTIVE window is rejected BEFORE remembered Always-allow decision!
+    //     - Activating peekWin reverses eligibility; deactivating mid-prompt rejects reply!
+    {
+        QString const hUnity = QStringLiteral("desktop:unityhub.desktop:/opt/unityhub/unityhub");
+        handler->setAlwaysAllowed(peekOrigin, QStringLiteral("unityhub"), hUnity, false, QString(), true);
+        int bgCalls = 0;
+        bool bgAllowed = true;
+        peekView.requestExternalAppConfirmationForTesting(
+            QStringLiteral("unityhub://login?code=BG_INACTIVE"),
+            peekOrigin,
+            QStringLiteral("Unity Hub"),
+            hUnity,
+            [&](bool ok) {
+                ++bgCalls;
+                bgAllowed = ok;
+            });
+        check(bgCalls == 1 && !bgAllowed && !peekView.externalAppPromptPending(),
+            QStringLiteral("L4-51: visible inactive window is rejected BEFORE remembered Always-allow grant"));
+
+        // Visible Split View sibling inside the ACTIVE foreground mainWin is allowed!
+        int splitCalls = 0;
+        bool splitAllowed = false;
+        splitSiblingView.requestExternalAppConfirmationForTesting(
+            QStringLiteral("unityhub://login?code=SPLIT_ACTIVE"),
+            mainOrigin,
+            QStringLiteral("Unity Hub"),
+            hUnity,
+            [&](bool ok) {
+                ++splitCalls;
+                splitAllowed = ok;
+            });
+        check(splitSiblingView.externalAppPromptPending() && splitCalls == 0,
+            QStringLiteral("L4-51: visible Split View pane in active foreground window opens prompt cleanly"));
+        // Stealing window activation while prompt is pending rejects reply!
+        peekWin.requestActivate();
+        QCoreApplication::processEvents();
+        splitSiblingView.answerExternalAppPrompt(true, false);
+        check(splitCalls == 1 && !splitAllowed && !splitSiblingView.externalAppPromptPending(),
+            QStringLiteral("L4-51: deactivating window while prompt is pending rejects reply fail-closed"));
+
+        // Now peekWin IS active -> remembered Always-allow grant on foreground Mini Ravel works!
+        bgCalls = 0;
+        bgAllowed = false;
+        peekView.requestExternalAppConfirmationForTesting(
+            QStringLiteral("unityhub://login?code=FG_ACTIVE"),
+            peekOrigin,
+            QStringLiteral("Unity Hub"),
+            hUnity,
+            [&](bool ok) {
+                ++bgCalls;
+                bgAllowed = ok;
+            });
+        check(bgCalls == 1 && bgAllowed && !peekView.externalAppPromptPending(),
+            QStringLiteral("L4-51: activating Mini Ravel restores foreground eligibility for remembered grant"));
+
+        handler->resetSitePermissions(peekOrigin, false, QString());
+        mainWin.requestActivate();
+        QCoreApplication::processEvents();
+    }
 
     // 2. Main window requester gets prompt with exact origin & identity, never remembers choice
     bool cbCalled = false;
@@ -1493,17 +1588,85 @@ void testMailtoRequesterOwnershipAndPromptFlow()
         QStringLiteral("L4-01: repeat mailto: request always prompts again"));
     mainView.answerExternalAppPrompt(false, false);
 
-    // 3. Mini Ravel requester gets its own distinct origin and never bleeds into main window
+    // 3. Mini Ravel requester (when foreground active) gets its own distinct origin and never bleeds into main window
+    peekWin.requestActivate();
+    QCoreApplication::processEvents();
     check(handler->requestMailtoLaunch(boundMail, mailUrl, &peekView, peekOrigin, {})
             && peekView.externalAppPromptPending() && !mainView.externalAppPromptPending()
             && peekView.externalAppPromptSite() == peekOrigin
             && peekView.externalAppPromptAppName() == QStringLiteral("Thunderbird")
             && !peekView.externalAppPromptCanAlwaysAllow(),
-        QStringLiteral("L4-01: Mini Ravel mailto: attaches to peek requester with its own distinct origin"));
+        QStringLiteral("L4-01: Mini Ravel mailto: attaches to foreground peek requester with its own distinct origin"));
     peekView.answerExternalAppPrompt(true, false);
     check(launchCount == 2, QStringLiteral("L4-01: Mini Ravel mailto: approval launches cleanly"));
 
-    // 4. Fail closed on null, hidden, and crashed requesters
+    // 4. Both real Ladybird ExternalURLHandler engine paths (Prompt vs Launch):
+    //    - Prompt path: distinct initiating iframe origin vs top-level URL -> 1 prompt showing iframe origin,
+    //      1 launch on approval (ZERO double-prompt!), 0 launches on cancel!
+    //    - Launch path: 1 prompt with verified origin, 1 launch on approval; unknown owner / empty origin declines fail-closed!
+    mainWin.requestActivate();
+    QCoreApplication::processEvents();
+    mainView.loadUrl(QStringLiteral("https://outer-top-level.example/page"));
+    QString const frameOrigin = QStringLiteral("https://embedded-frame.example");
+    {
+        bool promptDone = false;
+        bool promptOk = false;
+        handler->exerciseMailtoEnginePathForTesting(
+            boundMail, mailUrl, /*usePromptPath=*/true, &mainView, frameOrigin,
+            [&](bool ok) {
+                promptDone = true;
+                promptOk = ok;
+            });
+        check(mainView.externalAppPromptPending()
+                && mainView.externalAppPromptSite() == frameOrigin
+                && mainView.externalAppPromptSite() != QStringLiteral("https://outer-top-level.example")
+                && !mainView.externalAppPromptCanAlwaysAllow()
+                && launchCount == 2,
+            QStringLiteral("L4-01 (Prompt path): uses verified iframe initiator origin (never outer URL) and prompts once"));
+        mainView.answerExternalAppPrompt(true, false);
+        check(promptDone && promptOk && !mainView.externalAppPromptPending() && launchCount == 3,
+            QStringLiteral("L4-01 (Prompt path): single approval launches once with ZERO double-prompt"));
+
+        // Launch path with verified requester + origin -> prompts once, launches once on approval
+        bool launchPathDone = false;
+        bool launchPathOk = false;
+        handler->exerciseMailtoEnginePathForTesting(
+            boundMail, mailUrl, /*usePromptPath=*/false, &mainView, mainOrigin,
+            [&](bool ok) {
+                launchPathDone = true;
+                launchPathOk = ok;
+            });
+        check(mainView.externalAppPromptPending() && mainView.externalAppPromptSite() == mainOrigin && launchCount == 3,
+            QStringLiteral("L4-01 (Launch path): prompts once on verified foreground requester"));
+        mainView.answerExternalAppPrompt(true, false);
+        check(launchPathDone && launchPathOk && !mainView.externalAppPromptPending() && launchCount == 4,
+            QStringLiteral("L4-01 (Launch path): approval launches once cleanly"));
+
+        // Launch path with unknown owner (nullptr) or empty unverified origin -> declines fail-closed!
+        bool unkDone = false;
+        bool unkOk = true;
+        handler->exerciseMailtoEnginePathForTesting(
+            boundMail, mailUrl, /*usePromptPath=*/false, nullptr, mainOrigin,
+            [&](bool ok) {
+                unkDone = true;
+                unkOk = ok;
+            });
+        check(unkDone && !unkOk && !mainView.externalAppPromptPending() && launchCount == 4,
+            QStringLiteral("L4-01 (Launch path): unknown owner declines fail-closed (0 prompts, 0 launches)"));
+
+        bool emptyOrigDone = false;
+        bool emptyOrigOk = true;
+        handler->exerciseMailtoEnginePathForTesting(
+            boundMail, mailUrl, /*usePromptPath=*/false, &mainView, QString(),
+            [&](bool ok) {
+                emptyOrigDone = true;
+                emptyOrigOk = ok;
+            });
+        check(emptyOrigDone && !emptyOrigOk && !mainView.externalAppPromptPending() && launchCount == 4,
+            QStringLiteral("L4-01 (Launch path): missing verified origin declines fail-closed (0 prompts, 0 launches)"));
+    }
+
+    // 5. Fail closed on null, empty origin, hidden, and crashed requesters
     bool nullCb = false;
     bool nullOk = true;
     check(!handler->requestMailtoLaunch(boundMail, mailUrl, nullptr, mainOrigin,
@@ -1511,28 +1674,31 @@ void testMailtoRequesterOwnershipAndPromptFlow()
                   nullCb = true;
                   nullOk = ok;
               })
-            && nullCb && !nullOk && launchCount == 2,
+            && nullCb && !nullOk && launchCount == 4,
         QStringLiteral("L4-01: null requester fails closed without launching"));
+    check(!handler->requestMailtoLaunch(boundMail, mailUrl, &mainView, QString(), {})
+            && !mainView.externalAppPromptPending() && launchCount == 4,
+        QStringLiteral("L4-01: empty initiatorOrigin fails closed without showing prompt or launching"));
 
     mainView.setVisible(false);
     check(!handler->requestMailtoLaunch(boundMail, mailUrl, &mainView, mainOrigin, {})
-            && !mainView.externalAppPromptPending() && launchCount == 2,
+            && !mainView.externalAppPromptPending() && launchCount == 4,
         QStringLiteral("L4-01: hidden requester fails closed without showing prompt or launching"));
     mainView.setVisible(true);
 
     mainView.setCrashStateForTesting(true, false);
     check(!handler->requestMailtoLaunch(boundMail, mailUrl, &mainView, mainOrigin, {})
-            && !mainView.externalAppPromptPending() && launchCount == 2,
+            && !mainView.externalAppPromptPending() && launchCount == 4,
         QStringLiteral("L4-01: crashed requester fails closed without showing prompt or launching"));
     mainView.setCrashStateForTesting(false, false);
 
-    // 5. Hiding requester while prompt is open refuses launch on reply
+    // 6. Hiding requester while prompt is open refuses launch on reply
     check(handler->requestMailtoLaunch(boundMail, mailUrl, &mainView, mainOrigin, {})
             && mainView.externalAppPromptPending(),
         QStringLiteral("L4-01: prompt opened for foreground requester before hide-race check"));
     mainView.setVisible(false);
     mainView.answerExternalAppPrompt(true, false);
-    check(launchCount == 2 && !mainView.externalAppPromptPending(),
+    check(launchCount == 4 && !mainView.externalAppPromptPending(),
         QStringLiteral("L4-01: requester hidden before reply refuses launch"));
 
     mainWin.close();

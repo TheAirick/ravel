@@ -110,12 +110,24 @@ public:
     }
 
     // FIX-04 (L4-01 / L4-51): Identify the exact RavelPageView synchronously resolving an
-    // external URL request in ViewImplementation::handle_external_url(). Returns std::nullopt
-    // (failing closed) when ownership is unavailable or ambiguous across multiple views.
+    // external URL request in ViewImplementation::handle_external_url(). Never falls back
+    // to the displayed URL; returns std::nullopt (failing closed) when ownership is missing,
+    // ambiguous across views, lacks a live traversable, or contains cross-origin subframes
+    // that could prevent attributing a Launch-path request to a verified initiating origin.
     struct PendingExternalUrlRequester {
         QPointer<RavelWebViewItem> view;
         QString initiatorOrigin;
     };
+    static bool allDescendantFramesSameOrigin(WebView::CanonicalNavigable const& nav, URL::Origin const& topOrigin)
+    {
+        for (auto const& child : nav.children()) {
+            if (!child->active_document().origin().is_same_origin(topOrigin))
+                return false;
+            if (!allDescendantFramesSameOrigin(*child, topOrigin))
+                return false;
+        }
+        return true;
+    }
     static std::optional<PendingExternalUrlRequester> findResolvingExternalUrlRequester()
     {
         RavelPageView* matched = nullptr;
@@ -128,16 +140,17 @@ public:
                 return std::nullopt;
             matched = pv;
         }
-        if (!matched || !matched->m_owner)
+        if (!matched || !matched->m_owner || !matched->has_traversable())
             return std::nullopt;
-        QString origin;
-        if (matched->has_traversable()) {
-            auto const serialized = matched->traversable().active_document().origin().serialize();
-            auto const sv = serialized.bytes_as_string_view();
-            origin = QString::fromUtf8(sv.characters_without_null_termination(), static_cast<qsizetype>(sv.length()));
-        }
+        auto const& traversable = matched->traversable();
+        auto const& topOrigin = traversable.active_document().origin();
+        if (!allDescendantFramesSameOrigin(traversable, topOrigin))
+            return std::nullopt;
+        auto const serialized = topOrigin.serialize();
+        auto const sv = serialized.bytes_as_string_view();
+        QString const origin = QString::fromUtf8(sv.characters_without_null_termination(), static_cast<qsizetype>(sv.length())).trimmed();
         if (origin.isEmpty())
-            origin = matched->m_owner->url();
+            return std::nullopt;
         return PendingExternalUrlRequester { matched->m_owner, origin };
     }
 

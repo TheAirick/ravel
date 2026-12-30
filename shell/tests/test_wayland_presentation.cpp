@@ -14972,7 +14972,9 @@ Window {
                         hostWin->requestActivate();
                         input->forceActiveFocus();
                         QCoreApplication::processEvents();
-                        input->setProperty("text", QStringLiteral("https://keep.example/"));
+                        QString const longInitial = QStringLiteral("https://very-long-site.example/dashboard/1");
+                        input->setProperty("text", longInitial);
+                        input->setProperty("_lastSafeText", longInitial);
                         QMetaObject::invokeMethod(input, "selectAll");
                         QCoreApplication::processEvents();
 
@@ -14984,34 +14986,82 @@ Window {
                         QString const afterJs = input->property("text").toString();
                         bool const strippedJs = (afterJs == QStringLiteral("alert(1)"));
 
-                        // (ii) Selection replacement pasting file:// is refused and leaves existing text intact!
-                        input->setProperty("text", QStringLiteral("https://keep.example/"));
+                        // (ii) Native TextInput.paste() action: shorter selection replacement with file://
+                        //      MUST refuse and preserve the 42-char initial text untouched!
+                        input->setProperty("text", longInitial);
+                        input->setProperty("_lastSafeText", longInitial);
                         QMetaObject::invokeMethod(input, "selectAll");
                         QCoreApplication::processEvents();
                         QGuiApplication::clipboard()->setText(QStringLiteral("file:///etc/passwd"));
-                        QKeyEvent blockedEv(QEvent::KeyPress, Qt::Key_V, Qt::ControlModifier);
-                        QCoreApplication::sendEvent(hostWin, &blockedEv);
+                        QMetaObject::invokeMethod(input, "paste");
                         QCoreApplication::processEvents();
-                        QString const afterFile = input->property("text").toString();
-                        bool const preservedOnBlock = (afterFile == QStringLiteral("https://keep.example/"));
+                        QString const afterNativeFile = input->property("text").toString();
+                        bool const preservedOnNativeShorterBlock = (afterNativeFile == longInitial);
 
-                        // (iii) Direct pasteSanitized() (context-menu / action path) strips BiDi & C1
+                        // (iii) Native paste() of a 1-char BiDi override (\u202E) refuses and preserves text!
+                        QMetaObject::invokeMethod(input, "selectAll");
+                        QGuiApplication::clipboard()->setText(QStringLiteral("\u202E"));
+                        QMetaObject::invokeMethod(input, "paste");
+                        QCoreApplication::processEvents();
+                        QString const afterOneCharPaste = input->property("text").toString();
+                        bool const preservedOnOneCharBidiPaste = (afterOneCharPaste == longInitial);
+
+                        // (iv) Native paste() strips BiDi & C1 pre-insertion
                         QMetaObject::invokeMethod(input, "selectAll");
                         QGuiApplication::clipboard()->setText(QStringLiteral("https://ok.example/\u202E\u0085path"));
-                        QVariant okVar;
-                        QMetaObject::invokeMethod(input, "pasteSanitized", Q_RETURN_ARG(QVariant, okVar));
+                        QMetaObject::invokeMethod(input, "paste");
                         QCoreApplication::processEvents();
                         QString const afterBidi = input->property("text").toString();
                         bool const strippedBidi = (afterBidi == QStringLiteral("https://ok.example/path"));
 
-                        if (!(strippedJs && preservedOnBlock && strippedBidi)) {
+                        // (v) Middle-click paste (MouseArea Qt::MiddleButton) sanitizes & preserves on refusal
+                        QPointF const midPt = input->mapToScene(QPointF(input->width() * 0.5, input->height() * 0.5));
+                        QMetaObject::invokeMethod(input, "selectAll");
+                        QGuiApplication::clipboard()->setText(QStringLiteral("https://mid.example/\u061Cok"));
+                        if (QGuiApplication::clipboard()->supportsSelection())
+                            QGuiApplication::clipboard()->setText(QStringLiteral("https://mid.example/\u061Cok"), QClipboard::Selection);
+                        QMouseEvent midDown(QEvent::MouseButtonPress, midPt, hostWin->mapToGlobal(midPt), Qt::MiddleButton, Qt::MiddleButton, Qt::NoModifier);
+                        QMouseEvent midUp(QEvent::MouseButtonRelease, midPt, hostWin->mapToGlobal(midPt), Qt::MiddleButton, Qt::NoButton, Qt::NoModifier);
+                        QCoreApplication::sendEvent(hostWin, &midDown);
+                        QCoreApplication::sendEvent(hostWin, &midUp);
+                        QCoreApplication::processEvents();
+                        QString const afterMid = input->property("text").toString();
+                        bool const midSanitized = (afterMid == QStringLiteral("https://mid.example/ok"));
+
+                        // (vi) Direct 1-character BiDi/C1 keystroke insertion is NEVER bypassed!
+                        QKeyEvent bidiKey(QEvent::KeyPress, 0, Qt::NoModifier, QStringLiteral("\u202E"));
+                        QCoreApplication::sendEvent(hostWin, &bidiKey);
+                        QCoreApplication::processEvents();
+                        QString const afterBidiKey = input->property("text").toString();
+                        bool const strippedSingleCharBidiKey = !afterBidiKey.contains(QChar(0x202E))
+                            && (afterBidiKey == QStringLiteral("https://mid.example/ok"));
+
+                        // (vii) Normal character-by-character typing of trusted "file:///a" stays smooth!
+                        QMetaObject::invokeMethod(input, "selectAll");
+                        QKeyEvent bsKey(QEvent::KeyPress, Qt::Key_Backspace, Qt::NoModifier);
+                        QCoreApplication::sendEvent(hostWin, &bsKey);
+                        for (QChar const ch : QStringLiteral("file:///a")) {
+                            QKeyEvent k(QEvent::KeyPress, 0, Qt::NoModifier, QString(ch));
+                            QCoreApplication::sendEvent(hostWin, &k);
+                        }
+                        QCoreApplication::processEvents();
+                        QString const afterTyping = input->property("text").toString();
+                        bool const normalTypingWorks = (afterTyping == QStringLiteral("file:///a"));
+
+                        bool const allOk = strippedJs && preservedOnNativeShorterBlock && preservedOnOneCharBidiPaste
+                            && strippedBidi && midSanitized && strippedSingleCharBidiKey && normalTypingWorks;
+                        if (!allOk) {
                             std::cerr << "  [RAV-497 paste diag] " << name
                                       << " afterJs='" << afterJs.toStdString()
-                                      << "' afterFile='" << afterFile.toStdString()
-                                      << "' afterBidi='" << afterBidi.toStdString() << "'\n";
+                                      << "' afterNativeFile='" << afterNativeFile.toStdString()
+                                      << "' afterOneCharPaste='" << afterOneCharPaste.toStdString()
+                                      << "' afterBidi='" << afterBidi.toStdString()
+                                      << "' afterMid='" << afterMid.toStdString()
+                                      << "' afterBidiKey='" << afterBidiKey.toStdString()
+                                      << "' afterTyping='" << afterTyping.toStdString() << "'\n";
                         }
-                        check(strippedJs && preservedOnBlock && strippedBidi,
-                            QStringLiteral("RAV-497 (UI-04): %1 unifies keyboard, selection-replacement, and pasteSanitized()").arg(QLatin1String(name)).toUtf8().constData());
+                        check(allOk,
+                            QStringLiteral("RAV-497 (UI-04): %1 unifies keyboard, native paste(), middle-click, 1-char BiDi, and normal typing").arg(QLatin1String(name)).toUtf8().constData());
                     };
                     verifyInputPaste(urlInput, ui06Win, "UrlPill");
                     verifyInputPaste(startInput, ui06Win, "StartPage");

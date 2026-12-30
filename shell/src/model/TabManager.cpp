@@ -2490,13 +2490,19 @@ QString TabManager::sanitizedClipboardAddress() const
     return RavelConfig::sanitizePastedAddress(clipboard->text(QClipboard::Clipboard));
 }
 
-QVariantMap TabManager::prepareClipboardPaste() const
+QVariantMap TabManager::prepareClipboardPaste(bool useSelection) const
 {
     QVariantMap out;
     auto const* clipboard = QGuiApplication::clipboard();
-    QString const raw = clipboard ? clipboard->text(QClipboard::Clipboard) : QString();
+    QString raw;
+    if (clipboard) {
+        if (useSelection && clipboard->supportsSelection())
+            raw = clipboard->text(QClipboard::Selection);
+        if (raw.isEmpty())
+            raw = clipboard->text(QClipboard::Clipboard);
+    }
     QString const clean = RavelConfig::sanitizePastedAddress(raw);
-    bool const rawNonEmpty = !raw.trimmed().isEmpty();
+    bool const rawNonEmpty = !raw.isEmpty();
     out.insert(QStringLiteral("rawNonEmpty"), rawNonEmpty);
     out.insert(QStringLiteral("clean"), clean);
     out.insert(QStringLiteral("blocked"), rawNonEmpty && clean.isEmpty());

@@ -267,6 +267,50 @@ void testHelpers()
         saveInPlace(fakeHome + QStringLiteral("/Downloads/NotADir"), "x");
         expect(!Rules::downloadToDirectorySafe(QStringLiteral("~/Downloads/NotADir/Sub"), fakeHome),
             QStringLiteral("PREFIX-06 O_NOFOLLOW: non-directory component rejected"));
+
+        // LOC-07 end-to-end production reader checks (both Rules::parseFile and RulesManager):
+        // symlinked & non-directory download_to targets are dropped with a Warning while legitimate ones survive.
+        QByteArray const prodToml = "[[rule]]\nhost = \"ok.example\"\ndownload_to = \"~/Downloads/Invoices\"\n"
+                                    "[[rule]]\nhost = \"root-sym.example\"\ndownload_to = \"~/Documents/Papers\"\n"
+                                    "[[rule]]\nhost = \"nested-sym.example\"\ndownload_to = \"~/Downloads/Escape/Sub\"\n"
+                                    "[[rule]]\nhost = \"nondir.example\"\ndownload_to = \"~/Downloads/NotADir/Sub\"\n";
+        Rules::FileResult const parsed = Rules::parseFile(prodToml, QStringLiteral("rules.toml"), fakeHome);
+        int symWarnings = 0;
+        for (Rules::Problem const& p : parsed.problems) {
+            if (p.severity == Rules::Severity::Warning && p.message.contains(QStringLiteral("symbolic link")))
+                ++symWarnings;
+        }
+        expect(parsed.ok && parsed.rules.size() == 4
+                && parsed.rules.at(0).downloadTo == QStringLiteral("~/Downloads/Invoices")
+                && parsed.rules.at(1).downloadTo.isEmpty()
+                && parsed.rules.at(2).downloadTo.isEmpty()
+                && parsed.rules.at(3).downloadTo.isEmpty()
+                && symWarnings == 3,
+            QStringLiteral("LOC-07: production parseFile drops symlinked/non-dir download_to with warnings and keeps valid destination"));
+
+        QByteArray const savedHome = qgetenv("HOME");
+        qputenv("HOME", QFile::encodeName(fakeHome));
+        QString const cfgDir = symTmp.filePath(QStringLiteral("cfg/ravel"));
+        QDir().mkpath(cfgDir);
+        saveInPlace(QDir(cfgDir).filePath(QStringLiteral("rules.toml")), prodToml);
+        RulesManager rm(true);
+        rm.configure({ true, QString(), cfgDir });
+        int rmSymWarnings = 0;
+        for (Rules::Problem const& p : rm.ruleSet().problems) {
+            if (p.severity == Rules::Severity::Warning && p.message.contains(QStringLiteral("symbolic link")))
+                ++rmSymWarnings;
+        }
+        expect(rm.ruleCount() == 4
+                && rm.ruleSet().rules.at(0).downloadTo == QStringLiteral("~/Downloads/Invoices")
+                && rm.ruleSet().rules.at(1).downloadTo.isEmpty()
+                && rm.ruleSet().rules.at(2).downloadTo.isEmpty()
+                && rm.ruleSet().rules.at(3).downloadTo.isEmpty()
+                && rmSymWarnings == 3,
+            QStringLiteral("LOC-07: production RulesManager enforces O_NOFOLLOW on download_to with warnings"));
+        if (savedHome.isEmpty())
+            qunsetenv("HOME");
+        else
+            qputenv("HOME", savedHome);
     }
     expect(Rules::hostMatches(QStringLiteral("slack.com"), QStringLiteral("app.slack.com")), QStringLiteral("a bare host covers its subdomains"));
     expect(Rules::hostMatches(QStringLiteral("*.slack.com"), QStringLiteral("slack.com")), QStringLiteral("*.host covers the host itself"));

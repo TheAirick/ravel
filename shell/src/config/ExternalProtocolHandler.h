@@ -155,13 +155,31 @@ public:
     // canonical path to prevent TOCTOU drift). Never falls back to a different app.
     bool launchBoundHandler(DesktopHandlerInfo const& boundHandler, QString const& rawUrl) const;
     // FIX-04 (L4-01 / L4-51): Prompts on the explicit initiating requester view before launching
-    // a mailto: handler. Fails closed when requester ownership or foreground eligibility is absent.
+    // a mailto: handler. Fails closed when requester ownership, verified origin, or foreground
+    // window eligibility is absent.
     bool requestMailtoLaunch(
         DesktopHandlerInfo const& boundHandler,
         QString const& rawUrl,
         RavelWebViewItem* requesterView,
         QString const& initiatorOrigin,
         std::function<void(bool)> callback = {}) const;
+    // Grants a single-use launch confirmation token when Ladybird's Prompt path already confirmed
+    // this exact (handler, URL) via on_request_external_url_confirmation, preventing double prompts.
+    static void grantSingleUseMailtoConfirmation(
+        WebView::ExternalURLHandler const* handler,
+        QString const& serializedUrl);
+#ifdef RAVEL_UNIT_TESTS
+    // Exercises real RavelExternalURLHandler across both Ladybird engine paths:
+    // usePromptPath=true mirrors ExternalURLAction::Prompt (on_request_external_url_confirmation ->
+    // launch); usePromptPath=false mirrors ExternalURLAction::Launch (direct launch).
+    void exerciseMailtoEnginePathForTesting(
+        DesktopHandlerInfo const& boundHandler,
+        QString const& rawUrl,
+        bool usePromptPath,
+        RavelWebViewItem* requesterView,
+        QString const& initiatorOrigin,
+        std::function<void(bool)> callback = {}) const;
+#endif
     static DesktopHandlerInfo handlerInfoFromEngineHandler(
         WebView::ExternalURLHandler const& handler,
         QString const& fallbackScheme = {});

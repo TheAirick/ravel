@@ -927,6 +927,7 @@ enum St {
 struct Parser {
     lines: Vec<Vec<char>>,
     file: String,
+    home_dir: Option<PathBuf>,
     li: usize,
     ci: usize,
     list_open: (usize, usize),
@@ -1745,14 +1746,26 @@ impl Parser {
                 Value::Str(s) => s.trim().to_owned(),
                 _ => String::new(),
             };
-            if download_to_valid(&t) {
-                rule.download_to = t;
-            } else {
+            if !download_to_valid(&t) {
                 self.add_problem(
                     e.line,
                     Severity::Warning,
                     format!("download_to must be a folder in your home, like \"~/Documents/Papers\".{SKIPPED}"),
                 );
+            } else if self
+                .home_dir
+                .as_deref()
+                .is_some_and(|home| !download_to_directory_safe(&t, home))
+            {
+                self.add_problem(
+                    e.line,
+                    Severity::Warning,
+                    format!(
+                        "download_to must not point through a symbolic link or non-folder.{SKIPPED}"
+                    ),
+                );
+            } else {
+                rule.download_to = t;
             }
         }
         let mut on_st = St::Absent;
@@ -1866,7 +1879,18 @@ impl Parser {
 }
 
 /// Parses one file. `bytes` is the raw file content (it may be larger than [`MAX_FILE_BYTES`]).
+/// Enforces `O_NOFOLLOW` directory safety for `download_to` beneath `$HOME`.
 pub fn parse_file(raw_bytes: &[u8], file_name: &str) -> FileResult {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    parse_file_with_home(raw_bytes, file_name, home.as_deref())
+}
+
+/// Parses one file using an explicit `home_dir` for `O_NOFOLLOW` `download_to` validation.
+pub fn parse_file_with_home(
+    raw_bytes: &[u8],
+    file_name: &str,
+    home_dir: Option<&Path>,
+) -> FileResult {
     let mut bytes = raw_bytes;
     let mut truncated = false;
     if bytes.len() > MAX_FILE_BYTES {
@@ -1914,6 +1938,7 @@ pub fn parse_file(raw_bytes: &[u8], file_name: &str) -> FileResult {
     let mut parser = Parser {
         lines,
         file: file_name.to_owned(),
+        home_dir: home_dir.map(Path::to_path_buf),
         li: 0,
         ci: 0,
         list_open: (0, 0),
@@ -2376,6 +2401,12 @@ fn open_regular_file(path: &Path) -> io::Result<Option<fs::File>> {
 /// Reads and parses one file. An unreadable file becomes a file-level error; so does a
 /// directory, a FIFO or a device, with the same message the shell shows.
 pub fn load_source(source: &RulesSource) -> FileResult {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    load_source_with_home(source, home.as_deref())
+}
+
+/// Reads and parses one file using an explicit `home_dir` for `O_NOFOLLOW` `download_to` checks.
+pub fn load_source_with_home(source: &RulesSource, home_dir: Option<&Path>) -> FileResult {
     let unreadable = |message: String| FileResult {
         file: source.display.clone(),
         ok: false,
@@ -2396,7 +2427,7 @@ pub fn load_source(source: &RulesSource) -> FileResult {
         Ok(Some(buf))
     });
     match read {
-        Ok(Some(bytes)) => parse_file(&bytes, &source.display),
+        Ok(Some(bytes)) => parse_file_with_home(&bytes, &source.display, home_dir),
         Ok(None) => unreadable("this isn't a regular file".to_owned()),
         Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
             unreadable("Ravel isn't allowed to read this file".to_owned())
@@ -2744,5 +2775,32 @@ mod tests {
             "~/Downloads/NotADir/Sub",
             &fake_home
         ));
+
+        // LOC-07 end-to-end production reader checks (`parse_file_with_home` + `load_source_with_home`):
+        // symlinked & non-directory download_to targets are dropped with a Warning while legitimate ones survive.
+        let prod_toml = "\
+[[rule]]\nhost = \"ok.example\"\ndownload_to = \"~/Downloads/Invoices\"\n\
+[[rule]]\nhost = \"root-sym.example\"\ndownload_to = \"~/Documents/Papers\"\n\
+[[rule]]\nhost = \"nested-sym.example\"\ndownload_to = \"~/Downloads/Escape/Sub\"\n\
+[[rule]]\nhost = \"nondir.example\"\ndownload_to = \"~/Downloads/NotADir/Sub\"\n";
+        let rules_path = tmp.path().join("rules.toml");
+        fs::write(&rules_path, prod_toml).expect("write rules.toml");
+        let src = RulesSource {
+            path: rules_path,
+            display: "rules.toml".to_owned(),
+        };
+        let loaded = load_source_with_home(&src, Some(&fake_home));
+        assert!(loaded.ok);
+        assert_eq!(loaded.rules.len(), 4);
+        assert_eq!(loaded.rules[0].download_to, "~/Downloads/Invoices");
+        assert!(loaded.rules[1].download_to.is_empty());
+        assert!(loaded.rules[2].download_to.is_empty());
+        assert!(loaded.rules[3].download_to.is_empty());
+        let sym_warnings = loaded
+            .problems
+            .iter()
+            .filter(|p| p.severity == Severity::Warning && p.message.contains("symbolic link"))
+            .count();
+        assert_eq!(sym_warnings, 3);
     }
 }

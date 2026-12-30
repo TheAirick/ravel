@@ -663,6 +663,11 @@ QString RavelConfig::sanitizePastedAddress(QString const& raw)
     return cleaned;
 }
 
+QString RavelConfig::stripAddressControlChars(QString const& raw)
+{
+    return strip_url_display_controls(raw);
+}
+
 QVariantMap RavelConfig::classifyTypedInput(QString const& raw)
 {
     QVariantMap out;

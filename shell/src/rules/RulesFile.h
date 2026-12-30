@@ -132,7 +132,8 @@ struct Decision {
 };
 
 // Parses one file. `bytes` is the raw file content (it may be larger than kMaxFileBytes).
-FileResult parseFile(QByteArray const& bytes, QString const& fileName);
+// `homeDir` overrides $HOME for O_NOFOLLOW `download_to` directory checks (empty = $HOME).
+FileResult parseFile(QByteArray const& bytes, QString const& fileName, QString const& homeDir = QString());
 
 // Joins files in reading order, applies the rule limit and finds rules that can never apply.
 RuleSet combine(QVector<FileResult> files);

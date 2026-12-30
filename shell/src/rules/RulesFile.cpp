@@ -1,5 +1,6 @@
 #include "rules/RulesFile.h"
 
+#include <QDir>
 #include <QFile>
 #include <QHash>
 #include <QJsonArray>
@@ -651,9 +652,10 @@ bool allAsciiDigits(QString const& t)
 
 class Parser {
 public:
-    Parser(QVector<U32> lines, QString file)
+    Parser(QVector<U32> lines, QString file, QString homeDir)
         : m_lines(std::move(lines))
         , m_file(std::move(file))
+        , m_homeDir(std::move(homeDir))
     {
     }
 
@@ -1359,11 +1361,15 @@ private:
         }
         if (Entry const* e = raw.find(QStringLiteral("download_to"))) {
             QString const t = e->value.kind == Value::Kind::Str ? e->value.s.trimmed() : QString();
-            if (!downloadToValid(t))
+            if (!downloadToValid(t)) {
                 addProblem(e->line, Severity::Warning,
                     QStringLiteral("download_to must be a folder in your home, like \"~/Documents/Papers\".") + kSkipped);
-            else
+            } else if (!m_homeDir.isEmpty() && !downloadToDirectorySafe(t, m_homeDir)) {
+                addProblem(e->line, Severity::Warning,
+                    QStringLiteral("download_to must not point through a symbolic link or non-folder.") + kSkipped);
+            } else {
                 rule.downloadTo = t;
+            }
         }
         St onSt = St::Absent;
         QString onValue;
@@ -1436,6 +1442,7 @@ private:
 
     QVector<U32> m_lines;
     QString m_file;
+    QString m_homeDir;
     int m_li { 0 };
     size_t m_ci { 0 };
     int m_listOpenLine { 0 };
@@ -1946,7 +1953,7 @@ QString suggest(QString const& word, QStringList const& choices)
 
 // ---- parse / combine / evaluate ----
 
-FileResult parseFile(QByteArray const& rawBytes, QString const& fileName)
+FileResult parseFile(QByteArray const& rawBytes, QString const& fileName, QString const& homeDir)
 {
     QByteArray bytes = rawBytes;
     bool truncated = false;
@@ -1988,7 +1995,12 @@ FileResult parseFile(QByteArray const& rawBytes, QString const& fileName)
             line.chop(1);
         lines.append(line.toStdU32String());
     }
-    Parser parser(std::move(lines), fileName);
+    QString resolvedHome = homeDir;
+    if (resolvedHome.isEmpty()) {
+        QByteArray const envHome = qgetenv("HOME");
+        resolvedHome = !envHome.isEmpty() ? QFile::decodeName(envHome) : QDir::homePath();
+    }
+    Parser parser(std::move(lines), fileName, std::move(resolvedHome));
     if (truncated)
         parser.addProblem(0, Severity::Warning, QStringLiteral("this file is larger than 256 KiB; only the first 256 KiB were read."));
     return parser.run();

@@ -460,6 +460,11 @@ public:
         QString const& appName,
         QString const& handlerId,
         std::function<void(bool)> onComplete = {});
+    void handleExternalUrlConfirmationRequestForTesting(
+        URL::URL const& url,
+        URL::Origin const& initiatorOrigin,
+        WebView::ExternalURLHandler const& handler,
+        Function<void(bool)> onComplete);
 #endif
     // FIX-04 (L4-01): Prompts the user before launching a mailto: handler when Ladybird's
     // upstream ExternalURLAction::Launch skips on_request_external_url_confirmation.
@@ -793,7 +798,8 @@ private:
         QString const& rawOrigin,
         QString const& appName,
         QString const& handlerId,
-        Function<void(bool)> onComplete);
+        Function<void(bool)> onComplete,
+        WebView::ExternalURLHandler const* engineHandler = nullptr);
     void cancelPendingExternalAppPrompt(bool answerDeny = false);
     void loadUrlInternal(QString const& url, bool fromAgent);
     LinkNavigation takePendingPeekNavigation(QString const& url) const;
@@ -1143,6 +1149,8 @@ private:
     Function<void(bool)> m_pendingPasteConfirmationCallback;
     bool m_pasteConfirmationPending { false };
     Function<void(bool)> m_pendingExternalUrlCallback;
+    WebView::ExternalURLHandler const* m_pendingExternalUrlEngineHandler { nullptr };
+    QString m_pendingExternalUrlTarget;
     bool m_externalAppPromptPending { false };
     QString m_externalAppPromptOrigin;
     QString m_externalAppPromptSite;

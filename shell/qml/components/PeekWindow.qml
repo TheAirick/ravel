@@ -1687,24 +1687,12 @@ Window {
                         opacity: peekWin.urlBarFocused ? 1.0 : 0.0
                         text: peekWin.editableUrl
                         property string _lastSafeText: ""
+                        property bool _pendingKeyInput: false
 
-                        function _isSingleCharDelta(prev, next) {
-                            if (Math.abs(prev.length - next.length) > 1)
-                                return false
-                            var p = 0
-                            while (p < prev.length && p < next.length && prev.charCodeAt(p) === next.charCodeAt(p))
-                                p++
-                            var s = 0
-                            while (s < (prev.length - p) && s < (next.length - p)
-                                   && prev.charCodeAt(prev.length - 1 - s) === next.charCodeAt(next.length - 1 - s))
-                                s++
-                            return (p + s) >= Math.min(prev.length, next.length)
-                        }
-
-                        function pasteSanitized() {
+                        function pasteSanitized(useSelection) {
                             if (!peekWin.tabManager || !peekWin.tabManager.prepareClipboardPaste)
                                 return false
-                            var res = peekWin.tabManager.prepareClipboardPaste()
+                            var res = peekWin.tabManager.prepareClipboardPaste(Boolean(useSelection))
                             if (res.blocked)
                                 return true
                             var clean = String(res.clean || "")
@@ -1715,6 +1703,21 @@ Window {
                             insert(cursorPosition, clean)
                             _lastSafeText = text
                             return true
+                        }
+
+                        function paste() {
+                            pasteSanitized(false)
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            acceptedButtons: Qt.MiddleButton
+                            cursorShape: Qt.IBeamCursor
+                            onPressed: function(mouse) {
+                                peekUrlInput.forceActiveFocus()
+                                if (peekUrlInput.pasteSanitized(true))
+                                    mouse.accepted = true
+                            }
                         }
 
                         Behavior on opacity {
@@ -1730,15 +1733,30 @@ Window {
                             if (activeFocus) {
                                 text = peekWin.editableUrl
                                 _lastSafeText = text
+                                _pendingKeyInput = false
                                 selectAll()
                             } else {
                                 text = peekWin.editableUrl
                                 _lastSafeText = text
+                                _pendingKeyInput = false
                             }
                         }
 
                         onTextEdited: {
-                            if (!_isSingleCharDelta(_lastSafeText, text)) {
+                            var wasKey = _pendingKeyInput
+                            _pendingKeyInput = false
+                            var noCtrl = RavelConfig.stripAddressControlChars(text)
+                            if (noCtrl !== text) {
+                                if (noCtrl.length === 0 && _lastSafeText.length > 0) {
+                                    text = _lastSafeText
+                                    cursorPosition = text.length
+                                    return
+                                }
+                                var cpos = Math.min(cursorPosition, noCtrl.length)
+                                text = noCtrl
+                                cursorPosition = cpos
+                            }
+                            if (!wasKey) {
                                 var clean = RavelConfig.sanitizePastedAddress(text)
                                 if (clean.length === 0 && text.trim().length > 0) {
                                     text = _lastSafeText
@@ -1755,8 +1773,17 @@ Window {
                         }
 
                         Keys.onPressed: function(event) {
-                            if (event.matches(StandardKey.Paste) && pasteSanitized())
-                                event.accepted = true
+                            if (event.matches(StandardKey.Paste)) {
+                                _pendingKeyInput = false
+                                if (pasteSanitized(false))
+                                    event.accepted = true
+                            } else if (event.key === Qt.Key_Backspace || event.key === Qt.Key_Delete
+                                       || event.matches(StandardKey.Cut)
+                                       || (event.text.length > 0 && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)))) {
+                                _pendingKeyInput = true
+                            } else {
+                                _pendingKeyInput = false
+                            }
                         }
 
                         onAccepted: {

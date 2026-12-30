@@ -8,6 +8,7 @@
 #include "engine/StringUtils.h"
 #include "model/UrlDisplayParts.h"
 
+#include <LibURL/Parser.h>
 #include <LibURL/URL.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/ExternalURLHandler.h>
@@ -39,6 +40,23 @@ QHash<WebView::ExternalURLHandler const*, ExternalProtocolHandler::DesktopHandle
     return s_registry;
 }
 
+QHash<WebView::ExternalURLHandler const*, QString>& singleUseMailtoConfirmations()
+{
+    static QHash<WebView::ExternalURLHandler const*, QString> s_confirmed;
+    return s_confirmed;
+}
+
+bool consumeSingleUseMailtoConfirmation(WebView::ExternalURLHandler const* handler, QString const& serializedUrl)
+{
+    auto& map = singleUseMailtoConfirmations();
+    auto it = map.find(handler);
+    if (it == map.end())
+        return false;
+    QString const expected = it.value();
+    map.erase(it);
+    return !expected.isEmpty() && expected == serializedUrl;
+}
+
 class RavelExternalURLHandler final : public WebView::ExternalURLHandler {
 public:
     RavelExternalURLHandler(
@@ -63,15 +81,25 @@ public:
     ~RavelExternalURLHandler() override
     {
         boundHandlerRegistry().remove(this);
+        singleUseMailtoConfirmations().remove(this);
     }
 
     void launch(URL::URL const& url, LaunchCallback callback) const override
     {
         QString const serialized = qstring_from_ak_string(url.serialize());
-        // FIX-04 (L4-01 / L4-51): Upstream Ladybird uses ExternalURLAction::Launch for mailto:,
-        // bypassing on_request_external_url_confirmation. Carry the exact initiating view and
-        // origin resolved at request time; fail closed if ownership was lost or changed.
+        // FIX-04 (L4-01 / L4-51): Ensure exactly ONE confirmation for every mailto: request across
+        // both Ladybird ExternalURLHandler paths:
+        //  - ExternalURLAction::Prompt already confirmed once via on_request_external_url_confirmation
+        //    with Ladybird's verified initiator_origin and granted a single-use token here.
+        //  - ExternalURLAction::Launch bypassed on_request_external_url_confirmation, so require
+        //    an explicit verified requester + origin and prompt once via requestMailtoLaunch().
         if (ExternalProtocolHandler::extractScheme(serialized) == QStringLiteral("mailto")) {
+            if (consumeSingleUseMailtoConfirmation(this, serialized)) {
+                bool const ok = ExternalProtocolHandler::instance()->launchBoundHandler(m_info, serialized);
+                if (callback)
+                    callback(ok);
+                return;
+            }
             auto cbPtr = std::make_shared<LaunchCallback>(move(callback));
             auto finish = [cbPtr](bool ok) {
                 if (cbPtr && *cbPtr)
@@ -79,6 +107,7 @@ public:
             };
             RavelWebViewItem* requester = m_requesterView.data();
             if (!requester
+                || m_initiatorOrigin.trimmed().isEmpty()
                 || requester->navigationGeneration() != m_requesterNavGen
                 || requester->workspaceId().trimmed() != m_requesterSpaceId
                 || requester->isPageViewPrivate() != m_requesterIsPrivate) {
@@ -1031,6 +1060,80 @@ void ExternalProtocolHandler::attachToWebApplication()
         });
 }
 
+void ExternalProtocolHandler::grantSingleUseMailtoConfirmation(
+    WebView::ExternalURLHandler const* handler,
+    QString const& serializedUrl)
+{
+    if (!handler || serializedUrl.trimmed().isEmpty())
+        return;
+    singleUseMailtoConfirmations().insert(handler, serializedUrl);
+}
+
+#ifdef RAVEL_UNIT_TESTS
+void ExternalProtocolHandler::exerciseMailtoEnginePathForTesting(
+    DesktopHandlerInfo const& boundHandler,
+    QString const& rawUrl,
+    bool usePromptPath,
+    RavelWebViewItem* requesterView,
+    QString const& initiatorOrigin,
+    std::function<void(bool)> callback) const
+{
+    auto cbHolder = std::make_shared<std::function<void(bool)>>(std::move(callback));
+    auto finish = [cbHolder](bool ok) {
+        if (cbHolder && *cbHolder)
+            (*cbHolder)(ok);
+    };
+    QByteArray const urlUtf8 = rawUrl.toUtf8();
+    auto parsedUrl = URL::Parser::basic_parse(AK::StringView { urlUtf8.constData(), static_cast<size_t>(urlUtf8.size()) });
+    if (!parsedUrl.has_value()) {
+        finish(false);
+        return;
+    }
+
+    QPointer<RavelWebViewItem> safeReq(requesterView);
+    quint64 const navGen = requesterView ? requesterView->navigationGeneration() : 0;
+    QString const spaceId = requesterView ? requesterView->workspaceId().trimmed() : QString();
+    bool const isPrivate = requesterView ? requesterView->isPageViewPrivate() : false;
+    auto handler = adopt_ref(*new RavelExternalURLHandler(
+        boundHandler,
+        /*is_ladybird=*/false,
+        safeReq,
+        initiatorOrigin,
+        navGen,
+        spaceId,
+        isPrivate));
+
+    if (!usePromptPath) {
+        handler->launch(*parsedUrl, [finish](bool ok) { finish(ok); });
+        return;
+    }
+
+    if (!requesterView) {
+        finish(false);
+        return;
+    }
+    URL::Origin origin = URL::Origin::create_opaque();
+    QByteArray const origUtf8 = initiatorOrigin.trimmed().toUtf8();
+    if (auto parsedOrig = URL::Parser::basic_parse(AK::StringView { origUtf8.constData(), static_cast<size_t>(origUtf8.size()) });
+        parsedOrig.has_value()) {
+        origin = parsedOrig->origin();
+    }
+    URL::URL urlCopy = *parsedUrl;
+    WebView::ExternalURLHandler const& handlerRef = *handler;
+    requesterView->handleExternalUrlConfirmationRequestForTesting(
+        *parsedUrl,
+        origin,
+        handlerRef,
+        [handler = move(handler), urlCopy = move(urlCopy), finish](bool accepted) mutable {
+            if (!accepted) {
+                finish(false);
+                return;
+            }
+            handler->launch(urlCopy, [finish](bool ok) { finish(ok); });
+        });
+}
+#endif
+
 bool ExternalProtocolHandler::requestMailtoLaunch(
     DesktopHandlerInfo const& boundHandler,
     QString const& rawUrl,
@@ -1044,6 +1147,7 @@ bool ExternalProtocolHandler::requestMailtoLaunch(
     };
     if (extractScheme(rawUrl) != QStringLiteral("mailto")
         || !isAllowedExternalUrl(rawUrl)
+        || initiatorOrigin.trimmed().isEmpty()
         || !boundHandler.found
         || boundHandler.refusedLoopback
         || boundHandler.refusedShell
