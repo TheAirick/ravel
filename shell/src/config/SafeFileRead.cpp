@@ -1,4 +1,5 @@
 #include "config/SafeFileRead.h"
+#include "config/StrictPath.h"
 
 #include <QFile>
 
@@ -9,16 +10,18 @@
 
 namespace Ravel {
 
-ReadFileResult readRegularFileUtf8(QString const& path, qint64 maxBytes)
+ReadFileResult readRegularFileUtf8(QString const& path, qint64 maxBytes, SafeReadOptions const& options)
 {
     ReadFileResult result;
     QByteArray const encoded = QFile::encodeName(path);
-    if (encoded.isEmpty()) {
+    if (encoded.isEmpty() || encoded.contains(char(0)) || (!options.canonicalRoot.isEmpty()
+            && !QFileInfo(path).absoluteFilePath().startsWith(QDir::cleanPath(options.canonicalRoot) + QLatin1Char('/')))) {
         result.status = ReadFileStatus::NotFound;
         return result;
     }
 
-    int const fd = ::open(encoded.constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    int const fd = options.noFollow || options.requirePrivateOwner || !options.canonicalRoot.isEmpty()
+        ? openStrictRead(path, options.requirePrivateOwner) : ::open(encoded.constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) {
         int const errNo = errno;
         if (errNo == ENOENT) {
@@ -43,7 +46,7 @@ ReadFileResult readRegularFileUtf8(QString const& path, qint64 maxBytes)
         return result;
     }
 
-    if (!S_ISREG(st.st_mode)) {
+    if (!S_ISREG(st.st_mode) || (options.requirePrivateOwner && (st.st_uid != ::geteuid() || (st.st_mode & 0022)))) {
         ::close(fd);
         result.status = ReadFileStatus::NotRegularFile;
         result.error = QStringLiteral("'%1' is not a regular file").arg(path);

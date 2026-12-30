@@ -56,6 +56,7 @@ endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
+find_package(SQLite3 REQUIRED)
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Network Qml Quick QuickControls2 ShaderTools Sql Svg)
 find_package(Qt6 QUIET COMPONENTS DBus WaylandClient)
 find_package(PkgConfig QUIET)
@@ -1169,7 +1170,7 @@ set(_ravel_shell_libraries
     Qt6::Qml
     Qt6::Quick
     Qt6::QuickControls2
-    Qt6::Sql
+    Qt6::Sql SQLite::SQLite3
     Qt6::Svg
     Ravel::Ladybird
     ravel-shaders
@@ -1280,7 +1281,7 @@ set(_ravel_config_test_libs
 )
 set(_ravel_full_test_libs
     Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Qml Qt6::Quick Qt6::QuickControls2
-    Qt6::Sql Qt6::Svg Ravel::Ladybird ravel-shaders
+    Qt6::Sql SQLite::SQLite3 Qt6::Svg Ravel::Ladybird ravel-shaders
     ${RAVEL_WAYLAND_LINK_LIBS} ${RAVEL_EGL_LINK_LIBS}
 )
 
@@ -1957,7 +1958,7 @@ add_executable(ravel-importer-tests
 )
 target_include_directories(ravel-importer-tests PRIVATE src src/config src/importer src/model)
 target_compile_options(ravel-importer-tests PRIVATE -Wall -Wextra)
-target_link_libraries(ravel-importer-tests PRIVATE Qt6::Core Qt6::Sql)
+target_link_libraries(ravel-importer-tests PRIVATE Qt6::Core Qt6::Sql SQLite::SQLite3)
 add_test(NAME ravel-importer-tests COMMAND ravel-importer-tests)
 
 add_executable(ravel-reader-tests

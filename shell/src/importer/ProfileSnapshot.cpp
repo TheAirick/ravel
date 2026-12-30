@@ -1,12 +1,11 @@
+#include "importer/SnapshotDatabase.h"
+#include "config/StrictPath.h"
 #include "importer/ProfileSnapshot.h"
 #include "config/PrivateFolders.h"
 
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QSqlDatabase>
-#include <QSqlError>
-#include <QSqlQuery>
 #include <QStorageInfo>
 
 #include <atomic>
@@ -21,7 +20,6 @@ namespace Ravel {
 namespace {
 
 constexpr qsizetype kCopyChunkBytes = 1024 * 1024; // 1 MiB
-std::atomic<quint64> g_snapshotProbeConnSeq { 1 };
 
 struct RegularFileStat {
     bool exists { false };
@@ -42,7 +40,7 @@ RegularFileStat statRegularReadOnly(QString const& path, ImportProbeHook const& 
     if (encoded.isEmpty())
         return out;
 
-    int const fd = ::open(encoded.constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOCTTY);
+    int const fd = openStrictRead(path);
     if (fd < 0) {
         int const err = errno;
         if (err == ENOENT)
@@ -83,33 +81,6 @@ bool metaEqual(RegularFileStat const& a, RegularFileStat const& b)
         && a.mtimeNsec == b.mtimeNsec;
 }
 
-bool probeSqliteReadable(QString const& dbCopyPath)
-{
-    if (!QSqlDatabase::isDriverAvailable(QStringLiteral("QSQLITE")))
-        return true; // Caller will surface driver-missing error cleanly.
-
-    quint64 const seq = g_snapshotProbeConnSeq.fetch_add(1, std::memory_order_relaxed);
-    QString const connName = QStringLiteral("ravel-import-probe-%1").arg(seq);
-    bool ok = false;
-    {
-        QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connName);
-        db.setDatabaseName(dbCopyPath);
-        db.setConnectOptions(QStringLiteral("QSQLITE_OPEN_READONLY;QSQLITE_BUSY_TIMEOUT=0"));
-        if (db.open()) {
-            QSqlQuery q(db);
-            bool const pragmasOk = q.exec(QStringLiteral("PRAGMA query_only=ON"))
-                && q.exec(QStringLiteral("PRAGMA trusted_schema=OFF"))
-                && q.exec(QStringLiteral("PRAGMA cell_size_check=ON"));
-            if (pragmasOk && q.exec(QStringLiteral("PRAGMA schema_version")) && q.next()) {
-                ok = true;
-            }
-            db.close();
-        }
-    }
-    QSqlDatabase::removeDatabase(connName);
-    return ok;
-}
-
 void removeIfPresent(QString const& path)
 {
     QByteArray const encoded = QFile::encodeName(path);
@@ -144,7 +115,7 @@ CopyFileStatus copyRegularFileBounded(
         return CopyFileStatus::NotFound;
     }
 
-    int const srcFd = ::open(srcEncoded.constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOCTTY);
+    int const srcFd = openStrictRead(srcPath);
     if (srcFd < 0) {
         int const err = errno;
         if (err == ENOENT)
@@ -408,7 +379,7 @@ FirefoxSnapshot snapshotFirefoxPlaces(
         if (!consistent && attempt + 1 < kMaxAttempts)
             continue;
 
-        if (probeSqliteReadable(dstMain)) {
+        if (SnapshotDatabase(dstMain, walCopied, cancel, deadline)) {
             readable = true;
             break;
         }
@@ -418,7 +389,7 @@ FirefoxSnapshot snapshotFirefoxPlaces(
         // Fallback once with main file only (drop WAL copy).
         removeIfPresent(dstWal);
         removeIfPresent(dstShm);
-        if (probeSqliteReadable(dstMain)) {
+        if (SnapshotDatabase(dstMain, false, cancel, deadline)) {
             readable = true;
             walCopied = false;
             snap.walFallbackUsed = true;

@@ -50,6 +50,7 @@
           buildInputs =
             qtPackages
             ++ [
+              pkgs.sqlite
               pkgs.wayland
               pkgs.wayland-protocols
               pkgs.libdrm

@@ -17,7 +17,6 @@
 #include <QMetaObject>
 #include <QMutexLocker>
 #include <QQuickWindow>
-#include <QSqlDatabase>
 #include <QThread>
 #include <QThreadPool>
 #include <QWindow>
@@ -96,7 +95,7 @@ BrowserImportService* BrowserImportService::create(QQmlEngine*, QJSEngine*)
 
 bool BrowserImportService::sqliteAvailable() const
 {
-    return QSqlDatabase::isDriverAvailable(QStringLiteral("QSQLITE"));
+    return true;
 }
 
 ImportEnv BrowserImportService::effectiveEnv() const

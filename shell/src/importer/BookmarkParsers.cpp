@@ -1,3 +1,5 @@
+#include "importer/SnapshotDatabase.h"
+#include "config/StrictPath.h"
 #include "importer/BookmarkParsers.h"
 
 #include "config/SafeFileRead.h"
@@ -11,9 +13,6 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSet>
-#include <QSqlDatabase>
-#include <QSqlError>
-#include <QSqlQuery>
 
 #include <algorithm>
 #include <atomic>
@@ -22,7 +21,6 @@ namespace Ravel {
 
 namespace {
 
-std::atomic<quint64> g_parseConnSeq { 1 };
 
 struct ArenaNode {
     ImportNode::Kind kind { ImportNode::Kind::Folder };
@@ -189,7 +187,7 @@ bool parseSingleChromiumJsonFile(
     if (probeHook)
         probeHook(filePath);
 
-    ReadFileResult const read = readRegularFileUtf8(filePath, ImportLimits::kMaxJsonBytes);
+    ReadFileResult const read = readRegularFileUtf8(filePath, ImportLimits::kMaxJsonBytes, { .noFollow = true });
     if (read.status == ReadFileStatus::TooLarge) {
         errorOut = QStringLiteral("This bookmarks file is too large (over 32 MB).");
         return false;
@@ -372,21 +370,6 @@ QString extractHtmlAttribute(QStringView tagBody, QStringView attrName)
     return {};
 }
 
-bool verifySqliteTableColumns(QSqlDatabase& db, QString const& tableName, QStringList const& requiredCols)
-{
-    QSqlQuery q(db);
-    if (!q.exec(QStringLiteral("PRAGMA table_info(%1)").arg(tableName)))
-        return false;
-    QSet<QString> found;
-    while (q.next())
-        found.insert(q.value(1).toString().toLower());
-    for (QString const& col : requiredCols) {
-        if (!found.contains(col))
-            return false;
-    }
-    return true;
-}
-
 } // namespace
 
 QStringList parseChromiumPinnedTabsPref(
@@ -400,7 +383,7 @@ QStringList parseChromiumPinnedTabsPref(
     if (probeHook)
         probeHook(preferencesPath);
 
-    ReadFileResult const read = readRegularFileUtf8(preferencesPath, ImportLimits::kMaxPreferencesBytes);
+    ReadFileResult const read = readRegularFileUtf8(preferencesPath, ImportLimits::kMaxPreferencesBytes, { .noFollow = true });
     if (read.status != ReadFileStatus::Ok)
         return out;
 
@@ -555,16 +538,11 @@ ImportTree parseFirefoxPlaces(
         return tree;
     }
 
-    if (!QSqlDatabase::isDriverAvailable(QStringLiteral("QSQLITE"))) {
-        tree.error = QStringLiteral("Firefox-style import needs Qt's SQLite driver, which this build is missing.");
-        return tree;
-    }
-
     QString const profDir = !profile.profilePath.isEmpty()
         ? profile.profilePath
         : QFileInfo(profile.bookmarksPath).absolutePath();
 
-    QDeadlineTimer const snapDeadline(std::max<qint64>(deadline.remainingTime(), ImportLimits::kSnapshotDeadlineMs));
+    QDeadlineTimer const snapDeadline(deadline.isForever() ? ImportLimits::kSnapshotDeadlineMs : std::min<qint64>(deadline.remainingTime(), ImportLimits::kSnapshotDeadlineMs));
     FirefoxSnapshot snap = snapshotFirefoxPlaces(profDir, env, cancel, snapDeadline, -1, probeHook);
     if (snap.cancelled) {
         tree.cancelled = true;
@@ -598,95 +576,32 @@ ImportTree parseFirefoxPlaces(
     QVector<RawRow> rows;
     QString queryError;
 
-    quint64 const seq = g_parseConnSeq.fetch_add(1, std::memory_order_relaxed);
-    QString const connName = QStringLiteral("ravel-import-%1").arg(seq);
-    {
-        QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connName);
-        db.setDatabaseName(snap.placesCopyPath);
-        db.setConnectOptions(QStringLiteral("QSQLITE_OPEN_READONLY;QSQLITE_BUSY_TIMEOUT=0"));
-        if (!db.open()) {
-            queryError = QStringLiteral("Couldn't read this profile. Nothing was imported.");
-        } else {
-            QSqlQuery pragmaQ(db);
-            bool const pragmasOk = pragmaQ.exec(QStringLiteral("PRAGMA query_only=ON"))
-                && pragmaQ.exec(QStringLiteral("PRAGMA trusted_schema=OFF"))
-                && pragmaQ.exec(QStringLiteral("PRAGMA cell_size_check=ON"));
-
-            // Schema probe: moz_bookmarks and moz_places must be real tables (not views)
-            // exposing the expected columns.
-            bool schemaOk = false;
-            if (pragmasOk) {
-                QSqlQuery tblQ(db);
-                if (tblQ.exec(QStringLiteral(
-                        "SELECT name FROM sqlite_master WHERE type='table' "
-                        "AND name IN ('moz_bookmarks', 'moz_places')"))) {
-                    QSet<QString> tables;
-                    while (tblQ.next())
-                        tables.insert(tblQ.value(0).toString());
-                    if (tables.contains(QStringLiteral("moz_bookmarks"))
-                        && tables.contains(QStringLiteral("moz_places"))) {
-                        schemaOk = verifySqliteTableColumns(
-                                       db, QStringLiteral("moz_bookmarks"),
-                                       { QStringLiteral("id"), QStringLiteral("parent"), QStringLiteral("type"),
-                                           QStringLiteral("position"), QStringLiteral("title"), QStringLiteral("guid"),
-                                           QStringLiteral("fk") })
-                            && verifySqliteTableColumns(
-                                db, QStringLiteral("moz_places"),
-                                { QStringLiteral("id"), QStringLiteral("url"), QStringLiteral("title") });
-                    }
-                }
-            }
-
-            if (!pragmasOk || !schemaOk) {
-                queryError = QStringLiteral("This profile uses a format Ravel doesn't understand yet.");
-            } else {
-                QSqlQuery q(db);
-                q.setForwardOnly(true);
-                QString const sql = QStringLiteral(
-                    "SELECT b.id, b.parent, b.type, b.position, b.title, b.guid, p.url, p.title "
-                    "FROM moz_bookmarks b LEFT JOIN moz_places p ON p.id = b.fk "
-                    "WHERE b.type IN (1, 2) "
-                    "ORDER BY b.parent, b.position "
-                    "LIMIT %1")
-                                        .arg(ImportLimits::kMaxParsedNodes + 1);
-                if (!q.exec(sql)) {
-                    queryError = QStringLiteral("This profile uses a format Ravel doesn't understand yet.");
-                } else {
-                    rows.reserve(256);
-                    int fetched = 0;
-                    while (q.next()) {
-                        if ((fetched & 255) == 0) {
-                            if (isCancelled(cancel)) {
-                                tree.cancelled = true;
-                                break;
-                            }
-                            if (deadline.hasExpired()) {
-                                tree.timedOut = true;
-                                queryError = QStringLiteral("Reading this profile took too long. Nothing was imported.");
-                                break;
-                            }
-                        }
-                        if (fetched >= ImportLimits::kMaxParsedNodes) {
-                            tree.counts.truncated = true;
-                            break;
-                        }
-                        RawRow r;
-                        r.id = q.value(0).toLongLong();
-                        r.parent = q.value(1).toLongLong();
-                        r.type = q.value(2).toInt();
-                        r.bTitle = q.value(4).toString();
-                        r.guid = q.value(5).toString();
-                        r.url = q.value(6).toString();
-                        r.pTitle = q.value(7).toString();
-                        rows.append(std::move(r));
-                        ++fetched;
-                    }
-                }
-            }
-            db.close();
+    SnapshotDatabase db(snap.placesCopyPath, snap.walCopied, cancel, deadline);
+    qsizetype textBudget = 4 * 1024 * 1024; // UTF-16 code units, including repeated join values
+    bool const ok = db.readBookmarks([&](sqlite3_stmt* stmt) {
+        if (rows.size() >= ImportLimits::kMaxParsedNodes) {
+            tree.counts.truncated = true;
+            return false;
         }
-    }
-    QSqlDatabase::removeDatabase(connName);
+        auto text = [&](int i) {
+            auto bytes = sqlite3_column_text(stmt, i);
+            return bytes ? QString::fromUtf8(reinterpret_cast<char const*>(bytes), sqlite3_column_bytes(stmt, i)) : QString();
+        };
+        RawRow row { sqlite3_column_int64(stmt, 0), sqlite3_column_int64(stmt, 1),
+            sqlite3_column_int(stmt, 2), text(3), text(4), text(5), text(6) };
+        textBudget -= row.bTitle.size() + row.guid.size() + row.url.size() + row.pTitle.size();
+        if (textBudget < 0) {
+            queryError = QStringLiteral("This profile has too much bookmark text to import safely.");
+            return false;
+        }
+        rows.append(std::move(row));
+        return true;
+    });
+    tree.cancelled = isCancelled(cancel);
+    tree.timedOut = deadline.hasExpired();
+    if (!ok || tree.timedOut)
+        queryError = tree.timedOut ? QStringLiteral("Reading this profile took too long. Nothing was imported.")
+                                   : QStringLiteral("This profile uses a format Ravel doesn't understand yet.");
 
     // Snapshot tempDir automatically cleaned up on return.
     if (tree.cancelled)
@@ -854,7 +769,7 @@ ImportTree parseNetscapeHtml(
     if (probeHook)
         probeHook(filePath);
 
-    ReadFileResult const read = readRegularFileUtf8(filePath, ImportLimits::kMaxHtmlBytes);
+    ReadFileResult const read = readRegularFileUtf8(filePath, ImportLimits::kMaxHtmlBytes, { .noFollow = true });
     if (read.status == ReadFileStatus::TooLarge) {
         tree.error = QStringLiteral("This bookmarks file is too large (over 32 MB).");
         return tree;
@@ -877,6 +792,7 @@ ImportTree parseNetscapeHtml(
     };
 
     QVector<StackEntry> folderStack;
+    int listTags = 0;
     folderStack.reserve(32);
     folderStack.append(StackEntry { otherArenaIdx, 0 });
 
@@ -926,6 +842,10 @@ ImportTree parseNetscapeHtml(
         QStringView const tagName = afterSlash.left(nameEnd);
 
         if (!isClosing && tagName.compare(QStringLiteral("dl"), Qt::CaseInsensitive) == 0) {
+            if (folderStack.size() >= ImportLimits::kMaxDepth * 4 || ++listTags > ImportLimits::kMaxParsedNodes * 2) {
+                tree.counts.truncated = true;
+                break;
+            }
             if (hasPendingFolder) {
                 folderStack.append(pendingFolder);
                 hasPendingFolder = false;
@@ -1241,7 +1161,7 @@ ImportTree parseArdiaSession(
     if (probeHook)
         probeHook(profile.bookmarksPath);
 
-    ReadFileResult const read = readRegularFileUtf8(profile.bookmarksPath, ImportLimits::kMaxJsonBytes);
+    ReadFileResult const read = readRegularFileUtf8(profile.bookmarksPath, ImportLimits::kMaxJsonBytes, { .noFollow = true });
     if (read.status == ReadFileStatus::TooLarge) {
         tree.error = QStringLiteral("This Ardia session file is too large (over 32 MB).");
         return tree;

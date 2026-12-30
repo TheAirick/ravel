@@ -1,3 +1,4 @@
+#include "config/StrictPath.h"
 #include "importer/BrowserProfileDiscovery.h"
 
 #include "config/SafeFileRead.h"
@@ -13,7 +14,6 @@
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QSet>
-#include <QSqlDatabase>
 
 #include <algorithm>
 #include <cerrno>
@@ -135,7 +135,7 @@ bool isRegularFileNoLock(QString const& path, QString const& canonicalRoot, Impo
     QByteArray const encoded = QFile::encodeName(path);
     if (encoded.isEmpty())
         return false;
-    int const fd = ::open(encoded.constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOCTTY);
+    int const fd = openStrictRead(path);
     if (fd < 0)
         return false;
     struct stat st {};
@@ -151,7 +151,7 @@ bool hasChromiumPinnedTabs(QString const& prefsPath, QString const& canonicalRoo
     if (probeHook)
         probeHook(prefsPath);
 
-    ReadFileResult const read = readRegularFileUtf8(prefsPath, ImportLimits::kMaxPreferencesBytes);
+    ReadFileResult const read = readRegularFileUtf8(prefsPath, ImportLimits::kMaxPreferencesBytes, { .noFollow = true });
     if (read.status != ReadFileStatus::Ok)
         return false;
     QJsonParseError err {};
@@ -186,7 +186,7 @@ QHash<QString, QString> readChromiumProfileNames(
     if (probeHook)
         probeHook(localStatePath);
 
-    ReadFileResult const read = readRegularFileUtf8(localStatePath, ImportLimits::kMaxLocalStateBytes);
+    ReadFileResult const read = readRegularFileUtf8(localStatePath, ImportLimits::kMaxLocalStateBytes, { .noFollow = true });
     if (read.status != ReadFileStatus::Ok)
         return names;
 
@@ -219,7 +219,7 @@ bool hasChromiumBookmarksContent(QString const& bookmarksPath, QString const& ca
     if (probeHook)
         probeHook(bookmarksPath);
 
-    ReadFileResult const read = readRegularFileUtf8(bookmarksPath, ImportLimits::kMaxJsonBytes);
+    ReadFileResult const read = readRegularFileUtf8(bookmarksPath, ImportLimits::kMaxJsonBytes, { .noFollow = true });
     if (read.status != ReadFileStatus::Ok)
         return false;
     QJsonParseError err {};
@@ -264,7 +264,7 @@ bool discoverArdiaSession(
         return false;
 
     QString const sessionDir = QFileInfo(canonSessionPath).absolutePath();
-    ReadFileResult const read = readRegularFileUtf8(canonSessionPath, ImportLimits::kMaxJsonBytes);
+    ReadFileResult const read = readRegularFileUtf8(canonSessionPath, ImportLimits::kMaxJsonBytes, { .noFollow = true });
     if (read.status == ReadFileStatus::TooLarge) {
         ImportProfile prof;
         prof.sourceId = QStringLiteral("ardia-session:%1:Default").arg(canonSessionPath);
@@ -569,7 +569,7 @@ void discoverFirefoxRoot(
     if (probeHook)
         probeHook(profilesIniPath);
 
-    ReadFileResult const profilesIni = readRegularFileUtf8(profilesIniPath, ImportLimits::kMaxIniBytes);
+    ReadFileResult const profilesIni = readRegularFileUtf8(profilesIniPath, ImportLimits::kMaxIniBytes, { .noFollow = true });
     if (profilesIni.status != ReadFileStatus::Ok)
         return;
 
@@ -580,7 +580,7 @@ void discoverFirefoxRoot(
     if (isWithinRoot(installsIniPath, containmentRoot)) {
         if (probeHook)
             probeHook(installsIniPath);
-        ReadFileResult const installsIni = readRegularFileUtf8(installsIniPath, ImportLimits::kMaxIniBytes);
+        ReadFileResult const installsIni = readRegularFileUtf8(installsIniPath, ImportLimits::kMaxIniBytes, { .noFollow = true });
         if (installsIni.status == ReadFileStatus::Ok)
             parseFirefoxIniText(installsIni.content, iniData);
     }
@@ -601,7 +601,7 @@ void discoverFirefoxRoot(
     for (FirefoxIniProfile const& entry : iniData.profiles) {
         if (addedForRoot >= ImportLimits::kMaxProfilesPerRoot)
             break;
-        if (entry.rawPath.isEmpty() || containsDotDotSegment(entry.rawPath))
+        if (entry.isRelative == QDir::isAbsolutePath(entry.rawPath) || entry.rawPath.isEmpty() || containsDotDotSegment(entry.rawPath))
             continue;
 
         QString const resolved = entry.isRelative
@@ -708,7 +708,7 @@ QVector<ImportProfile> BrowserProfileDiscovery::discoverProfiles(
     QVector<ImportProfile> results;
     QDeadlineTimer const deadline(ImportLimits::kDiscoveryDeadlineMs);
     QString const containmentRoot = normalizedContainmentRoot(env);
-    bool const sqliteAvailable = QSqlDatabase::isDriverAvailable(QStringLiteral("QSQLITE"));
+    bool const sqliteAvailable = true;
 
     bool hasNativeArdiaSession = false;
     if (!isCancelled(cancel) && !deadline.hasExpired())
@@ -743,9 +743,9 @@ QVector<ImportProfile> BrowserProfileDiscovery::discoverProfiles(
         seenRoots.insert(canonRoot);
 
         if (spec.kind == ImportProfileKind::Chromium) {
-            discoverChromiumRoot(spec, canonRoot, containmentRoot, hasNativeArdiaSession, results, probeHook);
+            discoverChromiumRoot(spec, canonRoot, canonRoot, hasNativeArdiaSession, results, probeHook);
         } else if (spec.kind == ImportProfileKind::Firefox) {
-            discoverFirefoxRoot(spec, canonRoot, containmentRoot, sqliteAvailable, results, probeHook);
+            discoverFirefoxRoot(spec, canonRoot, canonRoot, sqliteAvailable, results, probeHook);
         }
     }
 

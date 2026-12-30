@@ -24,6 +24,12 @@ struct ReadFileResult {
 // Opens target non-blocking, verifies S_ISREG on the open fd (rejecting FIFOs,
 // character/block devices, sockets, and directories without ever blocking), and
 // performs a strictly bounded read up to maxBytes bytes.
-ReadFileResult readRegularFileUtf8(QString const& path, qint64 maxBytes);
+struct SafeReadOptions {
+    bool noFollow { false };
+    bool requirePrivateOwner { false };
+    QString canonicalRoot {};
+};
+
+ReadFileResult readRegularFileUtf8(QString const& path, qint64 maxBytes, SafeReadOptions const& options = {});
 
 }
