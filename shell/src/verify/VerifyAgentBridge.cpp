@@ -5482,23 +5482,34 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             allAsleepOk = false;
                     }
 
-                    // Fill autoId from 9 up to 40 non-left agent tabs, unloading each immediately.
-                    bool fillTo40Ok = (leftKeep20 > 0);
-                    while (agent20Ids.size() < 40 && fillTo40Ok) {
-                        QJsonObject const r = sendAutomationJson(QJsonObject {
-                            { QStringLiteral("type"), QStringLiteral("open_tab") },
-                            { QStringLiteral("url"), baseUrl + QStringLiteral("/cap20-fill-%1").arg(agent20Ids.size()) },
-                        });
-                        int const tid = r.value(QStringLiteral("tab_id")).toInt(-1);
-                        if (!r.value(QStringLiteral("ok")).toBool(false) || tid <= 0) {
-                            fillTo40Ok = false;
-                            break;
+                    // Seed the sleeping tabs directly so the separate 120 opens/minute limit
+                    // cannot mask the cap checks here or in check 24. Use the bridge for both
+                    // sides of each boundary (40/41 in one Space, 60/61 across Spaces).
+                    auto fillSleepingTabs = [&](QString const& space, QVector<int>& ids, int count) {
+                        while (ids.size() < count) {
+                            QString const url = baseUrl + QStringLiteral("/cap20-fill-%1").arg(ids.size());
+                            int tid;
+                            if (ids.size() + 1 == count) {
+                                auto const opened = sendAutomationJson(QJsonObject {
+                                    { QStringLiteral("type"), QStringLiteral("open_tab") },
+                                    { QStringLiteral("space"), space },
+                                    { QStringLiteral("url"), url },
+                                });
+                                if (!opened.value(QStringLiteral("ok")).toBool())
+                                    return false;
+                                tid = opened.value(QStringLiteral("tab_id")).toInt(-1);
+                            } else {
+                                tid = tabMgr->createAgentTab(space, url);
+                            }
+                            if (tid <= 0)
+                                return false;
+                            ids.append(tid);
+                            if (!tabMgr->unloadTab(tid) || tabMgr->isTabAwake(tid))
+                                return false;
                         }
-                        agent20Ids.append(tid);
-                        tabMgr->unloadTab(tid);
-                        if (tabMgr->isTabAwake(tid))
-                            allAsleepOk = false;
-                    }
+                        return true;
+                    };
+                    bool const fillTo40Ok = leftKeep20 > 0 && fillSleepingTabs(autoId, agent20Ids, 40);
 
                     // 41st non-left agent tab in autoId is denied by the 40 hard ceiling even when all 40 are asleep.
                     QJsonObject const fortyFirst = sendAutomationJson(QJsonObject {
@@ -5525,21 +5536,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     config->addSpaceAutomationDomain(fullSpaceId, QStringLiteral("127.0.0.1"));
                     config->flushPendingWrites();
                     QVector<int> fullSpaceAgentIds;
-                    bool fillTo60Ok = true;
-                    for (int i = 0; i < 20; ++i) {
-                        QJsonObject const r = sendAutomationJson(QJsonObject {
-                            { QStringLiteral("type"), QStringLiteral("open_tab") },
-                            { QStringLiteral("space"), fullSpaceId },
-                            { QStringLiteral("url"), baseUrl + QStringLiteral("/cap20-full-%1").arg(i) },
-                        });
-                        int const tid = r.value(QStringLiteral("tab_id")).toInt(-1);
-                        if (!r.value(QStringLiteral("ok")).toBool(false) || tid <= 0) {
-                            fillTo60Ok = false;
-                            break;
-                        }
-                        fullSpaceAgentIds.append(tid);
-                        tabMgr->unloadTab(tid);
-                    }
+                    bool const fillTo60Ok = fillSleepingTabs(fullSpaceId, fullSpaceAgentIds, 20);
                     QJsonObject const sixtyFirst = sendAutomationJson(QJsonObject {
                         { QStringLiteral("type"), QStringLiteral("open_tab") },
                         { QStringLiteral("space"), fullSpaceId },
@@ -6069,9 +6066,6 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     bool const zeroDeniedHits = (hitsAfterDenied == hitsBeforeOffDenied)
                         && (hitsBeforeOffDenied == hitsBeforeDenied + 1); // only offSleepId's initial load
 
-                    config->removeSpaceAutomationDomain(autoId, QStringLiteral("localhost"));
-                    config->flushPendingWrites();
-
                     // Paused sleeping agent tab: refused with paused_by_user without waking.
                     QJsonObject const openPaused = sendAutomationJson(QJsonObject {
                         { QStringLiteral("type"), QStringLiteral("open_tab") },
@@ -6118,10 +6112,11 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     // 22e — Waking a sleeping agent tab (frozen or discarded) when 8 agent tabs are
                     // already awake in that Space puts the least-recently-used awake one to sleep
                     // through wakeTabForAgentOp and the read still succeeds.
+                    // Keep the frozen page on a separate origin from the eight awake pages.
                     QJsonObject const openCapTarget = sendAutomationJson(QJsonObject {
                         { QStringLiteral("type"), QStringLiteral("open_tab") },
                         { QStringLiteral("space"), QStringLiteral("automation") },
-                        { QStringLiteral("url"), storeUrl },
+                        { QStringLiteral("url"), localhostStoreUrl },
                     });
                     int const capTargetId = openCapTarget.value(QStringLiteral("tab_id")).toInt(-1);
                     bool const capTargetLoaded = capTargetId >= 0 && waitTabReady(capTargetId, QStringLiteral("/rav151-store"));
@@ -6147,7 +6142,10 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             break;
                         }
                         capAwakeIds.append(tid);
-                        waitTabReady(tid, path);
+                        if (!waitTabReady(tid, path)) {
+                            capEightOpened = false;
+                            break;
+                        }
                     }
                     bool const capPreStateOk = capTargetFrozen && capEightOpened
                         && capAwakeIds.size() == 8
@@ -6201,6 +6199,8 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         tabMgr->closeTab(tid);
                     if (capTargetId >= 0)
                         tabMgr->closeTab(capTargetId);
+                    config->removeSpaceAutomationDomain(autoId, QStringLiteral("localhost"));
+                    config->flushPendingWrites();
 
                     tabMgr->switchWorkspace(personalId);
                     tabMgr->activateTab(personalTabId);
@@ -6461,9 +6461,11 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             { QStringLiteral("url"), baseUrl + QStringLiteral("/rav176-cap-%1").arg(i) },
                             { QStringLiteral("leave_for_user"), true },
                         });
-                        if (!r.value(QStringLiteral("ok")).toBool(false))
+                        if (!r.value(QStringLiteral("ok")).toBool(false)) {
+                            if (capFillOk)
+                                std::cerr << "24 cap fill " << i << " reason=" << r.value("reason").toString().toStdString() << '\n';
                             capFillOk = false;
-                        else
+                        } else
                             capIds176.append(r.value(QStringLiteral("tab_id")).toInt(-1));
                     }
                     int const extraAgentP = sendAutomationJson(QJsonObject {
