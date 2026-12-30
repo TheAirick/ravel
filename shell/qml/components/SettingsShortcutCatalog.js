@@ -115,6 +115,11 @@ function shortcutGroups(config) {
                     label: "Close menus or Mini Ravel",
                     sequences: ["Escape"],
                     covered: ["Escape"]
+                },
+                {
+                    label: "Quit Ravel",
+                    sequences: ["Ctrl+Q"],
+                    covered: ["Ctrl+Q", "StandardKey.Quit"]
                 }
             ]
         },

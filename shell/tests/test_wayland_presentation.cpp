@@ -9092,28 +9092,38 @@ void test_hover_overlay_and_qml_policy()
                 // RAV-34: Wonder Icons & 120fps micro-motion verification (§8.2)
                 {
                     auto* ravelCfg = Ravel::RavelConfig::instance();
-                    auto* appMenuIcon = root->findChild<QQuickItem*>(QStringLiteral("appMenuButtonIcon"));
-                    auto* reloadIcon = root->findChild<QQuickItem*>(QStringLiteral("reloadButtonIcon"));
-                    auto* sidebarIcon = root->findChild<QQuickItem*>(QStringLiteral("sidebarToggleButtonIcon"));
-                    auto* backIcon = root->findChild<QQuickItem*>(QStringLiteral("backButtonIcon"));
-                    auto* forwardIcon = root->findChild<QQuickItem*>(QStringLiteral("forwardButtonIcon"));
-                    auto* downloadIcon = root->findChild<QQuickItem*>(QStringLiteral("downloadsButtonIcon"));
-                    auto* newWsIcon = root->findChild<QQuickItem*>(QStringLiteral("newWorkspaceButtonIcon"));
-                    auto* miniPlayIcon = root->findChild<QQuickItem*>(QStringLiteral("miniPlayerPlayPauseButtonIcon"));
-
                     // Create a folder group in a clean workspace so groupFolderIcon_<id> is materialized at top of SidebarList
                     QString const prevWsRav34 = tabMgr->activeWorkspaceId();
                     QString const rav34WsId = tabMgr->createWorkspace(QStringLiteral("WonderSpace"), QStringLiteral("W"));
                     tabMgr->switchWorkspace(rav34WsId);
                     QString const rav34GroupId = tabMgr->createGroup(QStringLiteral("WonderGroup"), /*isPinned=*/true);
                     int const rav34TabId = tabMgr->createTabInGroup(rav34GroupId, QStringLiteral("https://wonder.ravel.test"), true);
-                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
-                    if (auto* lv = root->findChild<QQuickItem*>(QStringLiteral("tabList")))
-                        QMetaObject::invokeMethod(lv, "forceLayout");
-                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    // The live list can still show the departing Space until the slide lands.
+                    // Wait for this group's delegate in the live list, never a cached page.
+                    QString const folderIconName = QStringLiteral("groupFolderIcon_") + rav34GroupId;
+                    QQuickItem* folderIcon = nullptr;
+                    wait_until([&] {
+                        auto* list = root->findChild<QQuickItem*>(QStringLiteral("tabList"));
+                        folderIcon = list ? findVisualItem(list, folderIconName) : nullptr;
+                        return folderIcon != nullptr;
+                    });
+                    if (!folderIcon)
+                        std::cerr << "  missing live folder icon " << folderIconName.toStdString() << '\n';
 
-                    auto* tabListItem = root->findChild<QQuickItem*>(QStringLiteral("tabList"));
-                    auto* folderIcon = findVisualItem(tabListItem, QStringLiteral("groupFolderIcon_") + rav34GroupId);
+                    auto hostIcon = [&](QString const& name) {
+                        auto* icon = root->findChild<QQuickItem*>(name);
+                        if (!icon)
+                            std::cerr << "  missing icon " << name.toStdString() << '\n';
+                        return icon;
+                    };
+                    auto* appMenuIcon = hostIcon(QStringLiteral("appMenuButtonIcon"));
+                    auto* reloadIcon = hostIcon(QStringLiteral("reloadButtonIcon"));
+                    auto* sidebarIcon = hostIcon(QStringLiteral("sidebarToggleButtonIcon"));
+                    auto* backIcon = hostIcon(QStringLiteral("backButtonIcon"));
+                    auto* forwardIcon = hostIcon(QStringLiteral("forwardButtonIcon"));
+                    auto* downloadIcon = hostIcon(QStringLiteral("downloadsButtonIcon"));
+                    auto* newWsIcon = hostIcon(QStringLiteral("newWorkspaceButtonIcon"));
+                    auto* miniPlayIcon = hostIcon(QStringLiteral("miniPlayerPlayPauseButtonIcon"));
 
                     // Check 1: Every host exposes its icon and every WonderIcon in the tree is valid
                     check(appMenuIcon && reloadIcon && sidebarIcon && backIcon && forwardIcon && downloadIcon
