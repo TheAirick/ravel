@@ -184,7 +184,8 @@ void AgentSessionStore::watchView(int tabId, RavelWebViewItem* view)
 
 AgentSessionStore::Mode AgentSessionStore::wantedMode() const
 {
-    if (!m_config || !m_tabManager || !m_config->automationEnabled() || !m_config->automationSpaceEnabled())
+    if (!m_config || !m_tabManager || !m_config->automationEnabled() || !m_config->automationSpaceEnabled()
+        || !m_tabManager->hasAutomationSpace() || m_config->spaceAutomationTrust(kAutomationSpaceId) == "off")
         return Mode::Off;
     if (m_config->spaceLoginsMode(kAutomationSpaceId) != QStringLiteral("sandboxed"))
         return Mode::Shared;
@@ -452,13 +453,18 @@ void AgentSessionStore::replaceSession()
 
 void AgentSessionStore::onPrivateSessionReset()
 {
-    if (m_replacingSession || m_shutdown || (m_mode != Mode::Keep && m_mode != Mode::Private))
+    if (m_replacingSession || m_shutdown)
         return;
-    // Someone emptied the session on purpose. Never bring it back from the file.
-    if (m_mode == Mode::Keep && m_loaded)
-        deleteSaved();
+    ++m_loadId;
+    m_loadDeadline.stop();
+    bool const deleted = deleteSaved();
     detachFromSession();
-    attachToSession();
+    if (m_mode == Mode::Keep || m_mode == Mode::Private)
+        attachToSession();
+    if (!deleted)
+        setState(QStringLiteral("not-deleted"));
+    else if (m_mode == Mode::Keep && !m_loaded && !m_filePath.isEmpty())
+        startLoading();
 }
 
 void AgentSessionStore::restore(AgentSessionFile::Contents const& contents)
@@ -666,7 +672,12 @@ bool AgentSessionStore::signOutAgents()
     if (!m_started || m_shutdown || !m_tabManager)
         return false;
     bool const ok = deleteSaved();
+    m_replacingSession = true;
     m_tabManager->clearSandbox();
+    m_replacingSession = false;
+    detachFromSession();
+    if (m_mode == Mode::Keep || m_mode == Mode::Private)
+        attachToSession();
     if (m_mode == Mode::Keep && !m_loaded && !m_filePath.isEmpty())
         startLoading(); // The file that could not be opened is gone; see whether new logins can be kept.
     else

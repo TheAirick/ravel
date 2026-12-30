@@ -15,11 +15,15 @@ namespace Ravel {
 
 using namespace TabManagerInternal;
 
-void TabManager::setTabPinned(int tabId, bool pinned)
+void TabManager::setTabPinned(int tabId, bool pinned, bool confirmBoundary)
 {
     int const row = findIndexById(tabId);
     if (row < 0)
         return;
+    if (m_tabs.at(row).isEssential && !confirmBoundary && jarForTab(m_tabs.at(row)) != jarFor(m_currentWorkspaceId, false)) {
+        emit boundaryConfirmationRequested(pinned ? "pin" : "unpin", tabId, m_currentWorkspaceId);
+        return;
+    }
     returnMiniRavelTab(tabId);
 
     if (m_tabs.at(row).isEssential) {
@@ -37,6 +41,8 @@ void TabManager::setTabPinned(int tabId, bool pinned)
             m_essentialSlots.removeAll(essential_tab_slot_key(tabId));
         m_tabs[r].isEssential = false;
         m_tabs[r].workspaceId = m_currentWorkspaceId;
+        if (crossedJar && m_tabs.at(r).webView)
+            m_tabs.at(r).webView->setPrivateSession(isTabSandboxedSession(m_tabs.at(r)));
         m_tabs[r].isPinned = pinned;
         m_tabs[r].groupId.clear();
         emitRowDataChanged(r, { IsEssentialRole, IsPinnedRole, WorkspaceIdRole, WorkspaceProfileKeyRole, WorkspaceSandboxedRole, GroupIdRole, StackIdRole });
@@ -204,7 +210,7 @@ bool TabManager::moveTabToSection(int tabId, int targetIndex, QString const& wor
         ? (wasEssential ? m_currentWorkspaceId : m_tabs.at(row).workspaceId)
         : workspaceId;
 
-    if (!workspaceById(targetWs))
+    if (!workspaceById(targetWs) || (wasEssential && jarForTab(m_tabs.at(row)) != jarFor(targetWs, false)))
         return false;
     returnMiniRavelTab(tabId);
     row = findIndexById(tabId);

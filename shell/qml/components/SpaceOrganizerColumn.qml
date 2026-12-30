@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Controls
 import Ravel.Shell
 
 Item {
@@ -8,6 +9,17 @@ Item {
     required property var space
     readonly property Item sidebarItem: board.sidebarItem
     readonly property string workspaceId: space.workspaceId
+    property bool revealed: false
+    readonly property bool privateColumn: space.isSandboxed || space.isAutomation
+    readonly property bool concealed: privateColumn && !revealed
+        && board.tabManager.sessionJarForWorkspace(board.tabManager.activeWorkspaceId) === "shared"
+    onWorkspaceIdChanged: revealed = false
+    onVisibleChanged: if (!visible) revealed = false
+    Connections {
+        target: column.board.tabManager
+        function onPrivateSessionReset() { column.revealed = false }
+        function onActiveWorkspaceChanged() { column.revealed = false }
+    }
     readonly property Item list: tabs
     readonly property bool hasOpenOverlay: tabs.hasOpenOverlay || essentials.hasOpenMenu
     readonly property bool targeted: Boolean(board.drag && board.drag.active && board.drag.targetListKey === tabs.listKey)
@@ -47,6 +59,7 @@ Item {
         }
         EssentialsGrid {
             id: essentials
+            visible: !column.privateColumn
             Layout.fillWidth: true
             Layout.leftMargin: Theme.sidebarPadX
             Layout.rightMargin: Theme.sidebarPadX
@@ -61,8 +74,16 @@ Item {
             onRenameStackPopoverRequested: (sid, anchor) => column.sidebarItem.showBoardStack(sid, anchor.stackName, anchor, true)
             onCloseStackPopoverRequested: column.sidebarItem.closeBoardStack()
         }
+        Button {
+            visible: column.concealed
+            Layout.alignment: Qt.AlignHCenter
+            text: qsTr("Show private tabs")
+            onClicked: column.revealed = true
+        }
         SidebarList {
             id: tabs
+            visible: !column.concealed
+            Accessible.ignored: column.concealed
             objectName: "organizerList_" + column.workspaceId
             Layout.fillWidth: true
             Layout.fillHeight: true

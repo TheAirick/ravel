@@ -173,7 +173,7 @@ int TabManager::runAutoArchivePass(qint64 nowMs)
     QString const activeSplitId = activeSplitGroupId();
     for (int i = 0; i < m_tabs.size(); ++i) {
         TabEntry const& tab = m_tabs.at(i);
-        if (tab.isEssential || tab.isPinned)
+        if (tab.isEssential || tab.isPinned || jarForTab(tab) != SessionJar::Shared)
             continue;
         int const orderInWorkspace = todayOrderCounter[tab.workspaceId]++;
         if (splitReturnStands(tab))
@@ -196,6 +196,7 @@ int TabManager::runAutoArchivePass(qint64 nowMs)
         archived.groupId = tab.groupId;
         archived.workspaceId = tab.workspaceId;
         archived.sandboxed = isWorkspaceSandboxed(tab.workspaceId);
+        archived.sessionJar = sessionJarForWorkspace(tab.workspaceId);
         archived.archivedAtMs = now;
         archived.originalTodayOrder = orderInWorkspace;
         newEntries.append(archived);
@@ -232,6 +233,11 @@ int TabManager::undoLastArchive()
         return 0;
 
     m_archiveNoticeTimer.stop();
+    for (auto const& entry : m_archivedTabs) {
+        if (m_lastArchivedIds.contains(entry.archiveId)
+            && (!workspaceById(entry.workspaceId) || entry.sessionJar != sessionJarForWorkspace(entry.workspaceId)))
+            return 0;
+    }
     QStringList const idsToRestore = m_lastArchivedIds;
     m_lastArchivedIds.clear();
 
@@ -327,6 +333,9 @@ int TabManager::restoreArchivedTab(QString const& archiveId)
         return -1;
 
     ArchivedTabEntry const entry = m_archivedTabs.at(foundIdx);
+    if (!workspaceById(entry.workspaceId) || entry.sessionJar != sessionJarForWorkspace(entry.workspaceId)
+        || entry.sessionJar != sessionJarForWorkspace(m_currentWorkspaceId))
+        return -1;
     m_archivedTabs.remove(foundIdx);
     bool const noticeAffected = m_lastArchivedIds.removeAll(archiveId) > 0;
 
@@ -417,7 +426,10 @@ QVariantList TabManager::archivedTabs(QString const& filterQuery) const
 
     QVector<ArchivedTabEntry const*> matching;
     matching.reserve(m_archivedTabs.size());
+    auto const currentJar = sessionJarForWorkspace(m_currentWorkspaceId);
     for (auto const& entry : m_archivedTabs) {
+        if (entry.sessionJar != currentJar || sessionJarForWorkspace(entry.workspaceId) != currentJar)
+            continue;
         if (!needle.isEmpty()) {
             if (!entry.title.toLower().contains(needle) && !entry.url.toLower().contains(needle))
                 continue;
@@ -529,6 +541,7 @@ int TabManager::clearTodayTabsByIds(QSet<int> const* onlyTabIds, int restoreActi
         archived.groupId = tab.groupId;
         archived.workspaceId = tab.workspaceId;
         archived.sandboxed = isWorkspaceSandboxed(tab.workspaceId);
+        archived.sessionJar = sessionJarForWorkspace(tab.workspaceId);
         archived.archivedAtMs = now;
         archived.originalTodayOrder = curOrder;
         idsToArchive.append(tab.id);

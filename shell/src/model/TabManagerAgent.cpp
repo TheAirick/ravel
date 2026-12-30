@@ -154,8 +154,11 @@ void TabManager::resetAgentState(int row, AgentReset mode, QList<int> roles)
     }
     bool const nowSandboxed = isTabSandboxedSession(tab);
     if (mode == AgentReset::Claim || wasSandboxed != nowSandboxed) {
-        if (tab.webView && tab.webView->privateSession() != nowSandboxed)
-            tab.webView->setPrivateSession(nowSandboxed);
+        if (tab.webView && tab.webView->privateSession() != nowSandboxed) {
+            unloadForSessionBoundary(tabId);
+            if (auto const* current = tabById(tabId); current && current->webView)
+                current->webView->setPrivateSession(nowSandboxed);
+        }
         if (mode != AgentReset::Claim)
             roles.append(WorkspaceSandboxedRole);
     }

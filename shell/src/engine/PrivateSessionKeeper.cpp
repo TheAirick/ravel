@@ -46,6 +46,7 @@ void PrivateSessionKeeper::setTabManager(TabManager* tabManager)
         m_tabManagerConns << connect(tabManager, &QAbstractItemModel::rowsRemoved, this, &PrivateSessionKeeper::scheduleRefresh);
         m_tabManagerConns << connect(tabManager, &QAbstractItemModel::modelReset, this, &PrivateSessionKeeper::scheduleRefresh);
         m_tabManagerConns << connect(tabManager, &TabManager::tabsMovedToWorkspace, this, &PrivateSessionKeeper::scheduleRefresh);
+        m_tabManagerConns << connect(tabManager, &TabManager::miniRavelsChanged, this, &PrivateSessionKeeper::scheduleRefresh);
         // "Clear Sandbox" replaced the private session: let go of the wiped one before views are recreated.
         m_tabManagerConns << connect(tabManager, &TabManager::privateSessionReset, this, &PrivateSessionKeeper::onPrivateSessionReset);
     }
@@ -62,7 +63,8 @@ PrivateSessionKeeper::Inputs PrivateSessionKeeper::currentInputs() const
 
     // Same rule as the Space list: the Automation Space counts only while it is shown.
     inputs.anySandboxedSpace = tabs->hasAnySandboxedSpace();
-    if (!inputs.anySandboxedSpace || inputs.automationEnabled)
+    inputs.anySandboxedTab = tabs->isPeekViewPrivate();
+    if (!inputs.anySandboxedSpace || inputs.anySandboxedTab)
         return inputs; // The answer no longer depends on tabs.
 
     bool const automationSpaceShown = tabs->isAutomationSpaceEffectivelyEnabled();

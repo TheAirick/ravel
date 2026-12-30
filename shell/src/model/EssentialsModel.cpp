@@ -188,7 +188,7 @@ FaviconPalette::PaletteResult quiet_glass_palette()
 QVector<EssentialSlotRow> EssentialsModel::buildSlots()
 {
     QVector<EssentialSlotRow> result;
-    if (!m_tabManager)
+    if (!m_tabManager || m_tabManager->sessionJarForWorkspace(m_tabManager->activeWorkspaceId()) != "shared")
         return result;
 
     auto const* cfg = RavelConfig::instance();

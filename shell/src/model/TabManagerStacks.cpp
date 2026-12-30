@@ -80,19 +80,29 @@ void TabManager::removeTabFromStackInternal(int tabId, bool insertBesideInEssent
 // Essentials & Stacks (§2.5, §3.1–§3.6)
 // ============================================================================
 
-void TabManager::setTabEssential(int tabId, bool essential)
+void TabManager::setTabEssential(int tabId, bool essential, bool confirmBoundary)
 {
     int row = findIndexById(tabId);
     if (row < 0 || m_tabs.at(row).isEssential == essential)
         return;
 
-    returnMiniRavelTab(tabId);
     // B6: Essentials always run in the Shared jar; unload before crossing Sandboxed <-> Essential.
     SessionJar const beforeJar = jarForTab(m_tabs.at(row));
     SessionJar const afterJar = essential ? SessionJar::Shared : jarFor(m_currentWorkspaceId, false);
     bool const crossedJar = (beforeJar != afterJar);
-    if (crossedJar)
+    QString const destination = essential ? defaultSharedWorkspaceId() : m_currentWorkspaceId;
+    if (crossedJar && destination.isEmpty())
+        return;
+    if (crossedJar && !confirmBoundary) {
+        emit boundaryConfirmationRequested(essential ? "promote" : "demote", tabId, destination);
+        return;
+    }
+    returnMiniRavelTab(tabId);
+    if (crossedJar) {
+        if (tabId == m_activeTabId && afterJar != jarFor(m_currentWorkspaceId, false))
+            showNextAfterLeaving(-1, { tabId });
         unloadForSessionBoundary(tabId);
+    }
 
     row = findIndexById(tabId);
     if (row < 0 || m_tabs.at(row).isEssential == essential)
@@ -131,6 +141,8 @@ void TabManager::setTabEssential(int tabId, bool essential)
         m_tabs[row].leftByAgent.clear();
         if (wasLeftForUser)
             m_tabs[row].agentTakenOver = true;
+        if (crossedJar)
+            m_tabs[row].workspaceId = destination;
         m_tabs[row].isEssential = true;
         m_tabs[row].isPinned = false;
         m_tabs[row].groupId.clear();
@@ -152,6 +164,8 @@ void TabManager::setTabEssential(int tabId, bool essential)
     }
 
     if (m_tabs.at(row).webView) {
+        if (crossedJar)
+            m_tabs.at(row).webView->setPrivateSession(isTabSandboxedSession(m_tabs.at(row)));
         m_tabs.at(row).webView->setEssentialTab(essential);
         m_tabs.at(row).webView->setWorkspaceId(m_tabs.at(row).workspaceId);
     }
@@ -181,7 +195,7 @@ void TabManager::setTabEssential(int tabId, bool essential)
         scheduleSessionSave();
     }
     if (crossedJar)
-        emit sessionBoundaryUnloaded(tabId, beforeJar == SessionJar::Sandbox);
+        emit sessionBoundaryUnloaded(tabId, beforeJar != SessionJar::Shared);
     if (affectedActiveSplit || activeSplitGroupId() != activeSplitBefore)
         emit activeTabStateChanged();
     emit workspacesChanged();

@@ -41,7 +41,7 @@ public:
     // The whole policy, kept pure so it is easy to read and test.
     static bool shouldHold(Inputs const& inputs)
     {
-        return inputs.anySandboxedSpace && (inputs.automationEnabled || inputs.anySandboxedTab);
+        return inputs.anySandboxedSpace && inputs.anySandboxedTab;
     }
 
     explicit PrivateSessionKeeper(QObject* parent = nullptr);

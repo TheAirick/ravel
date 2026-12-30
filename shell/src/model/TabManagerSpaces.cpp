@@ -184,7 +184,7 @@ bool TabManager::isTabSandboxedSession(TabEntry const& tab) const
 {
     // RAV-130: this holds for the whole Automation Space, whoever opened the tab, so a person who takes
     // over an agent's tab to sign it in signs in the agent.
-    return !tab.isEssential && isWorkspaceSandboxed(tab.workspaceId);
+    return isWorkspaceSandboxed(tab.workspaceId);
 }
 
 bool TabManager::isTabInSandboxedSpace(int tabId) const
@@ -273,8 +273,10 @@ bool TabManager::hasSandboxedSpaceBesidesAutomation() const
 
 void TabManager::clearSandbox()
 {
+    dismissWorkspaceMoveUndo();
+    dismissTidyNotice();
     // Before the pages below reload: Undo can't bring one back into the new logins.
-    if (forgetArchivedTabsOf([this](QString const& workspaceId) { return isWorkspaceSandboxed(workspaceId); }))
+    if (forgetArchivedTabsOf([this](QString const& workspaceId) { return jarFor(workspaceId, false) == SessionJar::PrivateSandbox; }))
         emit structureChanged();
     replaceSandboxLogins();
 }
@@ -286,7 +288,7 @@ void TabManager::replaceSandboxLogins()
     // RAV-54: let PrivateSessionKeeper drop the wiped jar before the views below are recreated.
     emit privateSessionReset();
     // Tabs closed with those logins go with them (RAV-281).
-    forgetClosedSteps([](ClosedTabRecord const& rec) { return rec.sandboxed; });
+    forgetClosedSteps([](ClosedTabRecord const& rec) { return rec.sessionJar == "sandbox"; });
 
     bool const automationSpaceShown = isAutomationSpaceEffectivelyEnabled();
     QList<int> toUnload;
@@ -330,24 +332,27 @@ void TabManager::replaceSandboxLogins()
 
 QString TabManager::sessionJarForWorkspace(QString const& workspaceId) const
 {
-    return isWorkspaceSandboxed(workspaceId) ? QStringLiteral("sandbox") : QStringLiteral("shared");
+    auto const jar = jarFor(workspaceId, false);
+    if (jar == SessionJar::AutomationOwn)
+        return QStringLiteral("automation");
+    return jar == SessionJar::PrivateSandbox ? QStringLiteral("sandbox") : QStringLiteral("shared");
 }
 
-TabManager::SessionJar TabManager::jarFor(QString const& workspaceId, bool essential) const
+TabManager::SessionJar TabManager::jarFor(QString const& workspaceId, bool) const
 {
-    if (essential)
-        return SessionJar::Shared;
-    return isWorkspaceSandboxed(workspaceId) ? SessionJar::Sandbox : SessionJar::Shared;
+    if (isAutomationWorkspace(workspaceId))
+        return SessionJar::AutomationOwn;
+    return isWorkspaceSandboxed(workspaceId) ? SessionJar::PrivateSandbox : SessionJar::Shared;
 }
 
 TabManager::SessionJar TabManager::jarForTab(TabEntry const& t) const
 {
-    return isTabSandboxedSession(t) ? SessionJar::Sandbox : SessionJar::Shared;
+    return jarFor(t.workspaceId, t.isEssential);
 }
 
 bool TabManager::sameSpaceOrEssentialSource(TabEntry const& dragged, QString const& targetWs) const
 {
-    return dragged.isEssential || dragged.workspaceId == targetWs;
+    return (dragged.isEssential && jarForTab(dragged) == jarFor(targetWs, false)) || dragged.workspaceId == targetWs;
 }
 
 void TabManager::unloadForSessionBoundary(int tabId)
@@ -584,7 +589,9 @@ QVariantMap TabManager::validateMoveToWorkspace(
     };
 
     auto jarToString = [](SessionJar jar) -> QString {
-        return jar == SessionJar::Sandbox ? QStringLiteral("sandbox") : QStringLiteral("shared");
+        if (jar == SessionJar::AutomationOwn)
+            return QStringLiteral("automation");
+        return jar == SessionJar::PrivateSandbox ? QStringLiteral("sandbox") : QStringLiteral("shared");
     };
 
     if (unit.tabIds.isEmpty() && unit.groupIds.isEmpty())
@@ -637,7 +644,7 @@ QVariantMap TabManager::validateMoveToWorkspace(
             return makeResult(false, QStringLiteral("invalid-anchor"), false, fromJarStr, toJarStr);
     }
 
-    bool crossing = false;
+    bool crossing = fromJar != destJar;
     for (int tid : unit.tabIds) {
         if (auto const* tab = tabById(tid)) {
             SessionJar const tabJar = jarForTab(*tab);
@@ -663,10 +670,10 @@ QVariantMap TabManager::validateMoveToWorkspace(
 QVariantMap TabManager::checkMoveToWorkspace(
     QString const& kind,
     QString const& id,
-    QString const& workspaceId) const
+    QString const& workspaceId, QVariantMap const& options) const
 {
     MoveUnit const unit = collectMoveUnit(kind, id);
-    return validateMoveToWorkspace(unit, workspaceId, {}, /*preflightOnly=*/true);
+    return validateMoveToWorkspace(unit, workspaceId, options, /*preflightOnly=*/true);
 }
 
 QVariantMap TabManager::moveTabToWorkspace(
@@ -1086,6 +1093,15 @@ QVariantMap TabManager::applyWorkspaceMove(
     }
     if (!unitGroupSet.isEmpty() && dest != unit.sourceWorkspaceId) {
         bool archivedChanged = false;
+        if (crossing) {
+            forgetClosedSteps([&](ClosedTabRecord const& rec) { return unitGroupSet.contains(rec.groupId); });
+            archivedChanged = m_archivedTabs.removeIf([&](ArchivedTabEntry const& entry) {
+                if (!unitGroupSet.contains(entry.groupId))
+                    return false;
+                m_lastArchivedIds.removeAll(entry.archiveId);
+                return true;
+            }) > 0;
+        }
         for (auto& arch : m_archivedTabs) {
             if (unitGroupSet.contains(arch.groupId) && arch.workspaceId != dest) {
                 arch.workspaceId = dest;
@@ -1312,10 +1328,15 @@ QVariantList TabManager::moveDestinationsFor(QString const& kind, QString const&
     return result;
 }
 
-bool TabManager::undoLastWorkspaceMove()
+bool TabManager::undoLastWorkspaceMove(bool confirmBoundary)
 {
     if (!m_workspaceMoveUndo.valid)
         return false;
+
+    if (!confirmBoundary && m_workspaceMoveUndo.crossedBoundary) {
+        emit boundaryConfirmationRequested("undo", -1, m_workspaceMoveUndo.sourceWorkspaceId);
+        return false;
+    }
 
     // I-2: Validate source and destination Spaces still exist before mutating anything.
     if (m_workspaceMoveUndo.destWorkspaceId.isEmpty() || !workspaceById(m_workspaceMoveUndo.destWorkspaceId)) {

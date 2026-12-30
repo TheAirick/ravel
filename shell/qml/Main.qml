@@ -5,6 +5,31 @@ import "components"
 Window {
     id: root
 
+    SpaceMoveConfirmCard {
+        id: boundaryCard
+        tabManager: tabManager
+        x: (root.width - width) / 2
+        y: (root.height - height) / 2
+    }
+    Connections {
+        target: tabManager
+        function onWorkspaceMoveUndoChanged() {
+            if (boundaryCard.pendingKind === "undo")
+                boundaryCard.cancelMove()
+        }
+        function onBoundaryConfirmationRequested(operation, tid, destination) {
+            boundaryCard.pendingKind = operation
+            boundaryCard.pendingId = String(tid)
+            boundaryCard.pendingWorkspaceId = destination
+            boundaryCard.sourceSpace = tabManager.workspaceIdForTab(tid)
+            boundaryCard.sourceJar = tabManager.sessionJarForWorkspace(boundaryCard.sourceSpace)
+            boundaryCard.targetJar = tabManager.sessionJarForWorkspace(destination)
+            boundaryCard.destName = operation === "promote" ? qsTr("Essentials") : tabManager.workspaceNameForId(destination)
+            boundaryCard.destSandboxed = tabManager.isWorkspaceSandboxed(destination)
+            boundaryCard.open()
+        }
+    }
+
     property string initialUrl: ""
     property bool startInPeekMode: false
     property string initialPeekUrl: ""

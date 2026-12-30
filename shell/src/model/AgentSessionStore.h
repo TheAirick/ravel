@@ -82,7 +82,7 @@ public:
     static constexpr int kDebounceMs = 1500;
     static constexpr int kRefreshIntervalMs = 5000;
     static constexpr int kLoadDeadlineMs = 8000;
-    static constexpr int kQuitWaitMs = 4000;
+    static constexpr int kQuitWaitMs = 1500;
     static constexpr int kMaxSetAsideFiles = 5;
 
     explicit AgentSessionStore(bool standaloneForTesting, QObject* parent = nullptr);

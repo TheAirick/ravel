@@ -7044,6 +7044,9 @@ void test_workspace_moves_and_session_boundary()
     int const sbToEss = tm.createTabInWorkspace(researchWs, QStringLiteral("https://sb-to-ess.example.com"), false);
     check(tm.tabById(sbToEss)->isLoaded, "RAV-47(13a): sbToEss starts loaded");
     tm.setTabEssential(sbToEss, true);
+    check(!tm.tabById(sbToEss)->isEssential && tm.tabById(sbToEss)->isLoaded, "Private promotion requires confirmation");
+    tm.setTabEssential(sbToEss, true, true);
+    check(tm.tabById(sbToEss)->workspaceId == personalWs, "Private promotion reassigns the Shared Space");
     check(tm.tabById(sbToEss)->isEssential
             && !tm.tabById(sbToEss)->isLoaded
             && !tm.data(tm.index(tm.indexOfTab(sbToEss), 0), Ravel::TabManager::WorkspaceSandboxedRole).toBool(),
@@ -7053,7 +7056,7 @@ void test_workspace_moves_and_session_boundary()
     tm.setTabEssential(essToSb, true);
     tm.switchWorkspace(researchWs);
     check(tm.tabById(essToSb)->isLoaded, "RAV-47(13b): essToSb starts loaded");
-    tm.setTabEssential(essToSb, false);
+    tm.setTabEssential(essToSb, false, true);
     check(!tm.tabById(essToSb)->isEssential
             && tm.tabById(essToSb)->workspaceId == researchWs
             && !tm.tabById(essToSb)->isLoaded,

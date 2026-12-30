@@ -10,6 +10,9 @@ GlassPopup {
 
     property var tabManager: null
     property string pendingKind: ""
+    property string sourceJar: ""
+    property string targetJar: ""
+    property string sourceSpace: ""
     property string pendingId: ""
     property string pendingWorkspaceId: ""
     property var pendingOptions: ({})
@@ -40,6 +43,8 @@ GlassPopup {
         if (!pre.ok)
             return
 
+        sourceJar = pre.fromJar
+        targetJar = pre.toJar
         pendingKind = String(kind)
         pendingId = String(id)
         pendingWorkspaceId = String(wsId)
@@ -137,6 +142,29 @@ GlassPopup {
         var id = pendingId
         var wsId = pendingWorkspaceId
         var opts = pendingOptions ? Object.assign({}, pendingOptions) : {}
+        if (["promote", "demote", "pin", "unpin", "undo"].includes(kind)) {
+            var valid = tabManager.sessionJarForWorkspace(wsId) === targetJar
+                && (kind === "undo" || (tabManager.workspaceIdForTab(Number(id)) === sourceSpace
+                    && tabManager.sessionJarForWorkspace(sourceSpace) === sourceJar
+                    && (kind === "promote" ? tabManager.defaultSharedWorkspaceId() : tabManager.activeWorkspaceId) === wsId))
+            cancelMove()
+            if (!valid)
+                return
+            if (kind === "undo")
+                tabManager.undoLastWorkspaceMove(true)
+            else if (kind === "pin" || kind === "unpin")
+                tabManager.setTabPinned(Number(id), kind === "pin", true)
+            else
+                tabManager.setTabEssential(Number(id), kind === "promote", true)
+            return
+        }
+        delete opts.confirmBoundary
+        var pre = tabManager.checkMoveToWorkspace(kind, id, wsId, opts)
+        if (!pre.ok || pre.fromJar !== sourceJar || pre.toJar !== targetJar
+                || Math.max(1, Number(pre.tabCount || 1)) !== tabCount) {
+            cancelMove()
+            return
+        }
         opts.confirmBoundary = true
         if (unstackBeforeMove)
             opts._unstackBeforeMove = true
@@ -155,6 +183,10 @@ GlassPopup {
     }
 
     readonly property string bodyText: {
+        if (pendingKind === "promote")
+            return qsTr("This tab will use your normal logins and appear in Essentials in all shared Spaces.")
+        if (pendingKind === "undo")
+            return qsTr("Move these tabs back and put their pages away? They will use the logins of their original Space.")
         if (destOwnLogins)
             return qsTr("%1 has its own logins for assistants. Your personal logins stay behind.").arg(destName)
         if (destSandboxed) {

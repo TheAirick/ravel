@@ -1464,11 +1464,9 @@ Item {
             }
         }
 
-        // Global 3-column Essentials grid (§2.5 & §3.1–§3.4); collapses cleanly to 0 height when empty.
-        // RAV-76 / item 4: Essentials are global in Ravel (including across Sandboxed Spaces), so
-        // they stay completely still during Space switches.
         EssentialsGrid {
             id: essentialsGrid
+            visible: sidebar.tabManager && sidebar.tabManager.sessionJarForWorkspace(sidebar.tabManager.activeWorkspaceId) === "shared"
             objectName: "essentialsGrid"
             tabFilter: sidebar.organizerColumn ? sidebar.organizerColumn.filterText : ""
             Layout.fillWidth: true

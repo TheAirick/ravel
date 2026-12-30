@@ -149,6 +149,10 @@ void TabManager::connectConfigSignals()
                 m_lastWorkspaceSandboxed.insert(ws.id, nowSandboxed);
                 if (prevSandboxed != nowSandboxed) {
                     changedSpaces.insert(ws.id);
+                    dismissWorkspaceMoveUndo();
+                    dismissTidyNotice();
+                    forgetArchivedTabsOf([&](QString const& id) { return id == ws.id; });
+                    forgetClosedSteps([&](ClosedTabRecord const& rec) { return rec.workspaceId == ws.id; });
                     if (prevSandboxed && !nowSandboxed)
                         emit workspaceLeftSandbox(ws.id);
                 }
@@ -159,28 +163,29 @@ void TabManager::connectConfigSignals()
                 if (prevAllowAuth && !nowAllowAuth)
                     authRevokedSpaces.insert(ws.id);
             }
+            if (m_peekWebView && changedSpaces.contains(resolvedPeekWorkspaceId())) {
+                m_peekWebView->unloadPageView();
+                emit miniRavelPageMustClose();
+            }
             QList<int> agentStateClearIds;
             for (int i = 0; i < m_tabs.size(); ++i) {
                 int const tabId = m_tabs.at(i).id;
                 QString const wsId = m_tabs.at(i).workspaceId;
                 bool const isEssential = m_tabs.at(i).isEssential;
-                bool const isLoaded = m_tabs.at(i).isLoaded;
-                bool const affectedBySpaceLogins = !isEssential && changedSpaces.contains(wsId);
+                if (isEssential && changedSpaces.contains(wsId) && isWorkspaceSandboxed(wsId)) {
+                    m_tabs[i].workspaceId = defaultSharedWorkspaceId();
+                    if (m_tabs[i].webView)
+                        m_tabs[i].webView->setWorkspaceId(m_tabs.at(i).workspaceId);
+                    emitRowDataChanged(i, { WorkspaceIdRole, WorkspaceProfileKeyRole, WorkspaceSandboxedRole });
+                    continue;
+                }
+                bool const affectedBySpaceLogins = changedSpaces.contains(wsId);
                 bool const wantSandboxed = isTabSandboxedSession(m_tabs.at(i));
                 bool const viewMismatched = m_tabs.at(i).webView && m_tabs.at(i).webView->privateSession() != wantSandboxed;
                 if (affectedBySpaceLogins || viewMismatched) {
-                    if (!isLoaded) {
-                        unloadForSessionBoundary(tabId);
-                        if (auto const* refreshed = tabById(tabId); refreshed && refreshed->webView && refreshed->webView->privateSession() != wantSandboxed)
-                            refreshed->webView->setPrivateSession(wantSandboxed);
-                    } else {
-                        m_tabs[i].discardSnapshot.reset();
-                        if (m_tabs[i].webView) {
-                            m_tabs[i].webView->setPendingDiscardRestore(nullptr, {}, {});
-                            if (m_tabs[i].webView->privateSession() != wantSandboxed)
-                                m_tabs[i].webView->setPrivateSession(wantSandboxed);
-                        }
-                    }
+                    unloadForSessionBoundary(tabId);
+                    if (auto const* refreshed = tabById(tabId); refreshed && refreshed->webView && refreshed->webView->privateSession() != wantSandboxed)
+                        refreshed->webView->setPrivateSession(wantSandboxed);
                     int const rowNow = findIndexById(tabId);
                     if (rowNow >= 0)
                         emitRowDataChanged(rowNow, { WorkspaceSandboxedRole });
@@ -195,6 +200,8 @@ void TabManager::connectConfigSignals()
                 setTabAgentBusy(tid, false);
                 setTabAgentLive(tid, false);
             }
+            if (!changedSpaces.isEmpty())
+                emit structureChanged();
             if (auto const* ws = workspaceById(m_currentWorkspaceId);
                 !ws || !ws->accent.isValid() || ws->accent.alpha() == 0) {
                 emit activeWorkspaceChanged();
@@ -1525,6 +1532,9 @@ bool TabManager::activateTab(int tabId)
 {
     int const targetRow = findIndexById(tabId);
     if (targetRow < 0)
+        return false;
+
+    if (m_tabs.at(targetRow).isEssential && jarFor(m_currentWorkspaceId, false) != jarForTab(m_tabs.at(targetRow)))
         return false;
 
     // RAV-192: showing a tab whose page is in Mini Ravel brings the page back. The row returns to the

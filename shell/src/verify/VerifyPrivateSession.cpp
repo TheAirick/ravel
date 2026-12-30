@@ -138,22 +138,21 @@ bool runVerifyPrivateSession(VerifyContext& ctx)
                 // 2. Held only while needed, and upstream destroys it once released (no view used it yet).
                 config->setSpaceLoginsMode(autoId, QStringLiteral("sandboxed"));
                 applyConfig();
-                bool const heldWhenSandboxed = waitUntil([&]() { return privateSessionKeeper.isHolding(); }, 2000)
-                    && Ravel::PrivateSessionKeeper::privateSessionExists();
+                bool const emptySandboxReleased = !privateSessionKeeper.isHolding();
                 config->setSpaceLoginsMode(autoId, QStringLiteral("shared"));
                 applyConfig();
                 bool const releasedWhenShared = waitUntil([&]() { return !privateSessionKeeper.isHolding(); }, 2000)
                     && !Ravel::PrivateSessionKeeper::privateSessionExists();
                 config->setSpaceLoginsMode(autoId, QStringLiteral("sandboxed"));
                 applyConfig();
-                bool const heldAgain = waitUntil([&]() { return privateSessionKeeper.isHolding(); }, 2000);
+                bool const emptyAgainReleased = !privateSessionKeeper.isHolding();
                 // Automation Space turned off: it no longer counts, so nothing is held.
                 config->setAutomationSpaceEnabled(false);
                 applyConfig();
                 bool const releasedWhenAutoSpaceOff = waitUntil([&]() { return !privateSessionKeeper.isHolding(); }, 2000);
                 config->setAutomationSpaceEnabled(true);
                 applyConfig();
-                bool const heldWhenAutoSpaceOn = waitUntil([&]() { return privateSessionKeeper.isHolding(); }, 2000);
+                bool const emptyAutomationReleased = !privateSessionKeeper.isHolding();
                 // Automation off: a Sandboxed user Space with no tabs needs nothing; one of its tabs does.
                 config->setAutomationEnabled(false);
                 applyConfig();
@@ -173,12 +172,12 @@ bool runVerifyPrivateSession(VerifyContext& ctx)
                 config->setAutomationEnabled(true);
                 applyConfig();
                 bool const onHeld = waitUntil([&]() { return privateSessionKeeper.isHolding(); }, 2000);
-                bool const step2Ok = heldWhenSandboxed && releasedWhenShared && heldAgain && releasedWhenAutoSpaceOff
-                    && heldWhenAutoSpaceOn && offNoTabsReleased && offWithTabHeld && offTabClosedReleased && onHeld;
+                bool const step2Ok = emptySandboxReleased && releasedWhenShared && emptyAgainReleased && releasedWhenAutoSpaceOff
+                    && emptyAutomationReleased && offNoTabsReleased && offWithTabHeld && offTabClosedReleased && onHeld;
                 reportStep(QStringLiteral("2.held-only-while-needed"), step2Ok,
                     QStringLiteral("sandboxed=%1 sharedReleased=%2 again=%3 autoSpaceOff=%4 autoSpaceOn=%5 automationOffNoTabs=%6 automationOffWithTab=%7 tabClosed=%8 automationOn=%9")
-                        .arg(yesNo(heldWhenSandboxed), yesNo(releasedWhenShared), yesNo(heldAgain), yesNo(releasedWhenAutoSpaceOff),
-                            yesNo(heldWhenAutoSpaceOn), yesNo(offNoTabsReleased), yesNo(offWithTabHeld), yesNo(offTabClosedReleased), yesNo(onHeld)));
+                        .arg(yesNo(emptySandboxReleased), yesNo(releasedWhenShared), yesNo(emptyAgainReleased), yesNo(releasedWhenAutoSpaceOff),
+                            yesNo(emptyAutomationReleased), yesNo(offNoTabsReleased), yesNo(offWithTabHeld), yesNo(offTabClosedReleased), yesNo(onHeld)));
 
                 // 3. Sign in by fixture in a Sandboxed (Automation Space) tab, unload every Sandboxed tab,
                 //    then read --auth: the login cookie is still sent. RAV-130: AgentSessionStore owns the

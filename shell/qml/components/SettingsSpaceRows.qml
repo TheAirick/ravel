@@ -198,7 +198,7 @@ Item {
             id: loginRow
             objectName: "settingsRow_space_logins_" + spaceCard.workspaceId
             showHelpInSearch: true
-            visible: spaceCard.spaceAccessActive
+            visible: !spaceCard.isAutomation || spaceCard.spaceAccessActive
             title: qsTr("Logins")
             subtitle: [loginsText, spaceCard.isAutomation ? AgentSessionStore.changeLoginsText : ""].filter(t => t.length > 0).join(" ")
             subtitleInFull: spaceCard.isAutomation && AgentSessionStore.changeLoginsText.length > 0
@@ -210,7 +210,7 @@ Item {
                 ? AgentSessionStore.ownLoginsText(spaceCard.effectiveLoginsValue, AgentSessionStore.state)
                 : (spaceCard.effectiveLoginsValue === "off"
                     ? qsTr("Off: agents never see pages where you're signed in. Pick Sandboxed to let agents browse signed out here.")
-                    : qsTr("Isolated temporary session \u2014 no saved logins or cookies."))
+                    : qsTr("Temporary logins shared with other Sandboxed Spaces."))
             infoTip: spaceCard.isAutomation
                 ? qsTr("Its own, kept: agents have accounts of their own here and stay signed in between restarts; their logins are saved encrypted on this computer. To sign one in, open its tab in this Space and sign in there. Agents can read every tab in this Space, also the ones you open. Private: the same, but wiped when Ravel closes. Share saved logins: agents use your logins, only on Allowed websites. Your Essentials are never accessible to agents.")
                 : qsTr("Off: agents cannot read, screenshot, or interact with tabs that have your logins. Sandboxed gives this Space a separate, temporary set of logins, which agents in the Automation Space use too. Share saved logins allows your logins only on Allowed websites. Your Essentials are never accessible to agents.")
@@ -222,7 +222,7 @@ Item {
             onCaptionActionClicked: spaceCard.host.triggerClearSandbox()
             stacked: spaceCard.host.stacked || width < 600
             maxControlWidth: 420
-            rowEnabled: spaceCard.spaceInteractive && spaceCard.spaceAccessActive
+            rowEnabled: spaceCard.host.controlsEnabled && (!spaceCard.isAutomation || spaceCard.spaceInteractive)
 
             SettingsSegmented {
                 objectName: "settingsControl_space_logins_" + spaceCard.workspaceId
@@ -233,6 +233,9 @@ Item {
                     { value: "own", label: qsTr("Its own, kept") },
                     { value: "sandboxed", label: qsTr("Private") },
                     { value: "shared", label: qsTr("Share saved logins") }
+                ] : !spaceCard.spaceInteractive || !spaceCard.spaceAccessActive ? [
+                    { value: "off", label: qsTr("Normal browsing") },
+                    { value: "sandboxed", label: qsTr("Sandboxed") }
                 ] : [
                     { value: "off", label: qsTr("Off") },
                     { value: "sandboxed", label: qsTr("Sandboxed (no logins)") },
@@ -245,8 +248,8 @@ Item {
         }
 
         Item {
-            enabled: spaceCard.spaceInteractive
-            visible: spaceCard.spaceAccessActive && spaceCard.pendingLogins.length > 0
+            enabled: spaceCard.host.controlsEnabled
+            visible: spaceCard.pendingLogins.length > 0
             width: parent ? parent.width : 0
             implicitHeight: visible ? loginsReloadBanner.implicitHeight + 12 : 0
             height: implicitHeight
@@ -263,11 +266,11 @@ Item {
                 readonly property bool deletesKept: spaceCard.pendingLogins === "sandboxed" && spaceCard.effectiveLoginsValue === "own"
                 text: deletesKept
                     ? qsTr("This deletes the agents' saved logins now. They stay signed in until Ravel closes.")
-                    : qsTr("This reloads %1 %2 in %3.")
+                    : qsTr("This puts away %1 %2 in %3.")
                         .arg(spaceCard.tabCount)
                         .arg(spaceCard.tabCount === 1 ? qsTr("tab") : qsTr("tabs"))
                         .arg(spaceCard.name)
-                actionLabel: deletesKept ? qsTr("Delete & switch") : qsTr("Reload & switch")
+                actionLabel: deletesKept ? qsTr("Delete & switch") : qsTr("Switch logins")
                 secondaryActionLabel: qsTr("Cancel")
                 onActionClicked: {
                     var targetMode = spaceCard.pendingLogins

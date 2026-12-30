@@ -301,6 +301,7 @@ int TabManager::closeMiniRavels(QList<int> const& tabIds)
             rec.faviconSource = m_peekWebView->faviconSource();
             rec.workspaceId = resolvedPeekWorkspaceId();
             rec.sandboxed = isPeekViewPrivate();
+            rec.sessionJar = sessionJarForWorkspace(rec.workspaceId);
             rec.closedAtMs = QDateTime::currentMSecsSinceEpoch();
             rec.miniRavelLink = rec.wasLoaded = true;
             ClosedTabsStep step;
@@ -352,7 +353,7 @@ QList<int> TabManager::undoCloseMiniRavels(int batch)
     emit closedTabsChanged();
     QList<int> hadPage;
     for (auto const& rec : records) {
-        if (!workspaceById(rec.workspaceId) || isWorkspaceSandboxed(rec.workspaceId) != rec.sandboxed)
+        if (!workspaceById(rec.workspaceId) || isWorkspaceSandboxed(rec.workspaceId) != rec.sandboxed || rec.sessionJar != sessionJarForWorkspace(rec.workspaceId))
             continue;
         CreateTabOptions opts;
         opts.url = rec.miniRavelUndoUrl;

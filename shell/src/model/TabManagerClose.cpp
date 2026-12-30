@@ -1297,6 +1297,7 @@ std::optional<TabManager::ClosedTabRecord> TabManager::closedRecordForTab(int ta
     // RAV-42 §1.2 & RAV-67 & RAV-146: Closed agent tabs can be reopened too. One that ran with
     // separate logins is marked, so it is never listed and only reopens in a Space with those logins.
     rec.sandboxed = isTabSandboxedSession(closing);
+    rec.sessionJar = sessionJarForWorkspace(closing.workspaceId);
     rec.index = row;
     rec.closedAtMs = QDateTime::currentMSecsSinceEpoch();
     rec.miniRavelLink = closing.miniRavelLink;
@@ -1474,6 +1475,12 @@ int TabManager::reopenClosedStepAtIndex(int closedIdx)
     bool const fromStartPage = (m_activeTabId < 0
         && (m_startPageState == QLatin1String("resting") || m_startPageState == QLatin1String("draft")));
 
+    // Validate the whole batch before taking it or creating any folders or tabs.
+    for (auto const& rec : m_closedTabs.at(closedIdx).tabs) {
+        auto const target = workspaceById(rec.workspaceId) ? rec.workspaceId : m_currentWorkspaceId;
+        if (rec.sessionJar != sessionJarForWorkspace(target) || rec.sessionJar != sessionJarForWorkspace(m_currentWorkspaceId))
+            return -1;
+    }
     ClosedTabsStep const step = m_closedTabs.takeAt(closedIdx);
     ++m_closedTabsRevision;
     emit closedTabsChanged();
@@ -1774,6 +1781,8 @@ int TabManager::reopenClosedTogether(ClosedTabsStep const& step)
 int TabManager::reopenClosedTab(ClosedTabRecord const& rec)
 {
     QString targetWorkspace = workspaceById(rec.workspaceId) ? rec.workspaceId : m_currentWorkspaceId;
+    if (rec.sessionJar != sessionJarForWorkspace(targetWorkspace))
+        return -1;
     if (targetWorkspace.isEmpty())
         targetWorkspace = QStringLiteral("default");
 

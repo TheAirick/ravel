@@ -81,6 +81,7 @@ struct ArchivedTabEntry {
     // RAV-57: archived from a Sandboxed Space. Kept with the entry (and in session.json) so it
     // stays hidden from palette.sock even if its Space later goes away or changes.
     bool sandboxed { false };
+    QString sessionJar { QStringLiteral("shared") };
 };
 
 struct TabGroupEntry {
@@ -446,7 +447,7 @@ public:
     Q_INVOKABLE bool isActiveContextSandboxed() const;
     Q_INVOKABLE QString workspaceIdForTab(int tabId) const;
     Q_INVOKABLE bool switchOnMiddleClick(int sourceTabId) const;
-    QString defaultSharedWorkspaceId() const;
+    Q_INVOKABLE QString defaultSharedWorkspaceId() const;
     bool isTabSandboxedSession(TabEntry const& tab) const;
     Q_INVOKABLE bool hasAnySandboxedSpace() const;
     // Someone asked to clear the Sandboxed logins: replaceSandboxLogins(), and the tabs archived in
@@ -460,7 +461,7 @@ public:
     bool isStructureChangeActiveTabOnly() const { return m_structureChangeActiveTabOnly; }
 
     // Session-jar boundary helpers (RAV-47 §2.1)
-    enum class SessionJar { Shared, Sandbox };
+    enum class SessionJar { Shared, PrivateSandbox, AutomationOwn };
     Q_INVOKABLE QString sessionJarForWorkspace(QString const& workspaceId) const;
     SessionJar jarFor(QString const& workspaceId, bool essential) const;
     SessionJar jarForTab(TabEntry const& t) const;
@@ -710,7 +711,7 @@ public:
         std::function<QString(QClipboard::Mode)> const& reader);
 #endif
 
-    Q_INVOKABLE void setTabPinned(int tabId, bool pinned);
+    Q_INVOKABLE void setTabPinned(int tabId, bool pinned, bool confirmBoundary = false);
     Q_INVOKABLE void setTabGroup(int tabId, QString const& groupId);
     Q_INVOKABLE void setTabLoaded(int tabId, bool loaded);
     Q_INVOKABLE bool unloadTab(int tabId);
@@ -807,7 +808,7 @@ public:
     }
 
     // Essentials & Stacks (§2.5, §3.1–§3.6)
-    Q_INVOKABLE void setTabEssential(int tabId, bool essential);
+    Q_INVOKABLE void setTabEssential(int tabId, bool essential, bool confirmBoundary = false);
     Q_INVOKABLE bool promoteTabToEssentialAt(int tabId, int targetSlotIndex);
     Q_INVOKABLE QString stackTabs(int targetTabId, int draggedTabId);
     Q_INVOKABLE bool unstackTab(int tabId);
@@ -828,7 +829,7 @@ public:
     Q_INVOKABLE bool reorderStackRelative(QString const& draggedStackId, int targetTabId, bool insertAfter);
 
     // Spaces: moving tabs & folders (RAV-47 §2.2)
-    Q_INVOKABLE QVariantMap checkMoveToWorkspace(QString const& kind, QString const& id, QString const& workspaceId) const;
+    Q_INVOKABLE QVariantMap checkMoveToWorkspace(QString const& kind, QString const& id, QString const& workspaceId, QVariantMap const& options = {}) const;
     Q_INVOKABLE QVariantMap moveTabToWorkspace(int tabId, QString const& workspaceId, QVariantMap const& options = {});
     Q_INVOKABLE QVariantMap moveStackToWorkspace(QString const& stackId, QString const& workspaceId, QVariantMap const& options = {});
     Q_INVOKABLE QVariantMap moveSplitGroupToWorkspace(QString const& splitGroupId, QString const& workspaceId, QVariantMap const& options = {});
@@ -836,7 +837,7 @@ public:
     Q_INVOKABLE bool openTabInSpace(int tabId);
     Q_INVOKABLE bool openStackInSpace(QString const& stackId);
     Q_INVOKABLE QVariantList moveDestinationsFor(QString const& kind, QString const& id) const;
-    Q_INVOKABLE bool undoLastWorkspaceMove();
+    Q_INVOKABLE bool undoLastWorkspaceMove(bool confirmBoundary = false);
     Q_INVOKABLE void dismissWorkspaceMoveUndo();
     bool hasWorkspaceMoveUndo() const { return m_workspaceMoveUndo.valid; }
     QString lastWorkspaceMoveKind() const { return m_lastWorkspaceMoveKind; }
@@ -1156,6 +1157,7 @@ signals:
     void workspaceMoveUndoChanged();
     void sessionBoundaryUnloaded(int tabId, bool fromSandboxed);
     // RAV-54: Clear Sandbox replaced the private session; PrivateSessionKeeper drops the old one.
+    void boundaryConfirmationRequested(QString const& operation, int tabId, QString const& destination);
     void privateSessionReset();
     // RAV-130: a settings change arrived and no tab has moved to its new session yet.
     void loginsPolicyAboutToApply();
@@ -1463,6 +1465,7 @@ private:
         bool isPinned { false };
         bool isEssential { false };
         bool sandboxed { false };
+        QString sessionJar { QStringLiteral("shared") };
         int index { -1 };
         qint64 closedAtMs { 0 };
         // RAV-305: which closeMiniRavels() closed it (0 = none), and whether it was an awake link there.

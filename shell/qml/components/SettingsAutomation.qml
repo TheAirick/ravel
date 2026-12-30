@@ -88,11 +88,10 @@ SettingsAutomationRows {
         }
     }
 
-    // ---- Per-Space Access Controls (collapsed cleanly when master automation is Off) ----
+    // Space logins remain available when automation is off.
     Column {
         id: perSpaceList
         objectName: "settingsAutomationPerSpaceList"
-        visible: RavelConfig.automationEnabled
         width: parent.width
         spacing: Math.max(12, Theme.settingsGroupGap - 8)
 
