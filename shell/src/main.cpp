@@ -1861,7 +1861,11 @@ int main(int argc, char* argv[])
         }
         engine.setInitialProperties(initialProps);
 
-        Ravel::ChromeResolver::instance()->setQmlEngine(&engine);
+        auto* chrome = Ravel::ChromeResolver::instance();
+        chrome->setAllowCustomQml(config->allowCustomQml());
+        QObject::connect(config, &Ravel::RavelConfig::configChanged, chrome,
+            [chrome, config] { chrome->setAllowCustomQml(config->allowCustomQml()); });
+        chrome->setQmlEngine(&engine);
         engine.loadFromModule(QStringLiteral("Ravel.Shell"), QStringLiteral("Main"));
 
         if (engine.rootObjects().isEmpty()) {

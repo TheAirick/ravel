@@ -1798,6 +1798,8 @@ void test_chrome_resolver()
     int const slotGenBefore = resolver.slotGeneration(QStringLiteral("UrlPill"));
     int const canvasGenBefore = resolver.slotGeneration(QStringLiteral("WebCanvasFrame"));
     resolver.reload();
+    check(!resolver.hasValidOverride("UrlPill"), "Approved chrome still requires explicit opt-in");
+    resolver.setAllowCustomQml(true);
 
     QUrl const validResolved = resolver.resolveComponent(QStringLiteral("UrlPill"));
     check(validResolved == QUrl("qrc:/ravel-chrome/override/UrlPill.qml")

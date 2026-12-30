@@ -362,6 +362,7 @@ public:
     static bool isExternalPaletteProvider(QString const& provider);
     static bool isValidCredentialsProvider(QString const& provider);
 
+    bool allowCustomQml() const { return m_state.allowCustomQml; }
     QString chromeMode() const { return m_state.chromeMode; }
     Q_INVOKABLE void setChromeMode(QString const& mode);
     bool zeroChromeCommandBar() const { return m_state.zeroChromeCommandBar; }
@@ -752,27 +753,7 @@ signals:
     void configSaved();
 
 private:
-    struct ConfigState {
-        QString chromeMode { QStringLiteral("sidebar") };
-        bool zeroChromeCommandBar { true };
-        QString density { QStringLiteral("default") };
-        QString themeMode { QStringLiteral("system") };
-        bool themeModeExplicitInConfig { false };
-        QString themeAccent { QStringLiteral("system") };
-        bool themeAccentExplicitInConfig { false };
-        std::optional<double> themeGlassOpacity;
-        QString themeGlassTint;
-        bool themeGlassTintExplicitInConfig { false };
-        QString themeFontFamily;
-        QString themeInclude;
-
-        QString appIcon { QStringLiteral("carbon") };
-        bool appIconDesktop { true };
-
-        bool darkMode { true };
-        QString glassMode { QStringLiteral("auto") };
-        bool glassAvailable { false };
-
+    struct ThemePalette {
         // Theme colors (defaults populated per darkMode, overridden by theme.toml / [theme])
         QColor glassColor { QStringLiteral("#1E1D22") };
         qreal glassOpacity { 0.78 };
@@ -797,6 +778,29 @@ private:
         bool hasCustomDanger { false };
         bool hasCustomWorkspaceTintAlpha { false };
         bool hasCustomFontFamily { false };
+    };
+
+    struct ConfigState : ThemePalette {
+        bool allowCustomQml { false };
+        QString chromeMode { QStringLiteral("sidebar") };
+        bool zeroChromeCommandBar { true };
+        QString density { QStringLiteral("default") };
+        QString themeMode { QStringLiteral("system") };
+        bool themeModeExplicitInConfig { false };
+        QString themeAccent { QStringLiteral("system") };
+        bool themeAccentExplicitInConfig { false };
+        std::optional<double> themeGlassOpacity;
+        QString themeGlassTint;
+        bool themeGlassTintExplicitInConfig { false };
+        QString themeFontFamily;
+        QString themeInclude;
+
+        QString appIcon { QStringLiteral("carbon") };
+        bool appIconDesktop { true };
+
+        bool darkMode { true };
+        QString glassMode { QStringLiteral("auto") };
+        bool glassAvailable { false };
 
         int sidebarWidth { 308 };
         bool sidebarWidthExplicit { false };
@@ -839,7 +843,7 @@ private:
         QString lifecycleTodaySleep;
         QString lifecycleTodayUnloadAfter;
 
-        bool paletteEnabled { true };
+        bool paletteEnabled { false };
         QString paletteProvider { QStringLiteral("builtin") };
         bool paletteDisableBuiltinWhenExternal { true };
         QString paletteShortcut { QStringLiteral("Ctrl+K") };

@@ -79,6 +79,14 @@ ChromeResolver::ChromeResolver(bool autoWatch, QObject* parent)
     updateWatchers();
 }
 
+void ChromeResolver::setAllowCustomQml(bool allow)
+{
+    if (m_allowCustomQml == allow)
+        return;
+    m_allowCustomQml = allow;
+    reload();
+}
+
 ChromeResolver* ChromeResolver::instance()
 {
     static ChromeResolver* s_instance = new ChromeResolver(true);
@@ -179,6 +187,8 @@ QString ChromeResolver::overridePathForSlot(QString const& slotName) const
 
 QByteArray ChromeResolver::readSlotFingerprint(QString const& slotName) const
 {
+    if (!m_allowCustomQml)
+        return {};
     QString const path = overridePathForSlot(slotName);
     if (path.isEmpty())
         return {};
@@ -197,6 +207,8 @@ QUrl ChromeResolver::resolveComponent(QString const& slotName)
     if (auto it = m_cache.constFind(slotName); it != m_cache.constEnd())
         return it->url;
     QUrl const builtinUrl = builtinUrlForSlot(slotName);
+    if (!m_allowCustomQml)
+        return builtinUrl;
     QString const overridePath = overridePathForSlot(slotName);
     auto const read = LocalTrustStore::read(overridePath, 256 * 1024, m_overrideDir);
     if (read.status != ReadFileStatus::Ok || !LocalTrustStore::check("chrome_qml", slotName, overridePath,
@@ -297,6 +309,11 @@ void ChromeResolver::updateWatchers()
     if (!m_watchEnabled || m_overrideDir.isEmpty())
         return;
 
+    if (!m_allowCustomQml) {
+        if (!QDir(m_overrideDir).entryList({ "*.qml" }, QDir::Files).isEmpty())
+            std::cerr << "ravel-shell: Custom browser controls are turned off. Using built-in controls.\n";
+        return;
+    }
     QFileInfo const store(LocalTrustStore::path());
     if (store.isFile() && !store.isSymLink())
         m_watcher.addPath(store.absoluteFilePath());

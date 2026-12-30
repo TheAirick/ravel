@@ -291,7 +291,7 @@ QString renderInline(QStringList const& lines, Value const* table, QStringList c
             + (rel.size() == 1 ? literal : renderInline(lines, nullptr, rel.mid(1), op, literal)));
     }
     if (parts.isEmpty())
-        return table ? QStringLiteral("{}") : QString();
+        return op == InlineOp::Remove ? QString() : QStringLiteral("{}");
     return QStringLiteral("{ ") + parts.join(QStringLiteral(", ")) + QStringLiteral(" }");
 }
 
@@ -340,6 +340,12 @@ EditResult applyOne(QStringList& lines, Value const& root, QStringList const& se
         }
         QString const rendered = renderInline(lines, inl, rel, remove ? InlineOp::Remove : InlineOp::Set, formatLiteral(val));
         QString const current = sliceText(lines, Pos { inl->line, inl->column }, Pos { inl->endLine, inl->endColumn });
+        if (remove && rendered.isEmpty()) {
+            if (!ownsItsLines(lines, *inl, nullptr, nullptr))
+                return EditResult::Unchanged;
+            lines.remove(inl->keyLine - 1, inl->endLine - inl->keyLine + 1);
+            return EditResult::Done;
+        }
         if (rendered == current)
             return EditResult::Unchanged;
         replaceRange(lines, Pos { inl->line, inl->column }, Pos { inl->endLine, inl->endColumn }, rendered);

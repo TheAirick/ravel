@@ -1,5 +1,6 @@
 #include "config/PrivateFolders.h"
 #include <QRegularExpression>
+#include <QKeySequence>
 #include "config/RavelConfig.h"
 
 #include "config/RavelConfigInternal.h"
@@ -28,7 +29,9 @@ constexpr int kMaxTotalThemeIncludes = 16;
 bool unsafeShortcut(QString const& value)
 {
     static QRegularExpression const reserved("^(esc(ape)?|return|enter|space|tab|f11)$", QRegularExpression::CaseInsensitiveOption);
-    return TomlLite::hasAsciiControlChars(value) || reserved.match(value.trimmed()).hasMatch();
+    auto const sequence = QKeySequence::fromString(value.trimmed(), QKeySequence::PortableText);
+    return TomlLite::hasAsciiControlChars(value) || reserved.match(value.trimmed()).hasMatch()
+        || sequence.count() != 1 || sequence[0].key() == Qt::Key_unknown;
 }
 
 bool unsafeFont(QString const& family)
@@ -39,9 +42,9 @@ bool unsafeFont(QString const& family)
 
 bool allowedThemePath(QString const& path)
 {
-    auto const cache = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation);
+    auto const cache = QDir::homePath() + "/.cache";
     QStringList const roots { QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation),
-        cache + "/wal", cache + "/matugen", "/nix/store" };
+        QDir::homePath() + "/.config", cache + "/wal", cache + "/matugen", "/nix/store" };
     auto const parent = QFileInfo(nearestExistingFolder(QFileInfo(path).absolutePath())).canonicalFilePath();
     auto const target = QFileInfo(path).canonicalFilePath();
     auto allowed = [&](QString const& location) {
@@ -51,7 +54,8 @@ bool allowedThemePath(QString const& path)
         }
         return false;
     };
-    return allowed(QDir::cleanPath(path)) && allowed(parent) && (target.isEmpty() || allowed(target));
+    return !path.split('/').contains("..") && allowed(QDir::cleanPath(path)) && allowed(parent)
+        && (target.isEmpty() ? !QFileInfo(path).isSymLink() : allowed(target) && QFileInfo(target).isFile());
 }
 
 // The top-level sections of config.toml, in the same order as Rust's KNOWN_SECTION_FIELDS
@@ -277,7 +281,10 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
             }
 
             if (section == QStringLiteral("chrome")) {
-                if (key == QStringLiteral("mode")) {
+                if (key == "allow_custom_qml") {
+                    if (!parse_toml_bool(rawValue, target.allowCustomQml))
+                        fail(QStringLiteral("chrome.allow_custom_qml must be a boolean"));
+                } else if (key == QStringLiteral("mode")) {
                     QString const v = unquote_toml_string(rawValue);
                     if (v == QStringLiteral("sidebar") || v == QStringLiteral("none")
                         || v == QStringLiteral("compact") || v == QStringLiteral("top-bar")) {
@@ -1009,7 +1016,7 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                     keyField = &target.workspaceNextKey;
                 if (keyField || key == QStringLiteral("workspace_n")) {
                     QString v;
-                    if (!parse_quoted_toml_string(rawValue, v) || unsafeShortcut(v))
+                    if (!parse_quoted_toml_string(rawValue, v) || unsafeShortcut(key == "workspace_n" ? QString(v).replace("{n}", "1") : v))
                         fail(QStringLiteral("keys.%1 must be a string").arg(key));
                     else if (keyField && !v.trimmed().isEmpty())
                         *keyField = v.trimmed();
@@ -1400,7 +1407,7 @@ bool RavelConfig::loadThemeFile(ConfigState& target, QString const& path, int in
 {
     QFileInfo const info(path);
     QString const canonical = info.exists() ? info.canonicalFilePath() : info.absoluteFilePath();
-    if (includeDepth > 0 && (!allowedThemePath(path) || includeDepth > kMaxThemeIncludeDepth || includes.size() >= kMaxTotalThemeIncludes)) {
+    if (includeDepth > 0 && (!allowedThemePath(path) || !allowedThemePath(canonical) || includeDepth > kMaxThemeIncludeDepth || includes.size() >= kMaxTotalThemeIncludes)) {
         errorOut = QStringLiteral("Theme include is outside the allowed folders or exceeds the limit.");
         return false;
     }

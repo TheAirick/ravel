@@ -523,6 +523,7 @@ bool runVerifyPalette(VerifyContext& ctx)
                     }
                 };
 
+                config->setPaletteEnabled(true);
                 if (!tabMgr || !paletteObj || !provider || !paletteServer.isListening()) {
                     reportStep(QStringLiteral("bootstrap"), false, QStringLiteral("missing tabManager/commandPalette/paletteServer"));
                     QCoreApplication::exit(1);

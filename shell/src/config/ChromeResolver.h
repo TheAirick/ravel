@@ -32,6 +32,7 @@ public:
     explicit ChromeResolver(bool autoWatch, QObject* parent = nullptr);
     ~ChromeResolver() override = default;
 
+    void setAllowCustomQml(bool);
     static ChromeResolver* instance();
     static ChromeResolver* create(QQmlEngine* qmlEngine, QJSEngine* jsEngine);
 
@@ -70,6 +71,7 @@ private:
     QPointer<QQmlEngine> m_engine;
     QString m_overrideDir;
     QUrl m_builtinBaseUrl { QStringLiteral("qrc:/qt/qml/Ravel/Shell/components/") };
+    bool m_allowCustomQml { false };
     bool m_watchEnabled { false };
     QFileSystemWatcher m_watcher;
     QTimer m_debounceTimer;

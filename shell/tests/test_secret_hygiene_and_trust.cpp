@@ -162,6 +162,7 @@ void trust(QString const& base)
 
     QQmlEngine engine;
     ChromeResolver resolver(false);
+    resolver.setAllowCustomQml(true);
     resolver.setQmlEngine(&engine);
     resolver.setOverrideDirForTesting(base, false);
     auto const slot = base + "/Sidebar.qml";

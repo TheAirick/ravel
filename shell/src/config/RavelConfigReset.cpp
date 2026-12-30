@@ -219,7 +219,7 @@ bool RavelConfig::resetKeyInState(ConfigState& s, QString const& section, QStrin
     }
     if (section == QStringLiteral("palette")) {
         if (key == QStringLiteral("enabled")) {
-            s.paletteEnabled = true;
+            s.paletteEnabled = false;
             return true;
         }
         if (key == QStringLiteral("provider")) {
@@ -313,6 +313,8 @@ bool RavelConfig::resetKeyInState(ConfigState& s, QString const& section, QStrin
         }
         return false;
     }
+    if (section == "peek.sites")
+        return s.peekSiteOverrides.remove(key) > 0;
     if (section == QStringLiteral("peek")) {
         if (key == QStringLiteral("enabled")) {
             s.peekEnabled = true;
@@ -636,6 +638,8 @@ void RavelConfig::resetCategory(QString const& category)
         keys.append({ QStringLiteral("scrolling"), QStringLiteral("smooth") });
         keys += paletteKeys();
         keys += miniRavelKeys();
+        for (auto const& host : m_state.peekSiteOverrides.keys())
+            keys.append({ QStringLiteral("peek.sites"), host });
     } else if (category == QStringLiteral("scrolling")) {
         keys = {
             { QStringLiteral("scrolling"), QStringLiteral("smooth") },

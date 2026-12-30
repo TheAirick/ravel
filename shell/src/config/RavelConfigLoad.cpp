@@ -260,8 +260,9 @@ bool RavelConfig::loadFromTomlStrings(QString const& configToml, QString const& 
         QSet<QString> visited;
         QStringList includes;
         QString themeErr;
+        auto const configOnly = candidate;
         if (!applyThemeToml(candidate, themeToml, QString(), 0, visited, includes, themeErr)) {
-            candidate = ConfigState {};
+            candidate = configOnly;
             m_lastConfigValid = false;
             m_lastThemeError = themeErr;
             m_lastConfigError = themeErr;
@@ -317,6 +318,12 @@ void RavelConfig::reloadInternal(bool preservePreviousOnError, bool allowDigestS
 
     if (!m_configPath.isEmpty()) {
         ReadFileResult const cfgRead = readConfig(m_configPath);
+        if (!m_sessionOverrides.isEmpty() && m_appliedDigests.contains(m_configPath)
+            && (cfgRead.status == ReadFileStatus::NotFound
+                || (cfgRead.status == ReadFileStatus::Ok && sha256_bytes(cfgRead.rawBytes) != m_appliedDigests.value(m_configPath)))) {
+            m_sessionOverrides.clear();
+            overlay = m_pendingEdits;
+        }
         if (cfgRead.status == ReadFileStatus::Ok) {
             // Validate raw disk config first so invalid files keep configEditable == false.
             if (!Toml::isValidUtf8(cfgRead.rawBytes)) {
@@ -395,52 +402,36 @@ void RavelConfig::reloadInternal(bool preservePreviousOnError, bool allowDigestS
             m_lastThemeError = err;
             refreshPersistenceStateFromDisk();
         }
-        if (preservePreviousOnError) {
-            // RAV-57 M1: a config that breaks while Ravel runs keeps the last good *looks* (theme,
-            // sidebar, tabs, ...) so the window doesn't jump, but automation fails closed: the
-            // agent bridge turns off, exactly as `ravel status` / raveld see a broken file. When
-            // only theme.toml broke, config.toml itself read fine, so its automation settings apply.
-            bool const prevAutomation = m_state.automationEnabled;
-            if (!configFileValid) {
-                candidate = ConfigState {};
-                for (auto it = m_state.automationSpaces.cbegin(); it != m_state.automationSpaces.cend(); ++it) {
-                    if (it->logins == "sandboxed")
-                        candidate.automationSpaces[it.key()].logins = "sandboxed";
-                }
-            }
-            m_state.automationEnabled = candidate.automationEnabled;
-            m_state.automationSpaceEnabled = candidate.automationSpaceEnabled;
-            m_state.automationDefaultTrust = candidate.automationDefaultTrust;
-            m_state.automationAllowAgentAuth = candidate.automationAllowAgentAuth;
-            m_state.automationUploadFolders = candidate.automationUploadFolders;
-            m_state.automationSpaces = candidate.automationSpaces;
-            m_state.fallbackBrowser = candidate.fallbackBrowser;
-            m_state.fallbackAutoRedirect = candidate.fallbackAutoRedirect;
-            m_state.rulesEditor = candidate.rulesEditor;
+        if (preservePreviousOnError && !configFileValid) {
+            // Preserve Space isolation and other settings, but revoke automation
+            // and external code until the file can be validated again.
+            m_state.automationEnabled = false;
+            m_state.allowCustomQml = false;
+            m_state.fallbackBrowser = "auto";
+            m_state.fallbackAutoRedirect = false;
+            m_state.rulesEditor.clear();
             ++m_automationRevision;
-            std::cerr << "ravel-shell: invalid " << failedFileLabel.toStdString()
-                      << " (" << err.toStdString() << "); keeping previous settings"
-                      << (!configFileValid && prevAutomation ? ", automation is off until it is fixed" : "") << "\n";
             updateFileWatchers();
             emit configChanged();
             emit persistenceStateChanged();
-            emit configReloadWarning(!configFileValid && prevAutomation
-                    ? QStringLiteral("%1 error \u2014 keeping previous settings; automation is off until it is fixed (%2)")
-                          .arg(failedFileLabel, err)
-                    : QStringLiteral("%1 error \u2014 keeping previous settings (%2)").arg(failedFileLabel, err));
+            emit configReloadWarning(tr("Keeping previous settings. Automation is off until the settings file is fixed (%1)").arg(err));
             return;
         }
-        std::cerr << "ravel-shell: invalid " << failedFileLabel.toStdString()
-                  << " (" << err.toStdString() << "); using safe defaults\n";
-        if (!configFileValid)
+        if (!configFileValid) {
             candidate = ConfigState {};
-        collectedIncludes.clear();
-        resolvedThemePath.clear();
+        } else {
+            if (preservePreviousOnError)
+                static_cast<ThemePalette&>(candidate) = m_state;
+            emit configReloadWarning(tr("Could not load the theme (%1)").arg(err));
+        }
+        std::cerr << "ravel-shell: invalid " << failedFileLabel.toStdString() << "\n";
     } else {
         m_lastConfigValid = true;
         m_lastConfigFileValid = true;
         m_lastConfigError.clear();
         m_lastThemeError.clear();
+    }
+    if (configFileValid) {
         setConfigWarnings(fileWarnings);
         // Carry runtime-only fields across reloads when not explicitly set in config.toml.
         if (m_hasLoadedSuccessfullyOnce) {
@@ -456,12 +447,12 @@ void RavelConfig::reloadInternal(bool preservePreviousOnError, bool allowDigestS
     m_resolvedThemeFilePath = resolvedThemePath;
     recomputeDerivedState(candidate);
     m_state = candidate;
-    if (valid)
+    if (configFileValid)
         m_appliedDigests = computeCurrentFileDigests();
     updateFileWatchers();
     refreshPersistenceStateFromDisk();
 
-    if (valid && !m_pendingEdits.isEmpty() && m_persistenceEnabled && !m_readOnlyConfig) {
+    if (configFileValid && !m_pendingEdits.isEmpty() && m_persistenceEnabled && !m_readOnlyConfig) {
         setSaveState(QStringLiteral("pending"), {}, false);
         m_saveTimer.start();
         if (!m_saveMaxWaitTimer.isActive())

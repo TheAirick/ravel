@@ -349,7 +349,7 @@ T.Popup {
     function pickBox(id) {
         problem = ""
         RavelConfig.setPaletteProvider(id)
-        RavelConfig.setPaletteEnabled(true)
+        RavelConfig.setPaletteEnabled(id !== "builtin")
         toConnect = id === "builtin" || id === connectedHere ? "" : id
     }
     function connectBox() {
@@ -1143,7 +1143,9 @@ T.Popup {
         Step {
             title: qsTr("Find anything with one shortcut")
             titleWidth: 306
-            about: qsTr("Open tabs, places you've been and things Ravel can do, all from one box.")
+            about: RavelConfig.paletteProvider === "builtin"
+                ? qsTr("Open tabs, places you've been and things Ravel can do, all from one box.")
+                : qsTr("Other programs running as you can see tab titles and site names and switch tabs and Spaces. Sandboxed Spaces stay hidden.")
             Rows {
                 Accessible.role: Accessible.Grouping
                 Accessible.name: qsTr("Which box to use")
@@ -1152,7 +1154,7 @@ T.Popup {
                     iconName: "search"
                     text: qsTr("Ravel's own box")
                     detail: qsTr("Press %1 in Ravel").arg(RavelConfig.paletteShortcut)
-                    chosen: RavelConfig.paletteEnabled && RavelConfig.effectivePaletteProvider === "builtin"
+                    chosen: RavelConfig.effectivePaletteProvider === "builtin"
                     tabStop: chosen || !RavelConfig.paletteEnabled
                     onPicked: welcome.pickBox("builtin")
                     onAdvance: welcome.next()
