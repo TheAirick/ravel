@@ -2662,6 +2662,10 @@ mod tests {
 
     #[test]
     fn linked_and_oversized_rules_are_errors() {
+        assert_eq!(
+            escape_controls("a\u{2028}\u{2029}\u{202e}".into()),
+            "a\\u2028\\u2029\\u202e"
+        );
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir(dir.path().join("rules.d")).unwrap();
         for file in ["rules.toml", "rules.d/bad.toml"] {

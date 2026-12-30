@@ -1149,45 +1149,25 @@ impl DaemonState {
             }
             let is_public_https = normalized_url.to_ascii_lowercase().starts_with("https://")
                 && check_public_web_url(&normalized_url).is_ok();
-            if !(eff.public_web && is_public_https) {
-                if !allows_logins(&eff) {
-                    let msg = if is_public_https {
-                        format!(
-                            "To let me open public links for you in {space_name} without adding each site, turn on Settings > Automation > {space_name} > \"Let agents browse public websites\"."
-                        )
-                    } else {
-                        format!(
-                            "Opening this link in {space_name} is not allowed while Logins is Off. To allow it, set {space_name} > Logins to Share saved logins in Settings > Automation and add the site to Allowed websites."
-                        )
-                    };
-                    return ResponseEnvelope::ok(
-                        id,
-                        ResponsePayload::OpenedVisible(OpenVisibleResponse::denied(
-                            "auth_not_allowed",
-                            msg,
-                            Some(space_name),
-                            Some(normalized_url),
-                        )),
-                    );
-                }
-                if !host_matches_automation_allowlist(&host, &eff.allowed_domains) {
-                    let msg = if is_public_https {
-                        format!(
+            if !(eff.public_web && is_public_https
+                || host_matches_automation_allowlist(&host, &eff.allowed_domains))
+            {
+                let msg = if is_public_https {
+                    format!(
                             "That public website is not in {space_name}'s Allowed websites. Turn on Settings > Automation > {space_name} > \"Let agents browse public websites\" to let me open public links for you without listing each one."
                         )
-                    } else {
-                        "Local, private, and internal addresses are blocked unless explicitly added to Allowed websites in Settings > Automation.".to_owned()
-                    };
-                    return ResponseEnvelope::ok(
-                        id,
-                        ResponsePayload::OpenedVisible(OpenVisibleResponse::denied(
-                            "domain_not_allowed",
-                            msg,
-                            Some(space_name),
-                            Some(normalized_url),
-                        )),
-                    );
-                }
+                } else {
+                    "Local, private, and internal addresses are blocked unless explicitly added to Allowed websites in Settings > Automation.".to_owned()
+                };
+                return ResponseEnvelope::ok(
+                    id,
+                    ResponsePayload::OpenedVisible(OpenVisibleResponse::denied(
+                        "domain_not_allowed",
+                        msg,
+                        Some(space_name),
+                        Some(normalized_url),
+                    )),
+                );
             }
         }
 

@@ -1271,6 +1271,33 @@ fn pip_handoff_distinguishes_shutdown_reset_from_live_reset_and_crash() {
 }
 
 #[test]
+fn pip_status_is_one_safe_terminal_line() {
+    use std::io::BufRead;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shell-handoff.sock");
+    let listener = bind_mock_socket(&path).unwrap();
+    let server = thread::spawn(move || {
+        let (mut client, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(&client).read_line(&mut line).unwrap();
+        assert_eq!(line, "{\"action\":\"pip_status\"}\n");
+        let payload = serde_json::json!({"ok":true, "active":true, "title":"\x1b[32mClip\u{202e}\u{2028}One"});
+        writeln!(client, "{payload}").unwrap();
+    });
+    let out = ProcessCommand::new(ravel_bin())
+        .args(["pip", "status", "--socket"])
+        .arg(path)
+        .output()
+        .unwrap();
+    server.join().unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap().trim(),
+        "Picture-in-Picture is on — Clip One"
+    );
+}
+
+#[test]
 fn report_draft_is_local_bounded_and_never_copies_raw_crashes() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("handoff");

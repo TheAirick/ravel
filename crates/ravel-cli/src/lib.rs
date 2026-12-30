@@ -3923,7 +3923,8 @@ mod tests {
                                 PaletteItem {
                                     id: "tab:3".to_owned(),
                                     kind: PaletteItemKind::Tab,
-                                    title: "\x1b[31mGitHub\x1b[0m\tRepo".to_owned(),
+                                    title: "\x1b[31mGitHub\x1b[0m\u{2028}Repo\u{2029}Two"
+                                        .to_owned(),
                                     subtitle: "github.com".to_owned(),
                                     workspace: "Work".to_owned(),
                                     workspace_accent: "#7AA2F7".to_owned(),
@@ -3986,7 +3987,7 @@ mod tests {
         assert_eq!(dmenu_lines.len(), 2);
         assert_eq!(
             dmenu_lines[0],
-            "tab:3\ttab  GitHub Repo \u{2014} github.com"
+            "tab:3\ttab  GitHub Repo Two \u{2014} github.com"
         );
         assert_eq!(dmenu_lines[1], "action:settings\taction  Open Settings");
 
@@ -4214,7 +4215,7 @@ mod tests {
             space: Some("Automation".to_owned()),
             left_for_user: Some(true),
             left_by: Some("Rune".to_owned()),
-            lifecycle_state: Some("discarded".to_owned()),
+            lifecycle_state: Some("\x1b[31mdis\u{202e}carded".to_owned()),
             is_loaded: Some(false),
             ..AgentResponse::default()
         })

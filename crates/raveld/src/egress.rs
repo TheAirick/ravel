@@ -569,7 +569,13 @@ fn accept_loop(listener: &TcpListener, policy: &Arc<EgressPolicy>, shared: &Arc<
 
 /// Reads the request head (up to and including the blank line). Returns `(head, leftover)`.
 fn read_head(stream: &mut TcpStream) -> io::Result<(Vec<u8>, Vec<u8>)> {
-    let deadline = std::time::Instant::now() + HEAD_TOTAL_DEADLINE;
+    read_head_until(stream, std::time::Instant::now() + HEAD_TOTAL_DEADLINE)
+}
+
+fn read_head_until(
+    stream: &mut TcpStream,
+    deadline: std::time::Instant,
+) -> io::Result<(Vec<u8>, Vec<u8>)> {
     let mut buf = Vec::with_capacity(4096);
     let mut chunk = [0u8; 4096];
     loop {
@@ -951,6 +957,23 @@ mod tests {
 
     fn stub(addrs: &'static [&'static str]) -> Resolver {
         Arc::new(move |_: &str, _: u16| Ok(addrs.iter().map(|a| a.parse().expect("ip")).collect()))
+    }
+
+    #[test]
+    fn partial_headers_cannot_extend_the_total_deadline() {
+        assert_eq!(HEAD_TOTAL_DEADLINE, Duration::from_secs(15));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut reader, _) = listener.accept().unwrap();
+        sender.write_all(b"GET / HTTP/1.1\r\n").unwrap();
+        let start = std::time::Instant::now();
+        let deadline = start + Duration::from_millis(100);
+        let err = read_head_until(&mut reader, deadline).unwrap_err();
+        assert!(matches!(
+            err.kind(),
+            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+        ));
+        assert!(start.elapsed() < Duration::from_secs(2));
     }
 
     #[test]

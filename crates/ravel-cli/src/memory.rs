@@ -501,7 +501,7 @@ mod tests {
             &proc.join("swaps"),
             "Filename Type Size Used Priority\n/dev/zram0 partition 8000000 3100 100\n",
         );
-        let cg = sys.join("fs/cgroup/user.slice/app.slice/ravel-tab-100-7.scope");
+        let cg = sys.join("fs/cgroup/user.slice/app.slice/ravel-tab-100-\x1b[31m\u{202e}7.scope");
         write(&cg.join("memory.current"), "5242880\n");
 
         let r = sample(&proc, &sys, true);
