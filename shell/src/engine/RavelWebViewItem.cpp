@@ -94,6 +94,7 @@ void RavelWebViewItem::setTabId(int tabId)
 {
     if (m_tabId == tabId)
         return;
+    clearPopupGestures();
     m_tabId = tabId;
     emit tabIdChanged();
 }

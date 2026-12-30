@@ -11,6 +11,7 @@
 #include "engine/StringUtils.h"
 #include "model/DownloadsManager.h"
 #include <LibGfx/Bitmap.h>
+#include <LibWebCommon/UIEvents/MouseButton.h>
 #include "ipc/ShellHandoff.h"
 #include "lifecycle/DiscardBlockers.h"
 #include "lifecycle/DiscardSnapshot.h"
@@ -20,6 +21,7 @@
 #include "model/DownloadGuard.h"
 #include "model/EssentialsModel.h"
 #include "model/OpenFileLimit.h"
+#include "model/PopupLimits.h"
 #include "model/SessionStore.h"
 #include "model/SidebarListModel.h"
 #include "model/SitePrefsStore.h"
@@ -44,6 +46,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QKeyEvent>
 #include <QQmlEngine>
 #include <QRegularExpression>
 #include <QSaveFile>
@@ -15557,11 +15560,102 @@ void test_rav464_automation_space_sandboxed_seeding_and_transitions()
 
 namespace Ravel {
 
-namespace PopupLimits {
-bool admit(QList<qint64>&, qint64);
-int awakeLimit(QString const&);
-bool hasRoom(TabManager const&, int, int);
-}
+struct PopupGestureTest {
+    static void run()
+    {
+        using Web::UIEvents::MouseButton;
+        TabManager manager;
+        PopupLimits::Budget budget;
+        budget.owner = &manager;
+        budget.clock.start();
+        QStringList toasts;
+        QObject::connect(&manager, &TabManager::internalPageErrorToast, &manager,
+            [&](QString const& message) { toasts.append(message); });
+        RavelWebViewItem view;
+        view.setPrivateSession(true);
+        view.queuePageUrl(QStringLiteral("https://private.example/"));
+        auto open = [&] { return budget.allowPopup(1, &view); };
+
+        int opened = 0;
+        for (int i = 0; i < 6; ++i) {
+            auto const button = i % 2 ? MouseButton::Primary : MouseButton::Middle;
+            auto const mods = i == 1 ? Qt::ShiftModifier : i == 3 ? Qt::ControlModifier : Qt::NoModifier;
+            view.notePagePress(button, mods);
+            view.notePageAnswered(button, false);
+            view.notePageRelease(button, mods);
+            opened += open();
+            view.takeClickForLink();
+            view.notePageAnswered(button, true);
+        }
+        check(opened == 6 && budget.clock.elapsed() < 5000 && budget.openings.value(1).isEmpty() && toasts.isEmpty(),
+            "RAV-509 six distinct rapid clicks open all six targets without using the popup budget");
+
+        // The first window.open runs on mousedown. Neither release nor the
+        // page finishing the event gives the remaining calls another press.
+        view.notePagePress(MouseButton::Primary, Qt::NoModifier);
+        bool const first = open();
+        view.notePageAnswered(MouseButton::Primary, false);
+        view.notePageRelease(MouseButton::Primary, Qt::NoModifier);
+        bool const second = open();
+        view.notePageAnswered(MouseButton::Primary, true);
+        check(first && second && open() && open() && !open() && budget.openings.value(1).size() == 3,
+            "RAV-509 one click allows one target and three extra window.open calls, blocking the fifth");
+        check(!open() && !view.url().isEmpty() && toasts == QStringList { QStringLiteral("Blocked multiple popups") },
+            "RAV-509 blocked private popups share one notice without the host");
+
+        RavelWebViewItem other;
+        auto unprompted = [&] { return budget.allowPopup(2, &other); };
+        check(unprompted() && unprompted() && unprompted() && !unprompted() && !unprompted(),
+            "RAV-509 only three unprompted popups within five seconds on another source");
+
+        // The page can be busy answering the first click when a second arrives.
+        for (int i = 0; i < 2; ++i) {
+            view.notePagePress(MouseButton::Middle, Qt::NoModifier);
+            view.notePageRelease(MouseButton::Middle, Qt::NoModifier);
+        }
+        bool both = true;
+        for (int i = 0; i < 2; ++i) {
+            view.notePageAnswered(MouseButton::Middle, false);
+            both &= open() && !open() && view.takeClickForLink() == RavelWebViewItem::LinkClick::PlainMiddle;
+            view.notePageAnswered(MouseButton::Middle, true);
+        }
+        check(both && !open(), "RAV-509 two queued clicks each keep one opening and their routing modifiers");
+
+        QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+        QKeyEvent repeat(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, {}, true);
+        view.notePopupKeyPress(enter);
+        bool const key = open();
+        view.notePopupKeyPress(repeat);
+        check(key && !open(), "RAV-509 Enter opens once and auto-repeat cannot refill the allowance");
+        view.notePopupKeyPress(enter);
+        view.dropAnsweredPageClicks();
+        check(!open(), "RAV-509 a new document cannot spend an earlier activation");
+
+        // Sign-in popups with a named target skip takeClickForLink. A previous
+        // unused link must neither mask the next activation nor fund a burst.
+        view.setHoveredUrl(QStringLiteral("https://example.org/sign-in"));
+        for (int i = 0; i < 2; ++i) {
+            view.notePagePress(MouseButton::Primary, Qt::NoModifier);
+            view.notePageRelease(MouseButton::Primary, Qt::NoModifier);
+            view.notePageAnswered(MouseButton::Primary, false);
+            view.notePageAnswered(MouseButton::Primary, true);
+        }
+        check(open() && !open(), "RAV-509 unused answered clicks cannot accumulate popup allowances");
+        view.notePopupKeyPress(enter);
+        check(open() && !open(), "RAV-509 a keyboard activation after a named popup still counts once");
+        view.dropAnsweredPageClicks();
+
+        budget.staged = 32;
+        view.notePopupKeyPress(enter);
+        bool const full = !open();
+        budget.staged = 0;
+        check(full && !open(), "RAV-509 a fresh press cannot bypass the process cap or retry after it clears");
+        budget.limit = 300;
+        budget.staged = 200;
+        view.notePagePress(MouseButton::Primary, Qt::NoModifier);
+        check(!open(), "RAV-509 a fresh click cannot bypass the tab cap");
+    }
+};
 
 struct PageMetadataTest {
     static void run()
@@ -15609,6 +15703,7 @@ static void testResourceLimits()
 {
     using namespace Ravel;
     PageMetadataTest::run();
+    PopupGestureTest::run();
     QList<qint64> burst, other;
     check(PopupLimits::admit(burst, 0) && PopupLimits::admit(burst, 100)
             && PopupLimits::admit(burst, 200) && !PopupLimits::admit(burst, 4999)

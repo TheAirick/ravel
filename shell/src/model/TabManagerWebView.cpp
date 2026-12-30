@@ -11,6 +11,7 @@
 #include "engine/StringUtils.h"
 #include "model/DownloadGuard.h"
 #include "model/ErrorPageTitle.h"
+#include "model/PopupLimits.h"
 #include "model/UrlDisplayParts.h"
 
 #include <LibWebCommon/ContentSecurityPolicy/Directives/NavigationType.h>
@@ -25,7 +26,6 @@
 
 #include <QDateTime>
 #include <QFile>
-#include <QElapsedTimer>
 #include <QMetaObject>
 #include <QQuickItem>
 #include <QQuickWindow>
@@ -36,9 +36,7 @@ namespace Ravel {
 
 namespace PopupLimits {
 
-constexpr int windowMs = 5000;
 constexpr int maxTabs = 200;
-constexpr int defaultAwake = 32;
 
 bool admit(QList<qint64>& times, qint64 now)
 {
@@ -97,32 +95,25 @@ bool hasRoom(TabManager const& manager, int limit, int staged)
     return awake.size() + starting < limit;
 }
 
-struct Budget {
-    bool allowPopup(int id, RavelWebViewItem* view)
-    {
-        if (!owner)
-            return false;
-        qint64 const now = clock.elapsed();
-        if (PopupLimits::admit(openings[id], now)
-            && PopupLimits::hasRoom(*owner, limit, staged))
-            return true;
-        if (now - lastToast >= PopupLimits::windowMs) {
-            lastToast = now;
-            QString const host = view && !view->isPageViewPrivate() ? QUrl(view->url()).host() : QString();
-            emit owner->internalPageErrorToast(host.isEmpty()
-                    ? QStringLiteral("Blocked multiple popups")
-                    : QStringLiteral("Blocked multiple popups from %1").arg(host));
-        }
+bool Budget::allowPopup(int id, RavelWebViewItem* view)
+{
+    if (!owner)
         return false;
+    qint64 const now = clock.elapsed();
+    // The engine's activation flag can accompany more than one request. Spend
+    // the press once, even if a global limit prevents opening its target.
+    bool const fresh = view && view->takePopupGesture();
+    if ((fresh || admit(openings[id], now)) && hasRoom(*owner, limit, staged))
+        return true;
+    if (now - lastToast >= windowMs) {
+        lastToast = now;
+        QString const host = view && !view->isPageViewPrivate() ? QUrl(view->url()).host() : QString();
+        emit owner->internalPageErrorToast(host.isEmpty()
+                ? QStringLiteral("Blocked multiple popups")
+                : QStringLiteral("Blocked multiple popups from %1").arg(host));
     }
-
-    QPointer<TabManager> owner;
-    QHash<int, QList<qint64>> openings;
-    QElapsedTimer clock;
-    qint64 lastToast { -windowMs };
-    int limit { defaultAwake };
-    int staged { 0 };
-};
+    return false;
+}
 
 struct Reservation {
     explicit Reservation(std::shared_ptr<Budget> const& owner)
@@ -940,7 +931,7 @@ void TabManager::bindToWebApplication()
             int const sourceId = tabIdForPageView(source_view);
             bool const fromMiniRavelTab = isTabInMiniRavel(sourceId);
             bool const fromPeek = fromMiniRavelTab || ((sourceId < 0) && isPeekPageView(source_view));
-            auto* source = webViewForTab(sourceId);
+            auto* source = fromPeek && !fromMiniRavelTab ? m_peekWebView.data() : webViewForTab(sourceId);
             if (!budget->allowPopup(sourceId, source))
                 return;
             bool const activate = !fromPeek && source && source->takeClickForLink() == RavelWebViewItem::LinkClick::PlainMiddle
@@ -985,8 +976,8 @@ void TabManager::bindToWebApplication()
             bool const isUserActivation = (navigation.user_involvement == Web::HTML::UserNavigationInvolvement::Activation);
             bool const isFormSubmission = (navigation.csp_navigation_type == Web::ContentSecurityPolicy::Directives::NavigationType::FormSubmission);
             bool const hasDocumentResource = !navigation.document_resource.has<Empty>();
-            auto* sourceViewItem = selfForPeek->webViewForTab(sourceId);
-            if (!isUserActivation && !budget->allowPopup(sourceId, sourceViewItem))
+            auto* sourceViewItem = fromPeek && !fromMiniRavelTab ? selfForPeek->m_peekWebView.data() : selfForPeek->webViewForTab(sourceId);
+            if (!budget->allowPopup(sourceId, sourceViewItem))
                 return;
             auto const click = !fromPeek && !isFormSubmission && !hasDocumentResource && sourceViewItem
                 ? sourceViewItem->takeClickForLink()

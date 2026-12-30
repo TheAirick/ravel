@@ -312,6 +312,8 @@ public:
     // whatever was pressed since. That click then can't open another.
     enum class LinkClick { Other, PlainLeft, PlainMiddle };
     LinkClick takeClickForLink();
+    // One new window per fresh activation, independent of where the link is routed.
+    bool takePopupGesture();
     bool recentClickHadCtrlOrMiddleModifier() const;
     bool recentUserGestureForLinkRouting() const;
     // Whether the person clicked or pressed Enter or Space here just before the latest load started.
@@ -748,6 +750,7 @@ private:
     void setCanGoForward(bool value);
     void setLoadProgress(qreal value);
     friend struct PageMetadataTest;
+    friend struct PopupGestureTest;
     void queuePageTitle(Utf16String const&, QString const& address);
     void queuePageUrl(QString const&);
     void queueFavicon(Optional<Gfx::Bitmap const&>);
@@ -1066,6 +1069,7 @@ private:
         quint64 release { 0 }; // 0 while the button is held
         QElapsedTimer age; // since the press, the release, or the page's answer to it
         QElapsedTimer linkGesture; // m_lastLinkGestureTimer at the release
+        QElapsedTimer popupGesture; // starts once at the press, never renewed by release
         bool isPlain(Web::UIEvents::MouseButton which) const { return plain && button == which; }
     };
     void notePagePress(Web::UIEvents::MouseButton button, Qt::KeyboardModifiers modifiers);
@@ -1075,9 +1079,15 @@ private:
     void dropPressedPageClicks();
     void dropAnsweredPageClicks();
     bool pageStillAnswers(PageClick const& click) const;
+    QList<PageClick>::iterator clickForLink();
+    void notePopupKeyPress(QKeyEvent const& event);
+    void clearPopupGestures();
     QList<PageClick> m_pageClicks;
     quint64 m_pageClickInputs { 0 };
     quint64 m_pageClickInputsAnswered { 0 };
+    quint64 m_lastPopupInput { 0 };
+    quint64 m_consumedPopupInput { 0 };
+    QElapsedTimer m_lastPopupGesture;
     QElapsedTimer m_lastLinkGestureTimer;
     QElapsedTimer m_lastAutomationKeyTimer;
     int m_clickCount { 0 };

@@ -532,6 +532,13 @@ void RavelWebViewItem::notePagePress(Web::UIEvents::MouseButton button, Qt::Keyb
     click.plain = plain;
     click.press = ++m_pageClickInputs;
     click.age.start();
+    if (button == Web::UIEvents::MouseButton::Primary || button == Web::UIEvents::MouseButton::Middle) {
+        m_lastPopupInput = click.press;
+        m_lastPopupGesture.start();
+        click.popupGesture = m_lastPopupGesture;
+    } else {
+        clearPopupGestures();
+    }
     m_pageClicks.append(click);
 }
 
@@ -574,6 +581,7 @@ void RavelWebViewItem::notePageAnswered(Web::UIEvents::MouseButton button, bool 
 // The press was taken away from the page: no click comes of it, only what the page does at the press itself.
 void RavelWebViewItem::dropPressedPageClicks()
 {
+    clearPopupGestures();
     for (auto& click : m_pageClicks) {
         if (click.release != 0)
             continue;
@@ -586,10 +594,11 @@ void RavelWebViewItem::dropPressedPageClicks()
 // Another page has come: what the last one answered opens nothing any more.
 void RavelWebViewItem::dropAnsweredPageClicks()
 {
+    clearPopupGestures();
     m_pageClicks.removeIf([this](PageClick const& click) { return click.release != 0 && !pageStillAnswers(click); });
 }
 
-RavelWebViewItem::LinkClick RavelWebViewItem::takeClickForLink()
+QList<RavelWebViewItem::PageClick>::iterator RavelWebViewItem::clickForLink()
 {
     using Web::UIEvents::MouseButton;
     auto const none = m_pageClicks.end();
@@ -612,7 +621,43 @@ RavelWebViewItem::LinkClick RavelWebViewItem::takeClickForLink()
         if (late != none)
             found = late;
     }
-    if (found == none)
+    return found;
+}
+
+void RavelWebViewItem::clearPopupGestures()
+{
+    m_consumedPopupInput = m_pageClickInputs;
+    m_lastPopupGesture.invalidate();
+}
+
+bool RavelWebViewItem::takePopupGesture()
+{
+    if (m_lastPopupInput <= m_consumedPopupInput)
+        return false;
+
+    // A busy page can still be answering an earlier click. Match it the same way as
+    // routing, without taking its modifiers. Once the page has answered the latest
+    // press, older unused clicks cannot be saved up for a burst.
+    auto input = m_lastPopupInput;
+    auto gesture = m_lastPopupGesture;
+    if (!m_pageClicks.isEmpty() && m_pageClicks.last().press == input && input > m_pageClickInputsAnswered) {
+        auto const click = clickForLink();
+        if (click != m_pageClicks.end()) {
+            if (click->press <= m_consumedPopupInput)
+                return false;
+            input = click->press;
+            gesture = click->popupGesture;
+        }
+    }
+    m_consumedPopupInput = input;
+    return gesture.isValid() && gesture.elapsed() <= kLinkGestureMs && !recentAutomationInput();
+}
+
+RavelWebViewItem::LinkClick RavelWebViewItem::takeClickForLink()
+{
+    using Web::UIEvents::MouseButton;
+    auto found = clickForLink();
+    if (found == m_pageClicks.end())
         return LinkClick::Other;
 
     auto result = LinkClick::Other;
@@ -687,6 +732,8 @@ bool RavelWebViewItem::maybeInterceptUncommittedNavigationForPeek(PeekInterceptS
     if (!s_crossSiteLinkInterceptCallback(m_tabId, effectiveUrl, std::move(navigation)))
         return false;
 
+    // This activation already opened its destination in Mini Ravel.
+    takePopupGesture();
     auto const navigationId = inspected->navigationId;
     struct Guard {
         bool& flag;

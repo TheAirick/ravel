@@ -686,6 +686,7 @@ void RavelWebViewItem::ensurePageView()
         ++m_navigationGeneration;
         m_userInteractedSinceLoadStart = false;
         m_lastLinkGestureTimer.invalidate();
+        clearPopupGestures();
         m_consoleEntries.clear();
         cancelPendingJsEvaluations();
         if (m_blockedResourceCount != 0 || m_blockedSiteCount != 0 || m_blockedSitesCapped) {

@@ -27,6 +27,7 @@ void RavelWebViewItem::handleWebContentCrashed(QString const& crashReasonName)
     // any permission lookup or automatic approval.
     ++m_navigationGeneration;
     releaseSettledLinkNavigationsSoon();
+    clearPopupGestures();
     m_pageClicks.clear();
     releaseCrashDiagnostics();
     m_lastCrashedPid = m_webContentPid;

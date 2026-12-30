@@ -22,6 +22,7 @@
 #include <QMetaObject>
 #include <QMouseEvent>
 #include <QObject>
+#include <QPointer>
 #include <QQmlApplicationEngine>
 #include <QQuickItem>
 #include <QQuickWindow>
@@ -2960,7 +2961,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
             QSet<int> const idsBefore = currentTabIds();
             int popId = -1;
             bool openedTab = false;
-            if (auto* ev = loadAndReady(essTab, ipBase + QStringLiteral("/no-gesture-popup"))) {
+            if (loadAndReady(essTab, ipBase + QStringLiteral("/no-gesture-popup"))) {
                 openedTab = waitUntil([&]() {
                     popId = findNewTabId(idsBefore);
                     auto* nv = popId >= 0 ? tabMgr->webViewForTab(popId) : nullptr;
@@ -3332,6 +3333,56 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                 check(allOk && noneLeft, QStringLiteral("45.link-survives-its-tab-going-away"), details.join(QLatin1Char(' ')));
             }
         }
+
+        // RAV-509: six separate clicks on the same page in one rate window.
+        {
+            QString const url = ipBase + QStringLiteral("/middle-script");
+            int const source = tabMgr->createTab(url, true);
+            QPointer<RavelWebViewItem> view = loadAndReady(source, url);
+            auto const before = currentTabIds();
+            QElapsedTimer elapsed;
+            elapsed.start();
+            for (int i = 1; i <= 6; ++i) {
+                clickViewport(view, Qt::MiddleButton);
+                if (!waitUntil([&] { return (currentTabIds() - before).size() >= i; }, 5000))
+                    break;
+            }
+            auto const added = currentTabIds() - before;
+            check(added.size() == 6 && elapsed.elapsed() < 5000 && tabMgr->activeTabId() == source,
+                QStringLiteral("509.six-distinct-middle-clicks"),
+                QStringLiteral("opened=%1 ms=%2").arg(added.size()).arg(elapsed.elapsed()));
+            for (int id : added)
+                tabMgr->closeTab(id);
+            tabMgr->closeTab(source);
+        }
+
+        // Let all five requests reach Ravel even if the engine would
+        // stop the script sooner. Each source starts with an empty budget.
+        bool const blockPopups = RavelWebApplication::the().blocks_pop_ups();
+        RavelWebApplication::the().set_blocks_pop_ups(false);
+        for (bool clicked : { true, false }) {
+            auto const before = currentTabIds();
+            QString const script = QStringLiteral(
+                "function burst(){ for(let i=0;i<5;i++) window.open('about:blank','_blank','popup');"
+                "document.title='Burst complete'; }")
+                + (clicked ? QStringLiteral("a.onclick=e=>{e.preventDefault();burst();};")
+                           : QStringLiteral("setTimeout(burst, 100);"));
+            QString const url = ipBase + QStringLiteral("/clicks?js=") + QString::fromLatin1(QUrl::toPercentEncoding(script));
+            int const source = tabMgr->createTab(url, true);
+            QPointer<RavelWebViewItem> view = loadAndReady(source, url);
+            if (clicked)
+                clickViewport(view);
+            bool const completed = waitUntil([&] { return view && view->title() == QStringLiteral("Burst complete"); });
+            auto added = currentTabIds() - before;
+            added.remove(source);
+            check(completed && added.size() == (clicked ? 4 : 3),
+                clicked ? QStringLiteral("509.one-click-five-window-opens") : QStringLiteral("509.unprompted-window-opens"),
+                QStringLiteral("completed=%1 opened=%2").arg(completed).arg(added.size()));
+            for (int id : added)
+                tabMgr->closeTab(id);
+            tabMgr->closeTab(source);
+        }
+        RavelWebApplication::the().set_blocks_pop_ups(blockPopups);
 
         server.stop();
         if (failures > 0) {

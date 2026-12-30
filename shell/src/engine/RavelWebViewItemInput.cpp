@@ -230,6 +230,7 @@ void RavelWebViewItem::sendAgentPointerClickCss(qreal cssX, qreal cssY)
         || cssX * scale > std::numeric_limits<int>::max() || cssY * scale > std::numeric_limits<int>::max())
         return;
     m_lastLinkGestureTimer.invalidate();
+    clearPopupGestures();
     // An assistant click must not register as a press by the person.
     Web::DevicePixelPoint const pos {
         static_cast<int>(std::lround(cssX * scale)),
@@ -887,6 +888,16 @@ void RavelWebViewItem::cancelPendingVimProbe(bool replayKeys)
         m_vimBufferedKeys.clear();
 }
 
+void RavelWebViewItem::notePopupKeyPress(QKeyEvent const& event)
+{
+    if (event.isAutoRepeat() || (m_pageView && m_pageView->input_method_state().is_enabled))
+        return;
+    if (event.key() == Qt::Key_Return || event.key() == Qt::Key_Enter || event.key() == Qt::Key_Space) {
+        m_lastPopupInput = ++m_pageClickInputs;
+        m_lastPopupGesture.start();
+    }
+}
+
 void RavelWebViewItem::keyPressEvent(QKeyEvent* event)
 {
     noteOtherPageInput();
@@ -1016,6 +1027,7 @@ void RavelWebViewItem::keyPressEvent(QKeyEvent* event)
 
     auto webKeyEvent = build_web_key_event(*event, Web::KeyEvent::Type::KeyDown);
     bool const insertsText = webKeyEvent.should_insert_text;
+    notePopupKeyPress(*event);
     m_pageView->enqueue_input_event(std::move(webKeyEvent));
 
     bool const isTabKey = (event->key() == Qt::Key_Tab || event->key() == Qt::Key_Backtab);
@@ -1133,6 +1145,7 @@ bool RavelWebViewItem::dispatchAutomationKey(QString const& keyName)
     if (!m_pageView || keyName != QStringLiteral("Enter"))
         return false;
     m_lastAutomationKeyTimer.start();
+    clearPopupGestures();
     evaluateJavaScriptIsolated(QStringLiteral(R"JS(
         (() => {
             const link = Object.getOwnPropertyDescriptor(Document.prototype,'activeElement').get.call(document);
