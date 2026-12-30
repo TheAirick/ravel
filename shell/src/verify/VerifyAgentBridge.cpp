@@ -1,5 +1,6 @@
 #include "automation/AgentBridgeService.h"
 #include "automation/AuthReadPolicy.h"
+#include "automation/AuthReadService.h"
 #include "automation/AutomationServer.h"
 #include "automation/UploadPolicy.h"
 #include "config/RavelConfig.h"
@@ -7,6 +8,8 @@
 #include "engine/CrashLogStore.h"
 #include "engine/RavelWebApplication.h"
 #include "engine/RavelWebViewItem.h"
+#include "engine/StringUtils.h"
+#include <LibWebView/ViewImplementation.h>
 #include "lifecycle/TabLifecycleManager.h"
 #include "model/DownloadGuard.h"
 #include "model/TabManager.h"
@@ -64,6 +67,49 @@
 #include <vector>
 
 namespace Ravel {
+
+namespace {
+
+struct RequestAnswer {
+    int calls { 0 };
+    bool allowed { false };
+    bool immediate { false };
+
+    bool answered(bool expected, bool synchronously) const
+    {
+        return calls == 1 && allowed == expected && immediate == synchronously;
+    }
+};
+
+// Exercise the callback installed on the real view. The reserved names never
+// go on the wire. Only the resolver is stubbed, including for private answers.
+auto askNetworkPolicy(WebView::ViewImplementation const* view, QString const& url, ByteString const& type)
+{
+    auto answer = std::make_shared<RequestAnswer>();
+    auto target = parse_user_url(url);
+    if (view && view->on_allow_network_request && target.has_value()) {
+        view->on_allow_network_request(*target, type, [answer](bool allowed) {
+            ++answer->calls;
+            answer->allowed = allowed;
+        });
+        answer->immediate = answer->calls != 0;
+    }
+    return answer;
+}
+
+bool verifyUncachedRequests(WebView::ViewImplementation const* view)
+{
+    AuthReadPolicy::clearHostCacheForTesting();
+    auto redirect = askNetworkPolicy(view, QStringLiteral("https://www.rav514.example/welcome"), "main_frame");
+    auto script = askNetworkPolicy(view, QStringLiteral("https://cdn.rav514.example/app.js"), "script");
+    auto local = askNetworkPolicy(view, QStringLiteral("https://private.rav514.example/ad"), "image");
+    auto forbidden = askNetworkPolicy(view, QStringLiteral("https://outside.example/"), "image");
+    return verifyWaitUntil([&] { return redirect->calls && script->calls && local->calls; }, 3000)
+        && redirect->answered(true, false) && script->answered(true, false)
+        && local->answered(false, false) && forbidden->answered(false, true);
+}
+
+} // namespace
 
 // End-to-end RAV-11b offscreen interactive Agent Bridge verification (`--verify-agent-bridge`):
 // Covers the kill switch, read-only vs full-control + domain guards, full interactive
@@ -306,6 +352,90 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         tabMgr->closeTab(sourceId);
                     if (downloadId > 0)
                         tabMgr->closeTab(downloadId);
+                    // A fresh tab, independent of the attachment and redirect probes.
+                    auto const probe = sendAutomationJson(QJsonObject {
+                        { "type", "open_tab" }, { "space", fullSpaceId }, { "url", splitUrl }
+                    });
+                    int const probeId = probe.value("tab_id").toInt(-1);
+                    bool const probeReady = probeId >= 0 && waitTabReady(probeId, QStringLiteral("/agent-split"));
+                    QPointer<RavelWebViewItem> probeView(tabMgr->webViewForTab(probeId));
+                    auto const domains = config->spaceAutomationAllowedDomains(fullSpaceId);
+                    config->addSpaceAutomationDomain(fullSpaceId, QStringLiteral("rav514.example"));
+                    config->setSpaceSilentUpload(fullSpaceId, true);
+                    AuthReadPolicy::setHostResolverForTesting([](QString const& host) {
+                        AuthReadPolicy::ResolvedAddress addr;
+                        addr.v4 = host == QStringLiteral("private.rav514.example") ? 0x7f000001u : 0x5db8d822u;
+                        return std::vector<AuthReadPolicy::ResolvedAddress> { addr };
+                    });
+                    bool const liveDns = probeReady && probeView && verifyUncachedRequests(probeView->pageViewPtr());
+                    auto cached = askNetworkPolicy(probeView ? probeView->pageViewPtr() : nullptr,
+                        QStringLiteral("https://cdn.rav514.example/app.js"), "script");
+                    AuthReadPolicy::clearHostCacheForTesting();
+                    auto expired = askNetworkPolicy(probeView ? probeView->pageViewPtr() : nullptr,
+                        QStringLiteral("https://cdn.rav514.example/app.js"), "script");
+                    bool const refreshed = cached->answered(true, true)
+                        && waitUntil([&] { return expired->calls > 0; }, 3000) && expired->answered(true, false);
+
+                    // Find the offscreen read's new view before processing events.
+                    QSet<quint64> existing;
+                    WebView::ViewImplementation::for_each_view([&](auto& page) {
+                        existing.insert(page.view_id());
+                        return IterationDecision::Continue;
+                    });
+                    AuthReadRequestParams request;
+                    request.space = fullSpaceId;
+                    request.url = splitUrl;
+                    ctx.authReadService->startAuthRead(request, [](auto const&) {});
+                    WebView::ViewImplementation* readView = nullptr;
+                    WebView::ViewImplementation::for_each_view([&](auto& page) {
+                        if (!existing.contains(page.view_id()))
+                            readView = &page;
+                        return IterationDecision::Continue;
+                    });
+                    bool const readDns = readView && verifyUncachedRequests(readView);
+                    ctx.authReadService->cancelAll();
+                    auto revoked = askNetworkPolicy(probeView ? probeView->pageViewPtr() : nullptr,
+                        QStringLiteral("https://removed.rav514.example/"), "image");
+                    config->setSpaceAutomationAllowedDomains(fullSpaceId, domains);
+                    bool const revokedOk = waitUntil([&] { return revoked->calls > 0; }, 3000) && revoked->answered(false, false);
+                    reportStep(QStringLiteral("prewire.async-dns"), liveDns && refreshed && readDns && revokedOk,
+                        QStringLiteral("live=%1 refresh=%2 signedIn=%3 revoked=%4").arg(liveDns).arg(refreshed).arg(readDns).arg(revokedOk));
+
+                    bool const canArm = probeView && probeView->allowsAgentRequest(splitUrl, RavelWebViewItem::AgentRequest::Upload);
+                    if (probeView)
+                        probeView->armAgentFilePicker({}, probeView->navigationGeneration(), QStringLiteral("127.0.0.1"), 500, {}, {});
+                    bool const armed = probeView && probeView->hasArmedAgentFilePicker();
+                    tabMgr->pauseAgentOnTab(probeId);
+                    bool const disarmed = probeView && !probeView->hasArmedAgentFilePicker()
+                        && !probeView->allowsAgentRequest(splitUrl, RavelWebViewItem::AgentRequest::Upload);
+                    auto const paused = sendAutomationJson(QJsonObject { { "type", "snapshot" }, { "tab_id", probeId } });
+                    bool const commandsStopped = paused.value("reason").toString() == QStringLiteral("paused_by_user");
+                    int const popup = tabMgr->openUrlFromSource(splitUrl + QStringLiteral("?oauth"), true, probeId, false, true);
+                    bool const popupOk = popup > 0 && tabMgr->isTabAgentOpened(popup)
+                        && tabMgr->openUrlFromSource(foreignUrl, true, probeId, false, true) < 0;
+                    if (popup > 0)
+                        tabMgr->closeTab(popup);
+                    if (probeView)
+                        probeView->loadUrlFromPerson(captchaUrl);
+                    bool const navigatedPaused = waitTabReady(probeId, QStringLiteral("/auth-captcha"))
+                        && tabMgr->isTabAgentPaused(probeId);
+                    reportStep(QStringLiteral("prewire.paused-person"),
+                        canArm && armed && disarmed && commandsStopped && popupOk && navigatedPaused,
+                        QStringLiteral("canArm=%1 armed=%2 disarmed=%3 commandsStopped=%4 popup=%5 navigation=%6")
+                            .arg(canArm).arg(armed).arg(disarmed).arg(commandsStopped).arg(popupOk).arg(navigatedPaused));
+                    config->addSpaceAutomationDomain(fullSpaceId, QStringLiteral("rav514.example"));
+                    auto closed = askNetworkPolicy(probeView ? probeView->pageViewPtr() : nullptr,
+                        QStringLiteral("https://closing.rav514.example/"), "image");
+                    if (probeId > 0)
+                        tabMgr->closeTab(probeId);
+                    bool const settled = waitUntil([&] {
+                        return closed->calls && !AuthReadPolicy::isHostLookupInFlightForTesting(QStringLiteral("closing.rav514.example"));
+                    }, 3000);
+                    AuthReadPolicy::setHostResolverForTesting({});
+                    config->setSpaceAutomationAllowedDomains(fullSpaceId, domains);
+                    config->setSpaceSilentUpload(fullSpaceId, false);
+                    reportStep(QStringLiteral("prewire.close"), settled && closed->answered(false, false),
+                        QStringLiteral("replies=%1 allowed=%2").arg(closed->calls).arg(closed->allowed));
                     if (qEnvironmentVariableIsSet("RAVEL_TEST_PREWIRE_ONLY")) {
                         config->setAutomationEnabled(false);
                         QCoreApplication::exit(abFailures ? 1 : 0);
