@@ -1,3 +1,5 @@
+#include "config/PrivateFolders.h"
+#include <QRegularExpression>
 #include "config/RavelConfig.h"
 
 #include "config/RavelConfigInternal.h"
@@ -21,6 +23,36 @@ using namespace RavelConfigInternal;
 namespace {
 
 constexpr int kMaxThemeIncludeDepth = 4;
+constexpr int kMaxTotalThemeIncludes = 16;
+
+bool unsafeShortcut(QString const& value)
+{
+    static QRegularExpression const reserved("^(esc(ape)?|return|enter|space|tab|f11)$", QRegularExpression::CaseInsensitiveOption);
+    return TomlLite::hasAsciiControlChars(value) || reserved.match(value.trimmed()).hasMatch();
+}
+
+bool unsafeFont(QString const& family)
+{
+    static QRegularExpression const unsafe(QStringLiteral("[,:=\\\\\u202a-\u202e\u2066-\u2069]"));
+    return family.size() > 128 || TomlLite::hasAsciiControlChars(family) || unsafe.match(family).hasMatch();
+}
+
+bool allowedThemePath(QString const& path)
+{
+    auto const cache = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation);
+    QStringList const roots { QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation),
+        cache + "/wal", cache + "/matugen", "/nix/store" };
+    auto const parent = QFileInfo(nearestExistingFolder(QFileInfo(path).absolutePath())).canonicalFilePath();
+    auto const target = QFileInfo(path).canonicalFilePath();
+    auto allowed = [&](QString const& location) {
+        for (auto const& root : roots) {
+            if (!root.isEmpty() && (location == root || location.startsWith(root + '/')))
+                return true;
+        }
+        return false;
+    };
+    return allowed(QDir::cleanPath(path)) && allowed(parent) && (target.isEmpty() || allowed(target));
+}
 
 // The top-level sections of config.toml, in the same order as Rust's KNOWN_SECTION_FIELDS
 // (crates/ravel-ipc/src/config.rs). Only these are walked into: a section missing here is skipped
@@ -718,7 +750,7 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                         target.paletteDisableBuiltinWhenExternal = disable;
                 } else if (key == QStringLiteral("shortcut")) {
                     QString v;
-                    if (!parse_quoted_toml_string(rawValue, v) || v.trimmed().isEmpty() || TomlLite::hasAsciiControlChars(v))
+                    if (!parse_quoted_toml_string(rawValue, v) || v.trimmed().isEmpty() || unsafeShortcut(v))
                         fail(QStringLiteral("palette.shortcut must be a non-empty string without control characters"));
                     else
                         target.paletteShortcut = v.trimmed();
@@ -977,7 +1009,7 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                     keyField = &target.workspaceNextKey;
                 if (keyField || key == QStringLiteral("workspace_n")) {
                     QString v;
-                    if (!parse_quoted_toml_string(rawValue, v))
+                    if (!parse_quoted_toml_string(rawValue, v) || unsafeShortcut(v))
                         fail(QStringLiteral("keys.%1 must be a string").arg(key));
                     else if (keyField && !v.trimmed().isEmpty())
                         *keyField = v.trimmed();
@@ -1117,8 +1149,13 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                         if (TomlLite::hasAsciiControlChars(arg))
                             ok = false;
                     }
-                    if (ok && !argv.isEmpty() && argv.first().trimmed().isEmpty())
-                        ok = false;
+                    if (ok && !argv.isEmpty()) {
+                        auto const program = QFileInfo(argv.first().trimmed()).fileName();
+                        static QRegularExpression const interpreter(
+                            QStringLiteral("^(?:sh|bash|dash|zsh|fish|env|python[0-9.]*|perl|ruby|node)$"));
+                        if (program.isEmpty() || program.contains('{') || interpreter.match(program).hasMatch())
+                            ok = false;
+                    }
                     if (!ok)
                         fail(QStringLiteral("rules.editor must be a list of words like [\"code\", \"--goto\", \"{file}:{line}\"]"));
                     else
@@ -1360,7 +1397,11 @@ bool RavelConfig::loadThemeFile(ConfigState& target, QString const& path, int in
 {
     QFileInfo const info(path);
     QString const canonical = info.exists() ? info.canonicalFilePath() : info.absoluteFilePath();
-    if (includeDepth > 0 && !includes.contains(path))
+    if (includeDepth > 0 && (!allowedThemePath(path) || includeDepth > kMaxThemeIncludeDepth || includes.size() >= kMaxTotalThemeIncludes)) {
+        errorOut = QStringLiteral("Theme include is outside the allowed folders or exceeds the limit.");
+        return false;
+    }
+    if (includeDepth > 0)
         includes.append(path);
     // A configured include is watched even when missing. The default theme
     // is reported as resolved only after a successful read.
@@ -1375,11 +1416,15 @@ bool RavelConfig::loadThemeFile(ConfigState& target, QString const& path, int in
         visited.insert(canonical);
     }
 
-    ReadFileResult const file = readRegularFileUtf8(path, kMaxThemeFileBytes);
+    ReadFileResult const file = readRegularFileUtf8(canonical, kMaxThemeFileBytes, { .noFollow = true });
     if (file.status == ReadFileStatus::NotFound)
         return true;
     if (file.status != ReadFileStatus::Ok) {
         errorOut = file.error;
+        return false;
+    }
+    if (!Toml::isValidUtf8(file.rawBytes)) {
+        errorOut = QStringLiteral("Theme is not valid UTF-8");
         return false;
     }
     if (resolvedPath)
@@ -1398,7 +1443,7 @@ bool RavelConfig::applyThemeToml(
     QString& errorOut)
 {
     if (includeDepth > kMaxThemeIncludeDepth)
-        return true;
+        return false;
 
     bool valid = true;
     auto fail = [&](QString const& msg) {
@@ -1490,7 +1535,7 @@ bool RavelConfig::applyThemeToml(
                     }
                 } else if (key == QStringLiteral("font_family")) {
                     QString fam;
-                    if (!parse_quoted_toml_string(rawValue, fam)) {
+                    if (!parse_quoted_toml_string(rawValue, fam) || unsafeFont(fam)) {
                         fail(QStringLiteral("theme font_family must be a string"));
                     } else if (!fam.trimmed().isEmpty()) {
                         target.fontFamily = fam.trimmed();
@@ -1502,7 +1547,7 @@ bool RavelConfig::applyThemeToml(
 
             if (section == QStringLiteral("font") && key == QStringLiteral("family")) {
                 QString fam;
-                if (!parse_quoted_toml_string(rawValue, fam)) {
+                if (!parse_quoted_toml_string(rawValue, fam) || unsafeFont(fam)) {
                     fail(QStringLiteral("font.family must be a string"));
                 } else if (!fam.trimmed().isEmpty()) {
                     target.fontFamily = fam.trimmed();

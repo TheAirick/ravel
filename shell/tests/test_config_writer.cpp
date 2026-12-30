@@ -838,6 +838,17 @@ void testSelfWriteIgnoredAndExternalEditAndInvalidRecovery()
 
 // RAV-57 M1: a config that breaks (invalid, garbage, unreadable) while Ravel runs keeps the last
 // good looks but turns automation off, as the CLI and raveld see it; it comes back once fixed.
+void approvePolicyFixture(RavelConfig& cfg)
+{
+    for (auto const& item : cfg.localReviews()) {
+        auto const request = item.toMap();
+        if (request.value("group") == "automation") {
+            expect(cfg.approveLocalChange(request.value("token").toString()), QStringLiteral("approve automation fixture"));
+            return;
+        }
+    }
+}
+
 void testBrokenConfigFailsClosedForAutomation()
 {
     QTemporaryDir tmp;
@@ -850,6 +861,7 @@ void testBrokenConfigFailsClosedForAutomation()
 
     RavelConfig cfg(false);
     cfg.loadFromPaths(cfgPath, themePath, /*watchFiles=*/true);
+    approvePolicyFixture(cfg);
     expect(cfg.automationEnabled(), QStringLiteral("M1: automation starts on"));
 
     struct Broken {
@@ -898,6 +910,7 @@ void testBrokenConfigFailsClosedForAutomation()
                                   "[automation]\nenabled = true\n"),
         QStringLiteral("M1: seed an external-launcher config"));
     cfg.reload();
+    approvePolicyFixture(cfg);
     expect(cfg.automationEnabled() && !cfg.builtinPaletteActive(),
         QStringLiteral("M1: with palette.sock up, the external launcher replaces the built-in palette"));
     expect(writeTextFile(cfgPath, "[palette\nprovider = \"walker\"\n"), QStringLiteral("M1: break the launcher config"));
@@ -1613,6 +1626,7 @@ void testAutomationSpaceLoginsOffMigration()
     RavelConfig cfg(false);
     cfg.loadFromPaths(cfgPath, themePath, false);
     cfg.setPersistenceEnabled(true);
+    approvePolicyFixture(cfg);
     expect(cfg.migrateAutomationSpaceLoginsOffOnce(migPath),
         QStringLiteral("RAV-49: first migration returns true when Automation Space was Share"));
     expect(cfg.spaceEffectiveLoginsMode(QStringLiteral("automation")) == QStringLiteral("own")
@@ -1694,6 +1708,7 @@ void testAutomationSpaceLoginsOffMigration()
         RavelConfig roCfg(false);
         roCfg.loadFromPaths(roCfgPath, roTmp.filePath(QStringLiteral("theme.toml")), false);
         roCfg.setPersistenceEnabled(true);
+        approvePolicyFixture(roCfg);
         bool const roMigrated = roCfg.migrateAutomationSpaceLoginsOffOnce(roMigPath);
         QFile::setPermissions(roCfgPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
         expect(!roMigrated
@@ -2426,6 +2441,10 @@ void testFix04AddressRoutingAndPasteGuard()
 
 int main(int argc, char** argv)
 {
+    QTemporaryDir trustHome;
+    if (!trustHome.isValid())
+        return 2;
+    qputenv("XDG_STATE_HOME", QFile::encodeName(trustHome.path()));
     QCoreApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("ravel-config-writer-tests"));
 

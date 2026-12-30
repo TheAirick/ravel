@@ -735,6 +735,8 @@ public:
     QString lastDesktopOpenTargetForTesting() const { return m_lastDesktopOpenTarget; }
     Q_INVOKABLE QString pendingTomlSnippet() const;
 
+    Q_INVOKABLE QVariantList localReviews() const;
+    Q_INVOKABLE bool approveLocalChange(QString const& token);
     Q_INVOKABLE void reload();
     Q_INVOKABLE int defaultSidebarWidthForDensity() const;
 
@@ -915,6 +917,9 @@ private:
         QMap<QString, SpaceAutomationPolicy> automationSpaces;
     };
 
+    static QByteArray automationPolicy(ConfigState const&);
+    static void checkLocalChanges(ConfigState&);
+    static void approveSetting(ConfigState const&, QString const& section, QString const& key);
     enum class TargetProbeStatus {
         WritableExisting,
         WritableCreate,

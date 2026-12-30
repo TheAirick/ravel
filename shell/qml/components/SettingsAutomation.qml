@@ -16,6 +16,29 @@ SettingsAutomationRows {
     width: parent ? parent.width : 0
     spacing: Theme.settingsGroupGap
 
+    property var pendingPolicy: null
+    function reviewPolicy() {
+        pendingPolicy = RavelConfig.localReviews().find(item => item.group === "automation") || null
+    }
+    onVisibleChanged: if (visible) reviewPolicy()
+    Component.onCompleted: reviewPolicy()
+    Connections {
+        target: RavelConfig
+        function onConfigChanged() { automationRoot.reviewPolicy() }
+    }
+    SettingsBanner {
+        width: parent.width
+        visible: !!automationRoot.pendingPolicy
+        variant: "warning"
+        text: automationRoot.pendingPolicy ? automationRoot.pendingPolicy.text : ""
+        actionLabel: qsTr("Approve")
+        onActionClicked: {
+            if (automationRoot.pendingPolicy)
+                RavelConfig.approveLocalChange(automationRoot.pendingPolicy.token)
+            automationRoot.reviewPolicy()
+        }
+    }
+
     // ---- Master Kill Switch & Dedicated Automation Space toggle ----
     SettingsCard {
         groupTitle: qsTr("Local Access")

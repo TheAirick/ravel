@@ -694,6 +694,8 @@ set(RAVEL_WEBVIEWITEM_SOURCES
 
 # RAV-254: RavelConfig and its partial implementation files (shared by ravel-shell and test targets).
 set(RAVEL_CONFIG_SOURCES
+    src/config/LocalTrustStore.cpp
+    src/config/LocalTrustStore.h
     src/config/RavelConfig.h
     src/config/RavelConfig.cpp
     src/config/RavelConfigAddressBar.cpp
@@ -1980,7 +1982,7 @@ add_executable(ravel-app-icon-tests
 )
 target_include_directories(ravel-app-icon-tests PRIVATE src src/config)
 target_compile_options(ravel-app-icon-tests PRIVATE -Wall -Wextra)
-target_link_libraries(ravel-app-icon-tests PRIVATE Qt6::Core Qt6::Gui)
+_ravel_configure_config_test(ravel-app-icon-tests)
 add_test(NAME ravel-app-icon-tests COMMAND ravel-app-icon-tests)
 
 add_executable(ravel-update-watcher-tests

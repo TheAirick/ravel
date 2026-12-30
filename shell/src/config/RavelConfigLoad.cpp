@@ -1,3 +1,5 @@
+#include "config/LocalTrustStore.h"
+#include <QJsonDocument>
 #include "config/RavelConfig.h"
 
 #include "config/RavelConfigInternal.h"
@@ -15,6 +17,19 @@ namespace Ravel {
 // When the files are read: at start, when they change on disk, and what stays in force when one is broken.
 
 using namespace RavelConfigInternal;
+
+// A managed config may be a link to a read-only file. Resolve the leaf
+// once and pin the resulting path. The content policy still applies.
+static ReadFileResult readConfig(QString const& path)
+{
+    QFileInfo const info(QDir::cleanPath(path));
+    auto const target = info.isSymLink() ? info.canonicalFilePath() : info.absoluteFilePath();
+    if (target.isEmpty())
+        return LocalTrustStore::read(path, kMaxConfigFileBytes, info.absolutePath());
+    if (target.startsWith("/nix/store/"))
+        return readRegularFileUtf8(target, kMaxConfigFileBytes, { .noFollow = true });
+    return LocalTrustStore::read(target, kMaxConfigFileBytes, QFileInfo(target).absolutePath());
+}
 
 void RavelConfig::setConfigWarnings(QStringList warnings)
 {
@@ -59,7 +74,9 @@ QMap<QString, QByteArray> RavelConfig::computeCurrentFileDigests(bool* allReadab
     auto digestPath = [&](QString const& path, qint64 maxBytes) {
         if (path.isEmpty() || digests.contains(path))
             return;
-        ReadFileResult const res = readRegularFileUtf8(path, maxBytes);
+        ReadFileResult const res = path == m_configPath ? readConfig(path) : path == LocalTrustStore::path()
+            ? LocalTrustStore::read(path, maxBytes, QFileInfo(path).absolutePath())
+            : readRegularFileUtf8(path, maxBytes);
         if (res.status == ReadFileStatus::Ok) {
             digests.insert(path, sha256_bytes(res.rawBytes));
         } else if (res.status == ReadFileStatus::NotFound) {
@@ -71,6 +88,7 @@ QMap<QString, QByteArray> RavelConfig::computeCurrentFileDigests(bool* allReadab
     };
 
     digestPath(m_configPath, kMaxConfigFileBytes);
+    digestPath(LocalTrustStore::path(), 1024 * 1024);
     digestPath(m_themePath, kMaxThemeFileBytes);
     for (QString const& inc : m_includedThemePaths)
         digestPath(inc, kMaxThemeFileBytes);
@@ -78,6 +96,106 @@ QMap<QString, QByteArray> RavelConfig::computeCurrentFileDigests(bool* allReadab
     if (allReadableOut)
         *allReadableOut = allReadable;
     return digests;
+}
+
+QVariantList RavelConfig::localReviews() const
+{
+    return LocalTrustStore::pending();
+}
+
+bool RavelConfig::approveLocalChange(QString const& token)
+{
+    if (!LocalTrustStore::accept(token))
+        return false;
+    reload();
+    return true;
+}
+
+QByteArray RavelConfig::automationPolicy(ConfigState const& state)
+{
+    auto ordered = [](QStringList list) {
+        list.sort();
+        return QJsonArray::fromStringList(list);
+    };
+    QJsonObject spaces;
+    for (auto it = state.automationSpaces.cbegin(); it != state.automationSpaces.cend(); ++it) {
+        spaces.insert(it.key(), QJsonObject {
+            { "trust", it->trust.value_or("") }, { "logins", it->logins.value_or("") },
+            { "web", it->web.value_or("") }, { "allow_agent_auth", it->allowAgentAuth },
+            { "allowed_domains", ordered(it->allowedDomains) } });
+    }
+    QJsonObject policy {
+        { "enabled", state.automationEnabled }, { "automation_space_enabled", state.automationSpaceEnabled },
+        { "default_trust", state.automationDefaultTrust }, { "allow_agent_auth", state.automationAllowAgentAuth },
+        { "upload_folders", ordered(state.automationUploadFolders) }, { "spaces", spaces }
+    };
+    return QJsonDocument(policy).toJson(QJsonDocument::Compact);
+}
+
+void RavelConfig::checkLocalChanges(ConfigState& state)
+{
+    auto const policy = automationPolicy(state);
+    auto const changed = policy != automationPolicy(ConfigState {});
+    QStringList keys;
+    if (changed)
+        keys.append("automation");
+    if (state.fallbackBrowser != "auto")
+        keys.append("fallback.browser");
+    if (!state.rulesEditor.isEmpty())
+        keys.append("rules.editor");
+    if (!state.searchCustomUrl.isEmpty())
+        keys.append("search.custom_url");
+    if (!state.newTabUrl.isEmpty())
+        keys.append("tabs.new_tab_url");
+    if (!state.privacyBlockAdsAndTrackers)
+        keys.append("privacy.block_ads_and_trackers");
+    LocalTrustStore::retainConfigReviews(keys);
+    if (changed && !LocalTrustStore::check("automation", {}, {}, LocalTrustStore::digest(policy),
+            tr("Your settings file asks to change Local Automation. Review the requested permissions before allowing access. %1").arg(QString::fromUtf8(policy)))) {
+        state.automationEnabled = false;
+        state.automationDefaultTrust = "off";
+        state.automationAllowAgentAuth = false;
+        state.automationUploadFolders.clear();
+        for (auto& space : state.automationSpaces) {
+            space.trust.reset();
+            space.allowAgentAuth = false;
+            space.allowedDomains.clear();
+            space.web.reset();
+            if (space.logins != "sandboxed")
+                space.logins.reset();
+        }
+    }
+    if (state.fallbackBrowser != "auto" && !LocalTrustStore::check("commands", "fallback.browser", {},
+            LocalTrustStore::digest(state.fallbackBrowser.toUtf8()), tr("Open links in %1").arg(state.fallbackBrowser))) {
+        state.fallbackBrowser = "auto";
+        state.fallbackAutoRedirect = false;
+    }
+    auto editor = QJsonDocument(QJsonArray::fromStringList(state.rulesEditor)).toJson(QJsonDocument::Compact);
+    if (!state.rulesEditor.isEmpty() && !LocalTrustStore::check("commands", "rules.editor", {},
+            LocalTrustStore::digest(editor), tr("Open rules using %1").arg(QString::fromUtf8(editor))))
+        state.rulesEditor.clear();
+    auto notice = [](QString const& key, QString const& value, QString const& label) {
+        LocalTrustStore::check("notices", key, {}, LocalTrustStore::digest(value.toUtf8()), label);
+    };
+    if (!state.searchCustomUrl.isEmpty())
+        notice("search.custom_url", state.searchCustomUrl, tr("Your search address changed to %1").arg(state.searchCustomUrl));
+    if (!state.newTabUrl.isEmpty())
+        notice("tabs.new_tab_url", state.newTabUrl, tr("New tabs open %1").arg(state.newTabUrl));
+    if (!state.privacyBlockAdsAndTrackers)
+        notice("privacy.block_ads_and_trackers", "false", tr("Ad and tracker blocking was turned off."));
+}
+
+void RavelConfig::approveSetting(ConfigState const& state, QString const& section, QString const& key)
+{
+    auto const name = section + "." + key;
+    if (section == "automation" || section.startsWith("automation.spaces."))
+        LocalTrustStore::approve("automation", {}, {}, LocalTrustStore::digest(automationPolicy(state)));
+    else if (name == "fallback.browser")
+        LocalTrustStore::approve("commands", name, {}, LocalTrustStore::digest(state.fallbackBrowser.toUtf8()));
+    else if (name == "search.custom_url" || name == "tabs.new_tab_url" || name == "privacy.block_ads_and_trackers") {
+        auto const value = name == "search.custom_url" ? state.searchCustomUrl : name == "tabs.new_tab_url" ? state.newTabUrl : QStringLiteral("false");
+        LocalTrustStore::approve("notices", name, {}, LocalTrustStore::digest(value.toUtf8()));
+    }
 }
 
 void RavelConfig::loadFromPaths(QString const& configPath, QString const& themePath, bool watchFiles)
@@ -197,7 +315,7 @@ void RavelConfig::reloadInternal(bool preservePreviousOnError, bool allowDigestS
         overlay.insert(it.key(), it.value());
 
     if (!m_configPath.isEmpty()) {
-        ReadFileResult const cfgRead = readRegularFileUtf8(m_configPath, kMaxConfigFileBytes);
+        ReadFileResult const cfgRead = readConfig(m_configPath);
         if (cfgRead.status == ReadFileStatus::Ok) {
             // Validate raw disk config first so invalid files keep configEditable == false.
             if (!Toml::isValidUtf8(cfgRead.rawBytes)) {
@@ -241,8 +359,15 @@ void RavelConfig::reloadInternal(bool preservePreviousOnError, bool allowDigestS
         }
     }
 
-    // Load external theme file BEFORE committing candidate so any syntax, validation,
-    // FIFO/special-file, or oversized-file error rolls back cleanly with zero half-applied state.
+    if (!m_configPath.isEmpty()) {
+        if (valid)
+            checkLocalChanges(candidate);
+        else
+            LocalTrustStore::retainConfigReviews({});
+    }
+
+    // Theme errors must never roll back validated security settings.
+    ConfigState const beforeTheme = candidate;
     QSet<QString> visitedThemeFiles;
     QStringList collectedIncludes;
     QString resolvedThemePath;
@@ -251,8 +376,10 @@ void RavelConfig::reloadInternal(bool preservePreviousOnError, bool allowDigestS
         QString const configBaseDir = m_configPath.isEmpty() ? QString() : QFileInfo(m_configPath).absolutePath();
         QString const path = useInclude ? expand_include_path(candidate.themeInclude, configBaseDir) : m_themePath;
         valid = loadThemeFile(candidate, path, useInclude ? 1 : 0, visitedThemeFiles, collectedIncludes, err, &resolvedThemePath);
-        if (!valid)
+        if (!valid) {
+            candidate = beforeTheme;
             failedFileLabel = QStringLiteral("theme.toml");
+        }
     }
 
     if (!valid) {
@@ -274,15 +401,21 @@ void RavelConfig::reloadInternal(bool preservePreviousOnError, bool allowDigestS
             // only theme.toml broke, config.toml itself read fine, so its automation settings apply.
             bool const prevAutomation = m_state.automationEnabled;
             if (!configFileValid) {
-                m_state.automationEnabled = false;
-            } else {
-                m_state.automationEnabled = candidate.automationEnabled;
-                m_state.automationSpaceEnabled = candidate.automationSpaceEnabled;
-                m_state.automationDefaultTrust = candidate.automationDefaultTrust;
-                m_state.automationAllowAgentAuth = candidate.automationAllowAgentAuth;
-                m_state.automationUploadFolders = candidate.automationUploadFolders;
-                m_state.automationSpaces = candidate.automationSpaces;
+                candidate = ConfigState {};
+                for (auto it = m_state.automationSpaces.cbegin(); it != m_state.automationSpaces.cend(); ++it) {
+                    if (it->logins == "sandboxed")
+                        candidate.automationSpaces[it.key()].logins = "sandboxed";
+                }
             }
+            m_state.automationEnabled = candidate.automationEnabled;
+            m_state.automationSpaceEnabled = candidate.automationSpaceEnabled;
+            m_state.automationDefaultTrust = candidate.automationDefaultTrust;
+            m_state.automationAllowAgentAuth = candidate.automationAllowAgentAuth;
+            m_state.automationUploadFolders = candidate.automationUploadFolders;
+            m_state.automationSpaces = candidate.automationSpaces;
+            m_state.fallbackBrowser = candidate.fallbackBrowser;
+            m_state.fallbackAutoRedirect = candidate.fallbackAutoRedirect;
+            m_state.rulesEditor = candidate.rulesEditor;
             ++m_automationRevision;
             std::cerr << "ravel-shell: invalid " << failedFileLabel.toStdString()
                       << " (" << err.toStdString() << "); keeping previous settings"
@@ -298,7 +431,8 @@ void RavelConfig::reloadInternal(bool preservePreviousOnError, bool allowDigestS
         }
         std::cerr << "ravel-shell: invalid " << failedFileLabel.toStdString()
                   << " (" << err.toStdString() << "); using safe defaults\n";
-        candidate = ConfigState {};
+        if (!configFileValid)
+            candidate = ConfigState {};
         collectedIncludes.clear();
         resolvedThemePath.clear();
     } else {
@@ -367,6 +501,7 @@ void RavelConfig::updateFileWatchers()
     };
 
     watchFileAndParentDir(m_configPath);
+    watchFileAndParentDir(LocalTrustStore::path());
     watchFileAndParentDir(m_themePath);
     for (QString const& incPath : m_includedThemePaths)
         watchFileAndParentDir(incPath);

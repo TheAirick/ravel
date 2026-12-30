@@ -1,3 +1,6 @@
+#include "config/LocalTrustStore.h"
+#include "config/RavelConfig.h"
+#include "config/StrictPath.h"
 #include "config/AppIconOverride.h"
 #include "config/PrivateFolders.h"
 
@@ -141,10 +144,13 @@ OverrideManifest loadManifest(QString const& stateHome, QString const& expectedD
 {
     OverrideManifest out;
     QString const path = manifestFilePath(stateHome);
-    QFile file(path);
-    if (!file.exists() || !file.open(QIODevice::ReadOnly))
+    auto const file = LocalTrustStore::read(path, 1024 * 1024, QFileInfo(path).absolutePath());
+    if (file.status == ReadFileStatus::NotFound)
         return out;
-    QByteArray const raw = file.read(1024 * 1024);
+    out.version = -1;
+    if (file.status != ReadFileStatus::Ok)
+        return out;
+    auto const& raw = file.rawBytes;
     QJsonParseError parseErr;
     QJsonDocument const doc = QJsonDocument::fromJson(raw, &parseErr);
     if (parseErr.error != QJsonParseError::NoError || !doc.isObject())
@@ -153,6 +159,7 @@ OverrideManifest loadManifest(QString const& stateHome, QString const& expectedD
     QJsonObject const obj = doc.object();
     if (obj.value(QStringLiteral("version")).toInt() != 1)
         return out;
+    out.version = 1;
     QString const recordedDataHome = QDir::cleanPath(obj.value(QStringLiteral("dataHome")).toString());
     if (recordedDataHome != QDir::cleanPath(expectedDataHome))
         return out;
@@ -180,18 +187,10 @@ OverrideManifest loadManifest(QString const& stateHome, QString const& expectedD
 bool saveManifest(QString const& stateHome, OverrideManifest const& manifest, QString& errOut)
 {
     QString const path = manifestFilePath(stateHome);
-    if (manifest.files.isEmpty() && manifest.createdDirs.isEmpty()) {
-        if (QFile::exists(path))
-            QFile::remove(path);
-        return true;
-    }
-
-    QString const dirPath = QFileInfo(path).absolutePath();
-    if (!makePrivateFolder(dirPath)) {
-        errOut = QStringLiteral("Failed to create state directory");
+    if (loadManifest(stateHome, manifest.dataHome).version != 1)
         return false;
-    }
-    ::chmod(QFile::encodeName(dirPath).constData(), 0700);
+    if (manifest.files.isEmpty() && manifest.createdDirs.isEmpty())
+        return SafeStateFile::remove(path);
 
     QJsonObject filesObj;
     for (auto it = manifest.files.constBegin(); it != manifest.files.constEnd(); ++it)
@@ -208,19 +207,10 @@ bool saveManifest(QString const& stateHome, OverrideManifest const& manifest, QS
     root.insert(QStringLiteral("files"), filesObj);
     root.insert(QStringLiteral("createdDirs"), dirsArr);
 
-    QSaveFile out(path);
-    if (!out.open(QIODevice::WriteOnly)) {
-        errOut = QStringLiteral("Failed to write icon manifest: %1").arg(out.errorString());
-        return false;
-    }
-    out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-    QByteArray const json = QJsonDocument(root).toJson(QJsonDocument::Indented);
-    if (out.write(json) != json.size() || !out.commit()) {
-        errOut = QStringLiteral("Failed to save icon manifest: %1").arg(out.errorString());
-        return false;
-    }
-    ::chmod(QFile::encodeName(path).constData(), 0600);
-    return true;
+    if (SafeStateFile::write(path, QJsonDocument(root).toJson()))
+        return true;
+    errOut = QStringLiteral("Could not save the app icon settings.");
+    return false;
 }
 
 // Opens a directory child (`icons` or `hicolor`) with symlink follow allowed ONLY if the
@@ -279,12 +269,12 @@ bool openTopIconDir(
             return false;
         }
         QString const resolvedStr = QDir::cleanPath(QFile::decodeName(resolved));
-        if (resolvedStr == QStringLiteral("/nix/store")
+        if (!resolvedStr.startsWith(parentPath + '/') || resolvedStr == QStringLiteral("/nix/store")
             || resolvedStr.startsWith(QStringLiteral("/nix/store/"))) {
             errOut = QStringLiteral("Your icon folder is managed elsewhere");
             return false;
         }
-        int targetFd = ::open(resolved, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        int targetFd = openDirectoryChain(resolvedStr, true);
         if (targetFd < 0) {
             errOut = QStringLiteral("Your icon folder is managed elsewhere");
             return false;
@@ -347,7 +337,7 @@ bool openSubdirNoFollow(
 
 bool readRegularFileNoFollow(int dirFd, char const* fileName, QByteArray& outBytes)
 {
-    int fd = ::openat(dirFd, fileName, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    int fd = ::openat(dirFd, fileName, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0)
         return false;
     ScopedFd guard(fd);
@@ -467,22 +457,12 @@ QByteArray loadInstalled512Bytes(QString const& variant, QString const& installe
     if (!installedIconsDir.isEmpty()) {
         path = QDir(installedIconsDir).filePath(fileName);
     } else {
-        path = QStandardPaths::locate(
-            QStandardPaths::GenericDataLocation,
-            QStringLiteral("ravel/icons/") + fileName);
-        if (path.isEmpty() && QCoreApplication::instance()) {
-            QString const sibling = QDir::cleanPath(
-                QCoreApplication::applicationDirPath() + QStringLiteral("/../share/ravel/icons/") + fileName);
-            if (QFileInfo::exists(sibling))
-                path = sibling;
-        }
+        path = QDir::cleanPath(QCoreApplication::applicationDirPath() + "/../share/ravel/icons/" + fileName);
     }
-    if (path.isEmpty())
+    auto const file = readRegularFileUtf8(path, 4 * 1024 * 1024, { .noFollow = true });
+    if (file.status != ReadFileStatus::Ok || !file.rawBytes.startsWith("\x89PNG\r\n\x1a\n"))
         return {};
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly))
-        return {};
-    return f.read(4 * 1024 * 1024);
+    return file.rawBytes;
 }
 
 bool tryRemoveEmptyCreatedDir(int dataHomeFd, QString const& dataHomePath, QString const& relDir, bool& didRemove)
@@ -575,10 +555,9 @@ bool AppIconOverride::isFlatpakEnvironment()
 
 bool AppIconOverride::isPathUnderTempSandbox(QString const& path)
 {
-    QString const envTmp = QString::fromLocal8Bit(qgetenv("TMPDIR")).trimmed();
-    if (!envTmp.isEmpty() && pathIsUnderDir(path, envTmp))
-        return true;
-    return pathIsUnderDir(path, QDir::tempPath());
+    QString const tmp = QFileInfo(QDir::tempPath()).canonicalFilePath();
+    QString const canonical = QFileInfo(nearestExistingFolder(path)).canonicalFilePath();
+    return !tmp.isEmpty() && !canonical.isEmpty() && pathIsUnderDir(canonical, tmp);
 }
 
 QByteArray AppIconOverride::scalePngTo128(QByteArray const& png256)
@@ -623,6 +602,10 @@ QString AppIconOverride::sha256Hex(QByteArray const& data)
 AppIconOverrideResult AppIconOverride::reconcile(AppIconOverrideRequest const& request)
 {
     AppIconOverrideResult result;
+    if (!RavelConfig::isValidAppIcon(request.variant)) {
+        result.status = QStringLiteral("invalid");
+        return result;
+    }
 
     // 1. Gate: Flatpak & sandbox & write permission
     if (isFlatpakEnvironment()) {
@@ -655,6 +638,10 @@ AppIconOverrideResult AppIconOverride::reconcile(AppIconOverrideRequest const& r
 
     // 2. Load manifest (ignored if dataHome differs)
     OverrideManifest manifest = loadManifest(stateHome, dataHome);
+    if (manifest.version != 1) {
+        result.status = QStringLiteral("unavailable");
+        return result;
+    }
 
     // Prepare desired target map
     QMap<QString, QByteArray> desiredFiles;

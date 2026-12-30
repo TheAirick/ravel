@@ -1,3 +1,4 @@
+#include "config/SafeFileRead.h"
 #include "config/SystemThemeBridge.h"
 
 #include "config/RavelConfig.h"
@@ -217,16 +218,13 @@ std::optional<bool> SystemThemeBridge::readKdeGlobalsAnimations(QString const& p
 {
     if (path.isEmpty())
         return std::nullopt;
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
-        return std::nullopt;
-    // Tiny INI reader: only `[KDE]` / `AnimationDurationFactor` matters, and kdeglobals is small.
-    if (file.size() > 1024 * 1024)
+    auto const file = readRegularFileUtf8(path, 256 * 1024);
+    if (file.status != ReadFileStatus::Ok)
         return std::nullopt;
     bool inKde = false;
     std::optional<bool> result;
-    while (!file.atEnd()) {
-        QString const line = QString::fromUtf8(file.readLine()).trimmed();
+    for (auto const& raw : file.content.split('\n')) {
+        QString const line = raw.trimmed();
         if (line.isEmpty() || line.startsWith(QLatin1Char('#')) || line.startsWith(QLatin1Char(';')))
             continue;
         if (line.startsWith(QLatin1Char('['))) {

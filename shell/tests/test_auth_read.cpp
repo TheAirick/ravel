@@ -665,27 +665,9 @@ void testInFlightCancelReturnsShellNotRunningAndSpaceMigration()
     // Strict ID lookup: space-1 does NOT match [automation.spaces.work] before migration
     expect(diskCfg.spaceAutomationTrust(QStringLiteral("space-1"), QStringLiteral("Work")) == QStringLiteral("off"),
         QStringLiteral("strict ID lookup does not silently match renamed display name"));
-    // Migrate legacy "work" -> "space-1"
-    expect(diskCfg.migrateSpaceAutomationPolicy(QStringLiteral("work"), QStringLiteral("space-1")),
-        QStringLiteral("migrateSpaceAutomationPolicy succeeds"));
-    diskCfg.flushPendingWrites();
-    expect(diskCfg.spaceAutomationTrust(QStringLiteral("space-1")) == QStringLiteral("read-only")
-            && diskCfg.spaceAutomationAllowAuth(QStringLiteral("space-1"))
-            && diskCfg.spaceAutomationAllowedDomains(QStringLiteral("space-1")) == QStringList { QStringLiteral("netflix.com") },
-        QStringLiteral("migrated policy preserves trust, allow_agent_auth, and allowed_domains"));
-    expect(!diskCfg.configuredAutomationSpaceKeys().contains(QStringLiteral("work")),
-        QStringLiteral("old legacy key removed after migration"));
-
-    // Reload from disk and verify [automation.spaces.work] is gone and [automation.spaces.space-1] persisted cleanly
-    RavelConfig reloaded(false);
-    reloaded.loadFromPaths(cfgPath, themePath, false);
-    expect(reloaded.configuredAutomationSpaceKeys() == QStringList { QStringLiteral("space-1") },
-        QStringLiteral("disk config has only migrated space-1 key"));
-    expect(reloaded.spaceAutomationAllowedDomains(QStringLiteral("space-1")) == QStringList { QStringLiteral("netflix.com") },
-        QStringLiteral("reloaded space-1 preserves allowed_domains"));
-
-    // Delete space-1 policy -> removed in memory and on disk
-    diskCfg.removeSpaceAutomationPolicy(QStringLiteral("space-1"));
+    expect(!diskCfg.automationEnabled() && !diskCfg.spaceAutomationAllowAuth("space-1"),
+        QStringLiteral("External name-based policy cannot enable automation or pass permissions to a Space"));
+    diskCfg.removeSpaceAutomationPolicy(QStringLiteral("work"));
     diskCfg.flushPendingWrites();
     RavelConfig reloadedAfterDelete(false);
     reloadedAfterDelete.loadFromPaths(cfgPath, themePath, false);
@@ -994,8 +976,8 @@ void testSandboxedLoginsEffectiveAuthPolicy()
                "allowed_domains = [\"example.com\"]\n")),
         QStringLiteral("load sandboxed logins policy fixture"));
 
-    expect(cfg.spaceAutomationEffectiveAuthAllowed(QStringLiteral("sandbox_ro")),
-        QStringLiteral("sandboxed read-only Space allows reads even with allow_agent_auth=false"));
+    expect(!cfg.spaceAutomationEffectiveAuthAllowed(QStringLiteral("sandbox_ro")),
+        QStringLiteral("a personal sandbox does not grant access to saved logins"));
     expect(!cfg.spaceAutomationEffectiveAuthAllowed(QStringLiteral("sandbox_off")),
         QStringLiteral("sandboxed trust=off Space still denies effective auth"));
     expect(!cfg.spaceAutomationEffectiveAuthAllowed(QStringLiteral("shared_no_auth")),
@@ -1649,10 +1631,10 @@ void testRav6UnknownConfigKeysNeverInvalidate()
     RavelConfig cold(false);
     cold.loadFromPaths(cfgPath, themePath, false);
     expect(cold.lastConfigValid() && cold.configEditable(), QStringLiteral("cold start with newer keys stays valid and editable"));
-    expect(cold.automationEnabled(), QStringLiteral("cold start keeps automation.enabled = true (not defaults)"));
+    expect(!cold.automationEnabled(), QStringLiteral("unapproved external automation remains off"));
     expect(cold.readerFontSize() == 20, QStringLiteral("cold start keeps reader.font_size"));
-    expect(cold.spaceAutomationTrust(QStringLiteral("automation")) == QStringLiteral("full-control"),
-        QStringLiteral("cold start keeps per-Space trust"));
+    expect(cold.spaceAutomationTrust(QStringLiteral("automation")) == QStringLiteral("off"),
+        QStringLiteral("cold start withholds unapproved per-Space trust"));
     QStringList expected = {
         QStringLiteral("[future_feature]"),
         QStringLiteral("automation.future_toggle"),
@@ -1667,7 +1649,7 @@ void testRav6UnknownConfigKeysNeverInvalidate()
     // Hot reload: a newer key added while running is ignored, the edit next to it applies.
     writeFile(QStringLiteral("[automation]\nenabled = true\n[reader]\nfont_size = 22\nzz_new = 1\n"));
     cold.reload();
-    expect(cold.lastConfigValid() && cold.readerFontSize() == 22 && cold.automationEnabled(),
+    expect(cold.lastConfigValid() && cold.readerFontSize() == 22 && !cold.automationEnabled(),
         QStringLiteral("hot reload with a newer key applies known edits"));
     expect(cold.configWarnings() == QStringList { QStringLiteral("reader.zz_new") },
         QStringLiteral("hot reload refreshes warnings"));
@@ -1930,6 +1912,10 @@ void testRav11VisibleCaptchaNoticeAndDomainHint()
 
 int main(int argc, char** argv)
 {
+    QTemporaryDir trustHome;
+    if (!trustHome.isValid())
+        return 2;
+    qputenv("XDG_STATE_HOME", QFile::encodeName(trustHome.path()));
     QCoreApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("ravel-auth-read-tests"));
 

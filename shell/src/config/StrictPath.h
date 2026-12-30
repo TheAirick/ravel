@@ -9,6 +9,16 @@
 
 namespace Ravel {
 
+// In a single-UID user namespace Linux reports the overflow UID for
+// system directories, including /home and /tmp. Only allow that UID for
+// ancestors, with the same write restrictions as the system root.
+inline bool trustedDirectoryOwner(uid_t uid)
+{
+    struct stat root {};
+    // procfs, unlike a sandbox's own root mount, belongs to the host.
+    return uid == ::geteuid() || uid == 0 || (uid == 65534 && ::stat("/proc", &root) == 0 && uid == root.st_uid);
+}
+
 // Pin each directory before descending. Never resolve a symlink or ".." while
 // opening trusted configuration, state or a discovered profile.
 inline int openDirectoryChain(QString const& path, bool checkOwner = false)
@@ -28,7 +38,7 @@ inline int openDirectoryChain(QString const& path, bool checkOwner = false)
         }
         struct stat st {};
         if (part == ".." || (checkOwner && (::fstat(next, &st) != 0
-                || (st.st_uid != ::geteuid() && st.st_uid != 0)
+                || !trustedDirectoryOwner(st.st_uid)
                 || ((st.st_mode & 0022) && !(st.st_mode & S_ISVTX))))) {
             ::close(next);
             errno = EACCES;

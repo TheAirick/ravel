@@ -220,6 +220,8 @@ void RavelConfig::commitSetting(
 {
     bool const prevDark = m_state.darkMode;
     mutate(m_state);
+    if (m_persistenceEnabled && !m_configPath.isEmpty())
+        approveSetting(m_state, section, key);
     recomputeDerivedState(m_state);
     ++m_automationRevision;
 
@@ -238,6 +240,11 @@ void RavelConfig::commitSetting(
 
 void RavelConfig::commitRemovals(QList<ConfigEditKey> const& keys)
 {
+    if (m_persistenceEnabled && !m_configPath.isEmpty()
+        && std::any_of(keys.cbegin(), keys.cend(), [](auto const& key) {
+            return key.first == "automation" || key.first.startsWith("automation.spaces.");
+        }))
+        approveSetting(m_state, "automation", {});
     auto& target = m_persistenceEnabled ? m_pendingEdits : m_sessionOverrides;
     for (auto const& key : keys)
         target.insert(key, ConfigTomlValue::remove());

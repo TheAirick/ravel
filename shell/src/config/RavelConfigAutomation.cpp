@@ -1,3 +1,5 @@
+#include "config/LocalTrustStore.h"
+#include "config/PublicWebUrl.h"
 #include "config/RavelConfig.h"
 
 #include "config/PrivateFolders.h"
@@ -78,7 +80,7 @@ QString RavelConfig::slugifySpaceName(QString const& raw)
         if ((u >= 'a' && u <= 'z') || (u >= '0' && u <= '9') || u == '_') {
             out.append(lower);
             prevDash = false;
-        } else if ((u == '-' || lower.isSpace()) && !out.isEmpty() && !prevDash) {
+        } else if ((u == '-' || (u == ' ' || (u >= 9 && u <= 13))) && !out.isEmpty() && !prevDash) {
             out.append(QLatin1Char('-'));
             prevDash = true;
         }
@@ -339,7 +341,7 @@ bool RavelConfig::migrateAutomationSpaceLoginsOffOnce(QString const& migrationSt
         return false;
 
     QJsonObject obj;
-    ReadFileResult const read = readRegularFileUtf8(migrationStatePath, kMaxMigrationStateBytes);
+    ReadFileResult const read = LocalTrustStore::read(migrationStatePath, kMaxMigrationStateBytes, QFileInfo(migrationStatePath).absolutePath());
     if (read.status == ReadFileStatus::Ok) {
         QJsonParseError err {};
         QJsonDocument const doc = QJsonDocument::fromJson(read.rawBytes, &err);
@@ -372,24 +374,9 @@ bool RavelConfig::migrateAutomationSpaceLoginsOffOnce(QString const& migrationSt
 
     if (QFileInfo(migrationStatePath).isSymLink())
         return false;
-    QString const dirPath = QFileInfo(migrationStatePath).absolutePath();
-    if (dirPath.isEmpty() || !makePrivateFolder(dirPath))
-        return false;
-    ::chmod(QFile::encodeName(dirPath).constData(), 0700);
-
     obj.insert(kMigrationKey, true);
-    QByteArray const jsonBytes = QJsonDocument(obj).toJson(QJsonDocument::Compact) + '\n';
-
-    QSaveFile sf(migrationStatePath);
-    if (!sf.open(QIODevice::WriteOnly | QIODevice::Truncate))
+    if (!SafeStateFile::write(migrationStatePath, QJsonDocument(obj).toJson(QJsonDocument::Compact)))
         return false;
-    if (sf.write(jsonBytes) != jsonBytes.size()) {
-        sf.cancelWriting();
-        return false;
-    }
-    if (!sf.commit())
-        return false;
-    ::chmod(QFile::encodeName(migrationStatePath).constData(), 0600);
     return needsFlip;
 }
 
@@ -421,8 +408,8 @@ QString RavelConfig::spaceAutomationMatchingDomain(QString const& spaceKey, QStr
     QString const trimmed = rawUrl.trimmed();
     if (trimmed.isEmpty())
         return {};
-    QUrl const parsed(trimmed);
-    if (!parsed.isValid() || parsed.isRelative())
+    QUrl const parsed(trimmed, QUrl::StrictMode);
+    if (!parsed.isValid() || parsed.isRelative() || parsed.authority().contains('@') || parsed.port() == 0)
         return {};
     QString const scheme = parsed.scheme().toLower();
     if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https"))
@@ -456,7 +443,7 @@ bool RavelConfig::spaceAutomationEffectiveAuthAllowed(QString const& spaceKey, Q
     if (trust == QStringLiteral("off"))
         return false;
     if (spaceLoginsMode(spaceKey) == QStringLiteral("sandboxed"))
-        return true;
+        return isAutomationSpaceKey(spaceKey) && spaceKeepsLogins(spaceKey);
     return spaceAutomationAllowAuth(spaceKey);
 }
 

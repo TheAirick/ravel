@@ -1737,26 +1737,7 @@ QString TabManager::createWorkspace(QString const& name, QString const& icon, QC
 
 void TabManager::migrateLegacySpaceAutomationKeys()
 {
-    auto* cfg = effectiveConfig();
-    if (!cfg)
-        return;
-    QStringList const configuredKeys = cfg->configuredAutomationSpaceKeys();
-    if (configuredKeys.isEmpty())
-        return;
-
-    QSet<QString> existingIds;
-    for (WorkspaceEntry const& ws : m_workspaces)
-        existingIds.insert(ws.id);
-
-    for (WorkspaceEntry const& ws : m_workspaces) {
-        if (configuredKeys.contains(ws.id))
-            continue;
-        QString const slug = RavelConfig::slugifySpaceName(ws.name);
-        if (slug.isEmpty() || slug == ws.id || existingIds.contains(slug))
-            continue;
-        if (configuredKeys.contains(slug))
-            cfg->migrateSpaceAutomationPolicy(slug, ws.id);
-    }
+    // Display names can be reused. Only stable Space IDs confer permissions.
 }
 
 bool TabManager::hasAutomationSpace() const
@@ -1833,23 +1814,6 @@ bool TabManager::updateWorkspace(QString const& id, QString const& name, QString
     auto* ws = mutableWorkspaceById(id);
     if (!ws)
         return false;
-
-    // Migrate any legacy name-keyed automation entry for the previous name to this Space's ID
-    // before changing the display name so neither this Space nor any future Space loses/inherits policy (S6/S7).
-    if (auto* cfg = effectiveConfig()) {
-        QString const oldSlug = RavelConfig::slugifySpaceName(ws->name);
-        if (!oldSlug.isEmpty() && oldSlug != ws->id && !cfg->rawSpaceAutomationPolicy(ws->id).has_value()) {
-            bool collidesWithId = false;
-            for (WorkspaceEntry const& other : m_workspaces) {
-                if (other.id == oldSlug) {
-                    collidesWithId = true;
-                    break;
-                }
-            }
-            if (!collidesWithId)
-                cfg->migrateSpaceAutomationPolicy(oldSlug, ws->id);
-        }
-    }
 
     QString const trimmedName = name.trimmed();
     if (!trimmedName.isEmpty())
