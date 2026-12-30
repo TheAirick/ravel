@@ -238,27 +238,22 @@ void FallbackLauncher::refreshBrowsers()
     auto const threadHook = m_discoveryThreadHook;
     QPointer<FallbackLauncher> self(this);
 
-    QThreadPool::globalInstance()->start([self, gen, env, threadHook]() {
+    m_workers.start([self, gen, env, threadHook](auto post) {
         if (threadHook)
             threadHook();
         QVector<BrowserCandidate> found = BrowserDiscovery::discoverBrowsers(env);
-        if (!self)
-            return;
-        QMetaObject::invokeMethod(
-            self,
-            [self, gen, found = std::move(found)]() mutable {
-                if (!self || gen != self->m_discoveryGeneration)
-                    return;
-                self->m_cachedBrowsers = std::move(found);
-                self->m_hasCompletedDiscovery = true;
-                self->m_lastDiscoveryElapsed.restart();
-                bool const wasDiscovering = self->m_discovering;
-                self->m_discovering = false;
-                if (wasDiscovering)
-                    emit self->discoveringChanged();
-                emit self->availableBrowsersChanged();
-            },
-            Qt::QueuedConnection);
+        post([self, gen, found = std::move(found)]() mutable {
+            if (!self || gen != self->m_discoveryGeneration)
+                return;
+            self->m_cachedBrowsers = std::move(found);
+            self->m_hasCompletedDiscovery = true;
+            self->m_lastDiscoveryElapsed.restart();
+            bool const wasDiscovering = self->m_discovering;
+            self->m_discovering = false;
+            if (wasDiscovering)
+                emit self->discoveringChanged();
+            emit self->availableBrowsersChanged();
+        });
     }, /*priority=*/-1);
 }
 

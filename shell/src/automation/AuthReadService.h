@@ -58,6 +58,7 @@ public:
 
 private:
     struct ActiveJob;
+    using JobPtr = std::shared_ptr<ActiveJob>;
     struct PendingStartupRead {
         AuthReadRequestParams params;
         CompletionCallback callback;
@@ -76,25 +77,25 @@ private:
     bool isOpenVisibleRateLimited();
     void recordOpenVisibleSuccess();
     static QJsonObject buildOpenVisibleRateLimitedJson(QString const& space, QString const& url);
-    bool evaluateNavigationTarget(ActiveJob* job, QString const& targetUrl);
+    bool evaluateNavigationTarget(JobPtr job, QString const& targetUrl);
     void ensureDownloadGuardInstalled();
     void handleBlockedDownloadAttempt();
-    void startReadinessPolling(ActiveJob* job, int initialDelayMs, int intervalMs);
-    void sendReadinessProbe(ActiveJob* job);
-    void handleReadinessProbeResult(ActiveJob* job, QJsonObject const& probeObj);
-    void triggerFullExtraction(ActiveJob* job, bool isFinalExtract);
-    void handleInitialExtractionResult(ActiveJob* job, QString const& jsonPayload);
-    void startCaptionTranscriptFetch(ActiveJob* job, QString const& trackUrl, int trackIndex, bool isSameOrigin);
-    void pollCaptionTranscriptFetch(ActiveJob* job);
-    bool surfaceSafeJobUrl(ActiveJob* job);
-    void finishJobWithSuccess(ActiveJob* job);
-    static void stopJob(ActiveJob* job, bool deferDeletion);
-    void finishJob(ActiveJob* job, QJsonObject const& result);
+    void startReadinessPolling(JobPtr job, int initialDelayMs, int intervalMs);
+    void sendReadinessProbe(JobPtr job);
+    void handleReadinessProbeResult(JobPtr job, QJsonObject const& probeObj);
+    void triggerFullExtraction(JobPtr job, bool isFinalExtract);
+    void handleInitialExtractionResult(JobPtr job, QString const& jsonPayload);
+    void startCaptionTranscriptFetch(JobPtr job, QString const& trackUrl, int trackIndex, bool isSameOrigin);
+    void pollCaptionTranscriptFetch(JobPtr job);
+    bool surfaceSafeJobUrl(JobPtr job);
+    void finishJobWithSuccess(JobPtr job);
+    static void stopJob(JobPtr job, bool deferDeletion);
+    void finishJob(JobPtr job, QJsonObject const& result);
 
     QPointer<RavelConfig> m_config;
     QPointer<TabManager> m_tabManager;
     QMetaObject::Connection m_configConn;
-    std::vector<std::unique_ptr<ActiveJob>> m_jobs;
+    std::vector<JobPtr> m_jobs;
     std::vector<PendingStartupRead> m_pendingStartupReads;
     uint64_t m_startupPolicyListenerId { 0 };
     quint64 m_nextTokenId { 1 };

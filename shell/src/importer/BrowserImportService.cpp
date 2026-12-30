@@ -78,6 +78,19 @@ QVariantMap profileToVariantMap(ImportProfile const& p)
 BrowserImportService::BrowserImportService(QObject* parent)
     : QObject(parent)
 {
+    if (auto* app = QCoreApplication::instance())
+        connect(app, &QCoreApplication::aboutToQuit, this, [this] {
+            if (m_cancelToken)
+                m_cancelToken->store(true);
+            m_workers.stop();
+        });
+}
+
+BrowserImportService::~BrowserImportService()
+{
+    if (m_cancelToken)
+        m_cancelToken->store(true);
+    m_workers.stop();
 }
 
 BrowserImportService* BrowserImportService::instance()
@@ -105,18 +118,11 @@ ImportEnv BrowserImportService::effectiveEnv() const
     return BrowserProfileDiscovery::systemImportEnv();
 }
 
-void BrowserImportService::recordProbedPath(QString const& path)
-{
-    QMutexLocker lock(&m_probedMutex);
-    m_probedPaths.append(path);
-}
-
 ImportProbeHook BrowserImportService::makeProbeHook()
 {
-    QPointer<BrowserImportService> self(this);
-    return [self](QString const& path) {
-        if (self)
-            self->recordProbedPath(path);
+    return [log = m_probes](QString const& path) {
+        QMutexLocker lock(&log->mutex);
+        log->paths.append(path);
     };
 }
 
@@ -167,14 +173,14 @@ void BrowserImportService::clearImportEnvOverrideForTesting()
 
 QStringList BrowserImportService::probedPathsForTesting() const
 {
-    QMutexLocker lock(&m_probedMutex);
-    return m_probedPaths;
+    QMutexLocker lock(&m_probes->mutex);
+    return m_probes->paths;
 }
 
 void BrowserImportService::clearProbedPathsForTesting()
 {
-    QMutexLocker lock(&m_probedMutex);
-    m_probedPaths.clear();
+    QMutexLocker lock(&m_probes->mutex);
+    m_probes->paths.clear();
 }
 
 void BrowserImportService::setWorkerHookForTesting(std::function<void()> hook)
@@ -188,15 +194,15 @@ bool BrowserImportService::waitForIdleForTesting(int timeoutMs)
     timer.start();
     while (timer.elapsed() < timeoutMs) {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-        if (!m_scanning && !m_busy && m_activeWorkers.load(std::memory_order_acquire) == 0) {
+        if (!m_scanning && !m_busy && m_workers.idle()) {
             // Drain any final queued GUI completions
             QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-            if (!m_scanning && !m_busy && m_activeWorkers.load(std::memory_order_acquire) == 0)
+            if (!m_scanning && !m_busy && m_workers.idle())
                 return true;
         }
         QThread::msleep(5);
     }
-    return !m_scanning && !m_busy && m_activeWorkers.load(std::memory_order_acquire) == 0;
+    return !m_scanning && !m_busy && m_workers.idle();
 }
 
 void BrowserImportService::refreshSources()
@@ -210,27 +216,19 @@ void BrowserImportService::refreshSources()
     ImportEnv const env = effectiveEnv();
     auto const probeHook = makeProbeHook();
     QPointer<BrowserImportService> self(this);
-    m_activeWorkers.fetch_add(1, std::memory_order_acq_rel);
 
-    QThreadPool::globalInstance()->start([self, gen, env, probeHook]() {
+    m_workers.start([self, gen, env, probeHook](auto post) {
         QVector<ImportProfile> found = BrowserProfileDiscovery::discoverProfiles(env, {}, probeHook);
-        if (!self)
-            return;
-        QMetaObject::invokeMethod(
-            self,
-            [self, gen, found = std::move(found)]() mutable {
-                if (self)
-                    self->m_activeWorkers.fetch_sub(1, std::memory_order_acq_rel);
-                if (!self || gen != self->m_scanGen)
-                    return;
-                self->m_profiles = std::move(found);
-                bool const wasScanning = self->m_scanning;
-                self->m_scanning = false;
-                if (wasScanning)
-                    emit self->scanningChanged();
-                emit self->sourcesChanged();
-            },
-            Qt::QueuedConnection);
+        post([self, gen, found = std::move(found)]() mutable {
+            if (!self || gen != self->m_scanGen)
+                return;
+            self->m_profiles = std::move(found);
+            bool const wasScanning = self->m_scanning;
+            self->m_scanning = false;
+            if (wasScanning)
+                emit self->scanningChanged();
+            emit self->sourcesChanged();
+        });
     }, /*priority=*/-1);
 }
 
@@ -282,9 +280,8 @@ void BrowserImportService::previewSource(QString const& sourceId)
     auto const workerHook = m_workerHook;
     ImportPlanOptions const planOpts { m_includeEssentials, m_includeOpenTabs, m_toolbarFolder };
     QPointer<BrowserImportService> self(this);
-    m_activeWorkers.fetch_add(1, std::memory_order_acq_rel);
 
-    QThreadPool::globalInstance()->start([self, jobId, profileCopy, env, token, probeHook, workerHook, planOpts]() {
+    m_workers.start([self, jobId, profileCopy, env, token, probeHook, workerHook, planOpts](auto post) {
         if (workerHook)
             workerHook();
 
@@ -308,44 +305,36 @@ void BrowserImportService::previewSource(QString const& sourceId)
         if (!tree.cancelled && tree.error.isEmpty())
             fullPlan = buildImportPlan(tree, /*existingDedupKeys=*/nullptr, /*enforceItemCap=*/false, planOpts);
 
-        if (!self)
-            return;
+        post([self, jobId, tree = std::move(tree), fullPlan = std::move(fullPlan)]() mutable {
+            if (!self || jobId != self->m_previewJobId)
+                return;
 
-        QMetaObject::invokeMethod(
-            self,
-            [self, jobId, tree = std::move(tree), fullPlan = std::move(fullPlan)]() mutable {
-                if (self)
-                    self->m_activeWorkers.fetch_sub(1, std::memory_order_acq_rel);
-                if (!self || jobId != self->m_previewJobId)
-                    return;
+            bool const wasBusy = self->m_busy;
+            self->m_busy = false;
+            if (wasBusy)
+                emit self->busyChanged();
 
-                bool const wasBusy = self->m_busy;
-                self->m_busy = false;
-                if (wasBusy)
-                    emit self->busyChanged();
+            if (tree.cancelled)
+                return;
 
-                if (tree.cancelled)
-                    return;
+            if (!tree.error.isEmpty()) {
+                self->m_cachedTree.reset();
+                self->m_cachedFullPlan.reset();
+                // Keep safety diagnostics but never show partial item totals after a read error.
+                ImportCounts counts;
+                counts.skippedUnsafe = tree.counts.skippedUnsafe;
+                counts.skippedCredentialed = tree.counts.skippedCredentialed;
+                counts.truncated = tree.counts.truncated;
+                counts.walFallbackUsed = tree.counts.walFallbackUsed;
+                self->m_previewMap = previewMap(tree.sourceId, tree.kind, false, tree.error, counts);
+                emit self->previewChanged();
+                return;
+            }
 
-                if (!tree.error.isEmpty()) {
-                    self->m_cachedTree.reset();
-                    self->m_cachedFullPlan.reset();
-                    // Keep safety diagnostics but never show partial item totals after a read error.
-                    ImportCounts counts;
-                    counts.skippedUnsafe = tree.counts.skippedUnsafe;
-                    counts.skippedCredentialed = tree.counts.skippedCredentialed;
-                    counts.truncated = tree.counts.truncated;
-                    counts.walFallbackUsed = tree.counts.walFallbackUsed;
-                    self->m_previewMap = previewMap(tree.sourceId, tree.kind, false, tree.error, counts);
-                    emit self->previewChanged();
-                    return;
-                }
-
-                self->m_cachedTree = std::move(tree);
-                self->m_cachedFullPlan = std::move(fullPlan);
-                self->recomputePreviewForTarget();
-            },
-            Qt::QueuedConnection);
+            self->m_cachedTree = std::move(tree);
+            self->m_cachedFullPlan = std::move(fullPlan);
+            self->recomputePreviewForTarget();
+        });
     }, /*priority=*/0);
 }
 

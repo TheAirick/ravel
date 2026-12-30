@@ -1,5 +1,7 @@
 #pragma once
 
+#include "WorkerGroup.h"
+
 #include "config/BrowserDiscovery.h"
 
 #include <QElapsedTimer>
@@ -31,7 +33,7 @@ class FallbackLauncher : public QObject {
 
 public:
     explicit FallbackLauncher(QObject* parent);
-    ~FallbackLauncher() override = default;
+    ~FallbackLauncher() override { m_workers.stop(); }
 
     static FallbackLauncher* instance();
     static FallbackLauncher* create(QQmlEngine* qmlEngine, QJSEngine* jsEngine);
@@ -115,6 +117,7 @@ signals:
     void fallbackFailed(QString const& message);
 
 private:
+    WorkerGroup m_workers { this };
     DiscoveryEnv effectiveDiscoveryEnv() const;
     bool launchInternal(
         QString const& rawUrl,

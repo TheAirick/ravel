@@ -1,5 +1,7 @@
 #pragma once
 
+#include "WorkerGroup.h"
+
 #include "actions/ContextActionParser.h"
 
 #include <QFileSystemWatcher>
@@ -34,7 +36,7 @@ class ContextActionsManager : public QObject {
 
 public:
     explicit ContextActionsManager(QObject* parent);
-    ~ContextActionsManager() override = default;
+    ~ContextActionsManager() override { m_workers.stop(); }
 
     static ContextActionsManager* instance();
     static ContextActionsManager* create(QQmlEngine* qmlEngine, QJSEngine* jsEngine);
@@ -70,6 +72,7 @@ signals:
     void actionFailed(QString const& actionId, QString const& label, QString const& errorMessage);
 
 private:
+    WorkerGroup m_workers { this };
     void rebuildBuiltins();
     void loadCustomActionsFromDisk();
     void updateFileWatchers();

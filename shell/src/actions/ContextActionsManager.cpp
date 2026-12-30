@@ -930,24 +930,22 @@ bool ContextActionsManager::executeCommandAction(ContextAction const& action, Co
     QPointer<ContextActionsManager> self(this);
     if (!actionSlots.tryAcquire())
         return false;
-    std::thread([self, program, args, jsonBytes, actionId, actionLabel, successToast]() {
+    if (!m_workers.start([self, program, args, jsonBytes, actionId, actionLabel, successToast](auto post) {
         auto release = qScopeGuard([] { actionSlots.release(); });
         QString runErr;
         bool const ok = runCommandWithStdinJson(program, args, jsonBytes, kCommandTimeoutMs, runErr);
-        if (auto* app = QCoreApplication::instance()) {
-            QMetaObject::invokeMethod(
-                app,
-                [self, ok, actionId, actionLabel, successToast, runErr]() {
-                    if (!self)
-                        return;
-                    if (ok)
-                        emit self->actionSucceeded(actionId, actionLabel, successToast);
-                    else
-                        emit self->actionFailed(actionId, actionLabel, QStringLiteral("%1 failed: %2").arg(actionLabel, runErr));
-                },
-                Qt::QueuedConnection);
-        }
-    }).detach();
+        post([self, ok, actionId, actionLabel, successToast, runErr]() {
+            if (!self)
+                return;
+            if (ok)
+                emit self->actionSucceeded(actionId, actionLabel, successToast);
+            else
+                emit self->actionFailed(actionId, actionLabel, QStringLiteral("%1 failed: %2").arg(actionLabel, runErr));
+        });
+    })) {
+        actionSlots.release();
+        return false;
+    }
     return true;
 }
 
@@ -969,24 +967,22 @@ bool ContextActionsManager::executeSocketAction(ContextAction const& action, Con
     QPointer<ContextActionsManager> self(this);
     if (!actionSlots.tryAcquire())
         return false;
-    std::thread([self, sockPath, jsonBytes, actionId, actionLabel, successToast]() {
+    if (!m_workers.start([self, sockPath, jsonBytes, actionId, actionLabel, successToast](auto post) {
         auto release = qScopeGuard([] { actionSlots.release(); });
         QString err;
         bool const ok = sendPayloadToUnixSocket(sockPath, jsonBytes, err);
-        if (auto* app = QCoreApplication::instance()) {
-            QMetaObject::invokeMethod(
-                app,
-                [self, ok, actionId, actionLabel, successToast, err]() {
-                    if (!self)
-                        return;
-                    if (ok)
-                        emit self->actionSucceeded(actionId, actionLabel, successToast);
-                    else
-                        emit self->actionFailed(actionId, actionLabel, QStringLiteral("%1 failed: %2").arg(actionLabel, err));
-                },
-                Qt::QueuedConnection);
-        }
-    }).detach();
+        post([self, ok, actionId, actionLabel, successToast, err]() {
+            if (!self)
+                return;
+            if (ok)
+                emit self->actionSucceeded(actionId, actionLabel, successToast);
+            else
+                emit self->actionFailed(actionId, actionLabel, QStringLiteral("%1 failed: %2").arg(actionLabel, err));
+        });
+    })) {
+        actionSlots.release();
+        return false;
+    }
     return true;
 }
 

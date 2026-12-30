@@ -1,5 +1,7 @@
 #pragma once
 
+#include "WorkerGroup.h"
+
 #include <QHash>
 #include <QObject>
 #include <QPointer>
@@ -144,6 +146,7 @@ signals:
     void activeChanged();
 
 private:
+    WorkerGroup m_workers { this };
     Request buildRequest() const;
     void startSample();
     void applyResult(Result result);

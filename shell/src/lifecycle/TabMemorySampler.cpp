@@ -49,6 +49,7 @@ TabMemorySampler::TabMemorySampler(bool standaloneForTesting, QObject* parent)
 
 TabMemorySampler::~TabMemorySampler()
 {
+    m_workers.stop();
     if (g_instance == this)
         g_instance = nullptr;
 }
@@ -336,14 +337,12 @@ void TabMemorySampler::startSample()
         return;
     }
     QPointer<TabMemorySampler> self(this);
-    QThreadPool::globalInstance()->start([self, req]() {
+    m_workers.start([self, req](auto post) {
         Result r = sample(req);
-        if (!self)
-            return;
-        QMetaObject::invokeMethod(self.data(), [self, r = std::move(r)]() mutable {
+        post([self, r = std::move(r)]() mutable {
             if (self)
                 self->applyResult(std::move(r));
-        }, Qt::QueuedConnection);
+        });
     });
 }
 

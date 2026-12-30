@@ -202,12 +202,12 @@ void AuthReadService::ensureDownloadGuardInstalled()
 
 void AuthReadService::handleBlockedDownloadAttempt()
 {
-    std::vector<ActiveJob*> toAbort;
+    std::vector<JobPtr> toAbort;
     for (auto const& job : m_jobs) {
         if (job && !job->finished && job->loadRequested && !job->extractRequested)
-            toAbort.push_back(job.get());
+            toAbort.push_back(job);
     }
-    for (ActiveJob* jobPtr : toAbort) {
+    for (auto const& jobPtr : toAbort) {
         finishJob(
             jobPtr,
             AuthReadPolicy::buildDeniedOrErrorJson(
@@ -220,7 +220,7 @@ void AuthReadService::handleBlockedDownloadAttempt()
     }
 }
 
-bool AuthReadService::evaluateNavigationTarget(ActiveJob* job, QString const& targetUrl)
+bool AuthReadService::evaluateNavigationTarget(JobPtr job, QString const& targetUrl)
 {
     if (!job || job->finished)
         return false;
@@ -318,14 +318,14 @@ void AuthReadService::setConfig(RavelConfig* config)
         RavelConfig* cfg = m_config.data();
         if (!cfg || m_jobs.empty())
             return;
-        std::vector<std::pair<ActiveJob*, PolicyDecision>> toAbort;
+        std::vector<std::pair<JobPtr, PolicyDecision>> toAbort;
         for (auto const& job : m_jobs) {
             if (!job || job->finished)
                 continue;
             PolicyDecision dec = AuthReadPolicy::evaluateSpaceReadPolicy(
                 cfg, true, job->spaceId, job->spaceName, job->requestedUrl);
             if (!dec.allowed) {
-                toAbort.emplace_back(job.get(), dec);
+                toAbort.emplace_back(job, dec);
                 continue;
             }
             if (job->loginsMode != cfg->spaceEffectiveLoginsMode(job->spaceId)) {
@@ -333,7 +333,7 @@ void AuthReadService::setConfig(RavelConfig* config)
                 changed.status = QStringLiteral("denied");
                 changed.reason = QStringLiteral("auth_not_allowed");
                 changed.message = QStringLiteral("Logins setting changed for this Space.");
-                toAbort.emplace_back(job.get(), changed);
+                toAbort.emplace_back(job, changed);
             }
         }
         for (auto const& [jobPtr, dec] : toAbort) {
@@ -762,7 +762,7 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
         return;
     }
 
-    auto job = std::make_unique<ActiveJob>();
+    auto job = std::make_shared<ActiveJob>();
     job->spaceId = spaceId;
     job->spaceName = spaceName;
     job->loginsMode = loginsMode;
@@ -776,13 +776,13 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
     job->callback = std::move(callback);
     job->view = viewOrError.release_value();
 
-    ActiveJob* jobPtr = job.get();
-    m_jobs.push_back(std::move(job));
+    auto const jobPtr = job;
+    m_jobs.push_back(job);
 
     if (automationClient) {
-        connect(automationClient.data(), &QObject::destroyed, this, [this, jobPtr, guard = std::weak_ptr(jobPtr->networkLifetime)] {
-            if (!guard.expired() && !jobPtr->finished)
-                finishJob(jobPtr, {});
+        connect(automationClient.data(), &QObject::destroyed, this, [this, weakJob = std::weak_ptr(jobPtr)] {
+            if (auto pending = weakJob.lock(); pending && !pending->finished)
+                finishJob(pending, {});
         });
     }
     // RequestServer waits for this decision before consulting the cookie jar.
@@ -1134,7 +1134,7 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
         AuthReadPolicy::resolvePublicWebHostsInBackground({ decision.host }, this, std::move(load));
 }
 
-void AuthReadService::startReadinessPolling(ActiveJob* job, int initialDelayMs, int intervalMs)
+void AuthReadService::startReadinessPolling(JobPtr job, int initialDelayMs, int intervalMs)
 {
     if (!job || job->finished)
         return;
@@ -1165,7 +1165,7 @@ void AuthReadService::startReadinessPolling(ActiveJob* job, int initialDelayMs, 
     job->readinessPollTimer->start(job->readinessInitialDelayMs);
 }
 
-void AuthReadService::sendReadinessProbe(ActiveJob* job)
+void AuthReadService::sendReadinessProbe(JobPtr job)
 {
     if (!job || job->finished || !job->view || job->extractRequested || job->waitingCaptionFetch)
         return;
@@ -1185,7 +1185,7 @@ void AuthReadService::sendReadinessProbe(ActiveJob* job)
     job->runScript(akScript.release_value());
 }
 
-void AuthReadService::handleReadinessProbeResult(ActiveJob* job, QJsonObject const& probeObj)
+void AuthReadService::handleReadinessProbeResult(JobPtr job, QJsonObject const& probeObj)
 {
     if (!job || job->finished)
         return;
@@ -1299,7 +1299,7 @@ void AuthReadService::handleReadinessProbeResult(ActiveJob* job, QJsonObject con
     }
 }
 
-void AuthReadService::triggerFullExtraction(ActiveJob* job, bool isFinalExtract)
+void AuthReadService::triggerFullExtraction(JobPtr job, bool isFinalExtract)
 {
     if (!job || job->finished || !job->view || job->extractRequested || job->waitingCaptionFetch)
         return;
@@ -1328,7 +1328,7 @@ void AuthReadService::triggerFullExtraction(ActiveJob* job, bool isFinalExtract)
     job->runScript(akScript.release_value());
 }
 
-void AuthReadService::handleInitialExtractionResult(ActiveJob* job, QString const& jsonPayload)
+void AuthReadService::handleInitialExtractionResult(JobPtr job, QString const& jsonPayload)
 {
     if (!job || job->finished)
         return;
@@ -1530,7 +1530,7 @@ void AuthReadService::handleInitialExtractionResult(ActiveJob* job, QString cons
     finishJobWithSuccess(job);
 }
 
-void AuthReadService::startCaptionTranscriptFetch(ActiveJob* job, QString const& trackUrl, int trackIndex, bool isSameOrigin)
+void AuthReadService::startCaptionTranscriptFetch(JobPtr job, QString const& trackUrl, int trackIndex, bool isSameOrigin)
 {
     if (!job || job->finished || !job->view)
         return;
@@ -1649,7 +1649,7 @@ void AuthReadService::startCaptionTranscriptFetch(ActiveJob* job, QString const&
     job->runScript(akScript.release_value());
 }
 
-void AuthReadService::pollCaptionTranscriptFetch(ActiveJob* job)
+void AuthReadService::pollCaptionTranscriptFetch(JobPtr job)
 {
     if (!job || job->finished || !job->view || !job->waitingCaptionFetch)
         return;
@@ -1676,7 +1676,7 @@ void AuthReadService::pollCaptionTranscriptFetch(ActiveJob* job)
         job->runScript(akScript.release_value());
 }
 
-bool AuthReadService::surfaceSafeJobUrl(ActiveJob* job)
+bool AuthReadService::surfaceSafeJobUrl(JobPtr job)
 {
     if (!job->surfaceOnAuth)
         return false;
@@ -1687,7 +1687,7 @@ bool AuthReadService::surfaceSafeJobUrl(ActiveJob* job)
     return surfaceUrlInSpace(job->spaceId, allowed ? normalized : job->requestedUrl, nullptr, &job->attentionRequested);
 }
 
-void AuthReadService::finishJobWithSuccess(ActiveJob* job)
+void AuthReadService::finishJobWithSuccess(JobPtr job)
 {
     finishJob(
         job,
@@ -1704,7 +1704,7 @@ void AuthReadService::finishJobWithSuccess(ActiveJob* job)
             job->extractedHiddenFiltered));
 }
 
-void AuthReadService::stopJob(ActiveJob* job, bool deferDeletion)
+void AuthReadService::stopJob(JobPtr job, bool deferDeletion)
 {
     job->finished = true;
     auto stopTimer = [deferDeletion](QTimer*& timer) {
@@ -1725,6 +1725,7 @@ void AuthReadService::stopJob(ActiveJob* job, bool deferDeletion)
 
     if (job->view) {
         job->networkLifetime.reset();
+        job->view->on_allow_network_request = nullptr;
         job->view->on_url_change = nullptr;
         job->view->on_load_finish = nullptr;
         job->onScriptResult.reset();
@@ -1742,7 +1743,7 @@ void AuthReadService::stopJob(ActiveJob* job, bool deferDeletion)
     }
 }
 
-void AuthReadService::finishJob(ActiveJob* job, QJsonObject const& result)
+void AuthReadService::finishJob(JobPtr job, QJsonObject const& result)
 {
     if (!job || job->finished)
         return;
@@ -1754,21 +1755,13 @@ void AuthReadService::finishJob(ActiveJob* job, QJsonObject const& result)
     bool const visibleCaptcha = job->extractedVisibleCaptcha;
     CompletionCallback cb = std::move(job->callback);
 
-    auto it = std::find_if(m_jobs.begin(), m_jobs.end(), [job](std::unique_ptr<ActiveJob> const& ptr) {
-        return ptr.get() == job;
-    });
-    std::unique_ptr<ActiveJob> ownedJob;
-    if (it != m_jobs.end()) {
-        ownedJob = std::move(*it);
-        m_jobs.erase(it);
-    }
+    std::erase(m_jobs, job);
 
     // Defer destroying the HeadlessWebView to the next tick so we never destroy it
     // while inside one of its own callbacks, while still guaranteeing immediate teardown.
     if (viewToDestroy) {
         auto holder = std::make_shared<OwnPtr<WebView::HeadlessWebView>>(move(viewToDestroy));
-        auto keepJobAlive = std::shared_ptr<ActiveJob>(std::move(ownedJob));
-        QTimer::singleShot(0, this, [holder, keepJobAlive]() {
+        QTimer::singleShot(0, this, [holder]() {
             if (!holder || !*holder)
                 return;
             (*holder)->close_child_web_views();
@@ -1994,7 +1987,7 @@ void AuthReadService::cancelAll()
         if (!job)
             continue;
         bool const wasFinished = job->finished;
-        stopJob(job.get(), /*deferDeletion=*/false);
+        stopJob(job, /*deferDeletion=*/false);
         if (job->view) {
             job->view->close_child_web_views();
             job->view->force_close();

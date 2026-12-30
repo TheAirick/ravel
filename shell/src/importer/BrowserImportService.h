@@ -1,5 +1,7 @@
 #pragma once
 
+#include "WorkerGroup.h"
+
 #include "importer/ImportTypes.h"
 
 #include <QMutex>
@@ -44,6 +46,7 @@ class BrowserImportService : public QObject {
     Q_PROPERTY(bool includeOpenTabs READ includeOpenTabs WRITE setIncludeOpenTabs NOTIFY importOptionsChanged)
 
 public:
+    ~BrowserImportService() override;
     static BrowserImportService* instance();
     static BrowserImportService* create(QQmlEngine* qmlEngine, QJSEngine* jsEngine);
 
@@ -91,11 +94,11 @@ signals:
     void importOptionsChanged();
 
 private:
+    WorkerGroup m_workers;
     explicit BrowserImportService(QObject* parent = nullptr);
 
     ImportEnv effectiveEnv() const;
     ImportProbeHook makeProbeHook();
-    void recordProbedPath(QString const& path);
     void startHtmlPreview(QString const& filePath);
     void recomputePreviewForTarget();
     QString resolveTargetWorkspaceIdForPreview() const;
@@ -119,8 +122,11 @@ private:
     QPointer<TabManager> m_tabManager;
     QPointer<QFileDialog> m_activeFileDialog;
     std::optional<ImportEnv> m_envOverride;
-    mutable QMutex m_probedMutex;
-    QStringList m_probedPaths;
+    struct ProbeLog {
+        QMutex mutex;
+        QStringList paths;
+    };
+    std::shared_ptr<ProbeLog> m_probes = std::make_shared<ProbeLog>();
     std::function<void()> m_workerHook;
 
     QVector<ImportProfile> m_profiles;
@@ -131,7 +137,6 @@ private:
     bool m_scanning { false };
     bool m_busy { false };
     CancelToken m_cancelToken;
-    std::atomic<int> m_activeWorkers { 0 };
 
     QString m_selectedSourceId;
     QString m_targetSpaceChoice { QStringLiteral("new") };
