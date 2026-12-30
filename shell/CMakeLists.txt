@@ -1482,6 +1482,7 @@ add_library(ravel-test-shell-core-objs OBJECT
     src/engine/HoverOverlayRenderer.h
     src/engine/HoverOverlayRenderer.cpp
     ${_ravel_crash_sources}
+    src/automation/AuthReadPolicy.cpp
     src/automation/UploadPolicy.h
     src/automation/UploadPolicy.cpp
     src/engine/FailedHostLookups.cpp
