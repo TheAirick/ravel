@@ -835,7 +835,7 @@ family = "Inter Variable"
         QTemporaryDir profile;
         auto const session = state.filePath("session.json");
         auto const cookies = profile.filePath("session-cookies.json");
-        QStringList const paths { session, session + ".daily-2026-01-01", session + ".damaged-123", session + ".last-good",
+        QStringList const paths { session, session + ".bak", session + ".daily-2026-01-01", session + ".damaged-123", session + ".last-good",
             cookies, cookies + ".old", profile.filePath("agent-session.bin"), profile.filePath("agent-session.bin.set-aside") };
         bool ready = state.isValid() && profile.isValid();
         for (auto const& path : paths) {

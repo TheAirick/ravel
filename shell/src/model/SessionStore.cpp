@@ -204,7 +204,7 @@ static bool removeSessionFiles(QString const& path, QStringList const& filters)
 bool SessionStore::purgeBackups(QString const& sessionPath)
 {
     auto const name = QFileInfo(sessionPath).fileName();
-    return removeSessionFiles(sessionPath, { name + ".last-good", name + ".daily-*", name + ".damaged-*" });
+    return removeSessionFiles(sessionPath, { name + ".bak", name + ".last-good", name + ".daily-*", name + ".damaged-*" });
 }
 
 bool SessionStore::resetSession(QString const& sessionPath, QString const& cookiesPath)
