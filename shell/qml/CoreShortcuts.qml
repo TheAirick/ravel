@@ -12,7 +12,7 @@ Item {
     visible: false
 
     Shortcut {
-        sequence: StandardKey.Quit
+        sequences: [StandardKey.Quit]
         context: Qt.ApplicationShortcut
         onActivated: shortcutsRoot.targetRoot.close()
     }
