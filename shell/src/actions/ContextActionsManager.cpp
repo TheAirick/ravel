@@ -757,7 +757,10 @@ QVariantList ContextActionsManager::matchingActions(QVariantMap const& context) 
     if (payload.isPrivate) {
         for (auto& value : out) {
             auto item = value.toMap();
-            item["label"] = tr("Copy outside private browsing — %1").arg(item.value("label").toString());
+            auto const label = item.value("kind").toString() == "clipboard"
+                ? tr("Copy outside private browsing — %1")
+                : tr("Send outside private browsing — %1");
+            item["label"] = label.arg(item.value("label").toString());
             value = item;
         }
     }
