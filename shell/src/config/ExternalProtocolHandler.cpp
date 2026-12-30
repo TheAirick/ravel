@@ -61,19 +61,9 @@ class RavelExternalURLHandler final : public WebView::ExternalURLHandler {
 public:
     RavelExternalURLHandler(
         ExternalProtocolHandler::DesktopHandlerInfo info,
-        bool is_ladybird,
-        QPointer<RavelWebViewItem> requesterView = {},
-        QString initiatorOrigin = {},
-        quint64 requesterNavGen = 0,
-        QString requesterSpaceId = {},
-        bool requesterIsPrivate = false)
+        bool is_ladybird)
         : WebView::ExternalURLHandler(ak_string_from_qstring(info.appName), is_ladybird)
         , m_info(std::move(info))
-        , m_requesterView(std::move(requesterView))
-        , m_initiatorOrigin(std::move(initiatorOrigin))
-        , m_requesterNavGen(requesterNavGen)
-        , m_requesterSpaceId(std::move(requesterSpaceId))
-        , m_requesterIsPrivate(requesterIsPrivate)
     {
         boundHandlerRegistry().insert(this, m_info);
     }
@@ -87,35 +77,21 @@ public:
     void launch(URL::URL const& url, LaunchCallback callback) const override
     {
         QString const serialized = qstring_from_ak_string(url.serialize());
-        // FIX-04 (L4-01 / L4-51): Ensure exactly ONE confirmation for every mailto: request across
-        // both Ladybird ExternalURLHandler paths:
-        //  - ExternalURLAction::Prompt already confirmed once via on_request_external_url_confirmation
-        //    with Ladybird's verified initiator_origin and granted a single-use token here.
-        //  - ExternalURLAction::Launch bypassed on_request_external_url_confirmation, so require
-        //    an explicit verified requester + origin and prompt once via requestMailtoLaunch().
+        // FIX-04 (L4-01 / L4-51): Never infer a mailto: initiating origin from the top-level
+        // document. A mailto: handler may launch ONLY after Ladybird's Prompt path
+        // (on_request_external_url_confirmation) has verified a non-opaque request-bound
+        // initiator_origin on the active foreground focus window and granted a single-use
+        // confirmation token for this exact (handler, URL). Direct unconfirmed Launch calls
+        // decline fail-closed.
         if (ExternalProtocolHandler::extractScheme(serialized) == QStringLiteral("mailto")) {
-            if (consumeSingleUseMailtoConfirmation(this, serialized)) {
-                bool const ok = ExternalProtocolHandler::instance()->launchBoundHandler(m_info, serialized);
+            if (!consumeSingleUseMailtoConfirmation(this, serialized)) {
                 if (callback)
-                    callback(ok);
+                    callback(false);
                 return;
             }
-            auto cbPtr = std::make_shared<LaunchCallback>(move(callback));
-            auto finish = [cbPtr](bool ok) {
-                if (cbPtr && *cbPtr)
-                    (*cbPtr)(ok);
-            };
-            RavelWebViewItem* requester = m_requesterView.data();
-            if (!requester
-                || m_initiatorOrigin.trimmed().isEmpty()
-                || requester->navigationGeneration() != m_requesterNavGen
-                || requester->workspaceId().trimmed() != m_requesterSpaceId
-                || requester->isPageViewPrivate() != m_requesterIsPrivate) {
-                finish(false);
-                return;
-            }
-            ExternalProtocolHandler::instance()->requestMailtoLaunch(
-                m_info, serialized, requester, m_initiatorOrigin, std::move(finish));
+            bool const ok = ExternalProtocolHandler::instance()->launchBoundHandler(m_info, serialized);
+            if (callback)
+                callback(ok);
             return;
         }
         bool const ok = ExternalProtocolHandler::instance()->launchBoundHandler(m_info, serialized);
@@ -125,12 +101,20 @@ public:
 
 private:
     ExternalProtocolHandler::DesktopHandlerInfo m_info;
-    QPointer<RavelWebViewItem> m_requesterView;
-    QString m_initiatorOrigin;
-    quint64 m_requesterNavGen { 0 };
-    QString m_requesterSpaceId;
-    bool m_requesterIsPrivate { false };
 };
+
+RefPtr<WebView::ExternalURLHandler> resolveEngineHandlerForUrl(
+    ExternalProtocolHandler const& resolver,
+    URL::URL const& url)
+{
+    QString const serialized = qstring_from_ak_string(url.serialize());
+    ExternalProtocolHandler::DesktopHandlerInfo const info = resolver.resolveForUrl(serialized);
+    if (info.refusedLoopback && info.isSelfRavel)
+        return adopt_ref(*new RavelExternalURLHandler(info, /*is_ladybird=*/true));
+    if (!info.found || info.refusedLoopback || info.refusedShell || info.refusedMissingBinary)
+        return nullptr;
+    return adopt_ref(*new RavelExternalURLHandler(info, /*is_ladybird=*/false));
+}
 
 QSet<QString> const& deniedSchemes()
 {
@@ -1025,38 +1009,7 @@ void ExternalProtocolHandler::attachToWebApplication()
                 callback(nullptr);
                 return;
             }
-            QString const serialized = qstring_from_ak_string(url.serialize());
-            DesktopHandlerInfo const info = safeThis->resolveForUrl(serialized);
-            if (info.refusedLoopback && info.isSelfRavel) {
-                callback(adopt_ref(*new RavelExternalURLHandler(info, /*is_ladybird=*/true)));
-                return;
-            }
-            if (!info.found || info.refusedLoopback || info.refusedShell || info.refusedMissingBinary) {
-                callback(nullptr);
-                return;
-            }
-            QPointer<RavelWebViewItem> requesterView;
-            QString initiatorOrigin;
-            quint64 requesterNavGen = 0;
-            QString requesterSpaceId;
-            bool requesterIsPrivate = false;
-            if (ExternalProtocolHandler::extractScheme(serialized) == QStringLiteral("mailto")) {
-                if (auto req = RavelPageView::findResolvingExternalUrlRequester(); req.has_value() && req->view) {
-                    requesterView = req->view;
-                    initiatorOrigin = req->initiatorOrigin;
-                    requesterNavGen = req->view->navigationGeneration();
-                    requesterSpaceId = req->view->workspaceId().trimmed();
-                    requesterIsPrivate = req->view->isPageViewPrivate();
-                }
-            }
-            callback(adopt_ref(*new RavelExternalURLHandler(
-                info,
-                /*is_ladybird=*/false,
-                requesterView,
-                initiatorOrigin,
-                requesterNavGen,
-                requesterSpaceId,
-                requesterIsPrivate)));
+            callback(resolveEngineHandlerForUrl(*safeThis, url));
         });
 }
 
@@ -1070,8 +1023,7 @@ void ExternalProtocolHandler::grantSingleUseMailtoConfirmation(
 }
 
 #ifdef RAVEL_UNIT_TESTS
-void ExternalProtocolHandler::exerciseMailtoEnginePathForTesting(
-    DesktopHandlerInfo const& boundHandler,
+void ExternalProtocolHandler::exerciseResolvedMailtoPathForTesting(
     QString const& rawUrl,
     bool usePromptPath,
     RavelWebViewItem* requesterView,
@@ -1090,18 +1042,12 @@ void ExternalProtocolHandler::exerciseMailtoEnginePathForTesting(
         return;
     }
 
-    QPointer<RavelWebViewItem> safeReq(requesterView);
-    quint64 const navGen = requesterView ? requesterView->navigationGeneration() : 0;
-    QString const spaceId = requesterView ? requesterView->workspaceId().trimmed() : QString();
-    bool const isPrivate = requesterView ? requesterView->isPageViewPrivate() : false;
-    auto handler = adopt_ref(*new RavelExternalURLHandler(
-        boundHandler,
-        /*is_ladybird=*/false,
-        safeReq,
-        initiatorOrigin,
-        navGen,
-        spaceId,
-        isPrivate));
+    // Use the exact production resolver (resolveForUrl -> RavelExternalURLHandler).
+    RefPtr<WebView::ExternalURLHandler> handler = resolveEngineHandlerForUrl(*this, *parsedUrl);
+    if (!handler || handler->is_ladybird()) {
+        finish(false);
+        return;
+    }
 
     if (!usePromptPath) {
         handler->launch(*parsedUrl, [finish](bool ok) { finish(ok); });
@@ -1114,9 +1060,11 @@ void ExternalProtocolHandler::exerciseMailtoEnginePathForTesting(
     }
     URL::Origin origin = URL::Origin::create_opaque();
     QByteArray const origUtf8 = initiatorOrigin.trimmed().toUtf8();
-    if (auto parsedOrig = URL::Parser::basic_parse(AK::StringView { origUtf8.constData(), static_cast<size_t>(origUtf8.size()) });
-        parsedOrig.has_value()) {
-        origin = parsedOrig->origin();
+    if (!origUtf8.isEmpty() && origUtf8.toLower() != "null") {
+        if (auto parsedOrig = URL::Parser::basic_parse(AK::StringView { origUtf8.constData(), static_cast<size_t>(origUtf8.size()) });
+            parsedOrig.has_value()) {
+            origin = parsedOrig->origin();
+        }
     }
     URL::URL urlCopy = *parsedUrl;
     WebView::ExternalURLHandler const& handlerRef = *handler;
@@ -1145,9 +1093,10 @@ bool ExternalProtocolHandler::requestMailtoLaunch(
         if (callback)
             callback(ok);
     };
+    QString const normalizedOrigin = normalizeOriginKey(initiatorOrigin);
     if (extractScheme(rawUrl) != QStringLiteral("mailto")
         || !isAllowedExternalUrl(rawUrl)
-        || initiatorOrigin.trimmed().isEmpty()
+        || normalizedOrigin.isEmpty()
         || !boundHandler.found
         || boundHandler.refusedLoopback
         || boundHandler.refusedShell

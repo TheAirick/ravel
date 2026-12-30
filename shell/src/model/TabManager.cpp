@@ -2490,17 +2490,18 @@ QString TabManager::sanitizedClipboardAddress() const
     return RavelConfig::sanitizePastedAddress(clipboard->text(QClipboard::Clipboard));
 }
 
-QVariantMap TabManager::prepareClipboardPaste(bool useSelection) const
+namespace {
+
+QVariantMap prepareClipboardPasteFromValues(
+    bool useSelection,
+    bool supportsSelection,
+    QString const& clipboardText,
+    QString const& selectionText)
 {
     QVariantMap out;
-    auto const* clipboard = QGuiApplication::clipboard();
-    QString raw;
-    if (clipboard) {
-        if (useSelection && clipboard->supportsSelection())
-            raw = clipboard->text(QClipboard::Selection);
-        if (raw.isEmpty())
-            raw = clipboard->text(QClipboard::Clipboard);
-    }
+    // UI-04: When primary selection is supported and middle-click requested Selection mode,
+    // read ONLY Selection — NEVER fall back to regular Clipboard if primary selection is empty.
+    QString const raw = (useSelection && supportsSelection) ? selectionText : clipboardText;
     QString const clean = RavelConfig::sanitizePastedAddress(raw);
     bool const rawNonEmpty = !raw.isEmpty();
     out.insert(QStringLiteral("rawNonEmpty"), rawNonEmpty);
@@ -2508,6 +2509,30 @@ QVariantMap TabManager::prepareClipboardPaste(bool useSelection) const
     out.insert(QStringLiteral("blocked"), rawNonEmpty && clean.isEmpty());
     return out;
 }
+
+}
+
+QVariantMap TabManager::prepareClipboardPaste(bool useSelection) const
+{
+    auto const* clipboard = QGuiApplication::clipboard();
+    if (!clipboard)
+        return prepareClipboardPasteFromValues(useSelection, false, QString(), QString());
+    bool const supportsSel = clipboard->supportsSelection();
+    QString const clipText = clipboard->text(QClipboard::Clipboard);
+    QString const selText = supportsSel ? clipboard->text(QClipboard::Selection) : QString();
+    return prepareClipboardPasteFromValues(useSelection, supportsSel, clipText, selText);
+}
+
+#ifdef RAVEL_UNIT_TESTS
+QVariantMap TabManager::prepareClipboardPasteFromValuesForTesting(
+    bool useSelection,
+    bool supportsSelection,
+    QString const& clipboardText,
+    QString const& selectionText)
+{
+    return prepareClipboardPasteFromValues(useSelection, supportsSelection, clipboardText, selectionText);
+}
+#endif
 
 void TabManager::emitRowDataChanged(int row, QList<int> const& roles)
 {

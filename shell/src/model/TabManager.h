@@ -701,6 +701,13 @@ public:
     Q_INVOKABLE bool copyActiveUrl() const;
     Q_INVOKABLE QString sanitizedClipboardAddress() const;
     Q_INVOKABLE QVariantMap prepareClipboardPaste(bool useSelection = false) const;
+#ifdef RAVEL_UNIT_TESTS
+    static QVariantMap prepareClipboardPasteFromValuesForTesting(
+        bool useSelection,
+        bool supportsSelection,
+        QString const& clipboardText,
+        QString const& selectionText);
+#endif
 
     Q_INVOKABLE void setTabPinned(int tabId, bool pinned);
     Q_INVOKABLE void setTabGroup(int tabId, QString const& groupId);

@@ -109,51 +109,6 @@ public:
         m_external_url_request_policy.allow_next_request();
     }
 
-    // FIX-04 (L4-01 / L4-51): Identify the exact RavelPageView synchronously resolving an
-    // external URL request in ViewImplementation::handle_external_url(). Never falls back
-    // to the displayed URL; returns std::nullopt (failing closed) when ownership is missing,
-    // ambiguous across views, lacks a live traversable, or contains cross-origin subframes
-    // that could prevent attributing a Launch-path request to a verified initiating origin.
-    struct PendingExternalUrlRequester {
-        QPointer<RavelWebViewItem> view;
-        QString initiatorOrigin;
-    };
-    static bool allDescendantFramesSameOrigin(WebView::CanonicalNavigable const& nav, URL::Origin const& topOrigin)
-    {
-        for (auto const& child : nav.children()) {
-            if (!child->active_document().origin().is_same_origin(topOrigin))
-                return false;
-            if (!allDescendantFramesSameOrigin(*child, topOrigin))
-                return false;
-        }
-        return true;
-    }
-    static std::optional<PendingExternalUrlRequester> findResolvingExternalUrlRequester()
-    {
-        RavelPageView* matched = nullptr;
-        for (RavelPageView* pv : live_views()) {
-            if (!pv || !pv->m_external_url_confirmation_pending)
-                continue;
-            if (pv->m_owner && pv->m_owner->externalAppPromptPending())
-                continue;
-            if (matched)
-                return std::nullopt;
-            matched = pv;
-        }
-        if (!matched || !matched->m_owner || !matched->has_traversable())
-            return std::nullopt;
-        auto const& traversable = matched->traversable();
-        auto const& topOrigin = traversable.active_document().origin();
-        if (!allDescendantFramesSameOrigin(traversable, topOrigin))
-            return std::nullopt;
-        auto const serialized = topOrigin.serialize();
-        auto const sv = serialized.bytes_as_string_view();
-        QString const origin = QString::fromUtf8(sv.characters_without_null_termination(), static_cast<qsizetype>(sv.length())).trimmed();
-        if (origin.isEmpty())
-            return std::nullopt;
-        return PendingExternalUrlRequester { matched->m_owner, origin };
-    }
-
     // Whether a load of the host failed before, or is getting no answer right now.
     bool failed_before(URL::URL const& url) const
     {

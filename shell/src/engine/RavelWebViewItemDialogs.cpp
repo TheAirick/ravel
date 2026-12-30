@@ -10,6 +10,7 @@
 #include <LibWebView/ExternalURLHandler.h>
 
 #include <QFileDialog>
+#include <QGuiApplication>
 #include <QMimeDatabase>
 #include <QMimeType>
 #include <QQuickWindow>
@@ -79,11 +80,13 @@ bool RavelWebViewItem::isEligibleForegroundPromptSurface() const
 {
     if (!isVisible() || m_crashed)
         return false;
-    // FIX-04 (L4-51): Require an attached, visible, non-minimized, active foreground window
-    // (rejecting missing windows and visible inactive windows). Preserves visible Split View
-    // panes in the active window and the foreground Mini Ravel window.
+    // FIX-04 (L4-51): Require an attached, visible, non-minimized window that IS the actual
+    // foreground focusWindow() (QWindow::isActive() is true for BOTH a main window and its
+    // transient-parent Mini Ravel child). Preserves visible Split View panes in the focus window.
     auto const* win = window();
     if (!win || !win->isVisible() || win->visibility() == QWindow::Minimized || !win->isActive())
+        return false;
+    if (QGuiApplication::focusWindow() != win)
         return false;
     if (QObject const* tm = ExternalProtocolHandler::instance()->tabManager()) {
         QString const activeWs = tm->property("activeWorkspaceId").toString().trimmed();
@@ -118,6 +121,14 @@ void RavelWebViewItem::handleExternalUrlConfirmationInternal(
     bool const isPrivate = isPageViewPrivate();
     QString const spaceId = m_workspaceId.trimmed();
     bool const isMailto = (scheme == QStringLiteral("mailto"));
+
+    // FIX-04 (L4-01): mailto: MUST have a verified non-opaque origin (reject serialized "null"
+    // / opaque origins instead of normalizing them to "This page").
+    if (isMailto && originKey.isEmpty()) {
+        if (onComplete)
+            onComplete(false);
+        return;
+    }
 
     // FIX-04 (L4-01): mailto: ALWAYS requires explicit user confirmation (never auto-launched).
     if (!isMailto && !originKey.isEmpty() && !cleanHandlerId.isEmpty()

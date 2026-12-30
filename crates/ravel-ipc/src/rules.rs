@@ -1752,20 +1752,24 @@ impl Parser {
                     Severity::Warning,
                     format!("download_to must be a folder in your home, like \"~/Documents/Papers\".{SKIPPED}"),
                 );
-            } else if self
-                .home_dir
-                .as_deref()
-                .is_some_and(|home| !download_to_directory_safe(&t, home))
-            {
-                self.add_problem(
-                    e.line,
-                    Severity::Warning,
-                    format!(
-                        "download_to must not point through a symbolic link or non-folder.{SKIPPED}"
-                    ),
-                );
             } else {
-                rule.download_to = t;
+                match self.home_dir.as_deref() {
+                    None => self.add_problem(
+                        e.line,
+                        Severity::Warning,
+                        format!(
+                            "download_to couldn't be verified because your home folder isn't set.{SKIPPED}"
+                        ),
+                    ),
+                    Some(home) if !download_to_directory_safe(&t, home) => self.add_problem(
+                        e.line,
+                        Severity::Warning,
+                        format!(
+                            "download_to must not point through a symbolic link or non-folder.{SKIPPED}"
+                        ),
+                    ),
+                    Some(_) => rule.download_to = t,
+                }
             }
         }
         let mut on_st = St::Absent;
@@ -1879,9 +1883,12 @@ impl Parser {
 }
 
 /// Parses one file. `bytes` is the raw file content (it may be larger than [`MAX_FILE_BYTES`]).
-/// Enforces `O_NOFOLLOW` directory safety for `download_to` beneath `$HOME`.
+/// Enforces `O_NOFOLLOW` directory safety for `download_to` beneath `$HOME` (fails closed with a
+/// warning when `$HOME` is unset or empty).
 pub fn parse_file(raw_bytes: &[u8], file_name: &str) -> FileResult {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
     parse_file_with_home(raw_bytes, file_name, home.as_deref())
 }
 
@@ -2401,7 +2408,9 @@ fn open_regular_file(path: &Path) -> io::Result<Option<fs::File>> {
 /// Reads and parses one file. An unreadable file becomes a file-level error; so does a
 /// directory, a FIFO or a device, with the same message the shell shows.
 pub fn load_source(source: &RulesSource) -> FileResult {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
     load_source_with_home(source, home.as_deref())
 }
 
@@ -2802,5 +2811,64 @@ mod tests {
             .filter(|p| p.severity == Severity::Warning && p.message.contains("symbolic link"))
             .count();
         assert_eq!(sym_warnings, 3);
+    }
+
+    #[test]
+    fn fix04_unset_home_child_probe() {
+        if std::env::var_os("RAVEL_TEST_UNSET_HOME_CHILD").is_none() {
+            return;
+        }
+        assert!(std::env::var_os("HOME").is_none());
+        let toml = "[[rule]]\nhost = \"ok.example\"\ndownload_to = \"~/Downloads/Invoices\"\n";
+        let parsed = parse_file(toml.as_bytes(), "rules.toml");
+        assert!(parsed.ok);
+        assert_eq!(parsed.rules.len(), 1);
+        assert!(
+            parsed.rules[0].download_to.is_empty(),
+            "public parse_file must fail closed on download_to when HOME is unset"
+        );
+        assert!(parsed
+            .problems
+            .iter()
+            .any(|p| p.severity == Severity::Warning && p.message.contains("home folder")));
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("rules.toml");
+        fs::write(&path, toml).expect("write rules.toml");
+        let loaded = load_source(&RulesSource {
+            path,
+            display: "rules.toml".to_owned(),
+        });
+        assert!(loaded.ok);
+        assert_eq!(loaded.rules.len(), 1);
+        assert!(
+            loaded.rules[0].download_to.is_empty(),
+            "public load_source must fail closed on download_to when HOME is unset"
+        );
+        assert!(loaded
+            .problems
+            .iter()
+            .any(|p| p.severity == Severity::Warning && p.message.contains("home folder")));
+    }
+
+    #[test]
+    fn fix04_unset_home_fails_closed_in_isolated_process() {
+        let exe = std::env::current_exe().expect("current_exe");
+        let out = std::process::Command::new(exe)
+            .env_remove("HOME")
+            .env("RAVEL_TEST_UNSET_HOME_CHILD", "1")
+            .args([
+                "--exact",
+                "rules::tests::fix04_unset_home_child_probe",
+                "--nocapture",
+            ])
+            .output()
+            .expect("spawn unset-HOME child test");
+        assert!(
+            out.status.success(),
+            "unset-HOME child probe failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 }

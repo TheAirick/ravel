@@ -1364,7 +1364,10 @@ private:
             if (!downloadToValid(t)) {
                 addProblem(e->line, Severity::Warning,
                     QStringLiteral("download_to must be a folder in your home, like \"~/Documents/Papers\".") + kSkipped);
-            } else if (!m_homeDir.isEmpty() && !downloadToDirectorySafe(t, m_homeDir)) {
+            } else if (m_homeDir.isEmpty()) {
+                addProblem(e->line, Severity::Warning,
+                    QStringLiteral("download_to couldn't be verified because your home folder isn't set.") + kSkipped);
+            } else if (!downloadToDirectorySafe(t, m_homeDir)) {
                 addProblem(e->line, Severity::Warning,
                     QStringLiteral("download_to must not point through a symbolic link or non-folder.") + kSkipped);
             } else {

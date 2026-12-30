@@ -14787,6 +14787,11 @@ Window {
     property var viewRef: null
     property string shownUrl: "https://bank.example/"
     property var shownParts: RavelConfig.urlDisplayParts(shownUrl)
+    property int editSignalCount: 0
+    function trackEdits(item) {
+        if (item && item.textEdited)
+            item.textEdited.connect(function() { win.editSignalCount += 1 })
+    }
 
     UrlPill {
         id: pill
@@ -14954,7 +14959,29 @@ Window {
                     check(missingOk,
                         "RAV-497 (UI-06): missing/unloaded view never claims Secure from URL alone");
 
-                    // 2. UI-04: Unified paste sanitization across UrlPill, PeekWindow, StartPage, and CommandPalette
+                    // 2. UI-04: Primary selection vs Clipboard separation + unified paste sanitization
+                    {
+                        QVariantMap const selDistinct = Ravel::TabManager::prepareClipboardPasteFromValuesForTesting(
+                            /*useSelection=*/true, /*supportsSelection=*/true,
+                            QStringLiteral("https://regular-clipboard.example/wrong"),
+                            QStringLiteral("https://primary-selection.example/\u061Cok"));
+                        QVariantMap const selEmpty = Ravel::TabManager::prepareClipboardPasteFromValuesForTesting(
+                            /*useSelection=*/true, /*supportsSelection=*/true,
+                            QStringLiteral("https://regular-clipboard.example/wrong"),
+                            QString());
+                        QVariantMap const clipMode = Ravel::TabManager::prepareClipboardPasteFromValuesForTesting(
+                            /*useSelection=*/false, /*supportsSelection=*/true,
+                            QStringLiteral("https://regular-clipboard.example/ok"),
+                            QStringLiteral("https://primary-selection.example/other"));
+                        check(selDistinct.value(QStringLiteral("clean")).toString() == QStringLiteral("https://primary-selection.example/ok")
+                                && !selDistinct.value(QStringLiteral("blocked")).toBool()
+                                && selEmpty.value(QStringLiteral("clean")).toString().isEmpty()
+                                && !selEmpty.value(QStringLiteral("blocked")).toBool()
+                                && !selEmpty.value(QStringLiteral("rawNonEmpty")).toBool()
+                                && clipMode.value(QStringLiteral("clean")).toString() == QStringLiteral("https://regular-clipboard.example/ok"),
+                            "RAV-497 (UI-04): middle-click reads ONLY primary selection when supported and never falls back to Clipboard when empty");
+                    }
+
                     auto* urlInput = pill ? pill->findChild<QQuickItem*>(QStringLiteral("urlInput")) : nullptr;
                     auto* startPg = ui06Win->findChild<QQuickItem*>(QStringLiteral("rav497StartPage"));
                     auto* startInput = startPg ? startPg->findChild<QQuickItem*>(QStringLiteral("startPageSearchInput")) : nullptr;
@@ -14964,6 +14991,11 @@ Window {
                     auto* peekInput = peekWin ? peekWin->findChild<QQuickItem*>(QStringLiteral("peekUrlInput")) : nullptr;
                     check(urlInput && startInput && paletteInput && peekInput,
                         "RAV-497 (UI-04): located all four address/search TextInput controls");
+
+                    for (QQuickItem* inp : { urlInput, startInput, paletteInput, peekInput }) {
+                        if (inp)
+                            QMetaObject::invokeMethod(ui06Win, "trackEdits", Q_ARG(QVariant, QVariant::fromValue<QObject*>(inp)));
+                    }
 
                     auto verifyInputPaste = [&](QQuickItem* input, QQuickWindow* hostWin, char const* name) {
                         if (!input || !hostWin)
@@ -14987,24 +15019,28 @@ Window {
                         bool const strippedJs = (afterJs == QStringLiteral("alert(1)"));
 
                         // (ii) Native TextInput.paste() action: shorter selection replacement with file://
-                        //      MUST refuse and preserve the 42-char initial text untouched!
+                        //      MUST refuse pre-insertion with 0 textEdited signals and preserve 42-char URL!
                         input->setProperty("text", longInitial);
                         input->setProperty("_lastSafeText", longInitial);
                         QMetaObject::invokeMethod(input, "selectAll");
                         QCoreApplication::processEvents();
+                        ui06Win->setProperty("editSignalCount", 0);
                         QGuiApplication::clipboard()->setText(QStringLiteral("file:///etc/passwd"));
                         QMetaObject::invokeMethod(input, "paste");
                         QCoreApplication::processEvents();
                         QString const afterNativeFile = input->property("text").toString();
-                        bool const preservedOnNativeShorterBlock = (afterNativeFile == longInitial);
+                        int const editsOnFileRefusal = ui06Win->property("editSignalCount").toInt();
+                        bool const preservedOnNativeShorterBlock = (afterNativeFile == longInitial && editsOnFileRefusal == 0);
 
-                        // (iii) Native paste() of a 1-char BiDi override (\u202E) refuses and preserves text!
+                        // (iii) Native paste() of a 1-char BiDi override (\u202E) refuses pre-insertion (0 textEdited)!
                         QMetaObject::invokeMethod(input, "selectAll");
+                        ui06Win->setProperty("editSignalCount", 0);
                         QGuiApplication::clipboard()->setText(QStringLiteral("\u202E"));
                         QMetaObject::invokeMethod(input, "paste");
                         QCoreApplication::processEvents();
                         QString const afterOneCharPaste = input->property("text").toString();
-                        bool const preservedOnOneCharBidiPaste = (afterOneCharPaste == longInitial);
+                        int const editsOnBidiRefusal = ui06Win->property("editSignalCount").toInt();
+                        bool const preservedOnOneCharBidiPaste = (afterOneCharPaste == longInitial && editsOnBidiRefusal == 0);
 
                         // (iv) Native paste() strips BiDi & C1 pre-insertion
                         QMetaObject::invokeMethod(input, "selectAll");
@@ -15014,19 +15050,35 @@ Window {
                         QString const afterBidi = input->property("text").toString();
                         bool const strippedBidi = (afterBidi == QStringLiteral("https://ok.example/path"));
 
-                        // (v) Middle-click paste (MouseArea Qt::MiddleButton) sanitizes & preserves on refusal
+                        // (v) Middle-click paste (MouseArea Qt::MiddleButton) with DISTINCT Clipboard vs Selection!
                         QPointF const midPt = input->mapToScene(QPointF(input->width() * 0.5, input->height() * 0.5));
                         QMetaObject::invokeMethod(input, "selectAll");
-                        QGuiApplication::clipboard()->setText(QStringLiteral("https://mid.example/\u061Cok"));
-                        if (QGuiApplication::clipboard()->supportsSelection())
+                        bool const supportsSel = QGuiApplication::clipboard()->supportsSelection();
+                        if (supportsSel) {
+                            QGuiApplication::clipboard()->setText(QStringLiteral("https://regular-clipboard.example/wrong"), QClipboard::Clipboard);
                             QGuiApplication::clipboard()->setText(QStringLiteral("https://mid.example/\u061Cok"), QClipboard::Selection);
+                        } else {
+                            QGuiApplication::clipboard()->setText(QStringLiteral("https://mid.example/\u061Cok"), QClipboard::Clipboard);
+                        }
                         QMouseEvent midDown(QEvent::MouseButtonPress, midPt, hostWin->mapToGlobal(midPt), Qt::MiddleButton, Qt::MiddleButton, Qt::NoModifier);
                         QMouseEvent midUp(QEvent::MouseButtonRelease, midPt, hostWin->mapToGlobal(midPt), Qt::MiddleButton, Qt::NoButton, Qt::NoModifier);
                         QCoreApplication::sendEvent(hostWin, &midDown);
                         QCoreApplication::sendEvent(hostWin, &midUp);
                         QCoreApplication::processEvents();
                         QString const afterMid = input->property("text").toString();
-                        bool const midSanitized = (afterMid == QStringLiteral("https://mid.example/ok"));
+                        bool midSanitized = (afterMid == QStringLiteral("https://mid.example/ok"));
+                        if (supportsSel) {
+                            // Empty supported primary selection MUST NOT fall back to regular Clipboard!
+                            QGuiApplication::clipboard()->setText(QString(), QClipboard::Selection);
+                            QMetaObject::invokeMethod(input, "selectAll");
+                            ui06Win->setProperty("editSignalCount", 0);
+                            QCoreApplication::sendEvent(hostWin, &midDown);
+                            QCoreApplication::sendEvent(hostWin, &midUp);
+                            QCoreApplication::processEvents();
+                            midSanitized = midSanitized
+                                && input->property("text").toString() == QStringLiteral("https://mid.example/ok")
+                                && ui06Win->property("editSignalCount").toInt() == 0;
+                        }
 
                         // (vi) Direct 1-character BiDi/C1 keystroke insertion is NEVER bypassed!
                         QKeyEvent bidiKey(QEvent::KeyPress, 0, Qt::NoModifier, QStringLiteral("\u202E"));
@@ -15054,14 +15106,16 @@ Window {
                             std::cerr << "  [RAV-497 paste diag] " << name
                                       << " afterJs='" << afterJs.toStdString()
                                       << "' afterNativeFile='" << afterNativeFile.toStdString()
-                                      << "' afterOneCharPaste='" << afterOneCharPaste.toStdString()
-                                      << "' afterBidi='" << afterBidi.toStdString()
+                                      << "' editsFile=" << editsOnFileRefusal
+                                      << " afterOneCharPaste='" << afterOneCharPaste.toStdString()
+                                      << "' editsBidi=" << editsOnBidiRefusal
+                                      << " afterBidi='" << afterBidi.toStdString()
                                       << "' afterMid='" << afterMid.toStdString()
                                       << "' afterBidiKey='" << afterBidiKey.toStdString()
                                       << "' afterTyping='" << afterTyping.toStdString() << "'\n";
                         }
                         check(allOk,
-                            QStringLiteral("RAV-497 (UI-04): %1 unifies keyboard, native paste(), middle-click, 1-char BiDi, and normal typing").arg(QLatin1String(name)).toUtf8().constData());
+                            QStringLiteral("RAV-497 (UI-04): %1 unifies keyboard, native paste(), middle-click, 1-char BiDi, zero-edit refusal, and normal typing").arg(QLatin1String(name)).toUtf8().constData());
                     };
                     verifyInputPaste(urlInput, ui06Win, "UrlPill");
                     verifyInputPaste(startInput, ui06Win, "StartPage");

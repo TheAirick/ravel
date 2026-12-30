@@ -169,11 +169,13 @@ public:
         WebView::ExternalURLHandler const* handler,
         QString const& serializedUrl);
 #ifdef RAVEL_UNIT_TESTS
-    // Exercises real RavelExternalURLHandler across both Ladybird engine paths:
-    // usePromptPath=true mirrors ExternalURLAction::Prompt (on_request_external_url_confirmation ->
-    // launch); usePromptPath=false mirrors ExternalURLAction::Launch (direct launch).
-    void exerciseMailtoEnginePathForTesting(
-        DesktopHandlerInfo const& boundHandler,
+    // Exercises the real production external URL resolver (resolveForUrl -> RavelExternalURLHandler)
+    // across both Ladybird engine paths:
+    //   usePromptPath=true  mirrors ExternalURLAction::Prompt (on_request_external_url_confirmation
+    //                       with request-bound initiator_origin -> single-use token -> launch);
+    //   usePromptPath=false mirrors direct ExternalURLAction::Launch without confirmation (must
+    //                       decline fail-closed for mailto: without inferring a top-level origin).
+    void exerciseResolvedMailtoPathForTesting(
         QString const& rawUrl,
         bool usePromptPath,
         RavelWebViewItem* requesterView,
