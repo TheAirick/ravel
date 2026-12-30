@@ -523,6 +523,7 @@ bool runVerifyAuthRead(VerifyContext& ctx)
                     && capRedirTranscript.isEmpty()
                     && !capRedirTranscript.contains(QStringLiteral("FOREIGN-HOST-SECRET"));
 
+                config->setSpaceAutomationTrust(autoSpaceId, QStringLiteral("full-control"));
                 // M4: open_visible MUST enforce Space trust/allow_agent_auth AND allowed_domains!
                 tabMgr->switchWorkspace(QStringLiteral("default"));
                 QJsonObject const openVisDeniedSpace = sendAutomationJson(QJsonObject {

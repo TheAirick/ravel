@@ -19,6 +19,9 @@ public:
     void stop();
 
     uint16_t port() const { return m_port; }
+    std::atomic<int> redirectStarts { 0 };
+    std::atomic<int> forbiddenHits { 0 };
+    std::atomic<int> forbiddenCookies { 0 };
     int requestCount() const { return m_requestCount.load(std::memory_order_acquire); }
     int rav151StoreHits() const { return m_rav151StoreHits.load(std::memory_order_acquire); }
     int rav151BusyStoreHits() const { return m_rav151BusyStoreHits.load(std::memory_order_acquire); }

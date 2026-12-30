@@ -16,6 +16,7 @@
 #include <LibWebView/Application.h>
 #include <LibWebView/HeadlessWebView.h>
 
+#include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -123,6 +124,7 @@ struct AuthReadService::ActiveJob {
     QElapsedTimer elapsedTimer;
     OwnPtr<WebView::HeadlessWebView> view;
     // Gets the value of each script run with runScript(), while the job lasts.
+    std::shared_ptr<int> networkLifetime = std::make_shared<int>();
     std::shared_ptr<std::function<void(Optional<AK::String>)>> onScriptResult;
     QTimer* timeoutTimer { nullptr };
     QTimer* graceTimer { nullptr };
@@ -254,7 +256,8 @@ bool AuthReadService::evaluateNavigationTarget(ActiveJob* job, QString const& ta
     job->finalUrl = normNext;
 
     // M1: ALWAYS check Space allowed_domains FIRST before login/SSO classification!
-    if (!AuthReadPolicy::hostMatchesAllowlist(nextHost, job->allowedDomains)) {
+    if (!AuthReadPolicy::hostMatchesAllowlist(nextHost, job->allowedDomains)
+        || !m_config || !AuthReadPolicy::hostMatchesAllowlist(nextHost, m_config->spaceAutomationAllowedDomains(job->spaceId))) {
         if (AuthReadPolicy::isTrustedFederatedSsoUrl(normNext)) {
             bool surfaced = false;
             // NEVER surface an unallowlisted final_url; only ever surface the original allowlisted requestedUrl.
@@ -775,6 +778,32 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
     ActiveJob* jobPtr = job.get();
     m_jobs.push_back(std::move(job));
 
+    if (automationClient) {
+        connect(automationClient.data(), &QObject::destroyed, this, [this, jobPtr, guard = std::weak_ptr(jobPtr->networkLifetime)] {
+            if (!guard.expired() && !jobPtr->finished)
+                finishJob(jobPtr, {});
+        });
+    }
+    // RequestServer waits for this decision before consulting the cookie jar.
+    jobPtr->view->on_allow_network_request = [this, jobPtr, guard = std::weak_ptr(jobPtr->networkLifetime)](URL::URL const& url, ByteString const& type) {
+        if (guard.expired() || jobPtr->finished || !m_config || !m_config->automationEnabled())
+            return false;
+        QString target = qstring_from_ak_string(url.serialize());
+        if (type == "main_frame"sv && !evaluateNavigationTarget(jobPtr, target))
+            return false;
+        if (target.startsWith(QStringLiteral("wss://")))
+            target.replace(0, 3, QStringLiteral("https"));
+        else if (target.startsWith(QStringLiteral("ws://")))
+            target.replace(0, 2, QStringLiteral("http"));
+        QString normalized;
+        QString host;
+        return AuthReadPolicy::validateAuthHttpUrl(target, normalized, host)
+            && (!jobPtr->startedHttps || normalized.startsWith(QStringLiteral("https://")))
+            && AuthReadPolicy::hostMatchesAllowlist(host, jobPtr->allowedDomains)
+            && AuthReadPolicy::hostMatchesAllowlist(host, m_config->spaceAutomationAllowedDomains(jobPtr->spaceId))
+            && AuthReadPolicy::spaceAllowsLiveHost(m_config, jobPtr->spaceId, jobPtr->spaceName, host);
+    };
+
     // S3: Auto-dismiss JS modal dialogs and refuse external prompts immediately so offscreen reads never hang.
     jobPtr->view->on_request_alert = [jobPtr](URL::Origin const&, AK::Utf16String const&) {
         if (!jobPtr->finished && jobPtr->view)
@@ -862,18 +891,17 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
 
     jobPtr->view->on_network_request_started = [jobPtr](
                                                    u64 requestId,
-                                                   URL::URL const& url,
+                                                   URL::URL const&,
                                                    ByteString const&,
                                                    Vector<HTTP::Header> const&,
                                                    ByteBuffer,
                                                    Optional<String>,
                                                    String,
-                                                   bool,
+                                                   bool isNavigation,
                                                    Web::Fetch::Infrastructure::RequestPriority) {
         if (jobPtr->finished || jobPtr->extractRequested)
             return;
-        QString const reqUrl = qstring_from_ak_string(url.serialize());
-        if (!jobPtr->hasTopLevelRequestId || reqUrl == jobPtr->finalUrl || reqUrl == jobPtr->requestedUrl) {
+        if (isNavigation) {
             jobPtr->hasTopLevelRequestId = true;
             jobPtr->topLevelRequestId = requestId;
         }
@@ -1077,8 +1105,21 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
 
     jobPtr->timeoutTimer->start();
     jobPtr->graceTimer->start();
-    jobPtr->loadRequested = true;
-    jobPtr->view->load_from_browser_ui(*parsedUrl);
+    auto load = [this, guard = std::weak_ptr(jobPtr->networkLifetime), jobPtr, url = *parsedUrl, host = decision.host] {
+        if (guard.expired() || jobPtr->finished)
+            return;
+        if (!AuthReadPolicy::spaceAllowsLiveHost(m_config, jobPtr->spaceId, jobPtr->spaceName, host)) {
+            finishJob(jobPtr, AuthReadPolicy::buildDeniedOrErrorJson(QStringLiteral("denied"),
+                QStringLiteral("domain_not_allowed"), QStringLiteral("This website did not resolve to a public address.")));
+            return;
+        }
+        jobPtr->loadRequested = true;
+        jobPtr->view->load_from_browser_ui(url);
+    };
+    if (decision.host == QStringLiteral("localhost") || decision.host == QStringLiteral("127.0.0.1"))
+        load();
+    else
+        AuthReadPolicy::resolvePublicWebHostsInBackground({ decision.host }, this, std::move(load));
 }
 
 void AuthReadService::startReadinessPolling(ActiveJob* job, int initialDelayMs, int intervalMs)
@@ -1460,7 +1501,14 @@ void AuthReadService::handleInitialExtractionResult(ActiveJob* job, QString cons
             bool const sameOrigin = (resolvedTrack.scheme() == pageOrigin.scheme()
                 && resolvedTrack.host().compare(pageOrigin.host(), Qt::CaseInsensitive) == 0
                 && resolvedTrack.port(-1) == pageOrigin.port(-1));
-            if (sameOrigin || AuthReadPolicy::hostMatchesAllowlist(trackHost, job->allowedDomains)) {
+            if (sameOrigin && AuthReadPolicy::hostMatchesAllowlist(trackHost, job->allowedDomains)
+                && (trackHost == QStringLiteral("www.youtube.com") || trackHost == QStringLiteral("youtube.com")
+#if RAVEL_BUILD_TESTS
+                    || (trackHost == QStringLiteral("127.0.0.1")
+                        && QCoreApplication::arguments().contains(QStringLiteral("--verify-auth-read")))
+#endif
+                    )
+                && resolvedTrack.path() == QStringLiteral("/api/timedtext")) {
                 startCaptionTranscriptFetch(job, normTrack, i, sameOrigin);
                 return;
             }
@@ -1664,6 +1712,7 @@ void AuthReadService::stopJob(ActiveJob* job, bool deferDeletion)
     stopTimer(job->captionTimeoutTimer);
 
     if (job->view) {
+        job->networkLifetime.reset();
         job->view->on_url_change = nullptr;
         job->view->on_load_finish = nullptr;
         job->onScriptResult.reset();
@@ -1706,7 +1755,8 @@ void AuthReadService::finishJob(ActiveJob* job, QJsonObject const& result)
     // while inside one of its own callbacks, while still guaranteeing immediate teardown.
     if (viewToDestroy) {
         auto holder = std::make_shared<OwnPtr<WebView::HeadlessWebView>>(move(viewToDestroy));
-        QTimer::singleShot(0, this, [holder]() {
+        auto keepJobAlive = std::shared_ptr<ActiveJob>(std::move(ownedJob));
+        QTimer::singleShot(0, this, [holder, keepJobAlive]() {
             if (!holder || !*holder)
                 return;
             (*holder)->close_child_web_views();

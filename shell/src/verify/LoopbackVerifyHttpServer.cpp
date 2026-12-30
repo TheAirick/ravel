@@ -788,8 +788,8 @@ document.addEventListener("click", () => { window.clicks++; ask().then(r => { wi
                     "<div class=\"row\"><div id=\"shadow-upload-host\"></div></div>"
                     "<div class=\"row\"><input id=\"multi-file\" type=\"file\" multiple></div>"
                     "<div class=\"row\"><input id=\"hidden-file\" type=\"file\" style=\"display:none\"></div>"
-                    "<div class=\"row\"><button id=\"noop-btn\" type=\"button\">No File Chooser</button></div>"
-                    "<div class=\"row\"><a id=\"nav-link\" href=\"/agent-upload?second=1\">Navigate Second</a></div>"
+                    "<div class=\"row\"><input id=\"noop-btn\" type=\"file\" onmousedown=\"this.type='button';setTimeout(() => { this.type='file' }, 35)\"></div>"
+                    "<div class=\"row\"><input type=\"file\" id=\"nav-link\" onmousedown=\"this.type='button';location.href='/agent-upload?second=1'\"></div>"
                     "<div class=\"row\"><input id=\"user-file\" type=\"file\"></div>"
                     "<script>"
                     "window.__uploadEvents = { plain: null, shadow: null, multi: null, user: null };"
@@ -978,6 +978,21 @@ document.addEventListener("click", () => { window.clicks++; ask().then(r => { wi
             } else if (req.contains("/auth-redirect-foreign-login")) {
                 QByteArray const loc = QByteArrayLiteral("http://localhost:") + QByteArray::number(m_port) + QByteArrayLiteral("/login?evil=1");
                 resp = httpRedirectResponse(loc);
+            } else if (req.startsWith("GET /prewire-download ")) {
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+                    "Content-Disposition: attachment; filename=\". .dotcheck\"\r\nConnection: close\r\nContent-Length: 4\r\n\r\ntest");
+            } else if (req.startsWith("GET /prewire-page ")) {
+                QByteArray const target = QByteArrayLiteral("localhost:") + QByteArray::number(m_port) + QByteArrayLiteral("/prewire-trap");
+                resp = httpHtmlResponse(QByteArrayLiteral("<!doctype html><main>Network check</main><img src='http://")
+                    + target + QByteArrayLiteral("'><script>new WebSocket('ws://") + target + QByteArrayLiteral("')</script>"));
+            } else if (req.startsWith("GET /prewire-redirect ")) {
+                ++redirectStarts;
+                resp = httpRedirectResponse(QByteArrayLiteral("http://localhost:") + QByteArray::number(m_port) + QByteArrayLiteral("/prewire-trap"));
+            } else if (req.startsWith("GET /prewire-trap ")) {
+                ++forbiddenHits;
+                if (req.toLower().contains("\ncookie:"))
+                    ++forbiddenCookies;
+                resp = httpHtmlResponse(QByteArrayLiteral("<p>forbidden</p>"));
             } else if (req.contains("/auth-redirect-foreign")) {
                 QByteArray const loc = QByteArrayLiteral("http://localhost:") + QByteArray::number(m_port) + QByteArrayLiteral("/foreign-secret");
                 resp = httpRedirectResponse(loc);
@@ -1429,10 +1444,10 @@ document.addEventListener("click", () => { window.clicks++; ask().then(r => { wi
                     "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Alert Page</title></head>"
                     "<body><script>alert('hi');</script><main><h1>After Alert</h1><p>Dialog dismissed cleanly.</p></main></body></html>");
                 resp = httpHtmlResponse(bodyBytes);
-            } else if (req.contains("/auth-captions-redirect")) {
+            } else if (req.contains("/api/timedtext?redirect")) {
                 QByteArray const loc = QByteArrayLiteral("http://localhost:") + QByteArray::number(m_port) + QByteArrayLiteral("/foreign-secret");
                 resp = httpRedirectResponse(loc);
-            } else if (req.contains("/auth-captions.vtt")) {
+            } else if (req.contains("/api/timedtext")) {
                 QByteArray const vttBody = QByteArrayLiteral(
                     "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nWelcome to Ravel signed-in captions.\n");
                 resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/vtt; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
@@ -1445,7 +1460,7 @@ document.addEventListener("click", () => { window.clicks++; ask().then(r => { wi
                     "<script>"
                     "window.ytInitialPlayerResponse={"
                     "captions:{playerCaptionsTracklistRenderer:{captionTracks:["
-                    "{languageCode:\"en\",name:{simpleText:\"English\"},baseUrl:\"/auth-captions-redirect\",kind:\"asr\"}"
+                    "{languageCode:\"en\",name:{simpleText:\"English\"},baseUrl:\"/api/timedtext?redirect\",kind:\"asr\"}"
                     "]}}};"
                     "</script></head>"
                     "<body><main><h1>Redirect Caption Video</h1><p>Caption redirect must be blocked.</p></main></body></html>");
@@ -1459,7 +1474,7 @@ document.addEventListener("click", () => { window.clicks++; ask().then(r => { wi
                     "<script>"
                     "window.ytInitialPlayerResponse={"
                     "captions:{playerCaptionsTracklistRenderer:{captionTracks:["
-                    "{languageCode:\"en\",name:{simpleText:\"English\"},baseUrl:\"/auth-captions.vtt\",kind:\"asr\"}"
+                    "{languageCode:\"en\",name:{simpleText:\"English\"},baseUrl:\"/api/timedtext\",kind:\"asr\"}"
                     "]}}};"
                     "</script></head>"
                     "<body><main><h1>Ravel Demo Video</h1><p>Zero-click embedded extraction test.</p></main></body></html>");
