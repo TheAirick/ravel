@@ -446,7 +446,7 @@ struct Scenario {
         : name(scenarioName)
     {
         QDir const root(dir.path());
-        for (char const* sub : { "home", "config/ravel", "state/ravel", "data", "cache", "run", "downloads" })
+        for (char const* sub : { "home", "config/ravel", "state/ravel", "data", "cache", "run", "home/Downloads" })
             root.mkpath(QString::fromLatin1(sub));
         for (char const* sub : { "run", "state/ravel" })
             QFile::setPermissions(root.filePath(QString::fromLatin1(sub)), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
@@ -462,7 +462,9 @@ struct Scenario {
         env.insert(QStringLiteral("XDG_RUNTIME_DIR"), root.filePath(QStringLiteral("run")));
         env.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("offscreen"));
         env.insert(QStringLiteral("RAVEL_DISABLE_MPRIS"), QStringLiteral("1"));
-        env.insert(QStringLiteral("RAVEL_DOWNLOADS_DIR"), root.filePath(QStringLiteral("downloads")));
+        // The packaged tests reuse the production download resolver. Exercise
+        // the same default location in this child's disposable home everywhere.
+        env.remove(QStringLiteral("RAVEL_DOWNLOADS_DIR"));
         report(QStringLiteral("setup"), dir.isValid() && pages.start());
         QString const proxy = pages.url(QString());
         for (char const* var : { "http_proxy", "https_proxy", "all_proxy", "HTTPS_PROXY", "ALL_PROXY" })
@@ -576,11 +578,20 @@ struct Scenario {
     QStringList downloaded() const
     {
         QStringList out;
-        for (QFileInfo const& f : QDir(dir.filePath(QStringLiteral("downloads"))).entryInfoList(QDir::Files | QDir::Hidden, QDir::Name))
+        for (QFileInfo const& f : QDir(dir.filePath(QStringLiteral("home/Downloads"))).entryInfoList(QDir::Files | QDir::Hidden, QDir::Name))
             out.append(QStringLiteral("%1=%2").arg(f.fileName()).arg(f.size()));
         return out;
     }
-    static QStringList whole(QString const& name) { return { QStringLiteral("%1.bin=%2").arg(name).arg(kFileSize) }; }
+    bool whole(QString const& name) const
+    {
+        if (downloaded() != QStringList { QStringLiteral("%1.bin=%2").arg(name).arg(kFileSize) })
+            return false;
+        QFile file(dir.filePath(QStringLiteral("home/Downloads/%1.bin").arg(name)));
+        return file.open(QIODevice::ReadOnly)
+            && file.read(kFileSize / 2) == QByteArray(kFileSize / 2, 'a')
+            && file.read(kFileSize - kFileSize / 2) == QByteArray(kFileSize - kFileSize / 2, 'b')
+            && file.atEnd();
+    }
 
     // Processes on this profile: the shell and every helper it started inherit the sandbox variable.
     int processes() const
@@ -1062,9 +1073,9 @@ void downloads(Scenario& s)
                 && !shell.state().value(QStringLiteral("main")).toBool() && running(shell.state()), shell);
     };
     auto got = [&](QString const& name) {
-        bool const whole = waitUntil([&]() { return s.downloaded() == Scenario::whole(name); }, 10000);
+        bool const whole = waitUntil([&]() { return s.whole(name); }, 10000);
         s.report(name + QStringLiteral("-is-whole"), whole, s.downloaded().join(QLatin1Char(' ')));
-        QFile::remove(s.dir.filePath(QStringLiteral("downloads/%1.bin").arg(name)));
+        QFile::remove(s.dir.filePath(QStringLiteral("home/Downloads/%1.bin").arg(name)));
     };
     {
         QString const name = QStringLiteral("file-alone");
@@ -1097,8 +1108,8 @@ void downloads(Scenario& s)
         startAndClose(shell, name, "close-mini");
         s.pages.finish(name);
         s.report(QStringLiteral("ravel-ends-when-it-fails"), shell.ended() == 0, shell);
-        for (QString const& left : QDir(s.dir.filePath(QStringLiteral("downloads"))).entryList(QDir::Files | QDir::Hidden))
-            QFile::remove(s.dir.filePath(QStringLiteral("downloads/")) + left);
+        for (QString const& left : QDir(s.dir.filePath(QStringLiteral("home/Downloads"))).entryList(QDir::Files | QDir::Hidden))
+            QFile::remove(s.dir.filePath(QStringLiteral("home/Downloads/")) + left);
     }
     {
         QString const name = QStringLiteral("file-then-link");
