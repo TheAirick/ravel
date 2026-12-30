@@ -225,6 +225,7 @@ private:
     void syncTabBusyState(int tabId);
     PendingOp* findOpById(quint64 opId) const;
     void finishOpById(quint64 opId, QJsonObject const& result);
+    void revalidatePendingOps();
     void cancelOpsForTab(int tabId, QString const& reason, QString const& message, bool takenOver);
 
     void handleTabs(QJsonObject const& cmdObj, CompletionCallback callback);

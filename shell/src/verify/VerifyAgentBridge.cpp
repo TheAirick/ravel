@@ -1647,8 +1647,24 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         .arg(idleDecayed ? "true" : "false")
                         .arg(closeBgOk ? "true" : "false"));
 
-                // Check 10 (RAV-42 §6.2): Sandboxed vs Shared cookie isolation, shared-sandbox truth, recreate on switch,
-                // AuthRead sandboxed isolation, and autofill suppression.
+                // A login change discards the old page. Only an explicit wake may load the URL
+                // again, and that page must use the new session.
+                auto discardedAtBoundary = [&](int tid) {
+                    auto const* tab = tabMgr->tabById(tid);
+                    auto* view = tabMgr->webViewForTab(tid);
+                    return tab && !tab->isLoaded && !tab->discardSnapshot
+                        && tab->lifecycleState == LifecycleState::Discarded
+                        && (!view || (view->deferredLoad() && !view->hasLivePageView()));
+                };
+                auto wakeAfterLoginChange = [&](int tid, quint64 generation, bool wantPrivate, QString const& path) {
+                    if (!discardedAtBoundary(tid) || !tabMgr->wakeTabInBackground(tid) || !waitTabReady(tid, path))
+                        return false;
+                    auto* view = tabMgr->webViewForTab(tid);
+                    return view && view->navigationGeneration() > generation
+                        && view->privateSession() == wantPrivate && view->isPageViewPrivate() == wantPrivate;
+                };
+
+                // Check 10 (RAV-42 §6.2): Sandbox isolation, explicit wake, AuthRead and autofill.
                 auto readCookiesViaJs = [&](int tid) -> QString {
                     auto* v = tabMgr->webViewForTab(tid);
                     if (!v)
@@ -1702,7 +1718,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                 bool const noLeakBackToShared = personalCookiesAfter.contains(QStringLiteral("ravel42=shared"))
                     && !personalCookiesAfter.contains(QStringLiteral("sandbox"));
 
-                // Second Sandboxed Space sees ravel42=sandbox (proves shared-sandbox truth from §0.1).
+                // A second Sandboxed Space denies agent access and never sees the shared cookie.
                 QString const sandbox2Id = tabMgr->createWorkspace(QStringLiteral("SandboxTwo"));
                 config->setSpaceAutomationTrust(sandbox2Id, QStringLiteral("full-control"));
                 config->addSpaceAutomationDomain(sandbox2Id, QStringLiteral("127.0.0.1"));
@@ -1721,8 +1737,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     && sb2Open.value(QStringLiteral("reason")).toString() == QStringLiteral("auth_not_allowed")
                     && !readCookiesViaJs(sb2TabId).contains(QStringLiteral("ravel42=shared"));
 
-                // Navigate sbTabId off /set-cookie?val=sandbox before switching back to shared so
-                // recreatePageView() reloads /echo-cookie instead of re-sending Set-Cookie: ravel42=sandbox into shared!
+                // Wake on a read-only endpoint so the fixture cannot overwrite the shared cookie.
                 sendAutomationJson(QJsonObject {
                     { QStringLiteral("type"), QStringLiteral("navigate") },
                     { QStringLiteral("tab_id"), sbTabId },
@@ -1730,21 +1745,14 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                 });
                 waitTabReady(sbTabId, QStringLiteral("/echo-cookie"));
 
-                // Switch Automation back to shared -> view recreated (navigationGeneration advanced) and sees shared cookie.
                 auto* sbViewBeforeSwitch = tabMgr->webViewForTab(sbTabId);
                 quint64 const navGenBeforeSharedSwitch = sbViewBeforeSwitch ? sbViewBeforeSwitch->navigationGeneration() : 0;
                 config->setSpaceLoginsMode(autoId, QStringLiteral("shared"));
                 config->flushPendingWrites();
                 QCoreApplication::processEvents(QEventLoop::AllEvents, 60);
-                waitUntil([&]() {
-                    auto* v = tabMgr->webViewForTab(sbTabId);
-                    return v && !v->privateSession() && v->navigationGeneration() > navGenBeforeSharedSwitch && !v->isLoading();
-                }, 5000);
-                auto* sbViewAfterSwitch = tabMgr->webViewForTab(sbTabId);
-                bool const recreatedOnSharedSwitch = sbViewAfterSwitch && !sbViewAfterSwitch->privateSession()
-                    && sbViewAfterSwitch->navigationGeneration() > navGenBeforeSharedSwitch;
-                waitTabReady(sbTabId, QStringLiteral("/echo-cookie"));
-                bool const autoSeesSharedAfterSwitch = readCookiesViaJs(sbTabId).contains(QStringLiteral("ravel42=shared"));
+                bool const recreatedOnSharedSwitch = wakeAfterLoginChange(sbTabId, navGenBeforeSharedSwitch, false, echoCookieUrl);
+                bool const autoSeesSharedAfterSwitch = recreatedOnSharedSwitch
+                    && readCookiesViaJs(sbTabId).contains(QStringLiteral("ravel42=shared"));
 
                 // AuthRead `read --auth` in Sandboxed Space returns no ravel42=shared.
                 QJsonObject const sbAuthRead = sendAutomationJson(QJsonObject {
@@ -2837,19 +2845,13 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         tabMgr->closeTab(pubHostTab);
                     Ravel::AuthReadPolicy::setHostResolverForTesting({});
 
-                    // 16d. Live switch flip true -> false -> true while an agent tab is open in Automation Space:
-                    // - Turning allow_agent_auth ON reloads the agent tab into shared session (sees ravel42=shared).
-                    // - Turning allow_agent_auth OFF cancels any in-flight op with auth_not_allowed and reloads
-                    //   the tab into the logged-out private session (ravel42=shared is gone).
+                    // 16d. Both switches must discard the old session before an explicit wake.
                     quint64 const navGenBeforeOn = autoOffView ? autoOffView->navigationGeneration() : 0;
                     config->setSpaceAutomationAllowAuth(autoId, true);
                     config->flushPendingWrites();
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 60);
-                    bool const flippedToShared = waitUntil([&]() {
-                        auto* v = tabMgr->webViewForTab(autoOffTab);
-                        return v && !v->privateSession() && !v->isPageViewPrivate()
-                            && v->navigationGeneration() > navGenBeforeOn && !v->isLoading();
-                    }, 5000) && readCookiesViaJs(autoOffTab).contains(QStringLiteral("ravel42=shared"));
+                    bool const flippedToShared = wakeAfterLoginChange(autoOffTab, navGenBeforeOn, false, inboxUrl)
+                        && readCookiesViaJs(autoOffTab).contains(QStringLiteral("ravel42=shared"));
 
                     QJsonObject flipWaitCancelled;
                     bool flipWaitDone = false;
@@ -2866,20 +2868,20 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             flipWaitDone = true;
                         });
                     waitUntil([]() { return false; }, 60);
+                    bool const flipWaitPending = !flipWaitDone;
                     auto* viewBeforeOff = tabMgr->webViewForTab(autoOffTab);
                     quint64 const navGenBeforeOff = viewBeforeOff ? viewBeforeOff->navigationGeneration() : 0;
                     config->setSpaceAutomationAllowAuth(autoId, false);
                     config->flushPendingWrites();
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 60);
                     waitUntil([&]() { return flipWaitDone; }, 1500);
-                    bool const flippedBackToPrivate = flipWaitDone
-                        && isAuthDenied(flipWaitCancelled)
-                        && waitUntil([&]() {
-                            auto* v = tabMgr->webViewForTab(autoOffTab);
-                            return v && v->privateSession() && v->isPageViewPrivate()
-                                && v->navigationGeneration() > navGenBeforeOff && !v->isLoading();
-                        }, 5000)
+                    bool const wokePrivate = wakeAfterLoginChange(autoOffTab, navGenBeforeOff, true, inboxUrl);
+                    bool const flippedBackToPrivate = flipWaitPending && flipWaitDone && isAuthDenied(flipWaitCancelled)
+                        && noSecretLeak(flipWaitCancelled) && wokePrivate
                         && !readCookiesViaJs(autoOffTab).contains(QStringLiteral("ravel42=shared"));
+                    if (!flippedBackToPrivate)
+                        std::cerr << "16d wokePrivate=" << wokePrivate << " cancellation="
+                                  << flipWaitCancelled.value("reason").toString().toStdString() << '\n';
 
                     if (autoOffSplitTab >= 0)
                         tabMgr->closeTab(autoOffSplitTab);
@@ -5834,13 +5836,11 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
 
                     // Non-agentOpened discarded tab in Automation Space (with allow_agent_auth=true)
                     // wakes quietly via plain GET instead of returning tab_not_loaded.
-                    // The change itself reloads the agent's open tab in its new session: let that visit land first,
-                    // or it is counted as the sleeping tab's.
+                    // Switching logins alone must leave the crashed-and-recovered page discarded.
                     config->setSpaceAutomationAllowAuth(autoId, true);
                     config->flushPendingWrites();
-                    bool const sessionReloaded = waitUntil([&]() {
-                        return verifyPeekHttpServer.rav151StoreHits() == hitsAfterCrashWake + 1;
-                    }, 8000);
+                    bool const sessionDiscarded = discardedAtBoundary(discTabId)
+                        && verifyPeekHttpServer.rav151StoreHits() == hitsAfterCrashWake;
                     int const autoNonAgentTabId = tabMgr->createTabInWorkspace(autoId, storeUrl, false);
                     bool const autoNonAgentLoaded = waitTabReady(autoNonAgentTabId, QStringLiteral("/rav151-store"));
                     int const hitsBeforeAutoNonAgent = verifyPeekHttpServer.rav151StoreHits();
@@ -5854,7 +5854,8 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         { QStringLiteral("tab_id"), autoNonAgentTabId },
                     });
                     int const hitsAfterAutoNonAgent = verifyPeekHttpServer.rav151StoreHits();
-                    bool const autoNonAgentOk = sessionReloaded && autoNonAgentUnloaded
+                    bool const autoNonAgentOk = sessionDiscarded && autoNonAgentUnloaded
+                        && discardedAtBoundary(discTabId) && hitsBeforeAutoNonAgent == hitsAfterCrashWake + 1
                         && autoNonAgentRead.value(QStringLiteral("ok")).toBool(false)
                         && autoNonAgentRead.value(QStringLiteral("woke")).toBool(false)
                         && autoNonAgentRead.value(QStringLiteral("text")).toString().contains(QStringLiteral("RAV151-STORE-BODY"))
@@ -5885,7 +5886,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     reportStep(
                         QStringLiteral("22b.rav151-discarded-and-crashed-agent-tab"),
                         discReadOk,
-                        QStringLiteral("unloaded=%1 ok=%2 woke=%3 hits=%4->%5->%6 privateDraftCleared=%7 plainOk=%8 plainHits=%9->%10 crashWake=%11(crashed=%12,reason=%13,hits=%14->%15) autoNonAgent=%16(sessionReloaded=%26,loaded=%20,unloaded=%21,ok=%22,woke=%23,hits=%24->%25,reason=%17) quiet=%18 priv=%19")
+                        QStringLiteral("unloaded=%1 ok=%2 woke=%3 hits=%4->%5->%6 privateDraftCleared=%7 plainOk=%8 plainHits=%9->%10 crashWake=%11(crashed=%12,reason=%13,hits=%14->%15) autoNonAgent=%16(sessionDiscarded=%26,loaded=%20,unloaded=%21,ok=%22,woke=%23,hits=%24->%25,reason=%17) quiet=%18 priv=%19")
                             .arg(discUnloaded ? "true" : "false")
                             .arg(discRead.value(QStringLiteral("ok")).toBool(false) ? "true" : "false")
                             .arg(discRead.value(QStringLiteral("woke")).toBool(false) ? "true" : "false")
@@ -5911,7 +5912,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             .arg(autoNonAgentRead.value(QStringLiteral("woke")).toBool(false) ? "true" : "false")
                             .arg(hitsBeforeAutoNonAgent)
                             .arg(hitsAfterAutoNonAgent)
-                            .arg(sessionReloaded ? "true" : "false"));
+                            .arg(sessionDiscarded ? "true" : "false"));
 
                     // 22c — Erik's POST rule + wake failure plain message:
                     // A discarded POST result reloads via plain GET (never re-POST), and a wake

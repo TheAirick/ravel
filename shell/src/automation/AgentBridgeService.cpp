@@ -1295,60 +1295,72 @@ void AgentBridgeService::setConfig(RavelConfig* config)
                         false);
                 }
             }
-            if (m_config && m_config->automationEnabled() && m_tabManager && !m_pendingOps.empty()) {
-                QSet<int> authRevokedTabs;
-                QSet<int> sessionChangedTabs;
-                for (auto const& op : m_pendingOps) {
-                    if (!op || op->finished || op->tabId < 0)
-                        continue;
-                    auto const* current = m_tabManager->tabById(op->tabId);
-                    auto const policy = m_config->rawSpaceAutomationPolicy(op->spaceId);
-                    if (!current || (op->armedUploadToken && (!policy || !policy->allowSilentUpload))
-                        || !isTabAuthAllowed(op->tabId, op->spaceId)
-                        || !AuthReadPolicy::evaluateLiveTabPolicy(m_config, true, op->spaceId, op->spaceName,
-                            current->url, op->startedTrust == QStringLiteral("full-control"),
-                            current->agentPaused || current->agentTakenOver).allowed) {
-                        authRevokedTabs.insert(op->tabId);
-                        continue;
-                    }
-                    auto const* tab = m_tabManager->tabById(op->tabId);
-                    bool const nowPrivate = tab && m_tabManager->isTabSandboxedSession(*tab);
-                    if (op->startedPrivate != nowPrivate) {
-                        if (nowPrivate)
-                            authRevokedTabs.insert(op->tabId);
-                        else
-                            sessionChangedTabs.insert(op->tabId);
-                    }
-                }
-                for (int tid : authRevokedTabs) {
-                    cancelOpsForTab(
-                        tid,
-                        QStringLiteral("auth_not_allowed"),
-                        QStringLiteral("Signed-in pages are off for this Space. Agents can only access signed-out tabs here."),
-                        false);
-                    if (auto* view = m_tabManager->webViewForTab(tid))
-                        view->cancelPendingJsEvaluations();
-                }
-                for (int tid : sessionChangedTabs) {
-                    cancelOpsForTab(
-                        tid,
-                        QStringLiteral("navigation_replaced"),
-                        QStringLiteral("Tab session changed and reloaded."),
-                        false);
-                    if (auto* view = m_tabManager->webViewForTab(tid))
-                        view->cancelPendingJsEvaluations();
-                }
-            }
+            revalidatePendingOps();
             syncConsoleCaptureAllTabs();
         });
     }
     syncConsoleCaptureAllTabs();
 }
 
+void AgentBridgeService::revalidatePendingOps()
+{
+    if (!m_config || !m_config->automationEnabled() || !m_tabManager || m_pendingOps.empty())
+        return;
+    QSet<int> authRevokedTabs;
+    QSet<int> sessionChangedTabs;
+    for (auto const& op : m_pendingOps) {
+        if (!op || op->finished || op->tabId < 0)
+            continue;
+        auto const* current = m_tabManager->tabById(op->tabId);
+        auto const policy = m_config->rawSpaceAutomationPolicy(op->spaceId);
+        if (!current || (op->armedUploadToken && (!policy || !policy->allowSilentUpload))
+            || !isTabAuthAllowed(op->tabId, op->spaceId)
+            || !AuthReadPolicy::evaluateLiveTabPolicy(m_config, true, op->spaceId, op->spaceName,
+                current->url, op->startedTrust == QStringLiteral("full-control"),
+                current->agentPaused || current->agentTakenOver).allowed) {
+            authRevokedTabs.insert(op->tabId);
+            continue;
+        }
+        auto const* tab = m_tabManager->tabById(op->tabId);
+        bool const nowPrivate = tab && m_tabManager->isTabSandboxedSession(*tab);
+        if (op->startedPrivate != nowPrivate) {
+            if (nowPrivate)
+                authRevokedTabs.insert(op->tabId);
+            else
+                sessionChangedTabs.insert(op->tabId);
+        }
+    }
+    for (int tid : authRevokedTabs) {
+        cancelOpsForTab(
+            tid,
+            QStringLiteral("auth_not_allowed"),
+            QStringLiteral("Signed-in pages are off for this Space. Agents can only access signed-out tabs here."),
+            false);
+        if (auto* view = m_tabManager->webViewForTab(tid))
+            view->cancelPendingJsEvaluations();
+    }
+    for (int tid : sessionChangedTabs) {
+        cancelOpsForTab(
+            tid,
+            QStringLiteral("navigation_replaced"),
+            QStringLiteral("The logins for this tab changed."),
+            false);
+        if (auto* view = m_tabManager->webViewForTab(tid))
+            view->cancelPendingJsEvaluations();
+    }
+}
+
 void AgentBridgeService::setTabManager(TabManager* tabManager)
 {
     m_tabManager = tabManager;
     if (m_tabManager) {
+        // Login changes unload pages synchronously. Revoke access before tabUnloaded can
+        // cancel a signed-in operation as an ordinary sleep. Keep the configChanged check
+        // for other policy changes and the dedicated Automation Space shutdown response.
+        connect(m_tabManager, &TabManager::loginsPolicyAboutToApply, this, [this] {
+            if (m_config && m_config->automationSpaceEnabled())
+                revalidatePendingOps();
+        });
         connect(m_tabManager, &TabManager::tabClosed, this, [this](int tabId) {
             m_agentTabLastUseSeq.remove(tabId);
             clearTabAgentTimer(tabId);
