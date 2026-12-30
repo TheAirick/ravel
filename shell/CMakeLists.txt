@@ -479,7 +479,7 @@ list(TRANSFORM RAVEL_QML_COMPONENT_FILES PREPEND "qml/components/")
 # tests, but omit marked hooks from both the release resource and its AOT code.
 # An archive consumer supplies only these files via Qt's file selector, so
 # the rest of the compiled module and all QObject metadata stay shared.
-set(_ravel_hook_qml
+set(_ravel_selector_files
     qml/icons/IconSet.qml
     qml/components/BottomStrip.qml
     qml/components/FolderTile.qml
@@ -490,8 +490,16 @@ set(_ravel_hook_qml
     qml/components/TabRow.qml
     qml/components/UrlPill.qml
 )
+if(RAVEL_SHELL_ARCHIVE)
+    # Relative imports resolve beside the selected QML, even when the
+    # production module already embeds the scripts one directory up.
+    list(APPEND _ravel_selector_files
+        qml/components/DisplayText.js
+        qml/components/SplitReorder.js
+    )
+endif()
 list(APPEND RAVEL_QML_COMPONENT_FILES qml/icons/IconSet.qml)
-foreach(_file IN LISTS _ravel_hook_qml)
+foreach(_file IN LISTS _ravel_selector_files)
     get_source_file_property(_alias "${_file}" QT_RESOURCE_ALIAS)
     if(RAVEL_SHELL_ARCHIVE)
         get_filename_component(_dir "${_alias}" DIRECTORY)
@@ -729,12 +737,8 @@ if(RAVEL_SHELL_ARCHIVE)
         message(FATAL_ERROR "Only a test build can import an existing production shell archive")
     endif()
     qt_add_executable(ravel-shell ${_ravel_variant_sources})
-    # The selected FolderTile and SplitTabRow resolve their script relative
-    # to the selector directory, even though the module also embeds it.
-    set_source_files_properties(qml/components/SplitReorder.js PROPERTIES
-        QT_RESOURCE_ALIAS "components/+raveltests/SplitReorder.js")
     qt_add_resources(ravel-shell "ravel_test_qml" PREFIX "/qt/qml/Ravel/Shell"
-        FILES ${_ravel_hook_qml} qml/components/SplitReorder.js)
+        FILES ${_ravel_selector_files})
     target_compile_definitions(ravel-shell PRIVATE RAVEL_TEST_QML_SELECTOR=1)
     # The archive owns AUTOMOC, QML registration, compiled QML and resources.
     # Keep even the objects whose only job is a static initializer.

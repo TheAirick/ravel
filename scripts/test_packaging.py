@@ -3,6 +3,7 @@
 import io
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tarfile
@@ -22,6 +23,18 @@ def section(source, start, end):
 
 
 class Packaging(unittest.TestCase):
+    def test_selector_relative_imports(self):
+        shell = ROOT / "shell"
+        cmake = (shell / "CMakeLists.txt").read_text()
+        selector = section(cmake, "set(_ravel_selector_files", "foreach(_file IN LISTS _ravel_selector_files)")
+        files = {shell / f for f in re.findall(r"qml/[\w/.-]+\.(?:qml|js)", selector)}
+        self.assertIn(shell / "qml/components/BottomStrip.qml", files)
+        for source in files:
+            # Include .import directives in JS helpers as well as QML imports.
+            for name in re.findall(r"""^\s*\.?import\s+["']([^"']+)["']""", source.read_text(), re.M):
+                with self.subTest(source=source.name, dependency=name):
+                    self.assertIn(source.parent / name, files)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
