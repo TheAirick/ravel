@@ -2096,7 +2096,8 @@ add_test(NAME ravel-relative-xdg-folders-test
 set_tests_properties(ravel-relative-xdg-folders-test PROPERTIES TIMEOUT 300)
 
 # RAV-69: wheel input calculation (upstream UI/Qt/WheelInput.cpp parity) & touchpad scroll momentum.
-add_executable(ravel-wheel-input-tests tests/test_wheel_input.cpp)
+# WaylandGpu in the engine objects reads its cache through SafeFileRead.
+add_executable(ravel-wheel-input-tests tests/test_wheel_input.cpp src/config/SafeFileRead.cpp)
 target_link_libraries(ravel-wheel-input-tests PRIVATE ravel-test-engine-base-objs)
 _ravel_configure_engine_test(ravel-wheel-input-tests)
 add_test(NAME ravel-wheel-input-tests COMMAND ravel-wheel-input-tests)
