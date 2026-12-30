@@ -997,6 +997,7 @@ document.addEventListener("click", () => { window.clicks++; ask().then(r => { wi
                 QByteArray const loc = QByteArrayLiteral("http://localhost:") + QByteArray::number(m_port) + QByteArrayLiteral("/foreign-secret");
                 resp = httpRedirectResponse(loc);
             } else if (req.contains("/foreign-secret")) {
+                ++foreignSecretHits;
                 QByteArray const bodyBytes = QByteArrayLiteral(
                     "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Foreign Host</title></head>"
                     "<body><main><p>FOREIGN-HOST-SECRET-DO-NOT-LEAK</p></main></body></html>");
@@ -1444,7 +1445,8 @@ document.addEventListener("click", () => { window.clicks++; ask().then(r => { wi
                     "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Alert Page</title></head>"
                     "<body><script>alert('hi');</script><main><h1>After Alert</h1><p>Dialog dismissed cleanly.</p></main></body></html>");
                 resp = httpHtmlResponse(bodyBytes);
-            } else if (req.contains("/api/timedtext?redirect")) {
+            } else if (req.startsWith("GET /api/timedtext?redirect ")) {
+                ++captionRedirects;
                 QByteArray const loc = QByteArrayLiteral("http://localhost:") + QByteArray::number(m_port) + QByteArrayLiteral("/foreign-secret");
                 resp = httpRedirectResponse(loc);
             } else if (req.contains("/api/timedtext")) {

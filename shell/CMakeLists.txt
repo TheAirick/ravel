@@ -728,6 +728,8 @@ set(_ravel_timing_sources src/main.cpp src/palette/PaletteServer.cpp)
 set(_ravel_media_wake_sources src/lifecycle/DiscardSnapshot.cpp src/lifecycle/SmartResumeVerify.cpp)
 set(_ravel_variant_sources ${_ravel_timing_sources}
     src/actions/ContextActionParser.cpp
+    # Only the test build recognizes the local --verify-auth-read caption fixture.
+    src/automation/AuthReadService.cpp
     src/lifecycle/DiscardSnapshot.cpp
     src/palette/LauncherHookup.cpp)
 

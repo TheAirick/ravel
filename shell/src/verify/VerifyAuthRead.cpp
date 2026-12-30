@@ -508,6 +508,7 @@ bool runVerifyAuthRead(VerifyContext& ctx)
                     && emb.value(QStringLiteral("open_graph")).toObject().value(QStringLiteral("og:title")).toString() == QStringLiteral("Ravel Demo Video");
 
                 // M2: Caption URL on allowlisted origin that 302-redirects to foreign host MUST be blocked (0 foreign bytes)!
+                int const foreignHitsBefore = verifyPeekHttpServer.foreignSecretHits.load();
                 QJsonObject const capRedirResp = sendAutomationJson(QJsonObject {
                     { QStringLiteral("type"), QStringLiteral("read") },
                     { QStringLiteral("auth"), true },
@@ -520,6 +521,8 @@ bool runVerifyAuthRead(VerifyContext& ctx)
                     ? QString()
                     : capRedirTracks.first().toObject().value(QStringLiteral("transcript")).toString();
                 bool const capRedirectBlockedOk = capRedirResp.value(QStringLiteral("ok")).toBool(false)
+                    && verifyPeekHttpServer.captionRedirects.load() == 1
+                    && verifyPeekHttpServer.foreignSecretHits.load() == foreignHitsBefore
                     && capRedirTranscript.isEmpty()
                     && !capRedirTranscript.contains(QStringLiteral("FOREIGN-HOST-SECRET"));
 
@@ -563,13 +566,15 @@ bool runVerifyAuthRead(VerifyContext& ctx)
                 reportStep(
                     QStringLiteral("6.embedded-captions-and-open-visible"),
                     step6Ok,
-                    QStringLiteral("tracks=%1 transcriptOk=%2 capRedirBlocked=%3 openVisDeniedSpace=%4 openVisDeniedDom=%5 openVisible=%6")
+                    QStringLiteral("tracks=%1 transcriptOk=%2 capRedirBlocked=%3 openVisDeniedSpace=%4 openVisDeniedDom=%5 openVisible=%6 redirects=%7 foreignHits=%8")
                         .arg(tracks.size())
                         .arg(track0.value(QStringLiteral("transcript")).toString().contains(QStringLiteral("Welcome to Ravel signed-in captions")) ? "true" : "false")
                         .arg(capRedirectBlockedOk ? "true" : "false")
                         .arg(openVisDeniedSpaceOk ? "true" : "false")
                         .arg(openVisDeniedDomainOk ? "true" : "false")
-                        .arg(openVisOk ? "true" : "false"));
+                        .arg(openVisOk ? "true" : "false")
+                        .arg(verifyPeekHttpServer.captionRedirects.load())
+                        .arg(verifyPeekHttpServer.foreignSecretHits.load() - foreignHitsBefore));
 
                 // Step 6b (RAV-103): AuthRead jobs wait while startup content-blocker policy is pending
                 // and run automatically once the policy is installed.
