@@ -467,9 +467,11 @@ bool HistoryStore::removeEntry(QString const& url)
 
 void HistoryStore::removeOrigin(QString const& origin)
 {
-    auto const site = QUrl(origin).adjusted(QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment);
+    auto const site = canonical_origin_key(origin);
+    if (site.isEmpty())
+        return;
     m_entries.removeIf([&](auto const& entry) {
-        return QUrl(entry.url).adjusted(QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment) == site;
+        return canonical_origin_key(entry.url) == site;
     });
     auto const host = displayHostForUrl(origin);
     m_hostFavicons.remove(host);

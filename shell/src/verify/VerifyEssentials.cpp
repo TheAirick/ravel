@@ -54,7 +54,9 @@ bool runVerifyEssentials(VerifyContext& ctx)
         auto const& verifySandboxDownloadsDir = ctx.verifySandboxDownloadsDir;
         auto* rootWindow = engine.rootObjects().first();
                 int essFailures = 0;
+                int essChecks = 0;
                 auto reportStep = [&](QString const& name, bool ok, QString const& detail) {
+                    ++essChecks;
                     reportVerifyStep("verify-essentials", name, ok, detail, essFailures);
                 };
                 auto waitUntil = [](auto&& pred, int timeoutMs) -> bool {
@@ -327,7 +329,7 @@ bool runVerifyEssentials(VerifyContext& ctx)
 
                 if (view && pageReady) {
                     auto seed = [&] {
-                        return evalJs(view, QStringLiteral("sessionStorage.setItem('keep','yes'); localStorage.setItem('keep','yes'); document.cookie='keep=yes; path=/'; sessionStorage.getItem('keep')")) == "yes";
+                        return evalJs(view, QStringLiteral("(() => { sessionStorage.setItem('keep','yes'); localStorage.setItem('keep','yes'); document.cookie='keep=yes; path=/'; return sessionStorage.getItem('keep'); })()")) == "yes";
                     };
                     auto cleared = [&] {
                         return evalJs(view, QStringLiteral("String(!sessionStorage.getItem('keep') && !localStorage.getItem('keep') && !document.cookie.includes('keep=yes'))")) == "true";
@@ -380,7 +382,7 @@ bool runVerifyEssentials(VerifyContext& ctx)
                     std::cerr << "ravel-shell: verify-essentials FAILED (" << essFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-essentials OK (6/6 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-essentials OK (" << essChecks << "/" << essChecks << " checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
     });

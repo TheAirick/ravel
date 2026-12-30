@@ -1,4 +1,5 @@
 #include "model/SafeStateFile.h"
+#include "model/UrlDisplayParts.h"
 #include "engine/RavelWebApplication.h"
 #include "model/DownloadGuard.h"
 #include "model/DownloadsManager.h"
@@ -1223,6 +1224,8 @@ bool TabManager::clearBrowsingHistory()
     auto* history = HistoryStore::instance();
     history->clearHistory();
     bool ok = !history->persistenceEnabled() || history->saveNow();
+    if (history->persistenceEnabled())
+        ok = SessionStore::purgeBackups(history->historyPath()) && ok;
     forgetClosedSteps([](auto const&) { return true; });
     forgetArchivedTabsOf([](auto const&) { return true; });
     // Dropping the last KeptDiscardState calls forget_state_of_discarded_tab.
@@ -1245,7 +1248,9 @@ bool TabManager::forgetOrigin(QString const& address)
     if (!url.isValid() || url.host().isEmpty() || !url.userInfo().isEmpty()
         || (url.scheme() != "https" && url.scheme() != "http") || !WebView::Application::is_initialized())
         return false;
-    auto const origin = url.toString(QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment);
+    auto const origin = canonical_origin_key(url.toString());
+    if (origin.isEmpty())
+        return false;
     if (!RavelWebApplication::the().forgetOrigin(origin))
         return false;
     bool ok = true;
@@ -1254,7 +1259,7 @@ bool TabManager::forgetOrigin(QString const& address)
     auto* history = HistoryStore::instance();
     history->removeOrigin(origin);
     auto matches = [&](QString const& raw) {
-        return QUrl(raw).toString(QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment) == origin;
+        return canonical_origin_key(raw) == origin;
     };
     for (auto& tab : m_tabs) {
         if (matches(tab.url)) {
@@ -1268,7 +1273,10 @@ bool TabManager::forgetOrigin(QString const& address)
         dismissArchiveNotice();
     emit archiveChanged();
     emit browsingDataCleared();
-    ok = (!history->persistenceEnabled() || history->saveNow()) && ok;
+    if (history->persistenceEnabled()) {
+        ok = history->saveNow() && ok;
+        ok = SessionStore::purgeBackups(history->historyPath()) && ok;
+    }
     if (m_autoSaveEnabled) {
         ok = saveSessionNow() && ok;
         ok = SessionStore::purgeBackups(sessionPath()) && ok;
