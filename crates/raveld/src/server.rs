@@ -7,19 +7,21 @@ use ravel_ipc::{
     check_public_web_url, discover_launchers, ensure_socket_dir, host_matches_automation_allowlist,
     is_allowed_automation_key, is_mutating_automation_action, normalize_space_automation_key,
     read_bounded_line, resolve_automation_socket_path, resolve_effective_palette_provider,
-    resolve_palette_socket_path, slugify_space_name, validate_auth_http_url, validate_url,
-    validate_visible_url, verify_socket_file, write_ndjson_frame, AgentResponse, AuthReadResponse,
-    AutomationTrust, Command, EffectiveSpaceAutomation, ErrorCode, FrameError, OpenRequest,
-    OpenVisibleRequest, OpenVisibleResponse, PaletteExecRequest, PaletteItem, PaletteItemKind,
-    PaletteListRequest, PathError, RavelConfig, ReadFormat, ReadRequest, RequestEnvelope,
-    ResponseEnvelope, ResponsePayload, SnapshotRequest, SpaceActionRequest, TabInfo, TabMode,
-    MAX_FRAME_BYTES, PROTOCOL_VERSION, SOCKET_FILE_MODE,
+    resolve_palette_socket_path, validate_auth_http_url, validate_url, validate_visible_url,
+    verify_socket_file, write_ndjson_frame, AgentResponse, AuthReadResponse, AutomationTrust,
+    Command, EffectiveSpaceAutomation, ErrorCode, FrameError, OpenRequest, OpenVisibleRequest,
+    OpenVisibleResponse, PaletteExecRequest, PaletteItem, PaletteItemKind, PaletteListRequest,
+    PathError, RavelConfig, ReadFormat, ReadRequest, RequestEnvelope, ResponseEnvelope,
+    ResponsePayload, SnapshotRequest, SpaceActionRequest, TabInfo, TabMode, MAX_FRAME_BYTES,
+    PROTOCOL_VERSION, SOCKET_FILE_MODE,
 };
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, BufReader, BufWriter, ErrorKind};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+#[cfg(test)]
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
@@ -48,7 +50,8 @@ const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 const AUTOMATION_IO_TIMEOUT: Duration = Duration::from_secs(40);
 
 static SIGNAL_PIPE_WRITE_FD: AtomicI32 = AtomicI32::new(-1);
-static TMP_SOCKET_COUNTER: AtomicU64 = AtomicU64::new(1);
+const MAX_TABS: usize = 128;
+const MAX_VISIBLE: usize = 8;
 
 /// Errors encountered while preparing, binding, or running the Unix socket server.
 #[derive(Debug, Error)]
@@ -212,12 +215,18 @@ impl TabRegistry {
     }
 
     fn reap_exited_visible_processes(&mut self) {
-        for entry in self.tabs.values_mut() {
-            if let Some(ref mut proc) = entry.visible_process {
-                if !proc.is_alive() {
-                    entry.visible_process = None;
-                }
-            }
+        self.tabs.retain(|_, entry| {
+            entry
+                .visible_process
+                .as_mut()
+                .is_none_or(|proc| proc.is_alive())
+        });
+        if self
+            .active_tab_id
+            .as_ref()
+            .is_some_and(|id| !self.tabs.contains_key(id))
+        {
+            self.active_tab_id = None;
         }
     }
 
@@ -367,10 +376,64 @@ fn local_space_policy(cfg: &RavelConfig, name: &str) -> Option<EffectiveSpaceAut
     .then_some(policy)
 }
 
+thread_local! { static CLIENT: std::cell::RefCell<Option<UnixStream>> = const { std::cell::RefCell::new(None) }; }
+
+pub(crate) fn client_gone() -> bool {
+    CLIENT.with_borrow(|stream| {
+        stream.as_ref().is_some_and(|s| {
+            let mut fd = libc::pollfd {
+                fd: s.as_raw_fd(),
+                events: libc::POLLRDHUP,
+                revents: 0,
+            };
+            // SAFETY: fd is live and the array has one element.
+            unsafe {
+                libc::poll(&mut fd, 1, 0) > 0
+                    && fd.revents & (libc::POLLHUP | libc::POLLRDHUP | libc::POLLERR) != 0
+            }
+        })
+    })
+}
+fn disconnected(id: u64) -> ResponseEnvelope {
+    ResponseEnvelope::error(id, ErrorCode::AutomationDisabled, "operation cancelled")
+}
+
+static HEADLESS: (Mutex<usize>, std::sync::Condvar) = (Mutex::new(0), std::sync::Condvar::new());
+struct HeadlessSlot;
+impl HeadlessSlot {
+    fn enter() -> Option<Self> {
+        let mut n = HEADLESS
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while *n >= 4 && !client_gone() {
+            n = HEADLESS
+                .1
+                .wait_timeout(n, Duration::from_millis(100))
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+        if client_gone() {
+            return None;
+        }
+        *n += 1;
+        Some(Self)
+    }
+}
+impl Drop for HeadlessSlot {
+    fn drop(&mut self) {
+        *HEADLESS
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) -= 1;
+        HEADLESS.1.notify_one();
+    }
+}
+
 struct DaemonState {
     config: RwLock<RavelConfig>,
     config_path: Option<PathBuf>,
-    cli_enable_automation: bool,
+    cli_enable_automation: AtomicBool,
     socket_path: PathBuf,
     palette_socket_target: SocketTarget,
     automation_socket_target: SocketTarget,
@@ -381,32 +444,43 @@ struct DaemonState {
 
 impl DaemonState {
     fn snapshot_config(&self) -> RavelConfig {
-        self.config.read().expect("config lock poisoned").clone()
+        self.config
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     fn effective_automation_enabled(&self, cfg: &RavelConfig) -> bool {
-        self.cli_enable_automation || cfg.automation.enabled
+        self.cli_enable_automation.load(Ordering::Acquire) || cfg.automation.enabled
     }
 
     fn reload_config_if_valid(&self) {
         let Some(ref path) = self.config_path else {
             return;
         };
+        self.cli_enable_automation.store(false, Ordering::Release);
         match RavelConfig::load_from_path_compat(path) {
             Ok(loaded) => {
                 if let Some(warning) = loaded.warning_message() {
                     eprintln!("raveld: {warning}");
                 }
-                let mut guard = self.config.write().expect("config lock poisoned");
+                let mut guard = self
+                    .config
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if *guard != loaded.config {
                     *guard = loaded.config;
                     eprintln!("raveld: reloaded configuration from {}", path.display());
                 }
             }
             Err(err) => {
-                eprintln!(
-                    "raveld: ignoring invalid config.toml update ({err}); keeping previous settings"
-                );
+                eprintln!("raveld: disabling automation after invalid configuration ({err})");
+                let mut cfg = self
+                    .config
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                cfg.automation.enabled = false;
+                cfg.palette.enabled = false;
             }
         }
     }
@@ -555,7 +629,7 @@ impl DaemonState {
         let (active_tabs, shell_connected) = self
             .tabs
             .lock()
-            .expect("tab registry lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .stats();
 
         ResponseEnvelope::ok(
@@ -582,7 +656,7 @@ impl DaemonState {
         let (active_tabs, shell_connected) = self
             .tabs
             .lock()
-            .expect("tab registry lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .stats();
 
         ResponseEnvelope::ok(
@@ -611,65 +685,76 @@ impl DaemonState {
             Err(err) => return ResponseEnvelope::error(id, ErrorCode::InvalidUrl, err.to_string()),
         };
 
+        if let Err(err) = self.engine.egress_policy().vet_url(&normalized_url) {
+            return ResponseEnvelope::error(id, ErrorCode::DomainNotAllowed, err.message());
+        }
         let workspace = req
             .workspace
             .filter(|w| !w.trim().is_empty())
             .unwrap_or_else(|| cfg.workspaces.default_workspace.clone());
 
-        match req.mode {
-            TabMode::Offscreen => match self.engine.headless_check(&normalized_url) {
-                Ok(checked) => {
-                    let info = self
-                        .tabs
-                        .lock()
-                        .expect("tab registry lock poisoned")
-                        .insert(
-                            checked.url,
-                            checked.title,
-                            TabMode::Offscreen,
-                            workspace,
-                            None,
-                        );
-                    ResponseEnvelope::ok(
-                        id,
-                        ResponsePayload::Opened {
-                            tab_id: info.tab_id,
-                            url: info.url,
-                            title: info.title,
-                            mode: info.mode,
-                            workspace: info.workspace,
-                        },
-                    )
-                }
-                Err(err) => engine_error_response(id, err),
-            },
-            TabMode::Visible => match self.engine.spawn_visible(&normalized_url) {
-                Ok(proc_handle) => {
-                    let info = self
-                        .tabs
-                        .lock()
-                        .expect("tab registry lock poisoned")
-                        .insert(
-                            normalized_url,
-                            String::new(),
-                            TabMode::Visible,
-                            workspace,
-                            Some(proc_handle),
-                        );
-                    ResponseEnvelope::ok(
-                        id,
-                        ResponsePayload::Opened {
-                            tab_id: info.tab_id,
-                            url: info.url,
-                            title: info.title,
-                            mode: info.mode,
-                            workspace: info.workspace,
-                        },
-                    )
-                }
-                Err(err) => engine_error_response(id, err),
-            },
+        let full = || ResponseEnvelope::error(id, ErrorCode::EngineError, "tab limit reached");
+        let checked = if req.mode == TabMode::Offscreen {
+            let Some(_slot) = HeadlessSlot::enter() else {
+                return disconnected(id);
+            };
+            match self.engine.headless_check(&normalized_url) {
+                Ok(checked) => Some(checked),
+                Err(err) => return engine_error_response(id, err),
+            }
+        } else {
+            None
+        };
+        let mut tabs = self
+            .tabs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        tabs.reap_exited_visible_processes();
+        if tabs.tabs.len() >= MAX_TABS {
+            return full();
         }
+        if !self.effective_automation_enabled(&self.snapshot_config()) || client_gone() {
+            return disconnected(id);
+        }
+        let info = if let Some(result) = checked {
+            tabs.insert(
+                result.url,
+                result.title,
+                TabMode::Offscreen,
+                workspace,
+                None,
+            )
+        } else {
+            if tabs
+                .tabs
+                .values()
+                .filter(|e| e.visible_process.is_some())
+                .count()
+                >= MAX_VISIBLE
+            {
+                return full();
+            }
+            match self.engine.spawn_visible(&normalized_url) {
+                Ok(proc) => tabs.insert(
+                    normalized_url,
+                    String::new(),
+                    TabMode::Visible,
+                    workspace,
+                    Some(proc),
+                ),
+                Err(err) => return engine_error_response(id, err),
+            }
+        };
+        ResponseEnvelope::ok(
+            id,
+            ResponsePayload::Opened {
+                tab_id: info.tab_id,
+                url: info.url,
+                title: info.title,
+                mode: info.mode,
+                workspace: info.workspace,
+            },
+        )
     }
 
     fn handle_read(&self, id: u64, req: ReadRequest) -> ResponseEnvelope {
@@ -696,6 +781,9 @@ impl DaemonState {
             );
         }
 
+        let Some(_slot) = HeadlessSlot::enter() else {
+            return disconnected(id);
+        };
         let extracted = match req.format {
             ReadFormat::Markdown => self
                 .engine
@@ -712,7 +800,7 @@ impl DaemonState {
                 if let Some(ref tid) = resolved_tab_id {
                     self.tabs
                         .lock()
-                        .expect("tab registry lock poisoned")
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .update_metadata(tid, &url, &title);
                 }
 
@@ -742,12 +830,18 @@ impl DaemonState {
                 Err((code, msg)) => return ResponseEnvelope::error(id, code, msg),
             };
 
+        if let Err(err) = self.engine.egress_policy().vet_url(&target_url) {
+            return ResponseEnvelope::error(id, ErrorCode::DomainNotAllowed, err.message());
+        }
+        let Some(_slot) = HeadlessSlot::enter() else {
+            return disconnected(id);
+        };
         match self.engine.headless_snapshot(&target_url) {
             Ok(output) => {
                 if let Some(ref tid) = resolved_tab_id {
                     self.tabs
                         .lock()
-                        .expect("tab registry lock poisoned")
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .update_metadata(tid, &output.url, &output.title);
                 }
 
@@ -785,7 +879,11 @@ impl DaemonState {
     }
 
     fn handle_list_tabs(&self, id: u64) -> ResponseEnvelope {
-        let tabs = self.tabs.lock().expect("tab registry lock poisoned").list();
+        let tabs = self
+            .tabs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .list();
         ResponseEnvelope::ok(id, ResponsePayload::Tabs { tabs })
     }
 
@@ -793,7 +891,7 @@ impl DaemonState {
         let removed = self
             .tabs
             .lock()
-            .expect("tab registry lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .close(tab_id);
 
         match removed {
@@ -869,9 +967,34 @@ impl DaemonState {
         req: &RequestEnvelope,
         timeout: Duration,
     ) -> Result<ResponseEnvelope, ForwardError> {
+        ravel_ipc::paths::verify_peer_euid(&stream)?;
         stream.set_read_timeout(Some(timeout))?;
         stream.set_write_timeout(Some(timeout))?;
         write_ndjson_frame(&mut BufWriter::new(&stream), req, MAX_FRAME_BYTES)?;
+        // Drop the downstream connection as soon as the caller disappears, even
+        // while the shell is still evaluating a long wait or read.
+        let until = std::time::Instant::now() + timeout;
+        loop {
+            if client_gone() {
+                return Err(ForwardError::IoError("request cancelled".into()));
+            }
+            if std::time::Instant::now() >= until {
+                return Err(io::Error::from(ErrorKind::TimedOut).into());
+            }
+            let mut fd = libc::pollfd {
+                fd: stream.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: stream outlives the poll and fd is a single valid record.
+            let n = unsafe { libc::poll(&mut fd, 1, 50) };
+            if n > 0 {
+                break;
+            }
+            if n < 0 && io::Error::last_os_error().kind() != ErrorKind::Interrupted {
+                return Err(io::Error::last_os_error().into());
+            }
+        }
         let line =
             read_bounded_line(&mut BufReader::new(stream), MAX_FRAME_BYTES)?.ok_or_else(|| {
                 ForwardError::IoError("browser closed the connection without replying".into())
@@ -879,6 +1002,9 @@ impl DaemonState {
         let resp: ResponseEnvelope = serde_json::from_str(&line).map_err(FrameError::Json)?;
         resp.validate_version()
             .map_err(|err| ForwardError::ProtocolError(err.to_string()))?;
+        if resp.id != req.id {
+            return Err(ForwardError::ProtocolError("unexpected response ID".into()));
+        }
         Ok(resp)
     }
 
@@ -1008,8 +1134,9 @@ impl DaemonState {
         // RAV-49: Allow public https:// links when "Let agents browse public websites" is on
         // (opened as a normal user tab, never granting the agent access to it). Local/private
         // addresses and allowed-only Spaces still require allowlisting.
-        if let Some(eff) = local_space_policy(cfg, &space_name) {
-            if eff.trust == AutomationTrust::Off {
+        {
+            let eff = cfg.effective_space_automation(&space_name);
+            if eff.trust != AutomationTrust::FullControl || !allows_logins(&eff) {
                 return ResponseEnvelope::ok(
                     id,
                     ResponsePayload::OpenedVisible(OpenVisibleResponse::denied(
@@ -1297,7 +1424,10 @@ impl DaemonState {
         let mut items = Vec::new();
 
         if normalized_kind == "all" || normalized_kind == "tab" {
-            let mut reg = self.tabs.lock().expect("tab registry lock poisoned");
+            let mut reg = self
+                .tabs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let active_id = reg.active_tab_id().map(str::to_owned);
             for tab in reg.list() {
                 let title = if tab.title.trim().is_empty() {
@@ -1438,7 +1568,10 @@ impl DaemonState {
         }
 
         if let Some(tab_key) = item_id.strip_prefix("tab:") {
-            let mut reg = self.tabs.lock().expect("tab registry lock poisoned");
+            let mut reg = self
+                .tabs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if reg.set_active(tab_key) {
                 return ResponseEnvelope::ok(
                     id,
@@ -1497,7 +1630,10 @@ impl DaemonState {
             return Ok((None, normalized));
         }
 
-        let registry = self.tabs.lock().expect("tab registry lock poisoned");
+        let registry = self
+            .tabs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match registry.resolve_target(tab_id) {
             Some((tid, url)) => Ok((Some(tid), url)),
             None => {
@@ -1516,7 +1652,6 @@ const ANONYMOUS_READ_RULE: &str = "reads without a Space only reach public websi
 
 fn is_automation_space_key(space: &str) -> bool {
     normalize_space_automation_key(space).is_ok_and(|k| k == "automation")
-        || slugify_space_name(space) == "automation"
 }
 
 fn validate_live_tab_url(raw: &str) -> Result<(String, String), String> {
@@ -1526,7 +1661,10 @@ fn validate_live_tab_url(raw: &str) -> Result<(String, String), String> {
 }
 
 fn space_allows_public_live_url(eff: &EffectiveSpaceAutomation, norm_url: &str) -> bool {
-    eff.public_web && eff.logins.is_separate() && check_public_web_url(norm_url).is_ok()
+    eff.public_web
+        && eff.allow_agent_auth
+        && eff.logins.is_separate()
+        && check_public_web_url(norm_url).is_ok()
 }
 
 fn plain_read_only_msg(space_name: &str) -> String {
@@ -1703,7 +1841,7 @@ impl DaemonServer {
         let state = Arc::new(DaemonState {
             config: RwLock::new(config),
             config_path,
-            cli_enable_automation,
+            cli_enable_automation: AtomicBool::new(cli_enable_automation),
             socket_path,
             palette_socket_target,
             automation_socket_target,
@@ -1756,7 +1894,12 @@ impl DaemonServer {
                 let current_stamp = stat_config_file(cfg_path);
                 if last_config_stamp.as_ref() != Some(&current_stamp) {
                     last_config_stamp = Some(current_stamp);
+                    let was_enabled = state.effective_automation_enabled(&state.snapshot_config());
                     state.reload_config_if_valid();
+                    if was_enabled && !state.effective_automation_enabled(&state.snapshot_config())
+                    {
+                        break;
+                    }
                 }
             }
 
@@ -1793,7 +1936,9 @@ impl DaemonServer {
                 loop {
                     match bound.listener.accept() {
                         Ok((stream, _addr)) => {
-                            if !try_reserve_client_thread(&active_clients) {
+                            if ravel_ipc::paths::verify_peer_euid(&stream).is_err()
+                                || !try_reserve_client_thread(&active_clients)
+                            {
                                 // Over the thread cap: refuse (closes the connection).
                                 drop(stream);
                                 continue;
@@ -1821,6 +1966,7 @@ impl DaemonServer {
             }
         }
 
+        drop(bound);
         // Immediately terminate all in-flight headless `ravel-shell` + `ladybird-*`
         // process groups (SIGTERM -> up to 1s grace -> SIGKILL), then wait for worker
         // threads to finish reaping them cleanly.
@@ -1836,14 +1982,13 @@ impl DaemonServer {
         state
             .tabs
             .lock()
-            .expect("tab registry lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .terminate_all_visible();
 
         // Explicit drop order: restore signal disposition before closing pipe,
         // and remove the socket file cleanly.
         drop(signal_guard);
         drop(shutdown_handle);
-        drop(bound);
         Ok(())
     }
 }
@@ -1881,7 +2026,10 @@ impl ClientSlots {
             return false;
         };
         let evicted = {
-            let mut pending = self.pending.lock().expect("client slots lock poisoned");
+            let mut pending = self
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             pending.push_back((id, handle));
             if pending.len() > MAX_PENDING_CLIENTS {
                 pending.pop_front()
@@ -1897,7 +2045,10 @@ impl ClientSlots {
     }
 
     fn leave_pending(&self, id: u64) {
-        let mut pending = self.pending.lock().expect("client slots lock poisoned");
+        let mut pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         pending.retain(|(pid, _)| *pid != id);
     }
 
@@ -2042,7 +2193,16 @@ fn handle_client(stream: UnixStream, id: u64, state: &DaemonState, slots: &Clien
         }
         let response = if slots.try_enter_busy() {
             let response = match serde_json::from_str::<RequestEnvelope>(trimmed) {
-                Ok(req) => state.handle_request(req),
+                Ok(req) => {
+                    let Ok(connection) = reader.stream.try_clone() else {
+                        slots.leave_busy();
+                        return;
+                    };
+                    CLIENT.with(|slot| slot.replace(Some(connection)));
+                    let reply = state.handle_request(req);
+                    CLIENT.with(|slot| slot.take());
+                    reply
+                }
                 Err(err) => ResponseEnvelope::error(
                     0,
                     ErrorCode::InvalidRequest,
@@ -2107,23 +2267,49 @@ fn cleanup_stale_socket_if_dead(socket_path: &Path) -> Result<(), ServerError> {
     }
 }
 
-fn bind_socket_0600(parent_dir: &Path, socket_path: &Path) -> Result<BoundSocket, ServerError> {
-    let nonce = TMP_SOCKET_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = parent_dir.join(format!(".socket.{}.{nonce}", std::process::id()));
-    let _ = fs::remove_file(&tmp_path);
+fn bind_private(path: &Path) -> io::Result<UnixListener> {
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = path.as_os_str().as_bytes();
+    // SAFETY: sockaddr_un can be zeroed. The path fits including its NUL terminator.
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    if bytes.len() >= addr.sun_path.len() || bytes.contains(&0) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    addr.sun_family = libc::AF_UNIX as _;
+    for (dst, src) in addr.sun_path.iter_mut().zip(bytes) {
+        *dst = *src as _;
+    }
+    let len =
+        (std::mem::offset_of!(libc::sockaddr_un, sun_path) + bytes.len() + 1) as libc::socklen_t;
+    // SAFETY: the fresh fd is adopted once and closed on every failure. Linux copies
+    // the socket mode to its filesystem inode at bind time.
+    unsafe {
+        let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let listener = UnixListener::from_raw_fd(fd);
+        if libc::fchmod(fd, SOCKET_FILE_MODE) != 0
+            || libc::bind(fd, (&raw const addr).cast(), len) != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if libc::listen(fd, 128) != 0 {
+            let err = io::Error::last_os_error();
+            let _ = fs::remove_file(path);
+            return Err(err);
+        }
+        Ok(listener)
+    }
+}
 
-    let listener = UnixListener::bind(&tmp_path).map_err(|source| ServerError::Bind {
+fn bind_socket_0600(parent_dir: &Path, socket_path: &Path) -> Result<BoundSocket, ServerError> {
+    let nonce = getrandom::u64().map_err(|_| io::Error::other("socket randomness unavailable"))?;
+    let tmp_path = parent_dir.join(format!(".socket.{nonce:016x}"));
+    let listener = bind_private(&tmp_path).map_err(|source| ServerError::Bind {
         path: tmp_path.clone(),
         source,
     })?;
-
-    if let Err(err) = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(SOCKET_FILE_MODE)) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(ServerError::Bind {
-            path: tmp_path,
-            source: err,
-        });
-    }
 
     match fs::hard_link(&tmp_path, socket_path) {
         Ok(()) => {
@@ -2545,6 +2731,24 @@ mod slow_client_tests {
             slots.leave_pending(id);
         }
         assert!(slots.pending.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn fifth_renderer_waits_until_one_slot_is_released() {
+        let mut slots: Vec<_> = (0..4)
+            .map(|_| super::HeadlessSlot::enter().unwrap())
+            .collect();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let _slot = super::HeadlessSlot::enter().unwrap();
+            tx.send(()).unwrap();
+        });
+        assert!(rx
+            .recv_timeout(std::time::Duration::from_millis(100))
+            .is_err());
+        slots.pop();
+        rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+        worker.join().unwrap();
     }
 
     #[test]

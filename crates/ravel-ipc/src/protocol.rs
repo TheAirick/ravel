@@ -1143,6 +1143,12 @@ pub fn validate_url(raw: &str) -> Result<String, UrlValidationError> {
         return Ok(trimmed.to_owned());
     }
 
+    if trimmed.contains('\\') {
+        return Err(UrlValidationError {
+            url: raw.to_owned(),
+            reason: "backslash in web address".to_owned(),
+        });
+    }
     if lower.starts_with("http://") || lower.starts_with("https://") {
         let scheme_end = trimmed.find("://").unwrap_or(0) + 3;
         let rest = &trimmed[scheme_end..];
@@ -1153,8 +1159,13 @@ pub fn validate_url(raw: &str) -> Result<String, UrlValidationError> {
                 reason: "expected a valid host without spaces".to_owned(),
             });
         }
-        // Browsers read a backslash as a slash, so the port ends there too.
-        check_port(raw, host.split('\\').next().unwrap_or(host))?;
+        check_port(raw, host)?;
+        if url::Url::parse(trimmed).is_err() {
+            return Err(UrlValidationError {
+                url: raw.to_owned(),
+                reason: "invalid web address".to_owned(),
+            });
+        }
         return Ok(trimmed.to_owned());
     }
 
@@ -1615,8 +1626,8 @@ mod tests {
             let err = validate_url(other).expect_err(other);
             assert!(!err.reason.contains("port"), "{other}: {err}");
         }
+        assert!(validate_url("http://example.com:80\\a").is_err());
         for good in [
-            "http://example.com:80\\a",
             "http://example.com:1/",
             "http://example.com:65535/",
             "http://example.com:00080/",

@@ -389,7 +389,7 @@ fn config_parity_upload_folders() {
     assert!(def_warn.is_empty());
     assert_eq!(
         def_cfg.automation.upload_folders,
-        vec!["~/Pictures".to_owned(), "~/Downloads".to_owned()]
+        vec!["~/Pictures".to_owned()]
     );
 
     let (custom_cfg, custom_warn) = parse(

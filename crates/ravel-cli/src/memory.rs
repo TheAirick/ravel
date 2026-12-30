@@ -426,7 +426,7 @@ pub fn render(report: &MemoryReport, verbose: bool) -> String {
         for sc in &report.tab_scopes {
             out.push_str(&format!(
                 "\n    {:<40} {:>8}",
-                sc.scope,
+                crate::sanitize_terminal_single_line(&sc.scope),
                 format_bytes(sc.memory_current)
             ));
         }

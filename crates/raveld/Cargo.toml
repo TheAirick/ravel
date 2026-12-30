@@ -7,11 +7,12 @@ description = "Core browser daemon for Ravel"
 
 [dependencies]
 clap.workspace = true
+base64 = "0.22"
+getrandom = "0.4"
 libc.workspace = true
 ravel-ipc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 
-[dev-dependencies]
 tempfile = "3.14"

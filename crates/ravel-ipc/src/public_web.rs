@@ -363,6 +363,9 @@ pub fn is_public_ipv6(ip: Ipv6Addr) -> bool {
         || (s[0] & 0xffc0) == 0xfe80     // fe80::/10 link-local
         || (s[0] & 0xffc0) == 0xfec0     // fec0::/10 site-local (deprecated)
         || (s[0] & 0xff00) == 0xff00     // ff00::/8 multicast
+        || (s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 1)
+        || (s[0] == 0x3fff && s[1] & 0xf000 == 0)
+        || s[0] == 0x5f00
         || (s[0] == 0x2001 && s[1] == 0x0db8) // documentation
         || (s[0] == 0x2001 && s[1] < 0x0200) // 2001::/23 IETF special-purpose, incl. Teredo 2001::/32
         || (s[0] == 0x0100 && s[1..4].iter().all(|x| *x == 0)) // 100::/64 discard
@@ -515,6 +518,10 @@ mod tests {
 
     #[test]
     fn ipv6_classification() {
+        for addr in ["64:ff9b:1::1", "3fff::1", "3fff:fff::1", "5f00::1"] {
+            assert!(!is_public_ipv6(addr.parse().unwrap()), "{addr}");
+        }
+        assert!(is_public_ipv6("3fff:1000::1".parse().unwrap()));
         assert!(!is_public_ipv6("::1".parse().expect("v6")));
         assert!(!is_public_ipv6("::".parse().expect("v6")));
         assert!(!is_public_ipv6("fd12:3456::1".parse().expect("v6")));

@@ -33,7 +33,7 @@ pub type Resolver = Arc<dyn Fn(&str, u16) -> io::Result<Vec<IpAddr>> + Send + Sy
 
 const MAX_HEAD_BYTES: usize = 64 * 1024;
 const MAX_CONCURRENT_CONNECTIONS: usize = 128;
-const HEAD_READ_TIMEOUT: Duration = Duration::from_secs(15);
+const HEAD_TOTAL_DEADLINE: Duration = Duration::from_secs(15);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Debug-build-only escape hatch for end-to-end tests that serve pages from a local
@@ -354,6 +354,8 @@ fn split_host_port(authority: &str, default_port: u16) -> Option<(String, u16)> 
 }
 
 struct Shared {
+    credentials: String,
+    authorization: String,
     report: Mutex<EgressReport>,
     conns: Mutex<HashMap<u64, TcpStream>>,
     connecting: RwLock<()>,
@@ -438,7 +440,18 @@ impl EgressProxy {
     pub fn start(policy: EgressPolicy) -> io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let addr = listener.local_addr()?;
+        use base64::Engine;
+        let mut nonce = [0u8; 16];
+        getrandom::fill(&mut nonce)
+            .map_err(|_| io::Error::other("proxy randomness unavailable"))?;
+        let credentials = format!("ravel:{:032x}", u128::from_le_bytes(nonce));
+        let authorization = format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode(&credentials)
+        );
         let shared = Arc::new(Shared {
+            credentials,
+            authorization,
             report: Mutex::new(EgressReport::default()),
             conns: Mutex::new(HashMap::new()),
             connecting: RwLock::new(()),
@@ -461,7 +474,7 @@ impl EgressProxy {
     /// `http://127.0.0.1:<port>` for `http_proxy` / `https_proxy`.
     #[must_use]
     pub fn proxy_url(&self) -> String {
-        format!("http://{}", self.addr)
+        format!("http://{}@{}", self.shared.credentials, self.addr)
     }
 
     #[must_use]
@@ -556,9 +569,14 @@ fn accept_loop(listener: &TcpListener, policy: &Arc<EgressPolicy>, shared: &Arc<
 
 /// Reads the request head (up to and including the blank line). Returns `(head, leftover)`.
 fn read_head(stream: &mut TcpStream) -> io::Result<(Vec<u8>, Vec<u8>)> {
+    let deadline = std::time::Instant::now() + HEAD_TOTAL_DEADLINE;
     let mut buf = Vec::with_capacity(4096);
     let mut chunk = [0u8; 4096];
     loop {
+        let remaining = deadline
+            .checked_duration_since(std::time::Instant::now())
+            .ok_or(io::ErrorKind::TimedOut)?;
+        stream.set_read_timeout(Some(remaining))?;
         let n = stream.read(&mut chunk)?;
         if n == 0 {
             return Err(io::Error::new(
@@ -568,6 +586,9 @@ fn read_head(stream: &mut TcpStream) -> io::Result<(Vec<u8>, Vec<u8>)> {
         }
         buf.extend_from_slice(&chunk[..n]);
         if let Some(pos) = find_subslice(&buf, b"\r\n\r\n") {
+            if pos + 4 > MAX_HEAD_BYTES {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
             let leftover = buf.split_off(pos + 4);
             return Ok((buf, leftover));
         }
@@ -659,14 +680,23 @@ fn handle_client(mut client: TcpStream, policy: &EgressPolicy, shared: &Arc<Shar
     if shared.shutdown.load(Ordering::SeqCst) {
         return;
     }
-    let _ = client.set_read_timeout(Some(HEAD_READ_TIMEOUT));
+
     let Ok((head, leftover)) = read_head(&mut client) else {
         return;
     };
     if shared.shutdown.load(Ordering::SeqCst) {
         return;
     }
-    let head_text = String::from_utf8_lossy(&head).into_owned();
+    let Ok(head_text) = std::str::from_utf8(&head) else {
+        return;
+    };
+    if head_text
+        .split("\r\n")
+        .any(|l| l.contains(['\r', '\n', '\0']))
+    {
+        respond(&mut client, "400 Bad Request", "Invalid line ending", None);
+        return;
+    }
     let mut lines = head_text.split("\r\n");
     let request_line = lines.next().unwrap_or_default().to_owned();
     let Some(target) = parse_target(&request_line) else {
@@ -684,6 +714,86 @@ fn handle_client(mut client: TcpStream, policy: &EgressPolicy, shared: &Arc<Shar
         }
     };
 
+    let mut authenticated = false;
+    let mut content_length = None;
+    let mut headers = Vec::new();
+    let mut ws_key = false;
+    let mut ws_upgrade = false;
+    let mut ws_connection = false;
+    for line in lines.filter(|s| !s.is_empty()) {
+        let Some((name, value)) = line.split_once(':') else {
+            return;
+        };
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return;
+        }
+        let value = value.trim();
+        match name.to_ascii_lowercase().as_str() {
+            "proxy-authorization" => {
+                if authenticated {
+                    return;
+                }
+                authenticated = value == shared.authorization;
+            }
+            "proxy-connection" | "keep-alive" | "host" => (),
+            "connection" => {
+                ws_connection = value
+                    .split(',')
+                    .any(|v| v.trim().eq_ignore_ascii_case("upgrade"))
+            }
+            "upgrade" if value.eq_ignore_ascii_case("websocket") && !ws_upgrade => {
+                ws_upgrade = true
+            }
+            "upgrade" => {
+                respond(&mut client, "400 Bad Request", "Unsupported upgrade", None);
+                return;
+            }
+            "transfer-encoding" => {
+                respond(&mut client, "400 Bad Request", "Unsupported framing", None);
+                return;
+            }
+            "content-length" => {
+                if content_length.is_some() || !value.bytes().all(|b| b.is_ascii_digit()) {
+                    return;
+                }
+                let Ok(n) = value.parse::<u64>() else { return };
+                content_length = Some(n);
+                headers.push(format!("Content-Length: {n}"));
+            }
+            _ => {
+                if name.eq_ignore_ascii_case("sec-websocket-key") {
+                    use base64::Engine;
+                    ws_key = base64::engine::general_purpose::STANDARD
+                        .decode(value)
+                        .is_ok_and(|k| k.len() == 16);
+                }
+                headers.push(line.to_owned());
+            }
+        }
+    }
+    if !authenticated {
+        let _ = client.write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"Ravel\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        return;
+    }
+    if (ws_upgrade || ws_connection)
+        && !(ws_upgrade
+            && ws_connection
+            && ws_key
+            && content_length.is_none()
+            && matches!(&target, Target::Forward { method, .. } if method == "GET"))
+    {
+        respond(
+            &mut client,
+            "400 Bad Request",
+            "Invalid WebSocket upgrade",
+            None,
+        );
+        return;
+    }
     // Resolve ONCE and keep the vetted addresses: we only ever connect to these.
     let vetted = match policy.vet(&host, port) {
         Ok(v) => v,
@@ -699,6 +809,18 @@ fn handle_client(mut client: TcpStream, policy: &EgressPolicy, shared: &Arc<Shar
         }
     };
 
+    if matches!(target, Target::Connect { .. })
+        && port != 443
+        && !(cfg!(test) && vetted.iter().all(|a| policy.test_allows(*a)))
+    {
+        respond(
+            &mut client,
+            "403 Forbidden",
+            "Only HTTPS tunnels are allowed",
+            None,
+        );
+        return;
+    }
     let mut upstream = None;
     for addr in &vetted {
         let _connecting = shared
@@ -746,34 +868,17 @@ fn handle_client(mut client: TcpStream, policy: &EgressPolicy, shared: &Arc<Shar
             version,
             ..
         } => {
-            let mut upgrade = false;
-            let mut headers = Vec::new();
-            for line in lines {
-                if line.is_empty() {
-                    continue;
-                }
-                let name = line.split(':').next().unwrap_or_default().trim();
-                if name.eq_ignore_ascii_case("upgrade") {
-                    upgrade = true;
-                }
-                if name.eq_ignore_ascii_case("proxy-connection")
-                    || name.eq_ignore_ascii_case("proxy-authorization")
-                    || name.eq_ignore_ascii_case("keep-alive")
-                {
-                    continue;
-                }
-                headers.push(line.to_owned());
-            }
-            if !upgrade {
-                // One request per upstream connection: the next request may target another host.
-                headers.retain(|l| {
-                    !l.split(':')
-                        .next()
-                        .unwrap_or_default()
-                        .trim()
-                        .eq_ignore_ascii_case("connection")
-                });
-                headers.push("Connection: close".to_owned());
+            let upgrade = method == "GET"
+                && ws_upgrade
+                && ws_connection
+                && ws_key
+                && content_length.is_none();
+            headers.push(format!("Host: {host}:{port}"));
+            if upgrade {
+                headers.push("Connection: Upgrade".into());
+                headers.push("Upgrade: websocket".into());
+            } else {
+                headers.push("Connection: close".into());
             }
             let mut out = format!("{method} {path} {version}\r\n");
             for h in headers {
@@ -781,8 +886,33 @@ fn handle_client(mut client: TcpStream, policy: &EgressPolicy, shared: &Arc<Shar
                 out.push_str("\r\n");
             }
             out.push_str("\r\n");
-            if upstream.write_all(out.as_bytes()).is_err()
-                || (!leftover.is_empty() && upstream.write_all(&leftover).is_err())
+            if !upgrade {
+                // Limit the body to this request, even if the client pipelines more bytes.
+                let _ = client.set_read_timeout(Some(HEAD_TOTAL_DEADLINE));
+                if upstream.write_all(out.as_bytes()).is_ok()
+                    && io::copy(
+                        &mut leftover
+                            .as_slice()
+                            .chain(&mut client)
+                            .take(content_length.unwrap_or(0)),
+                        &mut upstream,
+                    )
+                    .is_ok()
+                {
+                    let _ = io::copy(&mut upstream, &mut client);
+                }
+                return;
+            }
+            // No tunnelling until the vetted upstream has agreed to switch protocols.
+            if !leftover.is_empty() || upstream.write_all(out.as_bytes()).is_err() {
+                return;
+            }
+            let Ok((reply, data)) = read_head(&mut upstream) else {
+                return;
+            };
+            if !(reply.starts_with(b"HTTP/1.1 101 ")
+                && client.write_all(&reply).is_ok()
+                && client.write_all(&data).is_ok())
             {
                 return;
             }
@@ -844,8 +974,9 @@ mod tests {
         client.set_read_timeout(Some(timeout)).unwrap();
         write!(
             client,
-            "CONNECT example.com:{} HTTP/1.1\r\n\r\n",
-            addr.port()
+            "CONNECT example.com:{} HTTP/1.1\r\nProxy-Authorization: {auth}\r\n\r\n",
+            addr.port(),
+            auth = proxy.shared.authorization
         )
         .unwrap();
         started.recv_timeout(timeout).expect("resolver started");
@@ -925,6 +1056,14 @@ mod tests {
         let mut s = TcpStream::connect(proxy.local_addr()).expect("connect proxy");
         s.set_read_timeout(Some(Duration::from_secs(10)))
             .expect("timeout");
+        let raw = raw.replacen(
+            "\r\n",
+            &format!(
+                "\r\nProxy-Authorization: {}\r\n",
+                proxy.shared.authorization
+            ),
+            1,
+        );
         s.write_all(raw.as_bytes()).expect("write");
         let mut out = String::new();
         let _ = s.read_to_string(&mut out);
@@ -949,7 +1088,7 @@ mod tests {
             format!("GET http://2130706433:{port}/ HTTP/1.1\r\nHost: x\r\n\r\n"),
             "GET http://192.168.1.1/admin HTTP/1.1\r\nHost: 192.168.1.1\r\n\r\n".to_owned(),
             "GET http://169.254.169.254/latest/meta-data/ HTTP/1.1\r\n\r\n".to_owned(),
-            "GET ws://10.0.0.2/socket HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"
+            "GET ws://10.0.0.2/socket HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\n\r\n"
                 .to_owned(),
             "CONNECT [::ffff:127.0.0.1]:443 HTTP/1.1\r\n\r\n".to_owned(),
             "CONNECT 100.64.0.1:443 HTTP/1.1\r\n\r\n".to_owned(),
@@ -1000,8 +1139,9 @@ mod tests {
             .expect("timeout");
         write!(
             s,
-            "CONNECT example.com:{} HTTP/1.1\r\n\r\n",
-            upstream.port()
+            "CONNECT example.com:{} HTTP/1.1\r\nProxy-Authorization: {auth}\r\n\r\n",
+            upstream.port(),
+            auth = proxy.shared.authorization
         )
         .expect("write");
         let mut buf = [0u8; 64];
@@ -1086,8 +1226,9 @@ mod tests {
         let mut s = TcpStream::connect(proxy.local_addr()).expect("connect");
         write!(
             s,
-            "CONNECT example.com:{} HTTP/1.1\r\n\r\n",
-            upstream.port()
+            "CONNECT example.com:{} HTTP/1.1\r\nProxy-Authorization: {auth}\r\n\r\n",
+            upstream.port(),
+            auth = proxy.shared.authorization
         )
         .expect("write");
         let mut buf = [0u8; 64];
@@ -1098,10 +1239,34 @@ mod tests {
     }
 
     #[test]
+    fn proxy_credentials_and_connect_ports_are_enforced() {
+        let proxy =
+            EgressProxy::start(EgressPolicy::with_resolver(stub(&["93.184.216.34"]))).unwrap();
+        let mut client = TcpStream::connect(proxy.local_addr()).unwrap();
+        client
+            .write_all(b"CONNECT example.test:443 HTTP/1.1\r\n\r\n")
+            .unwrap();
+        let mut reply = String::new();
+        client.read_to_string(&mut reply).unwrap();
+        assert!(reply.starts_with("HTTP/1.1 407"));
+        for port in [22, 25] {
+            assert!(send(
+                &proxy,
+                &format!("CONNECT example.test:{port} HTTP/1.1\r\n\r\n")
+            )
+            .starts_with("HTTP/1.1 403"));
+        }
+    }
+
+    #[test]
     fn malformed_and_non_http_requests_are_rejected() {
         let proxy = EgressProxy::start(EgressPolicy::with_resolver(stub(&["93.184.216.34"])))
             .expect("start");
         for req in [
+            "GET http://example.com/ HTTP/1.1\r\nUpgrade: tcp\r\n\r\n",
+            "GET http://example.com/ HTTP/1.1\r\nUpgrade: websocket\r\n\r\n",
+            "GET http://example.com/ HTTP/1.1\r\nHost: x\nBad: y\r\n\r\n",
+            "GET http://example.com/ HTTP/1.1\r\nContent-Length: 0\r\nTransfer-Encoding: chunked\r\n\r\n",
             "GET /relative HTTP/1.1\r\n\r\n",
             "GET ftp://example.com/ HTTP/1.1\r\n\r\n",
             "GET http://user@example.com/ HTTP/1.1\r\n\r\n",

@@ -247,7 +247,10 @@ fn eq_ignore_case(a: &str, b: &str) -> bool {
 /// Control characters in text echoed back in a message are written as `\u001b`, so a message
 /// can't repaint a terminal.
 fn escape_controls(s: String) -> String {
-    let bad = |c: char| (c as u32) < 0x20 || (0x7f..=0x9f).contains(&(c as u32));
+    let bad = |c: char| {
+        c.is_control()
+            || matches!(c as u32, 0x061c | 0x200b..=0x200f | 0x2028..=0x202e | 0x2066..=0x2069)
+    };
     if !s.chars().any(bad) {
         return s;
     }
@@ -1942,15 +1945,20 @@ pub fn parse_file_with_home(
     file_name: &str,
     home_dir: Option<&Path>,
 ) -> FileResult {
-    let mut bytes = raw_bytes;
-    let mut truncated = false;
+    let bytes = raw_bytes;
     if bytes.len() > MAX_FILE_BYTES {
-        let head = &bytes[..MAX_FILE_BYTES];
-        bytes = match head.iter().rposition(|b| *b == b'\n') {
-            Some(cut) => &bytes[..=cut],
-            None => head,
+        return FileResult {
+            file: file_name.to_owned(),
+            ok: false,
+            error: SyntaxError {
+                line: 0,
+                column: 0,
+                message: "file exceeds 256 KiB".to_owned(),
+            },
+            version: KNOWN_VERSION,
+            rules: Vec::new(),
+            problems: Vec::new(),
         };
-        truncated = true;
     }
     if let Some(bad) = first_invalid_utf8(bytes) {
         let mut line = 1usize;
@@ -2002,13 +2010,6 @@ pub fn parse_file_with_home(
         rules: Vec::new(),
         problems: Vec::new(),
     };
-    if truncated {
-        parser.add_problem(
-            0,
-            Severity::Warning,
-            "this file is larger than 256 KiB; only the first 256 KiB were read.".to_owned(),
-        );
-    }
     if let Err(error) = parser.parse_all() {
         return FileResult {
             file: file_name.to_owned(),
@@ -2409,17 +2410,22 @@ pub struct RulesSource {
 pub fn rules_sources(config_dir: &Path) -> Vec<RulesSource> {
     let mut out = Vec::new();
     let main = config_dir.join("rules.toml");
-    if main.exists() {
+    if !matches!(fs::symlink_metadata(&main), Err(e) if e.kind() == io::ErrorKind::NotFound) {
         out.push(RulesSource {
             path: main,
             display: "rules.toml".to_owned(),
         });
     }
     let drop_in = config_dir.join("rules.d");
-    if let Ok(entries) = fs::read_dir(&drop_in) {
+    if fs::symlink_metadata(&drop_in).is_ok_and(|m| m.is_symlink()) {
+        out.push(RulesSource {
+            path: drop_in,
+            display: "rules.d".into(),
+        });
+    } else if let Ok(entries) = fs::read_dir(&drop_in) {
         let mut names: Vec<String> = entries
             .filter_map(Result::ok)
-            .filter(|e| e.path().is_file())
+            .filter(|e| !e.file_type().is_ok_and(|t| t.is_dir()))
             .filter_map(|e| e.file_name().into_string().ok())
             .filter(|n| n.ends_with(".toml") && !n.starts_with('.'))
             .collect();
@@ -2438,12 +2444,12 @@ pub fn rules_sources(config_dir: &Path) -> Vec<RulesSource> {
 /// that what was opened is a regular file. `Ok(None)` when it isn't one.
 fn open_regular_file(path: &Path) -> io::Result<Option<fs::File>> {
     use std::os::unix::fs::OpenOptionsExt;
-    if !fs::metadata(path)?.is_file() {
+    if !fs::symlink_metadata(path)?.is_file() {
         return Ok(None);
     }
     let file = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
         .open(path)?;
     // The path may have been swapped between the two checks.
     Ok(file.metadata()?.is_file().then_some(file))
@@ -2651,8 +2657,26 @@ mod tests {
         let mut huge = vec![b'#'; MAX_FILE_BYTES + 10];
         huge[100] = b'\n';
         let r = parse_file(&huge, "huge.toml");
-        assert!(r.ok);
-        assert_eq!(r.problems[0].line, 0);
+        assert!(!r.ok && r.rules.is_empty());
+    }
+
+    #[test]
+    fn linked_and_oversized_rules_are_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("rules.d")).unwrap();
+        for file in ["rules.toml", "rules.d/bad.toml"] {
+            std::os::unix::fs::symlink("rules.toml", dir.path().join(file)).unwrap();
+        }
+        fs::write(
+            dir.path().join("rules.d/huge.toml"),
+            vec![b' '; MAX_FILE_BYTES + 1],
+        )
+        .unwrap();
+        let sources = rules_sources(dir.path());
+        assert_eq!(sources.len(), 3);
+        for src in sources {
+            assert!(!load_source(&src).ok);
+        }
     }
 
     #[test]

@@ -4,7 +4,7 @@ use ravel_ipc::{
 };
 use std::fs;
 use std::io::{BufReader, BufWriter, Write};
-use std::os::unix::net::UnixListener;
+
 use std::process::{Command as ProcessCommand, Stdio};
 use std::thread;
 
@@ -287,6 +287,11 @@ fn cli_read_tab_and_space_falls_back_to_live_automation_socket_when_raveld_absen
     let dir = tempfile::tempdir().expect("tempdir");
     let runtime_dir = dir.path().join("runtime");
     fs::create_dir(&runtime_dir).expect("mkdir runtime");
+    fs::set_permissions(
+        &runtime_dir,
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
     let config_path = dir.path().join("config.toml");
     fs::write(
         &config_path,
@@ -304,7 +309,7 @@ fn cli_read_tab_and_space_falls_back_to_live_automation_socket_when_raveld_absen
     .expect("write config");
 
     let auto_sock = dir.path().join("automation.sock");
-    let listener = UnixListener::bind(&auto_sock).expect("bind mock automation.sock");
+    let listener = bind_mock_socket(&auto_sock).expect("bind mock automation.sock");
     let server_thread = thread::spawn(move || {
         let (stream, _) = listener.accept().expect("accept");
         let write_stream = stream.try_clone().expect("clone");
@@ -859,10 +864,15 @@ fn run_against_browser(answer: serde_json::Value, args: &[&str]) -> std::process
     let dir = tempfile::tempdir().expect("tempdir");
     let runtime_dir = dir.path().join("runtime");
     fs::create_dir(&runtime_dir).expect("mkdir runtime");
+    fs::set_permissions(
+        &runtime_dir,
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
     let config_path = dir.path().join("config.toml");
     fs::write(&config_path, "[automation]\nenabled = true\n").expect("write config");
     let auto_sock = dir.path().join("automation.sock");
-    let listener = UnixListener::bind(&auto_sock).expect("bind");
+    let listener = bind_mock_socket(&auto_sock).expect("bind");
     let browser = thread::spawn(move || {
         let (stream, _) = listener.accept().expect("accept");
         let mut w = BufWriter::new(stream.try_clone().expect("clone"));
@@ -1086,6 +1096,11 @@ fn rav291_choices_of_a_list_are_shown_as_page_text() {
 #[test]
 fn rav291_a_snapshot_without_a_tab_says_to_name_one() {
     let dir = tempfile::tempdir().expect("tempdir");
+    fs::set_permissions(
+        dir.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
     let config_path = dir.path().join("config.toml");
     fs::write(&config_path, "[automation]\nenabled = true\n").expect("write config");
     let output = ProcessCommand::new(ravel_bin())
@@ -1105,9 +1120,14 @@ fn rav291_a_snapshot_without_a_tab_says_to_name_one() {
 fn pip_handoff_round_trip() {
     use std::io::BufRead;
     let dir = tempfile::tempdir().unwrap();
+    fs::set_permissions(
+        dir.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
     fs::create_dir(dir.path().join("ravel")).unwrap();
     let path = dir.path().join("ravel/shell-handoff.sock");
-    let listener = UnixListener::bind(&path).unwrap();
+    let listener = bind_mock_socket(&path).unwrap();
     let active = r#"{"ok":true,"action":"pip_enter","active":true,"tab_id":42,"title":"Video","is_playing":true,"has_video_candidate":true,"externally_docked":true,"no_focus":true,"window_class":"com.ravelbrowser.ravel","window_title":"Picture-in-Picture \u2014 Ravel"}"#;
     let failed = r#"{"ok":false,"action":"pip_toggle","error":"no_video_candidate","active":false,"tab_id":-1,"title":"","is_playing":false,"has_video_candidate":false,"externally_docked":false,"no_focus":false,"window_class":"com.ravelbrowser.ravel","window_title":"Picture-in-Picture \u2014 Ravel"}"#;
     let server = thread::spawn(move || {
@@ -1173,7 +1193,7 @@ fn pip_handoff_distinguishes_shutdown_reset_from_live_reset_and_crash() {
     {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("shell-handoff.sock");
-        let listener = UnixListener::bind(&path).unwrap();
+        let listener = bind_mock_socket(&path).unwrap();
         let server_path = path.clone();
         let server = thread::spawn(move || {
             let (client, _) = listener.accept().unwrap();
@@ -1198,7 +1218,7 @@ fn pip_handoff_distinguishes_shutdown_reset_from_live_reset_and_crash() {
     {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("shell-handoff.sock");
-        let listener = UnixListener::bind(&path).unwrap();
+        let listener = bind_mock_socket(&path).unwrap();
         let server = thread::spawn(move || {
             let (client, _) = listener.accept().unwrap();
             drop(client);
@@ -1227,7 +1247,7 @@ fn pip_handoff_distinguishes_shutdown_reset_from_live_reset_and_crash() {
     {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("shell-handoff.sock");
-        let listener = UnixListener::bind(&path).unwrap();
+        let listener = bind_mock_socket(&path).unwrap();
         let server = thread::spawn(move || {
             let (client, _) = listener.accept().unwrap();
             let mut line = String::new();
@@ -1254,8 +1274,13 @@ fn pip_handoff_distinguishes_shutdown_reset_from_live_reset_and_crash() {
 fn report_draft_is_local_bounded_and_never_copies_raw_crashes() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("handoff");
-    let server = UnixListener::bind(&socket).unwrap();
+    let server = bind_mock_socket(&socket).unwrap();
     server.set_nonblocking(true).unwrap();
+    fs::set_permissions(
+        dir.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
     fs::create_dir(dir.path().join("ravel")).unwrap();
     let log = dir.path().join("ravel/crash-log.json");
     let record = |private| {
@@ -1348,7 +1373,7 @@ fn report_draft_is_local_bounded_and_never_copies_raw_crashes() {
 fn report_open_hands_only_the_review_url_to_ravel() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("handoff");
-    let server = UnixListener::bind(&socket).unwrap();
+    let server = bind_mock_socket(&socket).unwrap();
     let peer = thread::spawn(move || {
         let (mut client, _) = server.accept().unwrap();
         let line = read_bounded_line(&mut BufReader::new(&client), MAX_FRAME_BYTES)
@@ -1371,4 +1396,16 @@ fn report_open_hands_only_the_review_url_to_ravel() {
         peer.join().unwrap(),
         serde_json::json!({"action":"report_problem","url":result["url"]})
     );
+}
+
+#[cfg(test)]
+fn bind_mock_socket(path: &std::path::Path) -> std::io::Result<std::os::unix::net::UnixListener> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(
+        path.parent().unwrap(),
+        std::fs::Permissions::from_mode(0o700),
+    )?;
+    let listener = std::os::unix::net::UnixListener::bind(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
 }

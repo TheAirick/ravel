@@ -7,7 +7,7 @@ use std::io::{self, Read};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -121,39 +121,37 @@ pub fn apply_egress_env(cmd: &mut Command, proxy_url: &str) {
     }
 }
 
-static RUN_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-/// A Ravel-owned per-run temp dir (the child's `TMPDIR`, which holds Ladybird's
-/// `--temporary-profile`). Removed after the process group exits, even after a timeout kill.
-struct RunTempDir(PathBuf);
-
-impl RunTempDir {
-    fn create() -> io::Result<Self> {
-        use std::os::unix::fs::DirBuilderExt;
-        let base = env::temp_dir();
-        for _ in 0..16 {
-            let n = RUN_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.subsec_nanos())
-                .unwrap_or_default();
-            let path = base.join(format!("ravel-h-{}-{n}-{nanos:x}", std::process::id()));
-            match std::fs::DirBuilder::new().mode(0o700).create(&path) {
-                Ok(()) => return Ok(Self(path)),
-                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(err) => return Err(err),
-            }
+fn scrub_environment(cmd: &mut Command) {
+    for (key, _) in env::vars_os() {
+        let s = key.to_string_lossy();
+        if s.starts_with("OP_")
+            || s.starts_with("AWS_")
+            || s.ends_with("_API_KEY")
+            || s.ends_with("_TOKEN")
+            || s.ends_with("_PASSWORD")
+            || s.ends_with("_SECRET")
+            || s.ends_with("_PRIVATE_KEY")
+            || s == "SSH_AUTH_SOCK"
+            || matches!(
+                s.as_ref(),
+                "BW_SESSION" | "GITHUB_TOKEN" | "AWS_SESSION_TOKEN" | "GH_TOKEN"
+            )
+        {
+            cmd.env_remove(key);
         }
-        Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "could not create a unique temp dir",
-        ))
     }
 }
 
-impl Drop for RunTempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+struct RunTempDir(tempfile::TempDir);
+impl RunTempDir {
+    fn create() -> io::Result<Self> {
+        use std::os::unix::fs::PermissionsExt;
+        tempfile::Builder::new()
+            .prefix("ravel-h-")
+            .rand_bytes(24)
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .map(Self)
     }
 }
 
@@ -395,7 +393,7 @@ impl ShellEngineBridge {
         url: &str,
         extra_env: &[(&str, &str)],
     ) -> Result<(serde_json::Value, EgressReport), EngineError> {
-        if self.active_pgids.is_shutting_down() {
+        if self.active_pgids.is_shutting_down() || crate::server::client_gone() {
             return Err(EngineError::ShuttingDown);
         }
         let shell_bin = self.resolve_shell_binary()?;
@@ -442,10 +440,13 @@ impl ShellEngineBridge {
         let shell_bin = shell_bin.to_path_buf();
         let parent_pid = std::process::id() as libc::pid_t;
         let mut cmd = Command::new(&shell_bin);
+        scrub_environment(&mut cmd);
         cmd.arg(flag)
             .arg(url)
             .envs(extra_env.iter().copied())
-            .env("TMPDIR", &run_dir.0)
+            .arg("--profile-path")
+            .arg(run_dir.0.path().join("ladybird-profile"))
+            .env("TMPDIR", run_dir.0.path())
             .env_remove("RAVEL_BUILD_VERSION")
             .env_remove("RAVEL_BUILD_TIMESTAMP")
             .env_remove("RAVEL_BUILD_REV")
@@ -515,7 +516,7 @@ impl ShellEngineBridge {
                     break exit_status;
                 }
                 Ok(None) => {
-                    if self.active_pgids.is_shutting_down() {
+                    if self.active_pgids.is_shutting_down() || crate::server::client_gone() {
                         drop(guard);
                         let _ = stdout_handle.join();
                         let _ = stderr_handle.join();
@@ -714,7 +715,9 @@ impl EngineBridge for ShellEngineBridge {
     fn spawn_visible(&self, url: &str) -> Result<VisibleProcess, EngineError> {
         let shell_bin = self.resolve_shell_binary()?;
         let mut cmd = Command::new(&shell_bin);
-        cmd.arg(url)
+        scrub_environment(&mut cmd);
+        cmd.arg("--")
+            .arg(url)
             .env_remove("RAVEL_BUILD_VERSION")
             .env_remove("RAVEL_BUILD_TIMESTAMP")
             .env_remove("RAVEL_BUILD_REV")
@@ -757,6 +760,7 @@ impl EngineBridge for ShellEngineBridge {
 /// Resolves `ravel-shell` via `RAVEL_SHELL_BIN`, sibling binary path, ancestor
 /// `build/shell/ravel-shell`, or `$PATH`.
 pub fn resolve_shell_binary_default() -> Result<PathBuf, EngineError> {
+    #[cfg(debug_assertions)]
     if let Some(env_path) = env::var_os("RAVEL_SHELL_BIN") {
         if !env_path.is_empty() {
             let candidate = PathBuf::from(env_path);
@@ -770,20 +774,6 @@ pub fn resolve_shell_binary_default() -> Result<PathBuf, EngineError> {
         }
     }
 
-    // Sibling of the path we were launched by (e.g. a gc-root or profile `bin/ravel` symlink),
-    // so `.../bin/ravel` always pairs with the `.../bin/ravel-shell` it was installed with.
-    if let Some(arg0) = env::args_os().next() {
-        let launched = PathBuf::from(arg0);
-        if launched.components().count() > 1 {
-            if let Some(dir) = launched.parent() {
-                let sibling = dir.join("ravel-shell");
-                if is_executable_file(&sibling) {
-                    return Ok(sibling);
-                }
-            }
-        }
-    }
-
     if let Ok(exe) = env::current_exe() {
         if let Some(dir) = exe.parent() {
             let sibling = dir.join("ravel-shell");
@@ -791,11 +781,13 @@ pub fn resolve_shell_binary_default() -> Result<PathBuf, EngineError> {
                 return Ok(sibling);
             }
         }
+        #[cfg(debug_assertions)]
         if let Some(found) = find_in_ancestors(&exe, Path::new("build/shell/ravel-shell"), 6) {
             return Ok(found);
         }
     }
 
+    #[cfg(debug_assertions)]
     if let Ok(cwd) = env::current_dir() {
         if let Some(found) = find_in_ancestors(&cwd, Path::new("build/shell/ravel-shell"), 5) {
             return Ok(found);
@@ -803,7 +795,7 @@ pub fn resolve_shell_binary_default() -> Result<PathBuf, EngineError> {
     }
 
     if let Some(path_var) = env::var_os("PATH") {
-        for dir in env::split_paths(&path_var) {
+        for dir in env::split_paths(&path_var).filter(|p| p.is_absolute()) {
             let candidate = dir.join("ravel-shell");
             if is_executable_file(&candidate) {
                 return Ok(candidate);
@@ -816,6 +808,7 @@ pub fn resolve_shell_binary_default() -> Result<PathBuf, EngineError> {
     ))
 }
 
+#[cfg(debug_assertions)]
 fn find_in_ancestors(start: &Path, relative: &Path, max_depth: usize) -> Option<PathBuf> {
     let mut current = if start.is_dir() {
         Some(start)

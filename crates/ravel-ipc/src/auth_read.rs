@@ -44,7 +44,7 @@ pub fn plain_space_off_msg(space_name: &str) -> String {
 }
 
 pub fn allows_logins(policy: &EffectiveSpaceAutomation) -> bool {
-    policy.logins.is_separate() || policy.configured_allow_agent_auth
+    policy.allow_agent_auth
 }
 
 /// Only the wording of existing denial responses differs between these callers.
@@ -182,13 +182,13 @@ mod tests {
                 enforce_space_read_policy(&cfg, space, &format!("https://{host}/"), host, messages)
             };
             assert!(check("unconfigured", "other.com").is_none());
-            assert!(check("work", "sub.example.com").is_none());
+            assert!(check("work", "sub.example.com").is_some());
             assert!(check("shared", "example.com").is_none());
             for (space, reason, hint) in [
                 ("off", "auth_not_allowed", "Access is turned off"),
                 ("private", "auth_not_allowed", "Signed-in reads are off"),
                 ("empty", "domain_not_allowed", "allowed_domains"),
-                ("work", "domain_not_allowed", "omit auth"),
+                ("work", "auth_not_allowed", "Signed-in reads are off"),
             ] {
                 let denied = check(space, "notexample.com").unwrap();
                 assert_eq!(denied.status, "denied");

@@ -795,6 +795,7 @@ const KNOWN_SECTION_FIELDS: &[(&str, &[&str])] = &[
 const KNOWN_SPACE_AUTOMATION_FIELDS: &[&str] = &[
     "trust",
     "allow_agent_auth",
+    "allow_silent_upload",
     "allowed_domains",
     "logins",
     "web",
@@ -1009,7 +1010,21 @@ pub fn format_config_warnings(path: &Path, warnings: &[String]) -> Option<String
 pub const MAX_CONFIG_FILE_BYTES: usize = 1024 * 1024;
 
 fn read_config_file(path: &Path) -> Result<Option<String>, ConfigError> {
-    let bytes = match fs::read(path) {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let bytes = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .and_then(|f| {
+            if !f.metadata()?.is_file() {
+                return Err(io::Error::other("configuration must be a regular file"));
+            }
+            let mut bytes = Vec::new();
+            f.take(MAX_CONFIG_FILE_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)?;
+            Ok(bytes)
+        }) {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(source) => {
@@ -1134,6 +1149,23 @@ impl RavelConfig {
 
     // Keep validation order stable and retain the normalized values on load.
     fn validate_and_normalize(&mut self) -> Result<(), ConfigError> {
+        for shortcut in [
+            &self.keys.toggle_sidebar,
+            &self.keys.workspace_prev,
+            &self.keys.workspace_next,
+            &self.keys.workspace_n,
+        ] {
+            if shortcut.bytes().any(|b| b.is_ascii_control())
+                || matches!(
+                    shortcut.trim().to_ascii_lowercase().as_str(),
+                    "esc" | "escape" | "return" | "enter" | "space" | "tab" | "f11"
+                )
+            {
+                return Err(ConfigError::Validation(
+                    "invalid keyboard shortcut".to_owned(),
+                ));
+            }
+        }
         if self
             .rules
             .editor
@@ -1324,23 +1356,14 @@ impl RavelConfig {
         Ok(())
     }
 
-    /// Resolves the effective automation policy for a Space ID or display name.
+    /// Resolves the effective automation policy for a Space ID.
     #[must_use]
-    pub fn effective_space_automation(&self, space_id_or_name: &str) -> EffectiveSpaceAutomation {
-        let exact_key = normalize_space_automation_key(space_id_or_name).ok();
-        let slug_key = slugify_space_name(space_id_or_name);
-        let is_automation_space =
-            exact_key.as_deref() == Some(AUTOMATION_SPACE_KEY) || slug_key == AUTOMATION_SPACE_KEY;
+    pub fn effective_space_automation(&self, space_id: &str) -> EffectiveSpaceAutomation {
+        let exact_key = normalize_space_automation_key(space_id).ok();
+        let is_automation_space = exact_key.as_deref() == Some(AUTOMATION_SPACE_KEY);
         let policy = exact_key
             .as_deref()
-            .and_then(|k| self.automation.spaces.get(k))
-            .or_else(|| {
-                if slug_key.is_empty() {
-                    None
-                } else {
-                    self.automation.spaces.get(&slug_key)
-                }
-            });
+            .and_then(|k| self.automation.spaces.get(k));
 
         match policy {
             Some(space_cfg) => {
@@ -1359,7 +1382,11 @@ impl RavelConfig {
                     trust,
                     allow_agent_auth: self.automation.enabled
                         && trust != AutomationTrust::Off
-                        && (logins.is_separate() || space_cfg.allow_agent_auth),
+                        && if logins.is_separate() {
+                            is_automation_space
+                        } else {
+                            space_cfg.allow_agent_auth
+                        },
                     configured_allow_agent_auth: space_cfg.allow_agent_auth,
                     allowed_domains: space_cfg.allowed_domains.clone(),
                     logins,
@@ -1371,7 +1398,9 @@ impl RavelConfig {
             }
             None => EffectiveSpaceAutomation {
                 trust: self.automation.default_trust,
-                allow_agent_auth: false,
+                allow_agent_auth: is_automation_space
+                    && self.automation.enabled
+                    && self.automation.default_trust != AutomationTrust::Off,
                 configured_allow_agent_auth: false,
                 allowed_domains: Vec::new(),
                 logins: if is_automation_space {
@@ -2378,6 +2407,8 @@ pub struct SpaceAutomationConfig {
     #[serde(default)]
     pub allow_agent_auth: bool,
     #[serde(default)]
+    pub allow_silent_upload: bool,
+    #[serde(default)]
     pub allowed_domains: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logins: Option<AutomationLogins>,
@@ -2665,6 +2696,23 @@ mod tests {
     }
 
     #[test]
+    fn only_space_ids_grant_authority() {
+        let cfg = RavelConfig::from_toml_str("[automation]\nenabled=true\ndefault_trust='read-only'\n[automation.spaces.work_space]\nallow_agent_auth=true").unwrap();
+        assert!(
+            !cfg.effective_space_automation("Work Space")
+                .allow_agent_auth
+        );
+        assert!(
+            cfg.effective_space_automation("automation")
+                .allow_agent_auth
+        );
+        assert!(
+            cfg.effective_space_automation("work_space")
+                .allow_agent_auth
+        );
+    }
+
+    #[test]
     fn kill_switch_overrides_allow_agent_auth() {
         let cfg = RavelConfig::from_toml_str(
             r#"
@@ -2682,6 +2730,17 @@ mod tests {
         let work = cfg.effective_space_automation("work");
         assert!(work.configured_allow_agent_auth);
         assert!(!work.allow_agent_auth);
+    }
+
+    #[test]
+    fn refuses_non_regular_config_without_waiting_for_a_writer() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        let path = std::ffi::CString::new(file.as_os_str().as_bytes()).unwrap();
+        // SAFETY: the path is NUL-terminated and lives through mkfifo.
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        assert!(read_config_file(&file).is_err());
     }
 
     #[test]
@@ -4153,6 +4212,7 @@ mod tests {
             SpaceAutomationConfig {
                 trust: Some(AutomationTrust::FullControl),
                 allow_agent_auth: true,
+                allow_silent_upload: false,
                 allowed_domains: vec!["example.com".to_owned()],
                 logins: Some(AutomationLogins::Sandboxed),
                 web: Some(AutomationWeb::Public),
@@ -4986,10 +5046,7 @@ mod tests {
     #[test]
     fn rav178_automation_upload_folders_defaults_normalization_and_validation() {
         let def = RavelConfig::default();
-        assert_eq!(
-            def.automation.upload_folders,
-            vec!["~/Pictures".to_owned()]
-        );
+        assert_eq!(def.automation.upload_folders, vec!["~/Pictures".to_owned()]);
 
         let custom = RavelConfig::from_toml_str(
             r#"

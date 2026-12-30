@@ -1816,7 +1816,7 @@ mod tests {
     use ravel_ipc::{read_bounded_line, write_ndjson_frame, ResponseEnvelope};
     use std::fs;
     use std::io::{BufReader, BufWriter, Cursor};
-    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::os::unix::net::UnixStream;
     use std::thread;
     use std::time::Duration;
 
@@ -1828,7 +1828,7 @@ mod tests {
         mut handle: impl FnMut(UnixStream),
     ) -> (T, usize) {
         thread::scope(|scope| {
-            let listener = UnixListener::bind(path).expect("bind mock socket");
+            let listener = crate::bind_mock_socket(path).expect("bind mock socket");
             listener.set_nonblocking(true).expect("nonblocking");
             let client = scope.spawn(client);
             let mut hits = 0;
@@ -2417,7 +2417,7 @@ mod tests {
         let auto_sock = dir.path().join("auto.sock");
 
         // Daemon socket accepts and immediately closes without replying (simulating mid-flight failure).
-        let daemon_listener = UnixListener::bind(&daemon_sock).expect("bind daemon");
+        let daemon_listener = crate::bind_mock_socket(&daemon_sock).expect("bind daemon");
         let daemon_thread = thread::spawn(move || {
             let (stream, _) = daemon_listener.accept().expect("accept daemon");
             let mut r = BufReader::new(stream);

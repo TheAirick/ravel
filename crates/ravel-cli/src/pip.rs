@@ -85,7 +85,7 @@ pub(super) fn run(
                 Some("no_video_candidate") => {
                     "No video is available for Picture-in-Picture.".into()
                 }
-                Some(reason) => reason.into(),
+                Some(reason) => crate::sanitize_terminal_single_line(reason),
                 None => "Ravel declined the Picture-in-Picture request.".into(),
             }
         };
@@ -109,7 +109,7 @@ pub(super) fn run(
     }
     if let Some(title) = reply["title"].as_str().filter(|s| !s.is_empty()) {
         text.push_str(" — ");
-        text.extend(title.chars().filter(|ch| !ch.is_control()));
+        text.push_str(&crate::sanitize_terminal_single_line(title));
     }
     Ok(text)
 }

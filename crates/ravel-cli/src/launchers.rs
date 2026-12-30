@@ -27,7 +27,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
 #[cfg(unix)]
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 
 /// The phrase that marks a Ravel-written file (followed by the launcher id and the hash token).
 pub const MARKER: &str = "Installed by: ravel launchers connect";
@@ -360,8 +360,11 @@ impl LauncherDirs {
     #[must_use]
     pub fn pretty(&self, path: &Path) -> String {
         match path.strip_prefix(&self.home) {
-            Ok(rest) => format!("~/{}", rest.display()),
-            Err(_) => path.display().to_string(),
+            Ok(rest) => format!(
+                "~/{}",
+                crate::sanitize_terminal_single_line(&rest.to_string_lossy())
+            ),
+            Err(_) => crate::sanitize_terminal_single_line(&path.to_string_lossy()),
         }
     }
 }
@@ -430,6 +433,23 @@ pub enum FileState {
     ManagedElsewhere,
 }
 
+fn read_recipe(path: &Path) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let f = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
+    if !f.metadata()?.is_file() {
+        return Err(io::Error::other("expected regular launcher file"));
+    }
+    let mut data = Vec::new();
+    f.take(1024 * 1024 + 1).read_to_end(&mut data)?;
+    if data.len() > 1024 * 1024 {
+        return Err(io::Error::other("launcher file too large"));
+    }
+    Ok(data)
+}
+
 fn classify(path: &Path, desired: &str) -> Result<FileState, LaunchersError> {
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
@@ -441,7 +461,7 @@ fn classify(path: &Path, desired: &str) -> Result<FileState, LaunchersError> {
     }
     if meta.file_type().is_symlink() {
         // Read through the link only to see whether it already holds the recipe.
-        return Ok(match fs::read(path) {
+        return Ok(match read_recipe(path) {
             Ok(bytes) if bytes == desired.as_bytes() => FileState::Current,
             _ => FileState::ManagedElsewhere,
         });
@@ -449,7 +469,7 @@ fn classify(path: &Path, desired: &str) -> Result<FileState, LaunchersError> {
     if !meta.is_file() {
         return Ok(FileState::NotRavels);
     }
-    let bytes = fs::read(path).map_err(io_err(path))?;
+    let bytes = read_recipe(path).map_err(io_err(path))?;
     let Ok(text) = String::from_utf8(bytes) else {
         return Ok(FileState::NotRavels);
     };
@@ -808,12 +828,36 @@ fn move_aside(path: &Path, kind: &str) -> Result<PathBuf, LaunchersError> {
     let stamp = unix_time();
     let mut candidate = with_suffix(path, &format!("{kind}{stamp}"));
     let mut n = 1;
-    while fs::symlink_metadata(&candidate).is_ok() {
-        candidate = with_suffix(path, &format!("{kind}{stamp}-{n}"));
-        n += 1;
+    loop {
+        match rename_new(path, &candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                candidate = with_suffix(path, &format!("{kind}{stamp}-{n}"));
+                n += 1;
+            }
+            Err(e) => return Err(io_err(path)(e)),
+        }
     }
-    fs::rename(path, &candidate).map_err(io_err(path))?;
-    Ok(candidate)
+}
+
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let src = std::ffi::CString::new(from.as_os_str().as_bytes())?;
+    let dst = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+    // SAFETY: both C strings live through renameat2, which never replaces an existing destination.
+    if unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            src.as_ptr(),
+            libc::AT_FDCWD,
+            dst.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Writes through a temporary file in the same directory and a rename, so a launcher never reads
@@ -833,6 +877,7 @@ fn write_atomic(path: &Path, content: &str, executable: bool) -> Result<(), Laun
         let tmp = with_suffix(path, &format!(".ravel-tmp-{}-{n}", std::process::id()));
         match fs::OpenOptions::new()
             .write(true)
+            .mode(0o600)
             .create_new(true)
             .open(&tmp)
         {
@@ -843,13 +888,17 @@ fn write_atomic(path: &Path, content: &str, executable: bool) -> Result<(), Laun
     };
     let result = (|| {
         f.write_all(content.as_bytes())?;
+        f.set_permissions(fs::Permissions::from_mode(if executable {
+            0o755
+        } else {
+            0o644
+        }))?;
         f.sync_all()?;
-        #[cfg(unix)]
-        fs::set_permissions(
-            &tmp,
-            fs::Permissions::from_mode(if executable { 0o755 } else { 0o644 }),
-        )?;
-        fs::rename(&tmp, path)
+        if fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink()) {
+            return Err(io::Error::other("launcher is a link"));
+        }
+        fs::rename(&tmp, path)?;
+        fs::File::open(parent)?.sync_all()
     })();
     if let Err(err) = result {
         let _ = fs::remove_file(&tmp);
@@ -878,6 +927,7 @@ fn newest_before_backup(path: &Path) -> Option<PathBuf> {
         }
     }
     best.map(|(_, p)| p)
+        .filter(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_file()))
 }
 
 /// The folder a write to `path` would fail in, if it can't be written: the nearest existing
@@ -900,6 +950,7 @@ fn unwritable_dir(path: &Path) -> Option<PathBuf> {
     let probe = dir.join(format!(".ravel-write-check-{}", std::process::id()));
     match fs::OpenOptions::new()
         .write(true)
+        .mode(0o600)
         .create_new(true)
         .open(&probe)
     {
@@ -988,7 +1039,11 @@ pub fn connect(name: &str, dirs: &LauncherDirs) -> Result<LauncherReport, Launch
         let why = match state {
             FileState::Current => None,
             FileState::ManagedElsewhere => Some(match fs::read_link(&path) {
-                Ok(to) => format!("{} is a link to {}", dirs.pretty(&path), to.display()),
+                Ok(to) => format!(
+                    "{} is a link to {}",
+                    dirs.pretty(&path),
+                    crate::sanitize_terminal_single_line(&to.to_string_lossy())
+                ),
                 Err(_) => format!("{} is a link", dirs.pretty(&path)),
             }),
             _ => unwritable_dir(&path)
@@ -1042,7 +1097,7 @@ pub fn connect(name: &str, dirs: &LauncherDirs) -> Result<LauncherReport, Launch
                 link_notes.push(format!(
                     "{} went into {} ({} is a link there, perhaps your dotfiles or stow repo).",
                     dirs.pretty(&path),
-                    to.display(),
+                    crate::sanitize_terminal_single_line(&to.to_string_lossy()),
                     dirs.pretty(&link)
                 ));
             }
@@ -1118,7 +1173,7 @@ pub fn disconnect(name: &str, dirs: &LauncherDirs) -> Result<LauncherReport, Lau
         };
         if matches!(action, "removed" | "moved_aside") {
             if let Some(old) = newest_before_backup(&path) {
-                fs::rename(&old, &path).map_err(io_err(&old))?;
+                rename_new(&old, &path).map_err(io_err(&old))?;
                 restored_from = Some(old.to_string_lossy().into_owned());
                 action = if action == "removed" {
                     "restored"
@@ -1907,6 +1962,21 @@ mod tests {
         disconnect("wofi", &d).unwrap();
         assert!(!shared.exists());
         assert!(!d.data_home.join(LAUNCHERS_DIR).exists());
+    }
+
+    #[test]
+    fn backup_links_cannot_replace_launcher_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("launcher");
+        fs::write(&file, "keep").unwrap();
+        let backup = with_suffix(&file, &format!("{BACKUP_BEFORE}123"));
+        std::os::unix::fs::symlink(&file, &backup).unwrap();
+        assert!(newest_before_backup(&file).is_none());
+        assert_eq!(
+            rename_new(&file, &backup).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read_to_string(file).unwrap(), "keep");
     }
 
     #[test]

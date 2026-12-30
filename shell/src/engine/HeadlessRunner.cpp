@@ -330,18 +330,26 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
     }
 
     char arg0_fallback[] = "ravel-shell";
+    // raveld owns an unpredictable private directory for this one run.
+    QByteArray profile = qgetenv("RAVEL_HEADLESS_PROFILE");
     char temp_profile[] = "--temporary-profile";
+    char profile_flag[] = "--profile-path";
+    bool const isolated = !profile.isEmpty() && profile.startsWith('/')
+        && profile == qgetenv("TMPDIR") + "/ladybird-profile";
+    int const count = isolated ? 3 : 2;
     char* synthetic_argv[] = {
         const_cast<char*>(argv0 ? argv0 : arg0_fallback),
-        temp_profile,
+        isolated ? profile_flag : temp_profile,
+        isolated ? profile.data() : nullptr,
+        nullptr,
     };
 
     Vector<AK::StringView> arg_views;
-    for (int i = 0; i < 2; ++i)
+    for (int i = 0; i < count; ++i)
         arg_views.append(AK::StringView(synthetic_argv[i], __builtin_strlen(synthetic_argv[i])));
 
     Main::Arguments arguments {
-        .argc = 2,
+        .argc = count,
         .argv = synthetic_argv,
         .strings = arg_views.span(),
     };

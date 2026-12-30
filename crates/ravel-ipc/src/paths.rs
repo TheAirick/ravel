@@ -8,7 +8,7 @@ use thiserror::Error;
 #[cfg(unix)]
 use std::fs::DirBuilder;
 #[cfg(unix)]
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 
 /// Application directory name under XDG config and runtime directories.
 pub const APP_DIR_NAME: &str = "ravel";
@@ -46,9 +46,80 @@ pub enum PathError {
     },
 }
 
+fn private_directory_handle(path: &Path) -> Result<fs::File, PathError> {
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|source| match source.raw_os_error() {
+            Some(libc::ELOOP | libc::ENOTDIR) => PathError::InsecureSocketPath {
+                path: path.into(),
+                reason: "expected a directory, not a symlink".into(),
+            },
+            _ => PathError::Io {
+                path: path.into(),
+                source,
+            },
+        })
+}
+
+pub fn verify_private_directory(path: &Path) -> Result<(), PathError> {
+    let meta = private_directory_handle(path)?
+        .metadata()
+        .map_err(|source| PathError::Io {
+            path: path.into(),
+            source,
+        })?;
+    if meta.uid() != current_euid() || meta.mode() & 0o7777 != SOCKET_DIR_MODE {
+        return Err(PathError::InsecureSocketPath {
+            path: path.into(),
+            reason: "expected own directory with permissions 0700".into(),
+        });
+    }
+    Ok(())
+}
+
+fn checked_runtime_dir() -> Result<Option<std::ffi::OsString>, PathError> {
+    let dir = env::var_os("XDG_RUNTIME_DIR");
+    if let Some(path) = non_empty_path(dir.as_deref()).filter(|p| p.is_absolute()) {
+        verify_private_directory(&path)?;
+    }
+    Ok(dir)
+}
+
+pub fn verify_peer_euid(stream: &std::os::unix::net::UnixStream) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of_val(&cred) as libc::socklen_t;
+    // SAFETY: cred is writable for len bytes and stream owns a live socket.
+    if unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut cred).cast(),
+            &mut len,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    if len as usize != std::mem::size_of_val(&cred) || cred.uid != current_euid() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "unexpected socket owner",
+        ));
+    }
+    Ok(())
+}
+
 /// Resolves the Ravel Unix socket path under `$XDG_RUNTIME_DIR/ravel/socket`.
 pub fn resolve_socket_path() -> Result<PathBuf, PathError> {
-    let runtime_dir = env::var_os("XDG_RUNTIME_DIR");
+    let runtime_dir = checked_runtime_dir()?;
     resolve_socket_path_from(runtime_dir.as_deref())
 }
 
@@ -63,8 +134,8 @@ pub fn resolve_socket_path_from(xdg_runtime_dir: Option<&OsStr>) -> Result<PathB
 /// Resolves the Ravel Palette Provider Unix socket path (`$XDG_RUNTIME_DIR/ravel/palette.sock`,
 /// respecting `RAVEL_PALETTE_SOCKET` override when set).
 pub fn resolve_palette_socket_path() -> Result<PathBuf, PathError> {
-    let palette_env = env::var_os("RAVEL_PALETTE_SOCKET");
-    let runtime_dir = env::var_os("XDG_RUNTIME_DIR");
+    let palette_env = env::var_os("RAVEL_PALETTE_SOCKET").filter(|_| cfg!(debug_assertions));
+    let runtime_dir = checked_runtime_dir()?;
     resolve_palette_socket_path_from(palette_env.as_deref(), runtime_dir.as_deref())
 }
 
@@ -83,8 +154,8 @@ pub fn resolve_palette_socket_path_from(
 /// Resolves the Ravel live-shell Automation Unix socket path (`$XDG_RUNTIME_DIR/ravel/automation.sock`,
 /// respecting `RAVEL_AUTOMATION_SOCKET` override when set).
 pub fn resolve_automation_socket_path() -> Result<PathBuf, PathError> {
-    let auto_env = env::var_os("RAVEL_AUTOMATION_SOCKET");
-    let runtime_dir = env::var_os("XDG_RUNTIME_DIR");
+    let auto_env = env::var_os("RAVEL_AUTOMATION_SOCKET").filter(|_| cfg!(debug_assertions));
+    let runtime_dir = checked_runtime_dir()?;
     resolve_automation_socket_path_from(auto_env.as_deref(), runtime_dir.as_deref())
 }
 
@@ -187,7 +258,8 @@ pub fn ensure_socket_dir(socket_path: &Path) -> Result<PathBuf, PathError> {
         }
     }
 
-    let meta = fs::symlink_metadata(parent).map_err(|source| PathError::Io {
+    let dir = private_directory_handle(parent)?;
+    let meta = dir.metadata().map_err(|source| PathError::Io {
         path: parent.to_path_buf(),
         source,
     })?;
@@ -221,13 +293,12 @@ pub fn ensure_socket_dir(socket_path: &Path) -> Result<PathBuf, PathError> {
 
         let mode = meta.mode() & 0o777;
         if mode != SOCKET_DIR_MODE {
-            fs::set_permissions(parent, fs::Permissions::from_mode(SOCKET_DIR_MODE)).map_err(
-                |source| PathError::Io {
+            dir.set_permissions(fs::Permissions::from_mode(SOCKET_DIR_MODE))
+                .map_err(|source| PathError::Io {
                     path: parent.to_path_buf(),
                     source,
-                },
-            )?;
-            let rechecked = fs::symlink_metadata(parent).map_err(|source| PathError::Io {
+                })?;
+            let rechecked = dir.metadata().map_err(|source| PathError::Io {
                 path: parent.to_path_buf(),
                 source,
             })?;
@@ -255,6 +326,14 @@ pub fn ensure_socket_dir(socket_path: &Path) -> Result<PathBuf, PathError> {
 /// mode `0600`.
 #[cfg(unix)]
 pub fn verify_socket_file(socket_path: &Path) -> Result<(), PathError> {
+    if !socket_path.is_absolute() {
+        return Err(PathError::InvalidSocketPath(socket_path.into()));
+    }
+    verify_private_directory(
+        socket_path
+            .parent()
+            .ok_or_else(|| PathError::InvalidSocketPath(socket_path.into()))?,
+    )?;
     let meta = fs::symlink_metadata(socket_path).map_err(|source| PathError::Io {
         path: socket_path.to_path_buf(),
         source,
@@ -312,6 +391,11 @@ mod tests {
         let path = resolve_socket_path_from(Some(OsStr::new("/run/user/1000")))
             .expect("should resolve socket path");
         assert_eq!(path, PathBuf::from("/run/user/1000/ravel/socket"));
+    }
+
+    #[test]
+    fn rejects_shared_runtime_directory() {
+        assert!(verify_private_directory(Path::new("/tmp")).is_err());
     }
 
     #[test]

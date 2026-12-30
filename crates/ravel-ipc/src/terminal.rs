@@ -55,6 +55,7 @@ fn sanitize_terminal_text(input: &str, keep_newlines_and_tabs: bool) -> String {
                     out.push(' ');
                 }
             }
+            '\u{2028}' | '\u{2029}' => out.push(' '),
             // Strip all remaining C0, DEL, C1 control characters and zero-width/bidi/tag characters.
             '\u{0000}'..='\u{001F}'
             | '\u{007F}'..='\u{009F}'
@@ -95,4 +96,14 @@ fn consume_string_escape_sequence(chars: &mut std::iter::Peekable<std::str::Char
             _ => {}
         }
     }
+}
+
+#[test]
+fn untrusted_unicode_cannot_split_terminal_rows() {
+    assert_eq!(
+        sanitize_terminal_single_line(
+            "a\u{2028}b\u{2029}c\u{00ad}\u{061c}\u{202e}\u{fe0f}\u{e0100}\x1b[31m"
+        ),
+        "a b c"
+    );
 }

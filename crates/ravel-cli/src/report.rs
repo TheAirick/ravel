@@ -87,6 +87,12 @@ fn scrub(raw: &str, accounts: &[String]) -> String {
                         || trimmed.contains(['/', '\\', '@', '?', '#', '%', '.', ':', '$', '_'])
                         || word.chars().any(char::is_control)
                         || lower.starts_with("sk-")
+                        || word.as_bytes().windows(20).any(|w| {
+                            w.starts_with(b"AKIA")
+                                && w[4..]
+                                    .iter()
+                                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+                        })
                         || (word.len() >= 24 && word.is_ascii())
                     {
                         "[removed]"
@@ -282,6 +288,19 @@ pub(super) fn run(
         .filter_map(|key| env::var(key).ok())
         .map(|v| v.to_lowercase())
         .collect();
+    for host in [
+        env::var("HOSTNAME").ok(),
+        fs::read_to_string("/proc/sys/kernel/hostname").ok(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let full = host.trim().to_lowercase();
+        if let Some((short, _)) = full.split_once('.') {
+            accounts.push(short.into());
+        }
+        accounts.push(full);
+    }
     if let Some(home) = env::var_os("HOME").map(PathBuf::from) {
         if let Some(name) = home.file_name() {
             accounts.push(name.to_string_lossy().to_lowercase());

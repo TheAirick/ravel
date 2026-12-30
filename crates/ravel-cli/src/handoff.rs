@@ -11,10 +11,13 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 fn default_socket() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("RAVEL_HANDOFF_SOCKET").filter(|p| !p.is_empty()) {
-        return Some(path.into());
+    if let Some(path) =
+        std::env::var_os("RAVEL_HANDOFF_SOCKET").filter(|p| cfg!(debug_assertions) && !p.is_empty())
+    {
+        return Path::new(&path).is_absolute().then(|| path.into());
     }
     let dir = PathBuf::from(std::env::var("XDG_RUNTIME_DIR").ok()?.trim());
+    ravel_ipc::paths::verify_private_directory(&dir).ok()?;
     dir.is_absolute()
         .then(|| dir.join("ravel/shell-handoff.sock"))
 }
@@ -125,6 +128,12 @@ pub(super) fn request(
 ) -> Result<Option<String>, CliError> {
     let missing = || shell_not_running(json);
     let path = socket.or_else(default_socket).ok_or_else(missing)?;
+    ravel_ipc::verify_socket_file(&path).map_err(|e| match e {
+        ravel_ipc::PathError::Io { source, .. } if source.kind() == ErrorKind::NotFound => {
+            missing()
+        }
+        other => other.into(),
+    })?;
     let stream = UnixStream::connect(&path).map_err(|source| match source.kind() {
         ErrorKind::NotFound | ErrorKind::ConnectionRefused => missing(),
         _ => CliError::SocketConnect {
@@ -132,6 +141,7 @@ pub(super) fn request(
             source,
         },
     })?;
+    ravel_ipc::paths::verify_peer_euid(&stream).map_err(FrameError::Io)?;
     exchange(stream, &path, command, json)
 }
 
@@ -177,7 +187,7 @@ fn exchange(
 mod tests {
     use super::*;
     use std::io::Write;
-    use std::os::unix::net::UnixListener;
+
     use std::thread;
     use std::time::Instant;
 
@@ -234,7 +244,7 @@ mod tests {
         }
     }
 
-    fn shutdown_listener(listener: &UnixListener) {
+    fn shutdown_listener(listener: &std::os::unix::net::UnixListener) {
         let rc = unsafe { libc::shutdown(listener.as_raw_fd(), libc::SHUT_RDWR) };
         assert_eq!(
             rc,
@@ -260,7 +270,7 @@ mod tests {
     fn queued_connection_closed_before_write_reports_shell_not_running() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("shell-handoff.sock");
-        let listener = UnixListener::bind(&path).unwrap();
+        let listener = crate::bind_mock_socket(&path).unwrap();
         let stream = UnixStream::connect(&path).unwrap();
         shutdown_listener(&listener);
         drop(listener);
@@ -272,7 +282,7 @@ mod tests {
     fn partial_response_before_failed_write_is_never_masked_as_shell_not_running() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("shell-handoff.sock");
-        let listener = UnixListener::bind(&path).unwrap();
+        let listener = crate::bind_mock_socket(&path).unwrap();
         let client = UnixStream::connect(&path).unwrap();
         let (mut server, _) = listener.accept().unwrap();
         server.write_all(b"{\"ok\":true").unwrap();
@@ -303,7 +313,7 @@ mod tests {
     fn live_server_failed_write_is_never_masked_as_shell_not_running() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("shell-handoff.sock");
-        let listener = UnixListener::bind(&path).unwrap();
+        let listener = crate::bind_mock_socket(&path).unwrap();
         let client = UnixStream::connect(&path).unwrap();
         let (server, _) = listener.accept().unwrap();
         server
@@ -331,7 +341,7 @@ mod tests {
         for unlink in [false, true] {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("shell-handoff.sock");
-            let listener = UnixListener::bind(&path).unwrap();
+            let listener = crate::bind_mock_socket(&path).unwrap();
             let server_path = path.clone();
             let server = thread::spawn(move || {
                 let (client, _) = listener.accept().unwrap();
@@ -356,7 +366,7 @@ mod tests {
     fn live_server_reset_is_never_masked_as_shell_not_running() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("shell-handoff.sock");
-        let listener = UnixListener::bind(&path).unwrap();
+        let listener = crate::bind_mock_socket(&path).unwrap();
         let server = thread::spawn(move || {
             let (client, _) = listener.accept().unwrap();
             wait_full_request_unread(&client);
@@ -378,7 +388,7 @@ mod tests {
     fn server_crash_after_reading_request_returns_eof_not_shell_not_running() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("shell-handoff.sock");
-        let listener = UnixListener::bind(&path).unwrap();
+        let listener = crate::bind_mock_socket(&path).unwrap();
         let server = thread::spawn(move || {
             let (client, _) = listener.accept().unwrap();
             let mut line = String::new();
@@ -397,7 +407,7 @@ mod tests {
     fn partial_response_before_reset_is_never_masked_as_shell_not_running() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("shell-handoff.sock");
-        let listener = UnixListener::bind(&path).unwrap();
+        let listener = crate::bind_mock_socket(&path).unwrap();
         let server = thread::spawn(move || {
             let (mut client, _) = listener.accept().unwrap();
             wait_full_request_unread(&client);
@@ -421,7 +431,7 @@ mod tests {
     fn socket_stopped_does_not_block_or_misreport_on_full_live_backlog() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("shell-handoff.sock");
-        let listener = UnixListener::bind(&path).unwrap();
+        let listener = crate::bind_mock_socket(&path).unwrap();
         // Shrink the accept queue to 1 so saturating it takes only a couple of sockets.
         assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 1) }, 0);
         let mut pending = Vec::new();

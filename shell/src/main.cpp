@@ -362,7 +362,17 @@ int main(int argc, char* argv[])
     // Offscreen headless worker modes never create a QGuiApplication or QQuickWindow,
     // ensuring they cannot steal focus or require a display server.
     QString headlessUrl;
-    switch (find_headless_arg(argc, argv, headlessUrl)) {
+    auto const headlessMode = find_headless_arg(argc, argv, headlessUrl);
+    if (headlessMode != HeadlessCliMode::None) {
+        qunsetenv("RAVEL_HEADLESS_PROFILE");
+        for (int i = 1; i + 1 < argc; ++i) {
+            if (std::string_view(argv[i]) == "--profile-path") {
+                qputenv("RAVEL_HEADLESS_PROFILE", argv[i + 1]);
+                break;
+            }
+        }
+    }
+    switch (headlessMode) {
     case HeadlessCliMode::Check:
         return Ravel::run_headless_check(argc > 0 ? argv[0] : "ravel-shell", headlessUrl);
     case HeadlessCliMode::Read:

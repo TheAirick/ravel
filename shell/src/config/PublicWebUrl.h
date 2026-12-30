@@ -171,6 +171,9 @@ inline bool isPublicIpv6(quint8 const (&b)[16])
         || (s0 & 0xffc0) == 0xfe80
         || (s0 & 0xffc0) == 0xfec0
         || (s0 & 0xff00) == 0xff00
+        || (s0 == 0x0064 && seg(1) == 0xff9b && seg(2) == 1)
+        || (s0 == 0x3fff && (seg(1) & 0xf000) == 0)
+        || s0 == 0x5f00
         || (s0 == 0x2001 && seg(1) == 0x0db8)
         || (s0 == 0x2001 && seg(1) < 0x0200) // 2001::/23 IETF special-purpose, incl. Teredo 2001::/32
         || (s0 == 0x0100 && seg(1) == 0 && seg(2) == 0 && seg(3) == 0)

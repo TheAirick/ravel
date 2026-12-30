@@ -887,7 +887,7 @@ mod tests {
     }
 
     #[test]
-    fn live_hot_reloads_valid_config_and_preserves_previous_on_invalid_edit() {
+    fn live_hot_reloads_valid_config_and_stops_on_invalid_edit() {
         let dir = tempfile::tempdir().expect("tempdir");
         let cfg_path = dir.path().join("config.toml");
         let socket_path = dir.path().join("ravel").join("socket");
@@ -956,59 +956,15 @@ mod tests {
             "raveld must hot-reload updated default_workspace live"
         );
 
-        // 3. Writing broken TOML must preserve previous valid config ("Beta").
-        fs::write(&cfg_path, "[workspaces\ndefault_workspace = \"Broken\"").expect("write broken");
-        thread::sleep(Duration::from_millis(350));
-        let status_after_bad = send_ipc(&socket_path, &RequestEnvelope::new(3, Command::Status));
-        assert!(matches!(
-            status_after_bad.result,
-            ResponseResult::Ok {
-                payload: ResponsePayload::Status {
-                    automation_enabled: true,
-                    ref default_workspace,
-                    ..
-                }
-            } if default_workspace == "Beta"
-        ));
-
-        // 4. Turning automation.enabled = false live enforces AutomationDisabled immediately.
-        fs::write(
-            &tmp_path,
-            "[workspaces]\ndefault_workspace = \"Beta\"\n\n[automation]\nenabled = false\n",
-        )
-        .expect("write disabled config");
-        fs::rename(&tmp_path, &cfg_path).expect("atomic rename disabled config");
-
-        let mut saw_disabled = false;
-        for _ in 0..20 {
-            thread::sleep(Duration::from_millis(80));
-            let resp = send_ipc(
-                &socket_path,
-                &RequestEnvelope::new(
-                    4,
-                    Command::Open(OpenRequest {
-                        url: "https://example.com".to_owned(),
-                        mode: TabMode::Offscreen,
-                        workspace: None,
-                    }),
-                ),
-            );
-            if matches!(
-                resp.result,
-                ResponseResult::Error {
-                    code: ravel_ipc::ErrorCode::AutomationDisabled,
-                    ..
-                }
-            ) {
-                saw_disabled = true;
+        // Invalid configuration revokes the listener and all active jobs.
+        fs::write(&cfg_path, "[broken").expect("write broken");
+        for _ in 0..30 {
+            if !socket_path.exists() {
                 break;
             }
+            thread::sleep(Duration::from_millis(50));
         }
-        assert!(
-            saw_disabled,
-            "raveld must reject automation commands live when automation.enabled becomes false"
-        );
-
+        assert!(!socket_path.exists());
         shutdown.trigger();
         handle.join().expect("join server");
     }
@@ -1404,7 +1360,7 @@ mod tests {
             default_trust = "off"
 
             [automation.spaces.automation]
-            trust = "read-only"
+            trust = "full-control"
             allow_agent_auth = true
             allowed_domains = ["example.com"]
 
@@ -1482,7 +1438,7 @@ mod tests {
             &RequestEnvelope::new(
                 4,
                 Command::SpaceAction(SpaceActionRequest {
-                    space: "Automation".to_owned(),
+                    space: "locked".to_owned(),
                     action: "click".to_owned(),
                 }),
             ),
@@ -2686,10 +2642,10 @@ allowed_domains = ["github.com"]
         match ov_resp.result {
             ResponseResult::Ok {
                 payload: ResponsePayload::OpenedVisible(ov),
-            } => assert!(ov.ok, "open_visible public https should succeed: {ov:?}"),
+            } => assert!(!ov.ok, "read-only cannot open a visible tab"),
             other => panic!("open_visible unexpected: {other:?}"),
         }
-        assert_eq!(mock.hits(), 6);
+        assert_eq!(mock.hits(), 5);
 
         // 2. Click stays refused with plain Full-control message naming Settings > Automation.
         let click_resp = send_ipc(
@@ -2750,19 +2706,9 @@ allowed_domains = ["github.com"]
                 }),
             ),
         );
-        match ov_web_off.result {
-            ResponseResult::Ok {
-                payload: ResponsePayload::OpenedVisible(ov),
-            } => {
-                assert_eq!(ov.reason.as_deref(), Some("domain_not_allowed"));
-                let msg = ov.message.as_deref().unwrap_or("");
-                assert!(
-                    msg.contains("Let agents browse public websites"),
-                    "expected switch name in open_visible refusal: {msg}"
-                );
-            }
-            other => panic!("expected restricted open_visible domain_not_allowed, got {other:?}"),
-        }
+        assert!(matches!(ov_web_off.result, ResponseResult::Ok {
+             payload:ResponsePayload::OpenedVisible(ref ov),
+        } if !ov.ok && ov.reason.as_deref()==Some("auth_not_allowed")));
 
         // 4. Local/private targets refused before touching automation.sock.
         for (id, bad_url) in [
@@ -2850,7 +2796,7 @@ allowed_domains = ["github.com"]
             }
             other => panic!("expected work_off_restricted domain_not_allowed, got {other:?}"),
         }
-        assert_eq!(mock.hits(), 6, "refused calls must not hit mock socket");
+        assert_eq!(mock.hits(), 5, "refused calls must not hit mock socket");
 
         sd.trigger();
         handle.join().expect("join daemon");

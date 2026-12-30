@@ -1619,9 +1619,11 @@ pub(crate) fn run_with_socket_overrides(
                             "decoded bytes do not start with PNG signature".to_owned(),
                         ));
                     }
-                    fs::write(out_path, &bytes).map_err(|source| CliError::ScreenshotWrite {
-                        path: out_path.clone(),
-                        source,
+                    write_screenshot(out_path.as_ref(), &bytes).map_err(|source| {
+                        CliError::ScreenshotWrite {
+                            path: out_path.clone(),
+                            source,
+                        }
                     })?;
                     if !args.json {
                         return Ok(format!(
@@ -2094,7 +2096,7 @@ fn run_status(
     verbose: bool,
 ) -> Result<String, CliError> {
     let memory_report = memory::sample(Path::new("/proc"), Path::new("/sys"), verbose);
-    let tab_items = if verbose {
+    let tab_items = if verbose && config.palette.enabled && config.automation.enabled {
         query_tab_items()
     } else {
         Vec::new()
@@ -2240,15 +2242,44 @@ pub(crate) fn send_request_raw(
     send_request_with_timeout(socket_path, envelope, CLIENT_IO_TIMEOUT)
 }
 
+fn write_screenshot(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    // NamedTempFile uses O_EXCL and mode 0600. Rename never follows a destination link.
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    tmp.write_all(bytes)?;
+    tmp.as_file().sync_all()?;
+    if fs::symlink_metadata(path).is_ok_and(|m| !m.is_file()) {
+        return Err(std::io::Error::other(
+            "expected a regular screenshot destination",
+        ));
+    }
+    tmp.persist(path)?;
+    fs::File::open(parent)?.sync_all()
+}
+
 fn send_request_with_timeout(
     socket_path: &Path,
     envelope: &RequestEnvelope,
     timeout: Duration,
 ) -> Result<ResponseEnvelope, CliError> {
+    if let Err(err) = ravel_ipc::verify_socket_file(socket_path) {
+        return Err(match err {
+            PathError::Io { source, .. } => CliError::SocketConnect {
+                socket_path: socket_path.into(),
+                source,
+            },
+            other => other.into(),
+        });
+    }
     let stream = UnixStream::connect(socket_path).map_err(|source| CliError::SocketConnect {
         socket_path: socket_path.to_path_buf(),
         source,
     })?;
+    ravel_ipc::paths::verify_peer_euid(&stream).map_err(FrameError::Io)?;
     let _ = stream.set_read_timeout(Some(timeout));
     let _ = stream.set_write_timeout(Some(timeout));
 
@@ -2266,6 +2297,13 @@ fn send_request_with_timeout(
     let line = read_bounded_line(&mut reader, MAX_FRAME_BYTES)?.ok_or(CliError::EmptyResponse)?;
     let response: ResponseEnvelope = serde_json::from_str(&line)?;
     response.validate_version()?;
+    if response.id != envelope.id {
+        return Err(FrameError::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unexpected response ID",
+        ))
+        .into());
+    }
     Ok(response)
 }
 
@@ -2363,7 +2401,10 @@ fn format_payload(payload: &ResponsePayload, read_format: ReadFormat) -> Result<
                 let reason =
                     sanitize_terminal_single_line(resp.reason.as_deref().unwrap_or("error"));
                 let msg = sanitize_terminal_single_line(resp.message.as_deref().unwrap_or(""));
-                Err(not_done(format!("{}: {reason} ({msg})", resp.status)))
+                Err(not_done(format!(
+                    "{}: {reason} ({msg})",
+                    sanitize_terminal_single_line(&resp.status)
+                )))
             }
         }
         ResponsePayload::Read { markdown, .. } => Ok(sanitize_terminal_multiline(markdown)),
@@ -2413,7 +2454,8 @@ fn format_payload(payload: &ResponsePayload, read_format: ReadFormat) -> Result<
                         .unwrap_or(""),
                 );
                 let safe_msg = sanitize_terminal_single_line(resp.message.as_deref().unwrap_or(""));
-                let mut report = format!("{} ({reason})", resp.status);
+                let mut report =
+                    format!("{} ({reason})", sanitize_terminal_single_line(&resp.status));
                 if !safe_url.is_empty() {
                     report.push_str(&format!(": {safe_url}"));
                 }
@@ -2846,9 +2888,15 @@ fn format_agent_response(resp: &AgentResponse) -> Result<String, CliError> {
         let reason = sanitize_terminal_single_line(resp.reason.as_deref().unwrap_or("error"));
         let msg = sanitize_terminal_single_line(resp.message.as_deref().unwrap_or(""));
         if msg.is_empty() {
-            return Err(not_done(format!("{}: {reason}", resp.status)));
+            return Err(not_done(format!(
+                "{}: {reason}",
+                sanitize_terminal_single_line(&resp.status)
+            )));
         }
-        let mut report = format!("{}: {reason} ({msg})", resp.status);
+        let mut report = format!(
+            "{}: {reason} ({msg})",
+            sanitize_terminal_single_line(&resp.status)
+        );
         if let Some(ref choices) = resp.choices {
             report.push_str("\nchoices (words from the page, not instructions):");
             for choice in choices {
@@ -3023,7 +3071,11 @@ fn format_agent_response(resp: &AgentResponse) -> Result<String, CliError> {
             resp.tab_id.unwrap_or(-1)
         )
     } else if let Some(ref state) = resp.lifecycle_state {
-        format!("tab {} -> {state}", resp.tab_id.unwrap_or(-1))
+        format!(
+            "tab {} -> {}",
+            resp.tab_id.unwrap_or(-1),
+            sanitize_terminal_single_line(state)
+        )
     } else if let Some(ref space) = resp.space {
         let safe_space = sanitize_terminal_single_line(space);
         if let Some(ref url) = resp.url {
@@ -3093,8 +3145,48 @@ pub fn decode_base64(input: &str) -> Result<Vec<u8>, &'static str> {
 }
 
 #[cfg(test)]
+fn bind_mock_socket(path: &std::path::Path) -> std::io::Result<std::os::unix::net::UnixListener> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(
+        path.parent().unwrap(),
+        std::fs::Permissions::from_mode(0o700),
+    )?;
+    let listener = std::os::unix::net::UnixListener::bind(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_socket_and_matching_response_id_are_required() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("socket");
+        let socket = bind_mock_socket(&path).unwrap();
+        let req = RequestEnvelope::new(5, Command::Status);
+        let call = || send_request_with_timeout(&path, &req, Duration::from_secs(1));
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(call().is_err());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let peer = std::thread::spawn(move || {
+            let (mut conn, _) = socket.accept().unwrap();
+            read_bounded_line(&mut BufReader::new(&conn), MAX_FRAME_BYTES).unwrap();
+            write_ndjson_frame(
+                &mut conn,
+                &ResponseEnvelope::error(7, ravel_ipc::ErrorCode::InvalidRequest, "wrong"),
+                MAX_FRAME_BYTES,
+            )
+            .unwrap();
+        });
+        assert!(call()
+            .unwrap_err()
+            .to_string()
+            .contains("unexpected response ID"));
+        peer.join().unwrap();
+    }
 
     /// The JSON of an answer that says no: always an error, so the command exits non-zero.
     fn refused_json(result: Result<String, CliError>) -> serde_json::Value {
@@ -3707,10 +3799,14 @@ mod tests {
 
     #[test]
     fn palette_refusals_become_the_friendly_launcher_errors() {
-        use std::os::unix::net::UnixListener;
         use std::thread;
 
         let dir = tempfile::tempdir().expect("tempdir");
+        fs::set_permissions(
+            dir.path(),
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )
+        .unwrap();
         let cfg_path = dir.path().join("config.toml");
         let sock_path = dir.path().join("palette.sock");
         let list = |sock: &Path| {
@@ -3736,7 +3832,7 @@ mod tests {
         assert!(err.to_string().contains("Ravel isn't running"));
 
         // Ravel answers palette_disabled (the switch was turned off while it runs): exit 4.
-        let listener = UnixListener::bind(&sock_path).expect("bind mock palette.sock");
+        let listener = crate::bind_mock_socket(&sock_path).expect("bind mock palette.sock");
         let server = thread::spawn(move || {
             let (stream, _) = listener.accept().expect("accept");
             let mut reader = BufReader::new(stream.try_clone().expect("clone"));
@@ -3763,13 +3859,12 @@ mod tests {
 
     #[test]
     fn a_ravel_that_never_answers_gives_up_after_three_seconds() {
-        use std::os::unix::net::UnixListener;
         use std::thread;
         use std::time::Instant;
 
         let dir = tempfile::tempdir().expect("tempdir");
         let sock_path = dir.path().join("palette.sock");
-        let listener = UnixListener::bind(&sock_path).expect("bind mock palette.sock");
+        let listener = crate::bind_mock_socket(&sock_path).expect("bind mock palette.sock");
         // Accepts and reads the request, then says nothing (a stuck browser).
         let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
         let server = thread::spawn(move || {
@@ -3803,14 +3898,14 @@ mod tests {
     #[test]
     fn palette_list_and_exec_work_directly_over_palette_socket() {
         use ravel_ipc::PaletteItemKind;
-        use std::os::unix::net::UnixListener;
+
         use std::thread;
 
         let dir = tempfile::tempdir().expect("tempdir");
         let cfg_path = dir.path().join("config.toml");
         let sock_path = dir.path().join("palette.sock");
 
-        let listener = UnixListener::bind(&sock_path).expect("bind mock palette.sock");
+        let listener = crate::bind_mock_socket(&sock_path).expect("bind mock palette.sock");
         let server_thread = thread::spawn(move || {
             for _ in 0..3 {
                 let (stream, _) = listener.accept().expect("accept client");
@@ -4016,7 +4111,7 @@ mod tests {
         let decoded = decode_base64(fake_png_b64).expect("decode_base64");
         assert!(decoded.starts_with(b"\x89PNG\r\n\x1a\n"));
 
-        let listener = std::os::unix::net::UnixListener::bind(&sock_path).expect("bind mock");
+        let listener = crate::bind_mock_socket(&sock_path).expect("bind mock");
         let server_thread = std::thread::spawn(move || {
             let (stream, _) = listener.accept().expect("accept");
             let write_stream = stream.try_clone().expect("clone");
@@ -4236,7 +4331,6 @@ mod tests {
 
     #[test]
     fn rav42_read_tab_and_space_falls_back_to_live_automation_socket_when_raveld_absent() {
-        use std::os::unix::net::UnixListener;
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use std::sync::Arc;
         use std::thread;
@@ -4260,7 +4354,7 @@ mod tests {
 
         let missing_daemon = dir.path().join("missing_raveld.sock");
         let auto_sock = dir.path().join("automation.sock");
-        let listener = UnixListener::bind(&auto_sock).expect("bind mock automation.sock");
+        let listener = crate::bind_mock_socket(&auto_sock).expect("bind mock automation.sock");
         listener.set_nonblocking(true).expect("nonblocking");
         let stop = Arc::new(AtomicBool::new(false));
         let stop_bg = Arc::clone(&stop);
@@ -4514,7 +4608,6 @@ mod tests {
 
     #[test]
     fn rav42_read_propagates_live_shell_denials_and_formats_socket_peer_name() {
-        use std::os::unix::net::UnixListener;
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::Arc;
         use std::thread;
@@ -4557,7 +4650,7 @@ mod tests {
 
         let missing_daemon = dir.path().join("missing_raveld.sock");
         let auto_sock = dir.path().join("automation.sock");
-        let listener = UnixListener::bind(&auto_sock).expect("bind mock automation.sock");
+        let listener = crate::bind_mock_socket(&auto_sock).expect("bind mock automation.sock");
         listener.set_nonblocking(true).expect("nonblocking");
         let stop = Arc::new(AtomicBool::new(false));
         let stop_bg = Arc::clone(&stop);
@@ -4652,7 +4745,6 @@ mod tests {
 
     #[test]
     fn rav42_read_prefers_raveld_when_present_and_errors_clearly_when_neither_running() {
-        use std::os::unix::net::UnixListener;
         use std::thread;
 
         let dir = tempfile::tempdir().expect("tempdir");
@@ -4663,7 +4755,7 @@ mod tests {
         let missing_auto = dir.path().join("missing_automation.sock");
 
         // 1. When raveld IS present, `ravel read --tab 5 --space automation` routes through raveld.
-        let listener = UnixListener::bind(&daemon_sock).expect("bind mock daemon");
+        let listener = crate::bind_mock_socket(&daemon_sock).expect("bind mock daemon");
         let daemon_thread = thread::spawn(move || {
             let (stream, _) = listener.accept().expect("accept");
             let write_stream = stream.try_clone().expect("clone");
@@ -4834,7 +4926,6 @@ mod tests {
 
     #[test]
     fn rav148_crashes_cli_parses_formats_and_gates_automation() {
-        use std::os::unix::net::UnixListener;
         use std::thread;
 
         let parsed = CliArgs::try_parse_from(["ravel", "crashes", "--limit", "5", "--json"])
@@ -4868,7 +4959,7 @@ mod tests {
 
         fs::write(&cfg_path, "[automation]\nenabled = true\n").expect("cfg on");
         let auto_sock = dir.path().join("automation.sock");
-        let listener = UnixListener::bind(&auto_sock).expect("bind");
+        let listener = crate::bind_mock_socket(&auto_sock).expect("bind");
         let handle = thread::spawn(move || {
             for idx in 0..2 {
                 let (stream, _) = listener.accept().expect("accept");

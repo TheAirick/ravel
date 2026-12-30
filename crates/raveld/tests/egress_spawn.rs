@@ -61,7 +61,7 @@ printf '{"ok":true,"url":"https://example.com/","title":"t","markdown":"hp=%s;hp
         .split(';')
         .filter_map(|kv| kv.split_once('='))
         .collect();
-    assert!(fields["hp"].starts_with("http://127.0.0.1:"), "{fields:?}");
+    assert!(fields["hp"].starts_with("http://ravel:") && fields["hp"].contains("@127.0.0.1:"));
     assert_eq!(fields["hp"], fields["hps"]);
     assert_eq!(fields["np"], "unset");
     assert_eq!(fields["np2"], "unset");
@@ -85,8 +85,10 @@ fn top_level_page_refused_by_the_filter_is_reported_as_blocked() {
     let Some(shell) = fake_shell(
         dir.path(),
         r#"port="${http_proxy##*:}"
+credentials="${http_proxy#http://}"
+auth=$(printf '%s' "${credentials%@*}" | base64)
 exec 3<>"/dev/tcp/127.0.0.1/$port"
-printf 'GET http://127.0.0.1:9/ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n' >&3
+printf 'GET http://127.0.0.1:9/ HTTP/1.1\r\nHost: 127.0.0.1\r\nProxy-Authorization: Basic %s\r\n\r\n' "$auth" >&3
 head -c 12 <&3 >/dev/null
 printf '{"ok":true,"url":"http://127.0.0.1:9/","title":"x","markdown":"Ravel blocked this request"}\n'"#,
     ) else {
@@ -107,9 +109,11 @@ fn refused_subresources_are_counted_not_fatal() {
     let Some(shell) = fake_shell(
         dir.path(),
         r#"port="${http_proxy##*:}"
+credentials="${http_proxy#http://}"
+auth=$(printf '%s' "${credentials%@*}" | base64)
 for target in 'CONNECT 192.168.1.1:443' 'GET http://127.0.0.1:11434/api/tags'; do
   exec 3<>"/dev/tcp/127.0.0.1/$port"
-  printf '%s HTTP/1.1\r\nHost: x\r\n\r\n' "$target" >&3
+  printf '%s HTTP/1.1\r\nHost: x\r\nProxy-Authorization: Basic %s\r\n\r\n' "$target" "$auth" >&3
   head -c 12 <&3 >/dev/null
   exec 3<&-
 done
@@ -190,8 +194,10 @@ fn failed_load_refused_by_the_filter_is_still_blocked() {
     let Some(shell) = fake_shell(
         dir.path(),
         r#"port="${http_proxy##*:}"
+credentials="${http_proxy#http://}"
+auth=$(printf '%s' "${credentials%@*}" | base64)
 exec 3<>"/dev/tcp/127.0.0.1/$port"
-printf 'GET http://127.0.0.1:9/ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n' >&3
+printf 'GET http://127.0.0.1:9/ HTTP/1.1\r\nHost: 127.0.0.1\r\nProxy-Authorization: Basic %s\r\n\r\n' "$auth" >&3
 head -c 12 <&3 >/dev/null
 printf '{"ok":false,"status":"error","reason":"http_error","error":"The server answered HTTP 403","url":"http://127.0.0.1:9/","http_status":403}\n'; exit 1"#,
     ) else {

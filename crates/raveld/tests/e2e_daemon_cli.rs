@@ -241,6 +241,11 @@ fn kill_switch_process_binds_no_socket() {
     let dir = tempfile::tempdir().expect("tempdir");
     let runtime_dir = dir.path().join("runtime");
     fs::create_dir(&runtime_dir).expect("mkdir runtime");
+    fs::set_permissions(
+        &runtime_dir,
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
     let config_path = dir.path().join("config.toml");
 
     let output = Command::new(raveld_bin())
@@ -264,6 +269,11 @@ fn timeout_kills_stuck_shell_process_group_cleanly() {
     let dir = tempfile::tempdir().expect("tempdir");
     let runtime_dir = dir.path().join("runtime");
     fs::create_dir(&runtime_dir).expect("mkdir runtime");
+    fs::set_permissions(
+        &runtime_dir,
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
     let config_path = dir.path().join("config.toml");
     fs::write(&config_path, "[automation]\nenabled = true\n").expect("write config");
 
@@ -422,6 +432,11 @@ fn sigterm_mid_request_terminates_inflight_shell_and_ladybird_helpers() {
     let dir = tempfile::tempdir().expect("tempdir");
     let runtime_dir = dir.path().join("runtime");
     fs::create_dir(&runtime_dir).expect("mkdir runtime");
+    fs::set_permissions(
+        &runtime_dir,
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
     let config_path = dir.path().join("config.toml");
     fs::write(&config_path, "[automation]\nenabled = true\n").expect("write config");
 
@@ -536,6 +551,11 @@ fn real_ladybird_e2e_daemon_and_cli_with_sigterm_cleanup() {
     let dir = tempfile::tempdir().expect("tempdir");
     let runtime_dir = dir.path().join("runtime");
     fs::create_dir(&runtime_dir).expect("mkdir runtime");
+    fs::set_permissions(
+        &runtime_dir,
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
     let config_path = dir.path().join("config.toml");
     fs::write(
         &config_path,
@@ -692,30 +712,13 @@ fn real_ladybird_e2e_daemon_and_cli_with_sigterm_cleanup() {
         "expected Search textbox in {elements:?}"
     );
 
-    // 6. Direct data: URL snapshot human-readable formatting
-    let data_snap_out = run_ravel(
-        &ravel,
-        &runtime_dir,
-        &config_path,
-        &[
-            "snapshot",
-            "data:text/html,<title>Snap</title><button>Launch</button><a%20href=\"https://example.com\">Docs</a><input%20placeholder=\"Search\">",
-        ],
-    );
-    assert!(data_snap_out.status.success());
-    let snap_text = String::from_utf8_lossy(&data_snap_out.stdout);
-    assert!(
-        snap_text.contains("@e1 [button] \"Launch\""),
-        "got: {snap_text}"
-    );
-    assert!(
-        snap_text.contains("@e2 [link] \"Docs\" (https://example.com/)"),
-        "got: {snap_text}"
-    );
-    assert!(
-        snap_text.contains("@e3 [textbox] \"Search\""),
-        "got: {snap_text}"
-    );
+    // Closed schemes are rejected before starting a renderer.
+    for url in ["data:text/html,private", "file:///etc/hosts"] {
+        for verb in ["snapshot", "open"] {
+            let response = run_ravel(&ravel, &runtime_dir, &config_path, &[verb, url]);
+            assert!(!response.status.success(), "{verb} accepted {url}");
+        }
+    }
 
     // 7. ravel close tab_1
     let close_out = run_ravel(&ravel, &runtime_dir, &config_path, &["close", "tab_1"]);
