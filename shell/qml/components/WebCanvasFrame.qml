@@ -1656,8 +1656,8 @@ Item {
 
                 x: paneGeom ? paneGeom.x : 0
                 y: paneGeom ? paneGeom.y : 0
-                width: paneGeom ? paneGeom.width : Math.max(2, viewStack.width)
-                height: paneGeom ? paneGeom.height : viewStack.height
+                width: paneGeom ? paneGeom.width : (slotMaterialized ? Math.max(2, viewStack.width) : 0)
+                height: paneGeom ? paneGeom.height : (slotMaterialized ? viewStack.height : 0)
                 visible: paneVisible
                 z: pageBody && pageBody.pageRaised ? 10 : 0
 
