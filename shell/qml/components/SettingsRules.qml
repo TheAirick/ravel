@@ -56,7 +56,7 @@ Column {
         onTriggered: RulesManager.refreshTabCounts()
     }
 
-    Component.onCompleted: RulesManager.refreshTabCounts()
+    Component.onCompleted: { RulesManager.refreshTabCounts(); refreshReviews() }
 
     Connections {
         target: RulesManager
@@ -81,6 +81,74 @@ Column {
         visible: RulesManager.enabled && !RulesManager.readsUserFiles
         variant: "info"
         text: qsTr("This window has no profile (a temporary or test session), so it doesn't read your rules file.")
+    }
+
+    property var localChanges: []
+    function refreshReviews() {
+        localChanges = RavelConfig.localReviews()
+    }
+    onVisibleChanged: if (visible) refreshReviews()
+    Connections {
+        target: RavelConfig
+        function onConfigChanged() { rulesRoot.refreshReviews() }
+    }
+
+    SettingsCard {
+        visible: rulesRoot.localChanges.length > 0
+        groupTitle: qsTr("Review local changes")
+        Repeater {
+            model: rulesRoot.localChanges
+            RowLayout {
+                required property var modelData
+                width: parent.width
+                Text {
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: modelData.text
+                    wrapMode: Text.WrapAnywhere
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontBody
+                    color: Theme.textPrimary
+                }
+                RulesButton {
+                    label: modelData.notice ? qsTr("Dismiss") : qsTr("Approve")
+                    onClicked: {
+                        if (RavelConfig.approveLocalChange(modelData.token)) {
+                            ContextActionsManager.reload()
+                            BoostsManager.reload()
+                            Chrome.reload()
+                            RulesManager.reloadNow()
+                        }
+                        rulesRoot.refreshReviews()
+                    }
+                }
+            }
+        }
+    }
+
+    SettingsCard {
+        groupTitle: qsTr("Approved commands")
+        visible: RulesManager.approvals.length > 0
+        Repeater {
+            model: RulesManager.approvals
+            RowLayout {
+                required property var modelData
+                width: parent.width
+                Text {
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: [modelData.program, modelData.event, modelData.file].join(" · ")
+                    wrapMode: Text.WrapAnywhere
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontBody
+                    color: Theme.textPrimary
+                }
+                RulesButton {
+                    label: qsTr("Revoke")
+                    onClicked: RulesManager.revokeApproval(modelData.id)
+                }
+            }
+        }
     }
 
     // ---- Files ----

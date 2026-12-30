@@ -1,3 +1,4 @@
+#include "config/LocalTrustStore.h"
 #include "rules/RulesManager.h"
 
 #include "config/HostEnvironment.h"
@@ -138,6 +139,11 @@ void RulesManager::bind(TabManager* tabManager, RavelConfig* config)
         disconnect(c);
     m_conns.clear();
     m_tabManager = tabManager;
+    if (m_tabManager)
+        m_conns.append(connect(m_tabManager, &TabManager::privateSessionReset, this, [this] {
+            m_cache.clear();
+            refreshTabCounts();
+        }));
     m_config = config;
     if (m_config) {
         m_lastEnabled = m_config->rulesEnabled();
@@ -295,32 +301,12 @@ namespace {
 // and what was opened must be a regular file; the path may have changed since collectSources().
 bool readRulesFile(QString const& path, QByteArray& bytes, QString& error)
 {
-    QByteArray const native = QFile::encodeName(path);
-    int const fd = ::open(native.constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-    if (fd < 0) {
-        error = errno == ENOENT || errno == ENOTDIR ? QStringLiteral("this isn't a regular file")
-                                                    : QStringLiteral("Ravel isn't allowed to read this file");
+    auto const file = LocalTrustStore::read(path, Rules::kMaxFileBytes, QFileInfo(path).absolutePath());
+    if (file.status != ReadFileStatus::Ok) {
+        error = file.error;
         return false;
     }
-    struct stat st {};
-    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
-        ::close(fd);
-        error = QStringLiteral("this isn't a regular file");
-        return false;
-    }
-    qsizetype const want = Rules::kMaxFileBytes + 1;
-    bytes.resize(want);
-    qsizetype got = 0;
-    while (got < want) {
-        ssize_t const n = ::read(fd, bytes.data() + got, static_cast<size_t>(want - got));
-        if (n < 0 && errno == EINTR)
-            continue;
-        if (n <= 0)
-            break;
-        got += n;
-    }
-    ::close(fd);
-    bytes.resize(got);
+    bytes = file.rawBytes;
     return true;
 }
 
@@ -421,8 +407,21 @@ void RulesManager::applyParse(QVector<Source> const& sources, ParseOutput out, Q
                 state.loadedAt = now;
             }
         }
-        if (m_fileResults.at(i).ok)
-            m_lastGood[src.path] = LastGood { m_fileResults.at(i), now };
+        auto const& parsed = m_fileResults.at(i);
+        if (parsed.ok) {
+            m_lastGood[src.path] = LastGood { parsed, now };
+            bool rewrite = false;
+            bool download = false;
+            for (auto const& rule : parsed.rules) {
+                rewrite |= !rule.rewrite.isEmpty();
+                download |= !rule.downloadTo.isEmpty();
+            }
+            auto const hash = out.digests.value(src.path).toHex();
+            if (rewrite)
+                LocalTrustStore::check("rules_nav", "rewrite", src.path, hash, tr("Review link rewrites in %1").arg(src.path));
+            if (download)
+                LocalTrustStore::check("rules_nav", "download_to", src.path, hash, tr("Review download locations in %1").arg(src.path));
+        }
     }
     // A deleted file has no rules (and no last good copy).
     for (auto it = m_lastGood.begin(); it != m_lastGood.end();) {
@@ -704,8 +703,11 @@ void RulesManager::rebuildRows()
             Rules::RunGateInput in;
             in.automationEnabled = automationOn;
             in.allowRun = allowRun;
-            in.fileSafe = !m_unsafeRunFiles.contains(r.file);
-            in.approved = approvals.isApproved(Rules::RuleApprovals::commandId(r));
+            in.fileSafe = !m_unsafeRunFiles.contains(r.file) && Rules::RuleApprovals::fileIsSafeForRun(pathFor(r.file));
+            in.spaceTrustOff = m_config && m_tabManager && m_config->spaceAutomationTrust(m_tabManager->activeWorkspaceId()) == "off";
+            auto bound = r;
+            bound.file = pathFor(r.file);
+            in.approved = approvals.isApproved(Rules::RuleApprovals::commandId(bound));
             row.insert(QStringLiteral("runGate"), Rules::RuleApprovals::gateToString(Rules::RuleApprovals::gate(in)));
             runHint = Rules::RuleApprovals::gateHint(Rules::RuleApprovals::gate(in));
         }
@@ -778,7 +780,8 @@ int RulesManager::sleepRuleIndexForEntry(TabEntry const& tab)
     QString const nurl = Rules::normalizeUrl(t.url, &host);
     QString const key = (m_usesUrl ? nurl : host) + QChar(0x1f) + t.folders.join(QChar(0x1e)) + QChar(0x1f) + t.spaceId
         + QChar(0x1f) + t.spaceName + QChar(0x1f) + t.kind;
-    auto it = m_cache.constFind(key);
+    bool const shared = m_tabManager && !m_tabManager->isTabSandboxedSession(tab);
+    auto it = shared ? m_cache.constFind(key) : m_cache.constEnd();
     if (it != m_cache.constEnd())
         return it.value();
     int index = -1;
@@ -791,7 +794,8 @@ int RulesManager::sleepRuleIndexForEntry(TabEntry const& tab)
     }
     if (m_cache.size() >= kMaxCacheEntries)
         m_cache.clear();
-    m_cache.insert(key, index);
+    if (shared)
+        m_cache.insert(key, index);
     return index;
 }
 
@@ -839,6 +843,8 @@ bool RulesManager::updateTabCounts()
     QHash<int, int> counts;
     if (m_tabManager && !m_set.rules.isEmpty()) {
         for (TabEntry const& tab : m_tabManager->tabs()) {
+            if (m_tabManager->isTabSandboxedSession(tab))
+                continue;
             int const index = sleepRuleIndexForEntry(tab);
             if (index >= 0)
                 ++counts[index];
@@ -895,6 +901,30 @@ QVariantList RulesManager::testUrl(QString const& rawUrl) const
     return out;
 }
 
+QVariantList RulesManager::approvals() const
+{
+    Rules::RuleApprovals store;
+    QVariantList rows;
+    if (store.load()) {
+        for (auto const& entry : store.approvals())
+            rows.append(QVariantMap { { "id", entry.id }, { "program", entry.program }, { "file", entry.file }, { "event", entry.event } });
+    }
+    return rows;
+}
+
+bool RulesManager::revokeApproval(QString const& id)
+{
+    Rules::RuleApprovals store;
+    if (!store.load() || !store.isApproved(id))
+        return false;
+    store.revoke(id);
+    if (!store.save() || !store.load() || store.isApproved(id))
+        return false;
+    rebuildRows();
+    emit viewChanged();
+    return true;
+}
+
 bool RulesManager::openInEditor(QString const& rawPath, int line)
 {
     QFileInfo const file(rawPath.isEmpty() ? mainFilePath() : rawPath);
@@ -932,7 +962,7 @@ bool RulesManager::openInEditor(QString const& rawPath, int line)
     }
     if (!argv.isEmpty()) {
         QString const program = argv.takeFirst();
-        return HostEnvironment::startDetached(program, argv);
+        return HostEnvironment::startDetachedExternalApp(program, argv);
     }
     return HostEnvironment::openUrl(QUrl::fromLocalFile(path));
 }
@@ -952,21 +982,8 @@ bool RulesManager::createStarterFile()
     QString const path = mainFilePath();
     if (QFileInfo::exists(path))
         return openInEditor(path, 1);
-    QString const dir = QFileInfo(path).absolutePath();
-    if (!QDir(dir).exists()) {
-        if (!makePrivateFolder(dir))
-            return false;
-        QFile::setPermissions(dir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
-    }
     QByteArray const bytes = starterTemplate().toUtf8();
-    if (bytes.isEmpty())
-        return false;
-    QFile f(path);
-    if (!f.open(QIODevice::WriteOnly | QIODevice::NewOnly))
-        return false; // never overwrite
-    bool const ok = f.write(bytes) == bytes.size();
-    f.close();
-    if (!ok)
+    if (bytes.isEmpty() || !SafeStateFile::write(path, bytes, true))
         return false;
     reloadNow();
     openInEditor(path, 1);

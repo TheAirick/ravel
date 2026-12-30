@@ -1,3 +1,5 @@
+#include "config/LocalTrustStore.h"
+#include "config/StrictPath.h"
 #include "rules/RuleApprovals.h"
 
 #include "config/PrivateFolders.h"
@@ -11,7 +13,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QSaveFile>
+#include <QUrl>
 
 #include <algorithm>
 #include <vector>
@@ -24,23 +26,73 @@
 
 namespace Ravel::Rules {
 
+RewriteChain::RewriteChain(QString const& initial)
+    : m_visited { normalizeUrl(initial) }
+{
+}
+
+bool RewriteChain::accept(QString const& destination)
+{
+    QUrl const url(destination, QUrl::StrictMode);
+    if (m_visited.first().isEmpty() || m_visited.size() > 3 || !url.isValid() || url.host().isEmpty()
+        || (url.scheme() != "http" && url.scheme() != "https") || url.authority().contains('@') || url.port() == 0)
+        return false;
+    auto const normalized = normalizeUrl(destination);
+    if (normalized.isEmpty() || m_visited.contains(normalized))
+        return false;
+    m_visited.append(normalized);
+    return true;
+}
+
+QString canonicalRunFile(QString const& path)
+{
+    if (!path.startsWith('/') || path.contains(QChar::Null))
+        return {};
+    auto const canonical = QFileInfo(path).canonicalFilePath();
+    if (!canonical.startsWith('/') || !QFileInfo(canonical).isFile())
+        return {};
+    for (auto const c : canonical) {
+        if (c.category() == QChar::Other_Control)
+            return {};
+    }
+    return canonical;
+}
+
+static QJsonObject scopeOf(Rule const& rule)
+{
+    QJsonObject scope;
+    auto add = [&](QString const& name, std::optional<QStringList> const& values) {
+        if (values) {
+            auto sorted = *values;
+            sorted.sort();
+            scope.insert(name, QJsonArray::fromStringList(sorted));
+        }
+    };
+    add("host", rule.host);
+    add("url", rule.url);
+    add("folder", rule.folder);
+    add("space", rule.space);
+    add("kind", rule.kind);
+    add("download", rule.download);
+    return scope;
+}
+
 QString RuleApprovals::commandId(QStringList const& argv, QString const& event, QString const& file)
 {
-    QByteArray data("ravel-rule-run-v2");
-    data.append('\0');
-    data.append(file.toUtf8());
-    data.append('\0');
-    data.append(event.toUtf8());
-    for (QString const& arg : argv) {
-        data.append('\0');
-        data.append(arg.toUtf8());
-    }
-    return QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex());
+    Rule rule;
+    rule.file = file;
+    rule.on = event;
+    rule.run = argv;
+    return commandId(rule);
 }
 
 QString RuleApprovals::commandId(Rule const& rule)
 {
-    return commandId(rule.run, rule.on, rule.file);
+    QFileInfo const info(rule.file);
+    auto const canonical = info.canonicalFilePath();
+    QJsonArray data { "ravel-rule-run-v3", canonical.isEmpty() ? info.absoluteFilePath() : canonical,
+        rule.on, QJsonArray::fromStringList(rule.run), scopeOf(rule) };
+    return QString::fromLatin1(LocalTrustStore::digest(QJsonDocument(data).toJson(QJsonDocument::Compact)));
 }
 
 RunGate RuleApprovals::gate(RunGateInput const& in)
@@ -106,8 +158,15 @@ QString RuleApprovals::promptText(Rule const& rule)
         { QStringLiteral("download-finished"), QStringLiteral("when downloads finish") },
     };
     QString const file = QFileInfo(rule.file).fileName();
-    return QStringLiteral("%1 wants to run `%2` %3. Allow?")
-        .arg(file.isEmpty() ? QStringLiteral("rules.toml") : file, rule.run.value(0), when.value(rule.on, QStringLiteral("on its event")));
+    auto const args = QJsonDocument(QJsonArray::fromStringList(rule.run)).toJson(QJsonDocument::Compact);
+    auto const scope = QJsonDocument(scopeOf(rule)).toJson(QJsonDocument::Compact);
+    QString text = QStringLiteral("%1 wants to run %2 %3. Match %4. Allow?")
+        .arg(file, QString::fromUtf8(args), when.value(rule.on, QStringLiteral("on its event")), QString::fromUtf8(scope));
+    for (auto& ch : text) {
+        if (ch.category() == QChar::Other_Control || ch.category() == QChar::Other_Format)
+            ch = QChar::ReplacementCharacter;
+    }
+    return text;
 }
 
 bool RuleApprovals::groupIsPrivate(QByteArray const& userName, unsigned userPrimaryGid, unsigned fileGid, GroupInfo const& group)
@@ -154,7 +213,12 @@ bool RuleApprovals::fileIsSafeForRun(QString const& path)
         return (s.st_mode & S_IWGRP) && !groupIsUsersPrivateGroup(s.st_gid);
     };
     struct stat st {};
-    if (::stat(QFile::encodeName(path).constData(), &st) != 0)
+    int const fd = openStrictRead(path);
+    if (fd < 0)
+        return false;
+    auto const result = ::fstat(fd, &st);
+    ::close(fd);
+    if (result != 0)
         return false;
     if (!S_ISREG(st.st_mode))
         return false;
@@ -172,18 +236,20 @@ bool RuleApprovals::fileIsSafeForRun(QString const& path)
             return false;
         if (writableByOthers(dir) && !(dir.st_mode & S_ISVTX))
             return false;
-        return dir.st_uid == ::getuid() || dir.st_uid == 0;
+        return trustedDirectoryOwner(dir.st_uid);
     };
-    QString const real = QFileInfo(path).canonicalFilePath();
-    return folderIsSafe(path) && (real.isEmpty() || folderIsSafe(real));
+    QString current = QFileInfo(path).absoluteFilePath();
+    while (current != "/") {
+        if (!folderIsSafe(current))
+            return false;
+        current = QFileInfo(current).absolutePath();
+    }
+    return true;
 }
 
 QString RuleApprovals::defaultPath()
 {
-    QString state = qEnvironmentVariable("XDG_STATE_HOME");
-    if (state.isEmpty() || !QDir::isAbsolutePath(state))
-        state = QDir::homePath() + QStringLiteral("/.local/state");
-    return QDir(state).filePath(QStringLiteral("ravel/rule-approvals.json"));
+    return LocalTrustStore::path();
 }
 
 RuleApprovals::RuleApprovals(QString path)
@@ -194,16 +260,22 @@ RuleApprovals::RuleApprovals(QString path)
 bool RuleApprovals::load()
 {
     m_approvals.clear();
-    QFile f(m_path);
-    if (!f.exists())
-        return true;
-    if (!f.open(QIODevice::ReadOnly))
-        return false;
-    QJsonParseError err {};
-    QJsonDocument const doc = QJsonDocument::fromJson(f.read(1024 * 1024), &err);
-    if (err.error != QJsonParseError::NoError || !doc.isObject())
-        return false;
-    for (QJsonValue const& v : doc.object().value(QStringLiteral("approved")).toArray()) {
+    QJsonArray list;
+    if (m_path == defaultPath()) {
+        QJsonObject root;
+        if (!LocalTrustStore::load(root))
+            return false;
+        list = root.value("approved").toObject().value("rules_run").toArray();
+    } else {
+        auto const read = LocalTrustStore::read(m_path, 1024 * 1024, QFileInfo(m_path).absolutePath());
+        if (read.status == ReadFileStatus::NotFound)
+            return true;
+        auto const root = QJsonDocument::fromJson(read.rawBytes).object();
+        if (read.status != ReadFileStatus::Ok || root.value("version").toInt() != 1)
+            return false;
+        list = root.value("approved").toArray();
+    }
+    for (QJsonValue const& v : list) {
         QJsonObject const o = v.toObject();
         RuleApproval a;
         a.id = o.value(QStringLiteral("id")).toString();
@@ -233,14 +305,10 @@ bool RuleApprovals::save() const
     QJsonObject root;
     root.insert(QStringLiteral("version"), 1);
     root.insert(QStringLiteral("approved"), list);
-    if (!makePrivateFolder(QFileInfo(m_path).absolutePath()))
-        return false;
-    QSaveFile f(m_path);
-    if (!f.open(QIODevice::WriteOnly))
-        return false;
-    f.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
-    f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-    return f.commit();
+    if (m_path == defaultPath())
+        return LocalTrustStore::setRules(list);
+    RuleApprovals previous(m_path);
+    return previous.load() && SafeStateFile::write(m_path, QJsonDocument(root).toJson());
 }
 
 bool RuleApprovals::isApproved(QString const& id) const

@@ -7,7 +7,7 @@
 // shown in Settings → Rules, never executed. When hooks ship, the runner asks gate() first and
 // shows the prompt for NeedsApproval.
 //
-// Approvals are stored in $XDG_STATE_HOME/ravel/rule-approvals.json, never in a rules file, so a
+// Approvals are stored in $XDG_STATE_HOME/ravel/trust.json, never in a rules file, so a
 // file dropped into rules.d/ can't pre-approve itself. An approval is the SHA-256 of the exact
 // argv, the event it runs on and the file it is in: change one character, or copy the command
 // into another file, and it must be approved again.
@@ -26,6 +26,18 @@
 namespace Ravel::Rules {
 
 struct Rule;
+
+// One instance per navigation. A rejected step never advances the chain.
+class RewriteChain {
+public:
+    explicit RewriteChain(QString const& initial);
+    bool accept(QString const& destination);
+
+private:
+    QStringList m_visited;
+};
+
+QString canonicalRunFile(QString const& path);
 
 enum class RunGate {
     Ready, // every condition holds (still not executed until hooks ship)
@@ -86,7 +98,7 @@ public:
     // groupIsPrivate() for the user running Ravel, with the group looked up on this system.
     static bool groupIsUsersPrivateGroup(unsigned fileGid);
 
-    static QString defaultPath(); // $XDG_STATE_HOME/ravel/rule-approvals.json
+    static QString defaultPath(); // $XDG_STATE_HOME/ravel/trust.json
 
     explicit RuleApprovals(QString path = defaultPath());
 

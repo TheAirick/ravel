@@ -723,8 +723,17 @@ void testRunApprovals()
     Rules::FileResult const r = Rules::parseFile(text, QStringLiteral("rules.toml"));
     expect(r.ok && r.rules.size() == 1 && r.rules.first().hasRun(), QStringLiteral("run: a run rule parses"));
     Rules::Rule const& rule = r.rules.first();
+    Rules::RewriteChain chain("https://example.org/");
+    expect(!chain.accept("https://example.org:0443/#alias") && !chain.accept("https://user@other.org/") &&
+            chain.accept("https://example.org/1") && chain.accept("https://example.org/2") &&
+            !chain.accept("https://example.org/1") && chain.accept("https://example.org/3") && !chain.accept("https://example.org/4"),
+        QStringLiteral("rewrites reject credentials and cycles and stop after three hops"));
+    auto const path = tmp.filePath("-report");
+    saveInPlace(path, "document");
+    expect(Rules::canonicalRunFile("-report").isEmpty() && Rules::canonicalRunFile(path) == QFileInfo(path).canonicalFilePath(),
+        QStringLiteral("run file placeholder requires an existing absolute path"));
     QString const id = Rules::RuleApprovals::commandId(rule);
-    expect(id.size() == 64 && id == Rules::RuleApprovals::commandId(rule.run, rule.on, rule.file), QStringLiteral("run: the approval id is a SHA-256 of the command"));
+    expect(id.size() == 64 && id != Rules::RuleApprovals::commandId(rule.run, rule.on, rule.file), QStringLiteral("run: the approval id binds the complete match scope"));
     expect(id != Rules::RuleApprovals::commandId({ QStringLiteral("notify-send"), QStringLiteral("Saved!"), QStringLiteral("{file}") }, rule.on, rule.file)
             && id != Rules::RuleApprovals::commandId(rule.run, QStringLiteral("tab-opened"), rule.file),
         QStringLiteral("run: changing the command or its event needs a new approval"));
@@ -748,7 +757,7 @@ void testRunApprovals()
     expect(Rules::RuleApprovals::gate(in) == RunGate::NeedsApproval, QStringLiteral("run: then a one-time approval"));
     in.approved = true;
     expect(Rules::RuleApprovals::gate(in) == RunGate::Ready, QStringLiteral("run: ready only when everything holds"));
-    expect(Rules::RuleApprovals::promptText(rule).contains(QStringLiteral("`notify-send`")), QStringLiteral("run: the prompt names the program"));
+    expect(Rules::RuleApprovals::promptText(rule).contains(QStringLiteral("notify-send")), QStringLiteral("run: the prompt names the program"));
 
     QString const store = tmp.filePath(QStringLiteral("state/ravel/rule-approvals.json"));
     Rules::RuleApprovals a(store);

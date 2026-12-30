@@ -43,6 +43,7 @@ class RulesManager : public QObject {
     QML_ELEMENT
     QML_SINGLETON
 
+    Q_PROPERTY(QVariantList approvals READ approvals NOTIFY viewChanged)
     Q_PROPERTY(int revision READ revision NOTIFY viewChanged)
     Q_PROPERTY(bool readsUserFiles READ readsUserFiles NOTIFY viewChanged)
     Q_PROPERTY(bool enabled READ enabled NOTIFY viewChanged)
@@ -109,6 +110,8 @@ public:
     Q_INVOKABLE QVariantList testUrl(QString const& url) const;
     Q_INVOKABLE bool openInEditor(QString const& path = QString(), int line = 1);
     Q_INVOKABLE bool createStarterFile();
+    QVariantList approvals() const;
+    Q_INVOKABLE bool revokeApproval(QString const& id);
     Q_INVOKABLE void refreshTabCounts();
     Q_INVOKABLE void reloadNow();
 
