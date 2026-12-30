@@ -793,7 +793,17 @@ Window {
                     }
                 }
 
-                Item { Layout.fillWidth: true }
+                Text {
+                    objectName: "pipOrigin"
+                    Layout.fillWidth: true
+                    text: pipWin._hostedWebView ? String(RavelConfig.urlDisplayParts(pipWin._hostedWebView.url).host || "") : ""
+                    textFormat: Text.PlainText
+                    elide: Text.ElideLeft
+                    color: Theme.iconOnMedia
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSmall
+                    horizontalAlignment: Text.AlignHCenter
+                }
 
                 // Compact Auto-PiP toggle pill (dark frosted scrim backing ensures legibility on bright white frames)
                 Rectangle {

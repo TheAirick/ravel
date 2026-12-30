@@ -11,6 +11,9 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
+#include <QGuiApplication>
+#include <QScreen>
+#include <QRegion>
 #include <QScopeGuard>
 #include <QTimer>
 #include <QUrl>
@@ -20,6 +23,7 @@
 #include <chrono>
 #include <cstring>
 #include <fcntl.h>
+#include <limits>
 #include <memory>
 #include <poll.h>
 #include <sys/file.h>
@@ -330,6 +334,25 @@ bool ShellHandoff::parseRequestLine(QByteArray const& line, ParsedRequest& outRe
                 || w < 280 || w > 7680 || h < 158 || h > 4320)
                 return reject(QStringLiteral("rect needs integer x and y from -32768 to 32768, w from 280 to 7680 and h from 158 to 4320"));
             options.rect = QRect(x, y, w, h);
+            // Preserve valid spanning and secondary-monitor placements, including negative origins.
+            QRegion desktop;
+            for (auto const* screen : QGuiApplication::screens())
+                desktop += screen->geometry();
+            if (!desktop.isEmpty() && !QRegion(options.rect).subtracted(desktop).isEmpty()) {
+                qint64 nearest = std::numeric_limits<qint64>::max();
+                for (auto const* screen : QGuiApplication::screens()) {
+                    auto const area = screen->geometry();
+                    int const width = std::min(w, area.width());
+                    int const height = std::min(h, area.height());
+                    int const left = std::clamp(x, area.x(), area.right() - width + 1);
+                    int const top = std::clamp(y, area.y(), area.bottom() - height + 1);
+                    auto const distance = std::abs(qint64(left) - x) + std::abs(qint64(top) - y);
+                    if (distance < nearest) {
+                        nearest = distance;
+                        options.rect = QRect(left, top, width, height);
+                    }
+                }
+            }
         }
         outRequest.action = action;
         outRequest.pip = options;
