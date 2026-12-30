@@ -354,8 +354,8 @@ void testUploadFoldersParity(QTemporaryDir const& dir)
     RavelConfig defCfg(false);
     loadTempConfig(dir, tempFile, QByteArrayLiteral("[automation]\nenabled = false\n"), defCfg);
     expect(defCfg.lastConfigValid()
-            && defCfg.automationUploadFolders() == QStringList({ QStringLiteral("~/Pictures"), QStringLiteral("~/Downloads") }),
-        QStringLiteral("default upload_folders are ~/Pictures and ~/Downloads"));
+            && defCfg.automationUploadFolders() == QStringList({ QStringLiteral("~/Pictures") }),
+        QStringLiteral("default upload_folders contain only ~/Pictures"));
 
     RavelConfig customCfg(false);
     loadTempConfig(dir, tempFile,

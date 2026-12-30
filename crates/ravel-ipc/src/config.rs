@@ -472,7 +472,7 @@ pub fn normalize_automation_domain(raw: &str) -> Result<String, ConfigError> {
 }
 
 /// Default folders agents are allowed to upload files from (`[automation] upload_folders`).
-pub const DEFAULT_AUTOMATION_UPLOAD_FOLDERS: &[&str] = &["~/Pictures", "~/Downloads"];
+pub const DEFAULT_AUTOMATION_UPLOAD_FOLDERS: &[&str] = &["~/Pictures"];
 
 const SYSTEM_UPLOAD_ROOTS: &[&str] = &[
     "etc", "proc", "sys", "dev", "boot", "root", "usr", "bin", "sbin", "lib", "lib64", "var",
@@ -4988,7 +4988,7 @@ mod tests {
         let def = RavelConfig::default();
         assert_eq!(
             def.automation.upload_folders,
-            vec!["~/Pictures".to_owned(), "~/Downloads".to_owned()]
+            vec!["~/Pictures".to_owned()]
         );
 
         let custom = RavelConfig::from_toml_str(

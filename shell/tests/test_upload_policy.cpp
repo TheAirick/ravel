@@ -57,9 +57,9 @@ int main(int argc, char** argv)
     QDir().mkpath(downloads);
     QDir().mkpath(outside);
 
-    QStringList const defaultFolders { QStringLiteral("~/Pictures"), QStringLiteral("~/Downloads") };
+    QStringList const defaultFolders { QStringLiteral("~/Pictures") };
 
-    // 1. Regular files inside ~/Pictures and ~/Downloads succeed.
+    // 1. Regular files inside ~/Pictures succeed, Downloads needs explicit permission.
     QString const okPng = pictures + QStringLiteral("/logo.png");
     QString const okSub = pictures + QStringLiteral("/sub/icon.svg");
     QString const okDl = downloads + QStringLiteral("/report.pdf");
@@ -69,11 +69,14 @@ int main(int argc, char** argv)
 
     {
         UploadValidationResult const r = UploadPolicy::validateFiles(
-            { QStringLiteral("~/Pictures/logo.png"), okSub, okDl }, defaultFolders, home);
-        expect(r.ok && r.files.size() == 3, QStringLiteral("allowed files pass"));
-        expect(r.files.size() == 3 && r.files[0].fileName == QStringLiteral("logo.png") && r.files[0].sizeBytes == 11,
+            { QStringLiteral("~/Pictures/logo.png"), okSub }, defaultFolders, home);
+        expect(r.ok && r.files.size() == 2, QStringLiteral("allowed files pass"));
+        expect(r.files.size() == 2 && r.files[0].fileName == QStringLiteral("logo.png") && r.files[0].sizeBytes == 11,
             QStringLiteral("file metadata matches"));
     }
+
+    expect(!UploadPolicy::validateFiles({ okDl }, defaultFolders, home).ok, QStringLiteral("Downloads requires explicit access"));
+    expect(UploadPolicy::validateFiles({ okDl }, { QStringLiteral("~/Downloads") }, home).ok, QStringLiteral("explicit Downloads works"));
 
     // 2. Path outside allowlist refused — AND non-existent outside path returns identical denial (no existence oracle).
     QString const outsideFile = outside + QStringLiteral("/private.txt");

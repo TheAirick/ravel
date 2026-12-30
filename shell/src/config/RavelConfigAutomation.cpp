@@ -135,7 +135,6 @@ QStringList RavelConfig::defaultAutomationUploadFolders()
 {
     return {
         QStringLiteral("~/Pictures"),
-        QStringLiteral("~/Downloads"),
     };
 }
 
