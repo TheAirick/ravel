@@ -60,7 +60,8 @@ public:
         int timeoutMs = kClientReadTimeoutMs);
 
 private:
-    using PendingClient = UnixSocket::Client;
+    struct PendingClient;
+    void flushClientWrite(PendingClient* client);
 
     void syncListeningToConfig();
     void handleNewConnection();

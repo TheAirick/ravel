@@ -142,7 +142,7 @@ ShellHandoff::~ShellHandoff()
 QString ShellHandoff::defaultSocketPath()
 {
     QString const runtimeDir = qEnvironmentVariable("XDG_RUNTIME_DIR").trimmed();
-    if (runtimeDir.isEmpty() || !runtimeDir.startsWith(QLatin1Char('/')))
+    if (!UnixSocket::privateRuntime(runtimeDir))
         return {};
     return QDir(runtimeDir).filePath(QStringLiteral("ravel/shell-handoff.sock"));
 }
@@ -416,7 +416,7 @@ ShellHandoff::SendStatus ShellHandoff::sendRequest(
     struct stat st {};
     if (!UnixSocket::checkSocketDir(pathUtf8, false, nullptr) || ::lstat(pathUtf8.constData(), &st) != 0)
         return SendStatus::NoRunningInstance;
-    if (!UnixSocket::isOwnedSocket(st)) {
+    if (!UnixSocket::isOwnedSocket(st) || (st.st_mode & 07777) != 0600) {
         if (outError)
             *outError = QStringLiteral("refusing to connect to insecure handoff socket");
         return SendStatus::NoRunningInstance;
@@ -440,6 +440,8 @@ ShellHandoff::SendStatus ShellHandoff::sendRequest(
     if (rc < 0)
         return SendStatus::NoRunningInstance;
 
+    if (!UnixSocket::sameUser(fd))
+        return SendStatus::PeerError;
     if (static_cast<size_t>(payload.size()) > kMaxPayloadBytes) {
         if (outError)
             *outError = QStringLiteral("the link is too long to pass to the Ravel that is already running "
@@ -502,6 +504,13 @@ int ShellHandoff::claimInstanceLock(QString const& socketPath, bool* outHeldByOt
             *outError = QStringLiteral("cannot open instance lock: %1").arg(QString::fromLocal8Bit(std::strerror(errno)));
         return -1;
     }
+    struct stat lock {};
+    if (::fstat(fd, &lock) != 0 || !S_ISREG(lock.st_mode) || lock.st_uid != ::geteuid() || lock.st_nlink != 1) {
+        ::close(fd);
+        if (outError)
+            *outError = QStringLiteral("Unsafe instance lock");
+        return -1;
+    }
     if (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
         int const lockErr = errno;
         ::close(fd);
@@ -546,7 +555,11 @@ ShellHandoff::LaunchOutcome ShellHandoff::handOverOrClaim(QString const& socketP
             // Its socket only appears once its window is up, so the lock says whether one is starting.
             bool heldByOther = false;
             out.lockFd = claimInstanceLock(socketPath, &heldByOther, &out.error);
-            if (out.lockFd >= 0 || !heldByOther) {
+            if (out.lockFd < 0 && !heldByOther) {
+                out.kind = Kind::Rejected;
+                return out;
+            }
+            if (out.lockFd >= 0) {
                 out.kind = Kind::StartHere;
                 return out;
             }

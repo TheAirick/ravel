@@ -23,6 +23,13 @@ using UnixSocket::encodeErrorEnvelope;
 using UnixSocket::encodeOkEnvelope;
 static_assert(PaletteServer::kProtocolVersion == UnixSocket::kProtocolVersion);
 
+struct PaletteServer::PendingClient : UnixSocket::Client {
+    using UnixSocket::Client::Client;
+    ~PendingClient() { delete writer; }
+    QSocketNotifier* writer { nullptr };
+    qsizetype offset { 0 };
+};
+
 PaletteServer::PaletteServer(QObject* parent)
     : QObject(parent)
     , m_listener(std::make_unique<UnixSocket::Listener>())
@@ -36,11 +43,13 @@ PaletteServer::~PaletteServer()
 
 QString PaletteServer::defaultSocketPath()
 {
+#if RAVEL_BUILD_TESTS
     QString const envOverride = qEnvironmentVariable("RAVEL_PALETTE_SOCKET").trimmed();
     if (!envOverride.isEmpty())
         return envOverride;
+#endif
     QString const runtimeDir = qEnvironmentVariable("XDG_RUNTIME_DIR").trimmed();
-    if (runtimeDir.isEmpty() || !runtimeDir.startsWith(QLatin1Char('/')))
+    if (!UnixSocket::privateRuntime(runtimeDir))
         return {};
     return QDir(runtimeDir).filePath(QStringLiteral("ravel/palette.sock"));
 }
@@ -119,6 +128,10 @@ void PaletteServer::handleNewConnection()
 {
     while (auto* client = m_listener->acceptClient(this, m_clients, kClientReadTimeoutMs, &PaletteServer::handleClientReadable)) {
         connect(client->timeoutTimer, &QTimer::timeout, this, [this, client]() {
+            if (client->writer) {
+                destroyClient(client);
+                return;
+            }
             writeResponseAndDestroy(
                 client,
                 encodeErrorEnvelope(0, QStringLiteral("timeout"), QStringLiteral("palette request read timeout")));
@@ -167,7 +180,9 @@ QByteArray PaletteServer::handleRequestLine(QByteArray const& line)
         return encodeErrorEnvelope(0, QStringLiteral("invalid_request"), QStringLiteral("invalid JSON payload"));
 
     QJsonObject const obj = doc.object();
-    qint64 const reqId = static_cast<qint64>(obj.value(QStringLiteral("id")).toDouble(0));
+    qint64 const reqId = obj.value(QStringLiteral("id")).toInteger(-1);
+    if (reqId < 0)
+        return encodeErrorEnvelope(0, QStringLiteral("invalid_request"), QStringLiteral("Invalid request number"));
     int const version = obj.value(QStringLiteral("version")).toInt(-1);
     if (version != kProtocolVersion) {
         return encodeErrorEnvelope(
@@ -274,9 +289,27 @@ void PaletteServer::writeResponseAndDestroy(PendingClient* client, QByteArray co
 {
     if (!client)
         return;
-    if (client->fd >= 0 && !responseJsonLine.isEmpty()) {
-        UnixSocket::PerWaitTimeout timeout { 500 };
-        UnixSocket::writeAll(client->fd, responseJsonLine, timeout);
+    client->notifier->setEnabled(false);
+    client->buffer = responseJsonLine;
+    client->writer = new QSocketNotifier(client->fd, QSocketNotifier::Write, this);
+    connect(client->writer, &QSocketNotifier::activated, this, [this, client] { flushClientWrite(client); });
+    client->timeoutTimer->start(500);
+    flushClientWrite(client);
+}
+
+void PaletteServer::flushClientWrite(PendingClient* client)
+{
+    while (client->offset < client->buffer.size()) {
+        auto const n = ::send(client->fd, client->buffer.constData() + client->offset,
+            static_cast<size_t>(client->buffer.size() - client->offset), MSG_DONTWAIT | MSG_NOSIGNAL);
+        if (n > 0)
+            client->offset += n;
+        else if (n < 0 && errno == EINTR)
+            continue;
+        else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+            return;
+        else
+            break;
     }
     destroyClient(client);
 }

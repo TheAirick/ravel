@@ -34,6 +34,21 @@ inline bool fail(QString* outError, QString const& error)
     return false;
 }
 
+inline bool sameUser(int fd)
+{
+    struct ucred cred {};
+    socklen_t len = sizeof(cred);
+    return ::getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) == 0
+        && len == sizeof(cred) && cred.uid == ::geteuid();
+}
+
+inline bool privateRuntime(QString const& dir)
+{
+    struct stat st {};
+    return dir.startsWith(QLatin1Char('/')) && ::lstat(QFile::encodeName(dir).constData(), &st) == 0
+        && S_ISDIR(st.st_mode) && st.st_uid == ::geteuid() && (st.st_mode & 07777) == 0700;
+}
+
 inline bool makeAddress(QString const& socketPath, sockaddr_un& addr, QString* outError)
 {
     QByteArray const path = QFile::encodeName(socketPath);
@@ -234,6 +249,8 @@ public:
         if (fd < 0)
             return fail(outError, QStringLiteral("failed to create Unix domain socket"));
         auto closeFd = qScopeGuard([fd] { ::close(fd); });
+        if (::fchmod(fd, 0600) != 0)
+            return fail(outError, QStringLiteral("Cannot set private socket permissions"));
         if (::bind(fd, reinterpret_cast<sockaddr const*>(&addr), sizeof(addr)) != 0) {
             int const bindErr = errno;
             if (bindErr == EADDRINUSE && ::lstat(addr.sun_path, &existing) == 0
@@ -292,6 +309,8 @@ public:
                 return nullptr; // Includes EAGAIN when the queue has drained.
             }
             auto closeFd = qScopeGuard([fd] { ::close(fd); });
+            if (!sameUser(fd))
+                continue;
             if (clients.size() >= m_limit) {
                 if (!m_busyReply.isEmpty())
                     sendNow(fd, m_busyReply);
@@ -422,7 +441,7 @@ inline bool sendRawRequest(QString const& service, QString const& socketPath, QB
     struct stat st {};
     if (!checkSocketDir(addr.sun_path, false, nullptr) || ::lstat(addr.sun_path, &st) != 0)
         return fail(outError, QStringLiteral("%1 socket does not exist").arg(service));
-    if (!isOwnedSocket(st))
+    if (!isOwnedSocket(st) || (st.st_mode & 07777) != 0600)
         return fail(outError, QStringLiteral("refusing to connect to insecure %1 socket").arg(service));
 
     int const fd = openSocket();
@@ -436,6 +455,8 @@ inline bool sendRawRequest(QString const& service, QString const& socketPath, QB
             return fail(outError, QStringLiteral("failed to connect to %1 socket").arg(service));
     }
 
+    if (!sameUser(fd))
+        return fail(outError, QStringLiteral("Unexpected socket owner"));
     QByteArray framed = request;
     if (!framed.endsWith('\n'))
         framed.append('\n');

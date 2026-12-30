@@ -10,6 +10,7 @@
 #include <QJsonParseError>
 #include <QSocketNotifier>
 #include <QTimer>
+#include <QScopedValueRollback>
 
 #include <algorithm>
 #include <cerrno>
@@ -78,16 +79,18 @@ int AutomationServer::clientTimeoutMsFor(QString const& cmdType, QJsonObject con
         ? 15000
         : cmdObj.value(QStringLiteral("ms")).toInt(15000);
     int const requestedTimeout = cmdObj.value(QStringLiteral("timeout_ms")).toInt(fallback);
-    return std::clamp(requestedTimeout + 3000, 5000, kMaxOperationTimeoutMs);
+    return std::clamp(requestedTimeout, 2000, kMaxOperationTimeoutMs - 3000) + 3000;
 }
 
 QString AutomationServer::defaultSocketPath()
 {
+#if RAVEL_BUILD_TESTS
     QString const envOverride = qEnvironmentVariable("RAVEL_AUTOMATION_SOCKET").trimmed();
     if (!envOverride.isEmpty())
         return envOverride;
+#endif
     QString const runtimeDir = qEnvironmentVariable("XDG_RUNTIME_DIR").trimmed();
-    if (runtimeDir.isEmpty() || !runtimeDir.startsWith(QLatin1Char('/')))
+    if (!UnixSocket::privateRuntime(runtimeDir))
         return {};
     return QDir(runtimeDir).filePath(QStringLiteral("ravel/automation.sock"));
 }
@@ -207,9 +210,18 @@ void AutomationServer::handleNewConnection()
 
 void AutomationServer::handleClientReadable(PendingClient* client)
 {
-    if (!client || client->fd < 0 || client->inFlight)
+    if (!client || client->fd < 0 || client->writing)
         return;
+    if (client->inFlight) {
+        // This endpoint accepts one request. EOF or another frame cancels its work.
+        char byte;
+        auto const n = ::recv(client->fd, &byte, 1, MSG_DONTWAIT | MSG_PEEK);
+        if (n >= 0 || (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK))
+            destroyClient(client);
+        return;
+    }
 
+    QScopedValueRollback clientScope(automationClient, QPointer<QObject>(client->timeoutTimer));
     switch (UnixSocket::readRequest(*client, kMaxPayloadBytes)) {
     case UnixSocket::ReadResult::Pending:
         return;
@@ -256,7 +268,11 @@ void AutomationServer::dispatchRequestLine(PendingClient* client, QByteArray con
     }
 
     QJsonObject const obj = doc.object();
-    qint64 const reqId = static_cast<qint64>(obj.value(QStringLiteral("id")).toDouble(0));
+    qint64 const reqId = obj.value(QStringLiteral("id")).toInteger(-1);
+    if (reqId < 0) {
+        writeResponseAndDestroy(client, encodeErrorEnvelope(0, QStringLiteral("invalid_request"), QStringLiteral("Invalid request number")));
+        return;
+    }
     int const version = obj.value(QStringLiteral("version")).toInt(-1);
     if (version != kProtocolVersion) {
         writeResponseAndDestroy(
@@ -330,8 +346,6 @@ void AutomationServer::dispatchRequestLine(PendingClient* client, QByteArray con
         }
         client->inFlight = true;
         client->reqId = reqId;
-        if (client->notifier)
-            client->notifier->setEnabled(false);
         if (client->timeoutTimer)
             client->timeoutTimer->start(clientTimeoutMsFor(cmdType, cmdObj));
 
@@ -382,8 +396,6 @@ void AutomationServer::dispatchRequestLine(PendingClient* client, QByteArray con
     if (m_agentBridgeService && isAgentBridgeCmd(cmdType)) {
         client->inFlight = true;
         client->reqId = reqId;
-        if (client->notifier)
-            client->notifier->setEnabled(false);
         if (client->timeoutTimer) {
             client->timeoutTimer->start(clientTimeoutMsFor(cmdType, cmdObj));
         }
@@ -463,8 +475,6 @@ void AutomationServer::dispatchRequestLine(PendingClient* client, QByteArray con
             }
             client->inFlight = true;
             client->reqId = reqId;
-            if (client->notifier)
-                client->notifier->setEnabled(false);
             if (client->timeoutTimer) {
                 client->timeoutTimer->start(clientTimeoutMsFor(QStringLiteral("read"), cmdObj));
             }
@@ -520,8 +530,6 @@ void AutomationServer::dispatchRequestLine(PendingClient* client, QByteArray con
         // Transition client into async in-flight mode with bounded total timeout.
         client->inFlight = true;
         client->reqId = reqId;
-        if (client->notifier)
-            client->notifier->setEnabled(false);
         if (client->timeoutTimer) {
             int const opTimeout = std::clamp(
                 params.timeoutMs + 2000,

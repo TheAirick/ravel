@@ -1,4 +1,5 @@
 #include "engine/HelperLauncherDir.h"
+#include "config/PrivateFolders.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -162,7 +163,7 @@ QString prepareHelperLauncherDir(QString const& realLibexec, QString const& runt
     QDir prefix(real);
     prefix.cdUp();
 
-    if (!QDir().mkpath(base) || !isOwnDir(base) || ::chmod(enc(base).constData(), 0700) != 0)
+    if (!makePrivateFolder(base) || !isOwnDir(base) || ::fchmodat(AT_FDCWD, enc(base).constData(), 0700, AT_SYMLINK_NOFOLLOW) != 0)
         return realLibexec;
     removeDirsOfGoneShells(base);
 

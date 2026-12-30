@@ -14,6 +14,9 @@
 
 namespace Ravel {
 
+// Scoped to dispatch on the GUI thread. A client owns its timer until disconnect.
+inline thread_local QPointer<QObject> automationClient;
+
 namespace UnixSocket {
 class Listener;
 }
