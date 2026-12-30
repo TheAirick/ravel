@@ -1,3 +1,8 @@
+#include "config/RavelConfig.h"
+#include "model/TabManager.h"
+#include "media/MprisService.h"
+#include "media/MediaSeconds.h"
+#include <limits>
 #include "media/MediaController.h"
 #include "media/MediaProbeScript.h"
 
@@ -287,6 +292,39 @@ int main(int argc, char* argv[])
     auto const valid = png(512);
     check(normalized(valid) == valid && normalized(png(513)).isEmpty()
             && normalized(valid + QString(350000, QLatin1Char('A'))).isEmpty(), "PNG artwork dimensions and byte cap");
+
+    {
+        Ravel::RavelConfig config(false);
+        Ravel::TabManager tabs;
+        tabs.setConfigForTesting(&config);
+        int const id = tabs.createTab(QStringLiteral("https://media.test/song"));
+        Ravel::MediaController media;
+        media.setConfigForTesting(&config);
+        media.setTabManager(&tabs);
+        Ravel::MprisService service;
+        service.setConfigForTesting(&config);
+        service.setMediaController(&media);
+        QString const label = QStringLiteral("track\nartist\t") + QString(500, 'x');
+        QVariantMap state {
+            { "title", label }, { "artist", label }, { "canSeek", false }, { "isPlaying", true },
+            { "playedMs", Ravel::MediaController::kMinPlayedMs }, { "durationSec", 1e100 }, { "positionSec", 1e100 }
+        };
+        media.setMediaStateForTesting(id, state);
+        auto const meta = service.metadata();
+        constexpr qlonglong year = 31'536'000'000'000LL;
+        check(meta.value("mpris:length").toLongLong() == year && service.positionMicroseconds() == year
+                && !Ravel::boundedMediaSeconds(std::numeric_limits<double>::infinity())
+                && !Ravel::boundedMediaSeconds(std::numeric_limits<double>::quiet_NaN()), "MPRIS bounded times");
+        auto const title = meta.value("xesam:title").toString();
+        check(!title.isEmpty() && title.size() <= 256 && title == title.simplified()
+                && meta.value("xesam:artist").toStringList() == QStringList { title }, "MPRIS single-line metadata");
+        state["positionSec"] = 10.0;
+        media.setMediaStateForTesting(id, state);
+        service.handleSeek(1000000);
+        check(!service.canSeek() && service.positionMicroseconds() == 10000000, "MPRIS ignores unsupported Seek");
+        service.handleSetPosition(service.currentTrackIdPath(), 5000000);
+        check(service.positionMicroseconds() == 10000000, "MPRIS ignores unsupported SetPosition");
+    }
 
     test_playing_light_dom_video_skips_star_walk();
     test_playing_light_dom_audio_skips_star_walk();

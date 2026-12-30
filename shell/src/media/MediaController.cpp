@@ -1,3 +1,5 @@
+#include "media/MediaSeconds.h"
+#include <QCoreApplication>
 #include "media/MediaController.h"
 #include "media/MediaProbeScript.h"
 
@@ -916,6 +918,8 @@ MediaController::MediaController(QObject* parent)
 
 MediaController::~MediaController()
 {
+    if (QCoreApplication::closingDown())
+        return;
     m_pollTimer.stop();
     m_wakeTimer.stop();
     m_holdTimer.stop();
@@ -1880,8 +1884,8 @@ void MediaController::applyProbeResult(int tabId, QString const& jsonStr, quint6
     bool const tabMuted = tab && (tab->isMuted || (tab->webView && tab->webView->isMuted()));
     it->isMuted = jsMuted || tabMuted;
     it->volume = std::clamp(obj.value(QStringLiteral("volume")).toDouble(1.0), 0.0, 1.0);
-    it->positionSec = std::max(0.0, obj.value(QStringLiteral("positionSec")).toDouble(0.0));
-    it->durationSec = std::max(0.0, obj.value(QStringLiteral("durationSec")).toDouble(0.0));
+    it->positionSec = boundedMediaSeconds(obj.value(QStringLiteral("positionSec")).toDouble(0.0));
+    it->durationSec = boundedMediaSeconds(obj.value(QStringLiteral("durationSec")).toDouble(0.0));
     it->isLiveStream = obj.value(QStringLiteral("isLiveStream")).toBool(false);
     it->hasVideo = obj.value(QStringLiteral("hasVideo")).toBool(false);
     it->canSeek = obj.value(QStringLiteral("canSeek")).toBool(false);
@@ -1954,6 +1958,7 @@ void MediaController::applyProbeResult(int tabId, QString const& jsonStr, quint6
     if (m_pipActive && m_pipTabId == tabId)
         emit pipStateChanged();
 
+    tab = m_tabManager ? m_tabManager->tabById(tabId) : nullptr;
     // Deferred Auto-PiP confirm on first switch away (RAV-30):
     // Verify tab is STILL away, loaded, not muted, not suppressed, not split-visible, and Auto-PiP is enabled.
     if (m_pendingAutoPipTabId == tabId) {
@@ -3482,7 +3487,7 @@ void MediaController::seekToTab(int tabId, double positionSec)
     auto& st = m_tabStates[tabId];
     if (st.isLiveStream || tabSleep(tabId) == TabSleep::Unloaded)
         return;
-    double target = std::max(0.0, positionSec);
+    double target = boundedMediaSeconds(positionSec);
     if (st.durationSec > 0.0)
         target = std::min(target, st.durationSec);
     st.positionSec = target;

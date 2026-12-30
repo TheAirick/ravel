@@ -1,3 +1,4 @@
+#include "media/MediaSeconds.h"
 #include "media/MprisService.h"
 
 #include "config/RavelConfig.h"
@@ -17,6 +18,27 @@
 #include <cmath>
 
 namespace Ravel {
+
+namespace {
+
+qlonglong microseconds(double seconds)
+{
+    return std::llround(boundedMediaSeconds(seconds) * 1'000'000.0);
+}
+
+QString singleLine(QString const& value)
+{
+    QString text = value.left(256);
+    for (auto& ch : text) {
+        if (ch.category() == QChar::Other_Control || ch.isSpace())
+            ch = QLatin1Char(' ');
+    }
+    if (!text.isEmpty() && text.back().isHighSurrogate())
+        text.chop(1);
+    return text.simplified();
+}
+
+}
 
 #if defined(RAVEL_HAS_QT_DBUS)
 
@@ -273,7 +295,7 @@ void MprisService::connectMediaSignals()
     m_mediaConns.append(connect(m_media, &MediaController::mprisSeeked, this, [this](double posSec) {
         if (!exposesMedia())
             return;
-        qlonglong const posUs = std::max<qlonglong>(0, static_cast<qlonglong>(std::llround(posSec * 1000000.0)));
+        qlonglong const posUs = microseconds(posSec);
         emit seekedSignal(posUs);
     }));
 }
@@ -331,14 +353,14 @@ QVariantMap MprisService::metadata() const
 
     MediaController::ItemView const v = view();
     if (!v.title.isEmpty())
-        map.insert(QStringLiteral("xesam:title"), v.title);
+        map.insert(QStringLiteral("xesam:title"), singleLine(v.title));
     if (!v.artist.isEmpty())
-        map.insert(QStringLiteral("xesam:artist"), QStringList { v.artist });
+        map.insert(QStringLiteral("xesam:artist"), QStringList { singleLine(v.artist) });
     // ItemView excludes private tabs and carries only validated, inline PNGs.
     if (v.artworkUrl.startsWith(QStringLiteral("data:image/png;base64,")))
         map.insert(QStringLiteral("mpris:artUrl"), v.artworkUrl);
     if (!v.isLiveStream && v.durationSec > 0.0) {
-        qlonglong const lenUs = static_cast<qlonglong>(std::llround(v.durationSec * 1000000.0));
+        qlonglong const lenUs = microseconds(v.durationSec);
         map.insert(QStringLiteral("mpris:length"), lenUs);
     }
     return map;
@@ -356,7 +378,7 @@ qlonglong MprisService::positionMicroseconds() const
 {
     if (!exposesMedia())
         return 0;
-    return std::max<qlonglong>(0, static_cast<qlonglong>(std::llround(view().positionSec * 1000000.0)));
+    return microseconds(view().positionSec);
 }
 
 bool MprisService::canGoNext() const
@@ -432,13 +454,13 @@ void MprisService::handlePrevious()
 
 void MprisService::handleSeek(qlonglong offsetUs)
 {
-    if (exposesMedia())
+    if (canSeek())
         m_media->seekByTab(controlledTabId(), static_cast<double>(offsetUs) / 1000000.0);
 }
 
 void MprisService::handleSetPosition(QString const& trackIdPath, qlonglong positionUs)
 {
-    if (!exposesMedia())
+    if (!canSeek())
         return;
     if (trackIdPath != currentTrackIdPath())
         return;
