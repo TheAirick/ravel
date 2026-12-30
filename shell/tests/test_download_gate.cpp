@@ -956,6 +956,8 @@ void test_guard_explicit_private_agent()
     // Private: remembered in memory only, apart from the normal answer.
     auto priv = fx.view(21, 2, kPage);
     priv->setPrivate(true);
+    priv->setProperty("workspaceId", QStringLiteral("one"));
+    tabs.setProperty("activeWorkspaceId", QStringLiteral("one"));
     fx.engine.download(guard, 21, dl(10), true);
     fx.engine.download(guard, 21, dl(11), true);
     guard->answerPrompt(priv.get(), true);
@@ -963,6 +965,20 @@ void test_guard_explicit_private_agent()
             && guard->sitePermission(QStringLiteral("https://files.example.com"), false) == QStringLiteral("ask"),
         "guard: a private window's Allow stays in that private session");
     check(fx.fetched.size() == 1 && fx.fetched.first().isPrivate, "guard: and its file is fetched again in the private session");
+
+    tabs.setProperty("activeWorkspaceId", QStringLiteral("two"));
+    auto other = fx.view(23, 3, kPage);
+    other->setPrivate(true);
+    other->setProperty("workspaceId", QStringLiteral("two"));
+    fx.engine.download(guard, 23, dl(12), true);
+    check(!fx.engine.download(guard, 23, dl(13), true) && guard->promptPending(other.get())
+            && guard->sitePermission(QStringLiteral("https://files.example.com"), true) == QStringLiteral("ask"),
+        "guard: the same site in another private Space must ask again");
+    tabs.setProperty("activeWorkspaceId", QStringLiteral("one"));
+    emit tabs.privateSessionReset();
+    check(guard->sitePermission(QStringLiteral("https://files.example.com"), true) == QStringLiteral("ask")
+            && !guard->promptPending(other.get()),
+        "guard: clearing private data revokes the grant and closes outstanding prompts");
 
     // Agent tab.
     tabs.agentTabs.insert(9);

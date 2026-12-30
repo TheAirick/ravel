@@ -360,9 +360,16 @@ void DownloadGuard::onTabClosed(int tabId)
 
 void DownloadGuard::onPrivateSessionReset()
 {
-    if (m_privatePermissions.isEmpty())
-        return;
+    // Drop unanswered requests too. A late click must never grant access or
+    // restart a held download after the private session has ended.
+    for (int const key : m_gate.viewKeys()) {
+        if (!m_gate.viewIsPrivate(key))
+            continue;
+        m_gate.noteUserNavigation(key, now());
+        m_notices.remove(key);
+    }
     m_privatePermissions.clear();
+    bumpPrompts();
     ++m_permissionsRevision;
     emit sitePermissionsChanged();
 }
