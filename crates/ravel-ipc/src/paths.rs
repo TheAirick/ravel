@@ -355,7 +355,7 @@ pub fn verify_socket_file(socket_path: &Path) -> Result<(), PathError> {
             ),
         });
     }
-    let mode = meta.mode() & 0o777;
+    let mode = meta.mode() & 0o7777;
     if mode != SOCKET_FILE_MODE {
         return Err(PathError::InsecureSocketPath {
             path: socket_path.to_path_buf(),
@@ -391,6 +391,19 @@ mod tests {
         let path = resolve_socket_path_from(Some(OsStr::new("/run/user/1000")))
             .expect("should resolve socket path");
         assert_eq!(path, PathBuf::from("/run/user/1000/ravel/socket"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_special_socket_mode_bits() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).expect("private dir");
+        let path = dir.path().join("socket");
+        let _listener = std::os::unix::net::UnixListener::bind(&path).expect("bind");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o1600)).expect("chmod");
+        assert!(verify_socket_file(&path).is_err());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("chmod");
+        verify_socket_file(&path).expect("private socket");
     }
 
     #[test]

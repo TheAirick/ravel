@@ -1367,8 +1367,14 @@ impl RavelConfig {
 
         match policy {
             Some(space_cfg) => {
-                let trust = space_cfg.trust.unwrap_or(self.automation.default_trust);
                 let configured_logins = space_cfg.logins.unwrap_or_default();
+                let trust = space_cfg.trust.unwrap_or(
+                    if !is_automation_space && configured_logins == AutomationLogins::Sandboxed {
+                        AutomationTrust::Off
+                    } else {
+                        self.automation.default_trust
+                    },
+                );
                 // RAV-130: the Automation Space has logins of its own unless the person shares theirs.
                 let logins = if is_automation_space
                     && configured_logins == AutomationLogins::Shared
@@ -3934,6 +3940,29 @@ mod tests {
             RavelConfig::from_toml_str("[automation.spaces.work]\nlogins = \"own\"\n").is_err(),
             "other Spaces can't keep their own logins yet"
         );
+    }
+
+    #[test]
+    fn sandboxed_personal_spaces_do_not_inherit_automation_trust() {
+        let cfg = RavelConfig::from_toml_str(
+            r#"
+            [automation]
+            enabled = true
+            default_trust = "full-control"
+            [automation.spaces.personal]
+            logins = "sandboxed"
+            [automation.spaces.automation]
+            logins = "sandboxed"
+            [automation.spaces.explicit]
+            logins = "sandboxed"
+            trust = "read-only"
+            "#,
+        )
+        .expect("parse config");
+        let trust = |id| cfg.effective_space_automation(id).trust;
+        assert_eq!(trust("personal"), AutomationTrust::Off);
+        assert_eq!(trust("automation"), AutomationTrust::FullControl);
+        assert_eq!(trust("explicit"), AutomationTrust::ReadOnly);
     }
 
     #[test]

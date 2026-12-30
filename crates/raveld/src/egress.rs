@@ -682,6 +682,14 @@ fn parse_target(request_line: &str) -> Option<Target> {
     })
 }
 
+fn forward_host_header(host: &str, port: u16) -> String {
+    if port == 80 {
+        format!("Host: {host}")
+    } else {
+        format!("Host: {host}:{port}")
+    }
+}
+
 fn handle_client(mut client: TcpStream, policy: &EgressPolicy, shared: &Arc<Shared>) {
     if shared.shutdown.load(Ordering::SeqCst) {
         return;
@@ -879,7 +887,7 @@ fn handle_client(mut client: TcpStream, policy: &EgressPolicy, shared: &Arc<Shar
                 && ws_connection
                 && ws_key
                 && content_length.is_none();
-            headers.push(format!("Host: {host}:{port}"));
+            headers.push(forward_host_header(&host, port));
             if upgrade {
                 headers.push("Connection: Upgrade".into());
                 headers.push("Upgrade: websocket".into());
@@ -1136,6 +1144,15 @@ mod tests {
             hits.load(Ordering::SeqCst),
             0,
             "no socket may reach the private upstream"
+        );
+    }
+
+    #[test]
+    fn forward_host_omits_only_the_default_port() {
+        assert_eq!(forward_host_header("example.com", 80), "Host: example.com");
+        assert_eq!(
+            forward_host_header("example.com", 8080),
+            "Host: example.com:8080"
         );
     }
 
