@@ -368,11 +368,30 @@ void test_webview_screen_metadata_lifecycle()
 
     deferredView->shutdown();
     if (auto const* page = hiddenView->pageViewPtr()) {
+        for (int count : { 2000, 2001 }) {
+            Vector<Web::HTML::SelectItem> items;
+            for (int i = 0; i < count; ++i)
+                items.append(Web::HTML::SelectItemSeparator {});
+            page->on_request_select_dropdown({ 5, 5, 100, 20 }, 12.f, move(items));
+            auto const menu = hiddenView->selectDropdown();
+            check(hiddenView->selectDropdownOpen() && menu.value(QStringLiteral("items")).toList().size() == 2000
+                    && menu.value(QStringLiteral("capped")) == QVariant(count > 2000),
+                count == 2000 ? "exactly 2000 select rows fit without truncation" : "overlong select menus are capped at 2000 rows");
+            hiddenView->dismissSelectDropdown();
+        }
+        Web::HTML::SelectItemOptionGroup group;
+        for (u32 id = 1; id <= 2000; ++id)
+            group.items.append(Web::HTML::SelectItemOption { .id = id });
         Vector<Web::HTML::SelectItem> items;
-        for (int i = 0; i < 2001; ++i)
-            items.append(Web::HTML::SelectItemSeparator {});
+        items.append(move(group));
         page->on_request_select_dropdown({ 5, 5, 100, 20 }, 12.f, move(items));
-        check(!hiddenView->selectDropdownOpen(), "overlong select menus are refused");
+        auto const menu = hiddenView->selectDropdown();
+        auto const rows = menu.value(QStringLiteral("items")).toList();
+        check(hiddenView->selectDropdownOpen() && menu.value(QStringLiteral("capped")).toBool()
+                && rows.size() == 2000 && rows.first().toMap().value(QStringLiteral("type")) == QStringLiteral("group")
+                && rows.last().toMap().value(QStringLiteral("id")).toInt() == 1999,
+            "group headings and options share the 2000-row select limit");
+        hiddenView->dismissSelectDropdown();
         hiddenView->setPipHosted(true);
         bool denied = false;
         page->on_request_paste_confirmation([&](bool allow) { denied = !allow; });

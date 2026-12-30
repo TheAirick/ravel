@@ -193,14 +193,22 @@ QVariantMap select_option_to_variant(Web::HTML::SelectItemOption const& option, 
 
 // The rows of a select's drop-down box for SelectPopup.qml, flat: an option group is a "group"
 // heading row followed by its options (grouped: true).
-QVariantList selectDropdownItemsToVariant(Vector<Web::HTML::SelectItem> const& items)
+struct SelectDropdownRows {
+    QVariantList items;
+    bool capped { false };
+};
+
+SelectDropdownRows selectDropdownItemsToVariant(Vector<Web::HTML::SelectItem> const& items)
 {
     // Bound the work as we flatten. Group headings and options share the same budget.
     constexpr qsizetype maxRows = 2000;
-    QVariantList rows;
+    SelectDropdownRows result;
+    auto& rows = result.items;
     for (auto const& item : items) {
-        if (rows.size() == maxRows)
+        if (rows.size() == maxRows) {
+            result.capped = true;
             break;
+        }
         item.visit(
             [&](Web::HTML::SelectItemOption const& option) {
                 rows.append(select_option_to_variant(option, false));
@@ -211,8 +219,10 @@ QVariantList selectDropdownItemsToVariant(Vector<Web::HTML::SelectItem> const& i
                 heading.insert(QStringLiteral("label"), select_row_text(group.label));
                 rows.append(heading);
                 for (auto const& option : group.items) {
-                    if (rows.size() == maxRows)
+                    if (rows.size() == maxRows) {
+                        result.capped = true;
                         break;
+                    }
                     rows.append(select_option_to_variant(option, true));
                 }
             },
@@ -231,7 +241,7 @@ QVariantList selectDropdownItemsToVariant(Vector<Web::HTML::SelectItem> const& i
                 rows.append(row);
             });
     }
-    return rows;
+    return result;
 }
 
 }
@@ -1324,7 +1334,9 @@ void RavelWebViewItem::ensurePageView()
         request.insert(QStringLiteral("width"), width);
         request.insert(QStringLiteral("height"), anchor.height());
         request.insert(QStringLiteral("fontSize"), std::clamp(item_font_size, 8.f, 48.f));
-        request.insert(QStringLiteral("items"), selectDropdownItemsToVariant(items));
+        auto rows = selectDropdownItemsToVariant(items);
+        request.insert(QStringLiteral("items"), std::move(rows.items));
+        request.insert(QStringLiteral("capped"), rows.capped);
         bool const isDataList = !items.is_empty() && items.first().has<Web::HTML::DataListSuggestion>();
         request.insert(QStringLiteral("kind"), isDataList ? QStringLiteral("datalist") : QStringLiteral("select"));
         return request;
