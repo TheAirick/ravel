@@ -195,8 +195,12 @@ QVariantMap select_option_to_variant(Web::HTML::SelectItemOption const& option, 
 // heading row followed by its options (grouped: true).
 QVariantList selectDropdownItemsToVariant(Vector<Web::HTML::SelectItem> const& items)
 {
+    // Bound the work as we flatten. Group headings and options share the same budget.
+    constexpr qsizetype maxRows = 2000;
     QVariantList rows;
     for (auto const& item : items) {
+        if (rows.size() == maxRows)
+            break;
         item.visit(
             [&](Web::HTML::SelectItemOption const& option) {
                 rows.append(select_option_to_variant(option, false));
@@ -206,8 +210,11 @@ QVariantList selectDropdownItemsToVariant(Vector<Web::HTML::SelectItem> const& i
                 heading.insert(QStringLiteral("type"), QStringLiteral("group"));
                 heading.insert(QStringLiteral("label"), select_row_text(group.label));
                 rows.append(heading);
-                for (auto const& option : group.items)
+                for (auto const& option : group.items) {
+                    if (rows.size() == maxRows)
+                        break;
                     rows.append(select_option_to_variant(option, true));
+                }
             },
             [&](Web::HTML::SelectItemSeparator const&) {
                 QVariantMap separator;
@@ -1299,24 +1306,22 @@ void RavelWebViewItem::ensurePageView()
         // already applied by the engine); QML wants item coordinates.
         double const dpr = view.device_pixel_ratio() > 0.0 ? view.device_pixel_ratio() : 1.0;
         QVariantMap request;
-        if (!safeThis->isVisible() || safeThis->m_pipHosted || items.size() > 2000 || !std::isfinite(item_font_size))
+        if (!safeThis->isVisible() || safeThis->m_pipHosted || !std::isfinite(item_font_size))
             return request;
-        size_t rows = items.size();
-        for (auto const& item : items) {
-            if (item.has<Web::HTML::SelectItemOptionGroup>()) {
-                auto const count = item.get<Web::HTML::SelectItemOptionGroup>().items.size();
-                if (count > 2000 - rows)
-                    return request;
-                rows += count;
-            }
-        }
-        auto const anchor = QRectF(select_rect.x() / dpr, select_rect.y() / dpr,
-            select_rect.width() / dpr, select_rect.height() / dpr).intersected(safeThis->boundingRect());
-        if (anchor.isEmpty())
+        QRectF const field(select_rect.x() / dpr, select_rect.y() / dpr,
+            select_rect.width() / dpr, select_rect.height() / dpr);
+        auto const bounds = safeThis->boundingRect();
+        auto const anchor = field.intersected(bounds);
+        if (field.isEmpty() || anchor.isEmpty())
             return request;
-        request.insert(QStringLiteral("x"), anchor.x());
+        // Preserve the anchor even in a narrow pane. Bound its offscreen
+        // extent by SelectPopup's maximum card width. The popup itself is
+        // independently clamped to the visible view, including its margins.
+        constexpr qreal maximumCardWidth = 480;
+        auto const width = std::min(field.width(), std::max(anchor.width(), maximumCardWidth));
+        request.insert(QStringLiteral("x"), std::max(field.x(), anchor.right() - width));
         request.insert(QStringLiteral("y"), anchor.y());
-        request.insert(QStringLiteral("width"), anchor.width());
+        request.insert(QStringLiteral("width"), width);
         request.insert(QStringLiteral("height"), anchor.height());
         request.insert(QStringLiteral("fontSize"), std::clamp(item_font_size, 8.f, 48.f));
         request.insert(QStringLiteral("items"), selectDropdownItemsToVariant(items));

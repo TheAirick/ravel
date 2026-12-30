@@ -951,7 +951,7 @@ void SelectVerify::runReviewSteps(int tab)
         QVariantList const r = opened ? rows() : QVariantList();
         QString const twoLines = r.value(2).toMap().value(QStringLiteral("label")).toString();
         QString const wide = r.value(3).toMap().value(QStringLiteral("label")).toString();
-        bool const capped = wide.size() == 513 && wide.endsWith(QChar(0x2026)) && wide.startsWith(QStringLiteral("WWWW"));
+        bool const capped = wide.size() == 512 && wide.endsWith(QChar(0x2026)) && wide.startsWith(QStringLiteral("WWWW"));
         double const width = popupRect().width();
 
         // ---- 24. The page adds an option while the list is open: rows refresh, highlight stays ----
@@ -961,8 +961,16 @@ void SelectVerify::runReviewSteps(int tab)
             key(Qt::Key_Down);
         }
         int const highlightBefore = highlighted();
-        run(QStringLiteral("var s=document.getElementById('huge'); var o=document.createElement('option'); o.value='extra'; o.textContent='Extra'; s.appendChild(o)"));
-        bool const refreshed = opened && Harness::pumpUntil([&] { return popupInt("rowCount") == 10001; }, 5000);
+        // The group straddles the cap: its heading and first option fit.
+        run(QStringLiteral("var s=document.getElementById('huge'); var g=document.createElement('optgroup');"
+                           "g.label='More'; g.append(new Option('Extra','extra'),new Option('Beyond','beyond'));"
+                           "s.insertBefore(g,s.options[1998])"));
+        bool const refreshed = opened && Harness::pumpUntil([&] {
+            auto const updated = rows();
+            return popupInt("rowCount") == 2000
+                && updated.value(1998).toMap().value(QStringLiteral("type")).toString() == QStringLiteral("group")
+                && updated.value(1999).toMap().value(QStringLiteral("label")).toString() == QStringLiteral("Extra");
+        }, 5000);
         int const refreshMs = popupInt("lastOpenMs");
         bool const sameRequest = m_view->selectDropdownRequestId() == requestBefore && popupVisible();
         int const highlightAfter = highlighted();
@@ -973,7 +981,8 @@ void SelectVerify::runReviewSteps(int tab)
         bool const closed = opened && waitClosed();
         QString const v = value(QStringLiteral("huge"));
         h.step(QStringLiteral("23.huge-list-and-long-labels-capped"),
-            opened && count == 10000 && twoLines == QStringLiteral("Two lines") && capped && width <= 480.5 && closed && v == QStringLiteral("extra"),
+            opened && count == 2000 && r.value(1999).toMap().value(QStringLiteral("value")).toString() == QStringLiteral("h1999")
+                && twoLines == QStringLiteral("Two lines") && capped && width <= 480.5 && closed && v == QStringLiteral("extra"),
             QStringLiteral("opened=%1 rows=%2 row2=%3 row3Length=%4 capped=%5 width=%6 closed=%7 value=%8 clickToOpenMs=%9")
                 .arg(opened).arg(count).arg(twoLines).arg(wide.size()).arg(capped).arg(width).arg(closed).arg(v).arg(openedAfter));
         h.step(QStringLiteral("23b.huge-list-opens-within-150ms"), opened && openMs <= 150,
