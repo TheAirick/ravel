@@ -96,7 +96,7 @@ Column {
                         font.pixelSize: Theme.fontSmall + 1
                         font.weight: Theme.fontWeightRegular
                         font.hintingPreference: Font.PreferNoHinting
-                        elide: Text.ElideRight
+                        elide: Text.ElideLeft
                     }
 
                     Rectangle {

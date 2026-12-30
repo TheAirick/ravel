@@ -1,3 +1,4 @@
+import "DisplayText.js" as DisplayText
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -48,9 +49,9 @@ Item {
             }
         }
 
-        Keys.onReturnPressed: triggerMove()
-        Keys.onEnterPressed: triggerMove()
-        Keys.onSpacePressed: triggerMove()
+        Keys.onReturnPressed: function(event) { if (!event.isAutoRepeat) triggerMove() }
+        Keys.onEnterPressed: function(event) { if (!event.isAutoRepeat) triggerMove() }
+        Keys.onSpacePressed: function(event) { if (!event.isAutoRepeat) triggerMove() }
 
         Row {
             anchors.centerIn: parent
@@ -351,10 +352,10 @@ Item {
                                 : qsTr("Can't move here")
                         }
                         if (bottomStrip.spaceDropState === "confirm") {
-                            return qsTr("Move to %1").arg(info.name) + " \u00B7 "
+                            return DisplayText.format(qsTr("Move to %1"), info.name) + " \u00B7 "
                                 + (info.isSandboxed ? qsTr("Sandboxed") : qsTr("Shared"))
                         }
-                        return qsTr("Move to %1").arg(info.name)
+                        return DisplayText.format(qsTr("Move to %1"), info.name)
                     }
                     textFormat: Text.PlainText
                     color: bottomStrip.spaceDropState === "confirm" ? Theme.textSecondary : Theme.textPrimary
@@ -802,7 +803,7 @@ Item {
                                 Text {
                                     Layout.fillWidth: true
                                     textFormat: Text.PlainText
-                                    text: String(dlRow.modelData.filename || qsTr("download"))
+                                    text: DisplayText.clean(dlRow.modelData.filename || qsTr("download"))
                                     color: Theme.textPrimary
                                     font.family: Theme.fontFamily
                                     font.pixelSize: Theme.fontSmall + 1
@@ -944,6 +945,10 @@ Item {
         id: workspaceEditorPopup
         objectName: "workspaceEditorPopover"
         property string editingWorkspaceId: ""
+        property string pendingDeleteId: ""
+        onEditingWorkspaceIdChanged: pendingDeleteId = ""
+        onPopupAboutToShow: pendingDeleteId = ""
+        Timer { id: deleteDelay; interval: 500 }
         property color selectedAccent: "#7AA2F7"
         property int _orderRev: 0
 
@@ -1157,9 +1162,9 @@ Item {
                     color: cancelWsMouse.containsMouse ? Theme.fillStrong : Theme.fillMuted
                     border.width: activeFocus ? 2 : 0
                     border.color: Theme.focusRing
-                    Keys.onReturnPressed: workspaceEditorPopup.close()
-                    Keys.onEnterPressed: workspaceEditorPopup.close()
-                    Keys.onSpacePressed: workspaceEditorPopup.close()
+                    Keys.onReturnPressed: function(event) { if (!event.isAutoRepeat) workspaceEditorPopup.close() }
+                    Keys.onEnterPressed: function(event) { if (!event.isAutoRepeat) workspaceEditorPopup.close() }
+                    Keys.onSpacePressed: function(event) { if (!event.isAutoRepeat) workspaceEditorPopup.close() }
 
                     Text {
                         anchors.centerIn: parent
@@ -1190,9 +1195,9 @@ Item {
                     color: workspaceEditorPopup.selectedAccent
                     border.width: activeFocus ? 2 : 0
                     border.color: Theme.focusRing
-                    Keys.onReturnPressed: workspaceEditorPopup.saveWorkspace()
-                    Keys.onEnterPressed: workspaceEditorPopup.saveWorkspace()
-                    Keys.onSpacePressed: workspaceEditorPopup.saveWorkspace()
+                    Keys.onReturnPressed: function(event) { if (!event.isAutoRepeat) workspaceEditorPopup.saveWorkspace() }
+                    Keys.onEnterPressed: function(event) { if (!event.isAutoRepeat) workspaceEditorPopup.saveWorkspace() }
+                    Keys.onSpacePressed: function(event) { if (!event.isAutoRepeat) workspaceEditorPopup.saveWorkspace() }
 
                     Text {
                         anchors.centerIn: parent
@@ -1231,17 +1236,25 @@ Item {
                 function triggerDelete() {
                     if (!canDelete)
                         return
+                    if (!workspaceEditorPopup.pendingDeleteId) {
+                        workspaceEditorPopup.pendingDeleteId = workspaceEditorPopup.editingWorkspaceId
+                        deleteDelay.restart()
+                        return
+                    }
+                    if (deleteDelay.running || workspaceEditorPopup.pendingDeleteId !== workspaceEditorPopup.editingWorkspaceId)
+                        return
+                    workspaceEditorPopup.pendingDeleteId = ""
                     if (bottomStrip.tabManager)
                         bottomStrip.tabManager.requestDeleteWorkspace(workspaceEditorPopup.editingWorkspaceId)
                     workspaceEditorPopup.close()
                 }
-                Keys.onReturnPressed: triggerDelete()
-                Keys.onEnterPressed: triggerDelete()
-                Keys.onSpacePressed: triggerDelete()
+                Keys.onReturnPressed: function(event) { if (!event.isAutoRepeat) triggerDelete() }
+                Keys.onEnterPressed: function(event) { if (!event.isAutoRepeat) triggerDelete() }
+                Keys.onSpacePressed: function(event) { if (!event.isAutoRepeat) triggerDelete() }
 
                 Text {
                     anchors.centerIn: parent
-                    text: qsTr("Delete Space")
+                    text: workspaceEditorPopup.pendingDeleteId ? qsTr("Delete this Space?") : qsTr("Delete Space")
                     color: parent.canDelete ? Theme.danger : Theme.textDisabled
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSmall

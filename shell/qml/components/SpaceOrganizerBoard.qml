@@ -1,3 +1,4 @@
+import "DisplayText.js" as DisplayText
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -175,8 +176,8 @@ FocusScope {
         Accessible.role: Accessible.Button
         Accessible.name: label
         Accessible.onPressAction: clicked()
-        Keys.onReturnPressed: clicked()
-        Keys.onSpacePressed: clicked()
+        Keys.onReturnPressed: function(event) { if (!event.isAutoRepeat) clicked() }
+        Keys.onSpacePressed: function(event) { if (!event.isAutoRepeat) clicked() }
         Row {
             id: contents
             anchors.centerIn: parent
@@ -506,14 +507,14 @@ FocusScope {
                         if (pre.destOwnLogins)
                             return pre.tabCount === 1
                                 ? qsTr("%1 has its own logins for assistants. This tab will reopen signed out of your personal accounts.").arg(pre.destName)
-                                : qsTr("%1 has its own logins for assistants. These %2 tabs will reopen signed out of your personal accounts.").arg(pre.destName).arg(pre.tabCount)
+                                : DisplayText.format(qsTr("%1 has its own logins for assistants. These %2 tabs will reopen signed out of your personal accounts."), pre.destName, pre.tabCount)
                         if (pre.destSandboxed)
                             return pre.tabCount === 1
                                 ? qsTr("This tab will reopen in %1 without your personal logins or cookies. It won’t load until you open it.").arg(pre.destName)
-                                : qsTr("These %1 tabs will reopen in %2 without your personal logins or cookies. Nothing loads until you open them.").arg(pre.tabCount).arg(pre.destName)
+                                : DisplayText.format(qsTr("These %1 tabs will reopen in %2 without your personal logins or cookies. Nothing loads until you open them."), pre.tabCount, pre.destName)
                         return pre.tabCount === 1
                             ? qsTr("This tab will reopen in %1 with your normal logins. Its separate logins stay behind.").arg(pre.destName)
-                            : qsTr("These %1 tabs will reopen in %2 with your normal logins. Their separate logins stay behind.").arg(pre.tabCount).arg(pre.destName)
+                            : DisplayText.format(qsTr("These %1 tabs will reopen in %2 with your normal logins. Their separate logins stay behind."), pre.tabCount, pre.destName)
                     }
                 }
             }

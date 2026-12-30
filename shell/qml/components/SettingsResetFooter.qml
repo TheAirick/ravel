@@ -10,6 +10,10 @@ Item {
     property bool enabledState: true
     property bool confirmReset: false
 
+    Timer { id: resetDelay; interval: 500 }
+    onVisibleChanged: confirmReset = false
+    onCategoryChanged: confirmReset = false
+
     signal resetTriggered()
 
     width: parent ? parent.width : 0
@@ -43,6 +47,8 @@ Item {
             enabled: footer.enabledState
             cursorShape: Qt.PointingHandCursor
             onClicked: {
+                if (resetDelay.running)
+                    return
                 if (footer.confirmReset) {
                     confirmTimer.stop()
                     footer.confirmReset = false
@@ -50,6 +56,7 @@ Item {
                     RavelConfig.resetCategory(footer.category)
                 } else {
                     footer.confirmReset = true
+                    resetDelay.restart()
                     confirmTimer.restart()
                 }
             }

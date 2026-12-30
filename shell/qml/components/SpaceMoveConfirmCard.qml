@@ -1,3 +1,4 @@
+import "DisplayText.js" as DisplayText
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -13,6 +14,7 @@ GlassPopup {
     property string sourceJar: ""
     property string targetJar: ""
     property string sourceSpace: ""
+    property string sourceMembers: ""
     property string pendingId: ""
     property string pendingWorkspaceId: ""
     property var pendingOptions: ({})
@@ -43,6 +45,8 @@ GlassPopup {
         if (!pre.ok)
             return
 
+        sourceSpace = pre.sourceWorkspaceId
+        sourceMembers = pre.memberIds.join(",")
         sourceJar = pre.fromJar
         targetJar = pre.toJar
         pendingKind = String(kind)
@@ -185,7 +189,9 @@ GlassPopup {
         }
         delete opts.confirmBoundary
         var pre = tabManager.checkMoveToWorkspace(kind, id, wsId, opts)
-        if (!pre.ok || pre.fromJar !== sourceJar || pre.toJar !== targetJar
+        if (!pre.ok || pre.sourceWorkspaceId !== sourceSpace || pre.memberIds.join(",") !== sourceMembers
+                || pre.destName !== destName || Boolean(pre.destOwnLogins) !== destOwnLogins
+                || pre.fromJar !== sourceJar || pre.toJar !== targetJar
                 || Math.max(1, Number(pre.tabCount || 1)) !== tabCount) {
             cancelMove()
             return
@@ -217,15 +223,13 @@ GlassPopup {
         if (destSandboxed) {
             if (isFolder) {
                 var fname = folderTitle.length > 0 ? folderTitle : qsTr("this folder")
-                return qsTr("All %n tabs in \u201C%1\u201D will reopen in %2 without your saved logins or cookies. Nothing loads until you open them.", "", tabCount)
-                    .arg(fname).arg(destName)
+                return DisplayText.format(qsTr("All %n tabs in \u201C%1\u201D will reopen in %2 without your saved logins or cookies. Nothing loads until you open them.", "", tabCount), fname, destName)
             }
             return qsTr("This tab will reopen in %1 without your saved logins or cookies. Nothing loads until you open it.").arg(destName)
         }
         if (isFolder) {
             var fname2 = folderTitle.length > 0 ? folderTitle : qsTr("this folder")
-            return qsTr("All %n tabs in \u201C%1\u201D will reopen in %2 using your normal logins. Nothing from the Sandbox comes with them.", "", tabCount)
-                .arg(fname2).arg(destName)
+            return DisplayText.format(qsTr("All %n tabs in \u201C%1\u201D will reopen in %2 using your normal logins. Nothing from the Sandbox comes with them.", "", tabCount), fname2, destName)
         }
         return qsTr("This tab will reopen in %1 using your normal logins. Nothing from the Sandbox comes with it.").arg(destName)
     }
@@ -325,9 +329,9 @@ GlassPopup {
                     border.width: activeFocus ? 1.5 : 1
                     border.color: activeFocus ? Theme.focusRing : Theme.stroke
 
-                    Keys.onReturnPressed: confirmCard.cancelMove()
-                    Keys.onEnterPressed: confirmCard.cancelMove()
-                    Keys.onEscapePressed: confirmCard.cancelMove()
+                    Keys.onReturnPressed: function(event) { if (!event.isAutoRepeat) confirmCard.cancelMove() }
+                    Keys.onEnterPressed: function(event) { if (!event.isAutoRepeat) confirmCard.cancelMove() }
+                    Keys.onEscapePressed: function(event) { if (!event.isAutoRepeat) confirmCard.cancelMove() }
 
                     Text {
                         id: cancelLabel
@@ -363,9 +367,9 @@ GlassPopup {
                     border.width: activeFocus ? 1.5 : 1
                     border.color: activeFocus ? Theme.focusRing : Theme.settingsWarningStroke
 
-                    Keys.onReturnPressed: confirmCard.confirmMove()
-                    Keys.onEnterPressed: confirmCard.confirmMove()
-                    Keys.onEscapePressed: confirmCard.cancelMove()
+                    Keys.onReturnPressed: function(event) { if (!event.isAutoRepeat) confirmCard.confirmMove() }
+                    Keys.onEnterPressed: function(event) { if (!event.isAutoRepeat) confirmCard.confirmMove() }
+                    Keys.onEscapePressed: function(event) { if (!event.isAutoRepeat) confirmCard.cancelMove() }
 
                     Text {
                         id: moveLabel

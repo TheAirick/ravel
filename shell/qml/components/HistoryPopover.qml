@@ -506,7 +506,7 @@ GlassPopup {
                                     font.family: Theme.fontFamily
                                     font.pixelSize: Theme.fontSmall
                                     font.hintingPreference: Font.PreferNoHinting
-                                    elide: Text.ElideRight
+                                    elide: Text.ElideLeft
                                     textFormat: Text.PlainText
                                 }
                             }

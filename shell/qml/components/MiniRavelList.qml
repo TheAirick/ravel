@@ -313,6 +313,7 @@ GlassPopup {
 
                         RowText {
                             text: String(row.modelData.site)
+                            elide: Text.ElideLeft
                             width: Math.min(implicitWidth, icon.parent.width * 0.45)
                         }
                         RowText { text: "\u00B7" }

@@ -1058,7 +1058,7 @@ GlassPopup {
                     font.weight: Theme.fontWeightRegular
                     font.hintingPreference: Font.PreferNoHinting
                     textFormat: Text.PlainText
-                    elide: Text.ElideRight
+                    elide: Text.ElideLeft
                     width: {
                         let space = subtitleRow.width
                         for (let i = 0; i < statusRepeater.count; ++i) {
