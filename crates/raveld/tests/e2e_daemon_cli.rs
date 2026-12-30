@@ -291,7 +291,9 @@ fn timeout_kills_stuck_shell_process_group_cleanly() {
 
     let child = Command::new(raveld_bin())
         .env("XDG_RUNTIME_DIR", &runtime_dir)
-        .env("RAVEL_SHELL_BIN", &mock_shell)
+        // Release builds ignore RAVEL_SHELL_BIN. Always run the timeout fixture.
+        .arg("--shell-bin")
+        .arg(&mock_shell)
         .arg("--config")
         .arg(&config_path)
         .arg("--engine-timeout-secs")
