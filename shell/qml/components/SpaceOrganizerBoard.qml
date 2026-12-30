@@ -354,6 +354,7 @@ FocusScope {
                     required property int tabCount
                     required property bool isActive
                     required property bool isSandboxed
+                    required property bool isAutomation
                     readonly property int position: isActive ? 0 : index + (board.sidebarHidden ? 1 : 0)
                         - (board.current && index > board.current.index ? 1 : 0)
                     active: !isActive || board.sidebarHidden

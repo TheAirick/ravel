@@ -50,7 +50,7 @@ Item {
                 visible: !favSlot.isOverflowChip && status === Image.Ready
                 source: favSlot.favSrc
                 asynchronous: true
-                cache: true
+                cache: false
                 smooth: true
                 sourceSize: Qt.size(32, 32)
                 fillMode: Image.PreserveAspectFit

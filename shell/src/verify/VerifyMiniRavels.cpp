@@ -1550,9 +1550,12 @@ void restartCase(Minis& m)
     QString const home = g.tabs->currentWorkspaceId();
     QString const box = g.tabs->createWorkspace(QStringLiteral("Test Box"), QString(), QColor(QStringLiteral("#F7768E")));
     RavelConfig::instance()->setSpaceLoginsMode(box, QStringLiteral("sandboxed"));
-    m.link(QStringLiteral("a"));
     g.tabs->switchWorkspace(box);
-    m.link(QStringLiteral("secret"));
+    m.link(QStringLiteral("a"));
+    auto const handoff = m.row(QStringLiteral("a"));
+    g.check(!handoff.value("ownLogins").toBool() && handoff.value("workspaceId").toString() == g.tabs->defaultSharedWorkspaceId(),
+        QStringLiteral("9.links-from-other-apps-use-shared-logins"));
+    g.tabs->openMiniRavelLink(g.server.url(QStringLiteral("secret"), QStringLiteral("quiet")), box, true, true);
     bool const boxed = m.row(QStringLiteral("secret")).value(QStringLiteral("ownLogins")).toBool();
     g.tabs->switchWorkspace(home);
     m.linkInRavel(QStringLiteral("own"));

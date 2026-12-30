@@ -49,8 +49,10 @@ Item {
     }
 
     function openLink(url) {
-        var space = tabManager.activeWorkspaceId
-        var privatePage = tabManager.isWorkspaceSandboxed(space)
+        var space = tabManager.defaultSharedWorkspaceId()
+        if (!space)
+            return
+        var privatePage = false
         var open = tabManager.miniRavelWithAddress(url, space, privatePage)
         if (open >= 0) {
             show(open)
@@ -60,7 +62,7 @@ Item {
         if (id >= 0)
             showNew(id)
         else if (id !== -2)
-            primary.openPeek(url, false) // not a web page
+            primary.openPeekForSpace(url, false, space, false) // not a web page
     }
 
     function showNew(id) {

@@ -616,6 +616,8 @@ SettingsPerformanceRows {
                                     visible: tableRow.kind === "tab" || tableRow.kind === "nontab"
                                     Image {
                                         id: rowFav
+                                        objectName: "settingsPerformanceFavicon"
+                                        cache: false
                                         anchors.fill: parent
                                         source: tableRow.kind === "tab" ? String(tableRow.d.favicon || "") : ""
                                         asynchronous: true

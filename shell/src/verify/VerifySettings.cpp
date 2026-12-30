@@ -475,7 +475,7 @@ bool runVerifySettings(VerifyContext& ctx)
                         { QStringLiteral("general"), QStringLiteral("settingsControl_palette_disable_builtin_when_external"), QStringLiteral("palette"), QStringLiteral("disable_builtin_when_external"),
                             false, QStringLiteral("disable_builtin_when_external = false"), QStringLiteral("true"), true },
                         { QStringLiteral("general"), QStringLiteral("settingsControl_palette_enabled"), QStringLiteral("palette"), QStringLiteral("enabled"),
-                            false, QStringLiteral("enabled = false"), QStringLiteral("true"), true },
+                            true, QStringLiteral("enabled = true"), QStringLiteral("false"), false },
                     };
 
                     auto variantMatches = [](QVariant const& actual, QVariant const& expected) -> bool {
@@ -1546,8 +1546,15 @@ bool runVerifySettings(VerifyContext& ctx)
                 // ---- Step 13: Automation Settings AOT reactivity, Per-Space Controls, non-truncated Logins & #automation nav ----
                 if (settingsPage && tabMgr) {
                     config->resetCategory(QStringLiteral("automation"));
-                    config->setAutomationEnabled(true);
+                    config->setAutomationEnabled(false);
                     QMetaObject::invokeMethod(settingsPage, "selectCategory", Q_ARG(QVariant, QStringLiteral("automation")));
+                    bool const canSeparateLogins = pumpUntil([&] {
+                        auto* control = findQuickItem(settingsPage, QStringLiteral("settingsControl_space_logins_default"));
+                        return control && control->isVisible() && control->isEnabled();
+                    }, 1500);
+                    reportStep(QStringLiteral("13a.separate-logins-without-automation"), canSeparateLogins, QString());
+                    config->setAutomationEnabled(true);
+                    pumpMs(50);
                     QQuickItem* autoSpaceToggle = nullptr;
                     QQuickItem* perSpaceTitle = nullptr;
                     QQuickItem* defaultCard = nullptr;
@@ -1579,7 +1586,7 @@ bool runVerifySettings(VerifyContext& ctx)
                         && perSpaceTitle->property("text").toString() == QStringLiteral("Per-Space Controls")
                         && perSpaceTitle->property("textFormat").toInt() == static_cast<int>(Qt::PlainText);
                     bool const noDupAllowToggle = findQuickItem(settingsPage, QStringLiteral("settingsControl_space_allow_auth_default")) == nullptr;
-                    bool const collapsedWhenOff = defaultLoginsRow && !defaultLoginsRow->isVisible()
+                    bool const collapsedWhenOff = defaultLoginsRow && defaultLoginsRow->isVisible() && defaultLoginsSeg && defaultLoginsSeg->isEnabled()
                         && defaultDomainsRow && !defaultDomainsRow->isVisible()
                         && defaultPublicWebRow && !defaultPublicWebRow->isVisible();
                     bool clickReactiveOk = false;
@@ -2629,6 +2636,21 @@ bool runVerifySettings(VerifyContext& ctx)
                         config->setLifecycleEnabled(true);
                         tabMgr->activateTab(freshTab);
                         tabMgr->settingsNavigate(freshTab, QStringLiteral("performance"));
+                        auto const isolated = tabMgr->createWorkspace(QStringLiteral("Performance check"));
+                        config->setSpaceLoginsMode(isolated, QStringLiteral("sandboxed"));
+                        int const privateId = tabMgr->createTabInWorkspace(isolated, QStringLiteral("https://private.invalid/"), false);
+                        bool masked = false;
+                        for (auto const& row : lifecycle->performanceRows()) {
+                            auto const fields = row.toMap();
+                            if (fields.value("tabId").toInt() == privateId)
+                                masked = fields.value("title").toString() == "Private tab" && fields.value("url").toString().isEmpty()
+                                    && fields.value("favicon").toString().isEmpty();
+                        }
+                        if (!masked)
+                            fail18(QStringLiteral("Performance must hide Private tab details in Shared Spaces"));
+                        tabMgr->closeTab(privateId);
+                        tabMgr->deleteWorkspace(isolated);
+                        config->removeSpaceAutomationPolicy(isolated);
                         auto shownNote = [&]() {
                             auto* p = pageForTab(freshTab);
                             auto* note = p ? findQuickItem(p, QStringLiteral("settingsFreezeNote")) : nullptr;

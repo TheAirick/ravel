@@ -1466,7 +1466,7 @@ Item {
 
         EssentialsGrid {
             id: essentialsGrid
-            visible: sidebar.tabManager && sidebar.tabManager.sessionJarForWorkspace(sidebar.tabManager.activeWorkspaceId) === "shared"
+            visible: sidebar.tabManager && !sidebar.tabManager.privateContext
             objectName: "essentialsGrid"
             tabFilter: sidebar.organizerColumn ? sidebar.organizerColumn.filterText : ""
             Layout.fillWidth: true

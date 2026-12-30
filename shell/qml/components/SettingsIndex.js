@@ -828,15 +828,13 @@ function hiddenHint(entry, cfg) {
     }
     if (id.indexOf("space_trust_") === 0
             || id.indexOf("space_public_web_") === 0
-            || id.indexOf("space_logins_") === 0
             || id.indexOf("space_sign_out_") === 0
             || id.indexOf("space_domains_") === 0) {
         if (cfg.automationEnabled === false)
             return "Shown when Allow local scripts & assistants is on"
         var spaceId = id.indexOf("space_public_web_") === 0 ? id.slice(17)
-            : (id.indexOf("space_logins_") === 0 ? id.slice(13)
-                : (id.indexOf("space_domains_") === 0 ? id.slice(14)
-                    : (id.indexOf("space_sign_out_") === 0 ? id.slice(15) : "")))
+            : (id.indexOf("space_domains_") === 0 ? id.slice(14)
+                : (id.indexOf("space_sign_out_") === 0 ? id.slice(15) : ""))
         if (spaceId.length > 0 && cfg.spaceAutomationTrust
                 && String(cfg.spaceAutomationTrust(spaceId) || "off") === "off")
             return "Shown when Space access is on"

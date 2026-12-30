@@ -12,7 +12,7 @@ Item {
     property bool revealed: false
     readonly property bool privateColumn: space.isSandboxed || space.isAutomation
     readonly property bool concealed: privateColumn && !revealed
-        && board.tabManager.sessionJarForWorkspace(board.tabManager.activeWorkspaceId) === "shared"
+        && !board.tabManager.privateContext
     onWorkspaceIdChanged: revealed = false
     onVisibleChanged: if (!visible) revealed = false
     Connections {

@@ -196,6 +196,7 @@ Item {
                 opacity: rowItem.isDimmedAsleep ? 0.45 : 1.0
 
                 Image {
+                    cache: false
                     id: favImg
                     anchors.centerIn: parent
                     width: 15

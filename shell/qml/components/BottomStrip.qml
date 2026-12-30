@@ -88,7 +88,12 @@ Item {
 
     property var tabManager: null
     property Item backdropSourceItem: null
-    property bool hasUntouchedDownloads: DownloadsManager.hasUntouched || DownloadsManager.activeCount > 0
+    readonly property var visibleDownloads: {
+        var items = DownloadsManager.items || []
+        return tabManager && tabManager.privateContext
+            ? items : items.filter(item => !item.isPrivate)
+    }
+    property bool hasUntouchedDownloads: visibleDownloads.some(item => item.untouched || item.state === "downloading")
     // #if RAVEL_BUILD_TESTS
     property bool hoveredForTesting: false
     // #endif
@@ -245,7 +250,7 @@ Item {
     }
 
     function desiredDownloadsPopupHeight() {
-        var count = DownloadsManager.items ? DownloadsManager.items.length : 0
+        var count = visibleDownloads.length
         if (count === 0)
             return 92
         return Math.min(340, 52 + count * 56)
@@ -253,7 +258,7 @@ Item {
 
     function openDownloadsPopover() {
         DownloadsManager.markAllTouched()
-        var w = (DownloadsManager.items && DownloadsManager.items.length > 0) ? 296 : 244
+        var w = (visibleDownloads.length > 0) ? 296 : 244
         openUpwardPopup(downloadsPopup, downloadsSlot, w, desiredDownloadsPopupHeight())
     }
 
@@ -604,7 +609,7 @@ Item {
 
         onPopupAboutToShow: openEpoch += 1
 
-        readonly property var downloadItems: DownloadsManager.items || []
+        readonly property var downloadItems: visibleDownloads
         readonly property bool hasClearableItems: {
             for (var i = 0; i < downloadItems.length; ++i) {
                 if (String(downloadItems[i].state) !== "downloading")
@@ -618,7 +623,7 @@ Item {
             function onDownloadsChanged() {
                 if (downloadsPopup._openIntent) {
                     var nextH = bottomStrip.desiredDownloadsPopupHeight()
-                    var nextW = (DownloadsManager.items && DownloadsManager.items.length > 0) ? 296 : 244
+                    var nextW = (visibleDownloads.length > 0) ? 296 : 244
                     if (Math.abs(downloadsPopup.height - nextH) > 1 || Math.abs(downloadsPopup.width - nextW) > 1)
                         bottomStrip.positionUpwardPopup(downloadsPopup, downloadsSlot, nextW, nextH)
                 }

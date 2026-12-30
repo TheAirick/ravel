@@ -559,7 +559,7 @@ GlassPopup {
                         anchors.fill: parent
                         source: memberRow.rowFavicon
                         asynchronous: true
-                        cache: true
+                        cache: false
                         smooth: true
                         sourceSize: Qt.size(32, 32)
                         fillMode: Image.PreserveAspectFit

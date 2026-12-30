@@ -8,6 +8,8 @@ GlassPopup {
     id: historyPopup
 
     property var tabManager: null
+    readonly property bool privateContext: Boolean(tabManager && tabManager.privateContext)
+    onPrivateContextChanged: historyPopup.forgetSearch()
     property string query: ""
     property var entries: []
     property int selectedIndex: 0
@@ -16,7 +18,7 @@ GlassPopup {
     signal entryOpened(string url)
 
     function refreshEntries() {
-        var list = HistoryStore.search(historyPopup.query, 80)
+        var list = tabManager && tabManager.privateContext ? [] : HistoryStore.search(historyPopup.query, 80)
         historyPopup.entries = list || []
         if (historyPopup.entries.length === 0) {
             historyPopup.selectedIndex = -1
@@ -118,8 +120,11 @@ GlassPopup {
         }
         clearConfirmResetTimer.stop()
         historyPopup.confirmClearArmed = false
-        HistoryStore.clearHistory()
-        refreshEntries()
+        if (historyPopup.tabManager)
+            historyPopup.tabManager.clearBrowsingHistory()
+        else
+            HistoryStore.clearHistory()
+        historyPopup.forgetSearch()
     }
 
     Timer {
@@ -149,7 +154,24 @@ GlassPopup {
     y: Math.max(28, Math.round(((parent ? parent.height : 520) - height) * 0.20))
     implicitHeight: contentCol.implicitHeight
 
+    function forgetSearch() {
+        query = ""
+        searchInput.text = ""
+        entries = []
+        closeHistory()
+    }
+
+    Connections {
+        target: historyPopup.tabManager
+        function onActiveWorkspaceChanged() { historyPopup.forgetSearch() }
+        function onPrivateSessionReset() { historyPopup.forgetSearch() }
+        function onBrowsingDataCleared() { historyPopup.forgetSearch() }
+    }
+
     onClosed: {
+        query = ""
+        searchInput.text = ""
+        entries = []
         historyPopup.confirmClearArmed = false
         clearConfirmResetTimer.stop()
     }
@@ -436,6 +458,7 @@ GlassPopup {
                                 border.color: Theme.stroke
 
                                 Image {
+                                    cache: false
                                     id: histFav
                                     anchors.centerIn: parent
                                     width: 15

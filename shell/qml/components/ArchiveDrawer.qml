@@ -8,6 +8,8 @@ Item {
     id: drawer
 
     property var tabManager: null
+    readonly property bool privateContext: Boolean(tabManager && tabManager.privateContext)
+    onPrivateContextChanged: drawer.open = false
     property Item backdropSourceItem: null
     property bool open: false
     property string searchQuery: ""
@@ -51,6 +53,14 @@ Item {
             archiveListView.highlightItem.resetGlide()
         open = true
         searchInput.forceActiveFocus()
+    }
+
+    onOpenChanged: {
+        if (!open) {
+            searchInput.text = ""
+            searchQuery = ""
+            displayRows = []
+        }
     }
 
     function closeDrawer() {
@@ -130,6 +140,9 @@ Item {
 
     Connections {
         target: drawer.tabManager
+        function onActiveWorkspaceChanged() { drawer.open = false }
+        function onPrivateSessionReset() { drawer.open = false }
+        function onBrowsingDataCleared() { drawer.open = false }
         function onArchiveChanged() {
             if (drawer.open)
                 drawer.refreshRows()
@@ -413,7 +426,7 @@ Item {
                                     anchors.fill: parent
                                     source: rowItem.isHeader ? "" : String(rowItem.modelData.faviconSource || "")
                                     asynchronous: true
-                                    cache: true
+                                    cache: false
                                     smooth: true
                                     sourceSize: Qt.size(32, 32)
                                     fillMode: Image.PreserveAspectFit

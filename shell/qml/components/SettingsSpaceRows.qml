@@ -36,9 +36,9 @@ Item {
     // "shared" (only with allow_agent_auth) or "off".
     property string effectiveLoginsValue: "off"
     // RAV-130: which logins the agents have, and whether they are kept.
-    readonly property bool showsAgentLogins: isAutomation && spaceAccessActive && effectiveLoginsValue !== "shared"
+    readonly property bool showsAgentLogins: isAutomation && effectiveLoginsValue !== "shared"
     // Also with "Share saved logins", while the agents' own ones are still on disk.
-    readonly property bool showsSignOut: showsAgentLogins || (isAutomation && spaceAccessActive && AgentSessionStore.hasSavedLogins)
+    readonly property bool showsSignOut: showsAgentLogins || (isAutomation && AgentSessionStore.hasSavedLogins)
     property bool confirmSignOut: false
     property string signOutResult: ""
     // What signing out ends: the agents' logins, your Sandboxed Spaces' ones, or both.
@@ -135,6 +135,7 @@ Item {
     readonly property Component trust: SettingsRow {
         objectName: "settingsRow_space_trust_" + spaceCard.workspaceId
         showHelpInSearch: true
+        visible: RavelConfig.automationEnabled
         title: qsTr("Access")
         subtitle: spaceCard.currentTrust === "read-only"
             ? (spaceCard.isAutomation
@@ -165,7 +166,7 @@ Item {
     readonly property Component publicWeb: SettingsRow {
         objectName: "settingsRow_space_public_web_" + spaceCard.workspaceId
         showHelpInSearch: true
-        visible: spaceCard.spaceAccessActive
+        visible: RavelConfig.automationEnabled && spaceCard.spaceAccessActive
         title: qsTr("Let agents browse public websites")
         subtitle: spaceCard.currentPublicWeb
             ? (spaceCard.isAutomation
@@ -198,7 +199,6 @@ Item {
             id: loginRow
             objectName: "settingsRow_space_logins_" + spaceCard.workspaceId
             showHelpInSearch: true
-            visible: !spaceCard.isAutomation || spaceCard.spaceAccessActive
             title: qsTr("Logins")
             subtitle: [loginsText, spaceCard.isAutomation ? AgentSessionStore.changeLoginsText : ""].filter(t => t.length > 0).join(" ")
             subtitleInFull: spaceCard.isAutomation && AgentSessionStore.changeLoginsText.length > 0
@@ -229,10 +229,13 @@ Item {
                 clampContainer: spaceCard.host.clampContainer
                 currentValue: spaceCard.effectiveLoginsValue
                 placeholderText: spaceCard.isAutomation ? qsTr("Its own, kept") : qsTr("Off")
-                model: spaceCard.isAutomation ? [
+                model: spaceCard.isAutomation && spaceCard.spaceInteractive && spaceCard.spaceAccessActive ? [
                     { value: "own", label: qsTr("Its own, kept") },
                     { value: "sandboxed", label: qsTr("Private") },
                     { value: "shared", label: qsTr("Share saved logins") }
+                ] : spaceCard.isAutomation ? [
+                    { value: "own", label: qsTr("Its own, kept") },
+                    { value: "sandboxed", label: qsTr("Private") }
                 ] : !spaceCard.spaceInteractive || !spaceCard.spaceAccessActive ? [
                     { value: "off", label: qsTr("Normal browsing") },
                     { value: "sandboxed", label: qsTr("Sandboxed") }
@@ -329,7 +332,7 @@ Item {
     readonly property Component domains: SettingsRow {
         objectName: "settingsRow_space_domains_" + spaceCard.workspaceId
         showHelpInSearch: true
-        visible: spaceCard.spaceAccessActive && (spaceCard.isAutomation || spaceCard.effectiveLoginsValue === "shared")
+        visible: RavelConfig.automationEnabled && spaceCard.spaceAccessActive && (spaceCard.isAutomation || spaceCard.effectiveLoginsValue === "shared")
         title: qsTr("Allowed websites")
         subtitle: spaceCard.currentPublicWeb
             ? qsTr("Signed-in reads only work on websites listed here.")

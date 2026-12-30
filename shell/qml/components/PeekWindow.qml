@@ -170,7 +170,8 @@ Window {
     signal restartCheckApproved()
     signal restartCheckCancelled()
 
-    title: isSettingsMode
+    title: peekPrivateSession || (tabManager && tabManager.isAutomationWorkspace(activeSpaceId))
+        ? qsTr("Mini Ravel") : isSettingsMode
         ? qsTr("Settings \u2014 Mini Ravel")
         : (currentTitle.length > 0 ? (currentTitle + " \u2014 Mini Ravel") : qsTr("Mini Ravel"))
     flags: Qt.Window | Qt.FramelessWindowHint

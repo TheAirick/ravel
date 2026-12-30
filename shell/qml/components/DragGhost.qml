@@ -235,7 +235,7 @@ Item {
                 anchors.fill: parent
                 source: ghost.faviconSource
                 asynchronous: true
-                cache: true
+                cache: false
                 smooth: true
                 sourceSize: Qt.size(36, 36)
                 fillMode: Image.PreserveAspectFit

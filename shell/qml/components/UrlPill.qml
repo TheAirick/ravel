@@ -405,12 +405,14 @@ Rectangle {
         if (host.length > 0) {
             items.push({ id: "open-fallback", label: qsTr("Open in Fallback Browser"), shortcut: "Ctrl+Shift+F" })
             const matched = FallbackLauncher.matchesConfiguredDomain(pill.url)
-            items.push({
-                id: "toggle-fallback-domain",
-                label: matched
-                    ? qsTr("Stop opening %1 in Fallback").arg(host)
-                    : qsTr("Always open %1 in Fallback").arg(host)
-            })
+            if (pill.tabManager && !pill.tabManager.privateContext) {
+                items.push({
+                    id: "toggle-fallback-domain",
+                    label: matched
+                        ? qsTr("Stop opening %1 in Fallback").arg(host)
+                        : qsTr("Always open %1 in Fallback").arg(host)
+                })
+            }
             items.push({ separator: true })
         }
         items.push({ header: qsTr("Appearance") })
@@ -761,7 +763,7 @@ Rectangle {
         onMenuItemTriggered: function(actionId) {
             if (actionId === "open-fallback") {
                 FallbackLauncher.openInFallback(pill.url, pill.tabManager.isActiveContextSandboxed())
-            } else if (actionId === "toggle-fallback-domain") {
+            } else if (actionId === "toggle-fallback-domain" && pill.tabManager && !pill.tabManager.privateContext) {
                 FallbackLauncher.toggleDomainFallback(pill.url)
             } else if (actionId === "theme-system") {
                 RavelConfig.setThemeMode("system")

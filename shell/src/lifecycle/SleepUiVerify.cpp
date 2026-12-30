@@ -529,6 +529,12 @@ void runSleepUiVerify(QQmlApplicationEngine& engine)
         int const tabRows = table ? table->property("tabRowCount").toInt() : 0;
         QList<QQuickItem*> rows;
         findItemsWithPrefix(perf, QStringLiteral("settingsPerformanceRow_"), rows);
+        QList<QQuickItem*> favicons;
+        findItemsWithPrefix(perf, QStringLiteral("settingsPerformanceFavicon"), favicons);
+        bool noCache = !favicons.isEmpty();
+        for (auto* icon : favicons)
+            noCache &= !icon->property("cache").toBool();
+        c.step(QStringLiteral("10a.performance-favicons-never-cached"), noCache, QString::number(favicons.size()));
         double visibleSum = 0;
         double visibleTotal = -1;
         for (QQuickItem* r : rows) {

@@ -15,6 +15,8 @@ Popup {
     property Item backdropSourceItem: null
     property var provider: PaletteProvider
     property var tabManager: null
+    readonly property bool privateContext: Boolean(tabManager && tabManager.privateContext)
+    onPrivateContextChanged: { palettePopup.closePalette(); palettePopup.forgetSearch() }
     property var historyStore: HistoryStore
     property var config: RavelConfig
     property string mode: "command" // "command" | "address"
@@ -180,6 +182,8 @@ Popup {
                 ? p.searchCommandPalette(palettePopup.query, palettePopup.activeScope, 40)
                 : ((p && p.search) ? p.search(palettePopup.query, palettePopup.activeScope, 40) : [])) || []
         }
+        if (palettePopup.tabManager)
+            list = list.filter(item => palettePopup.tabManager.suggestionAllowed(String(item.id || "")))
         palettePopup.results = list
         _syncResultsModel(list, Boolean(resetAll))
         if (palettePopup.results.length === 0) {
@@ -557,7 +561,22 @@ Popup {
         : Math.max(28, Math.round(((parent ? parent.height : 480) - palettePopup._maxCardHeight) * 0.22))
     implicitHeight: contentCol.implicitHeight
 
+    function forgetSearch() {
+        query = ""
+        searchInput.text = ""
+        results = []
+        _syncResultsModel([], true)
+    }
+
+    Connections {
+        target: palettePopup.tabManager
+        function onActiveWorkspaceChanged() { palettePopup.closePalette() }
+        function onPrivateSessionReset() { palettePopup.closePalette(); palettePopup.forgetSearch() }
+        function onBrowsingDataCleared() { palettePopup.closePalette(); palettePopup.forgetSearch() }
+    }
+
     onClosed: {
+        forgetSearch()
         var shouldCancel = palettePopup.cancelDraftOnClose
         palettePopup.cancelDraftOnClose = false
         palettePopup.activeOpen = false

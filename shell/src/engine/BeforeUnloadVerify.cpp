@@ -541,6 +541,8 @@ void runBeforeUnloadVerify(
     config->setAutomationEnabled(true);
     QString const personalWs = tabs->activeWorkspaceId();
     QString const autoWs = tabs->ensureAutomationSpace();
+    config->setSpaceAutomationTrust(autoWs, QStringLiteral("full-control"));
+    config->addSpaceAutomationDomain(autoWs, QStringLiteral("127.0.0.1"));
     int const agentTab = tabs->createAgentTab(autoWs, base + QStringLiteral("/dirty?id=agent"));
     tabs->switchWorkspace(autoWs);
     tabs->activateTab(agentTab);

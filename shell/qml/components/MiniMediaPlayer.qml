@@ -681,7 +681,7 @@ Item {
                                     ? playerRoot.mediaController.artworkUrl : ""
                                 fillMode: Image.PreserveAspectCrop
                                 asynchronous: true
-                                cache: true
+                                cache: false
                                 smooth: true
                                 sourceSize: Qt.size(96, 96)
                                 visible: status === Image.Ready
@@ -698,7 +698,7 @@ Item {
                                     : ""
                                 fillMode: Image.PreserveAspectFit
                                 asynchronous: true
-                                cache: true
+                                cache: false
                                 smooth: true
                                 visible: primaryArtwork.status !== Image.Ready && status === Image.Ready
                             }

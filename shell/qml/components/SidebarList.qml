@@ -505,6 +505,12 @@ Item {
         sidebarList.moveSpaceRequested(String(kind), String(id), String(wsId), anchorItem || sidebarList, options || ({}))
     }
 
+    function clearMenuTargets() {
+        closeContextMenus()
+        tabContextMenu.targetUrl = ""
+        groupContextMenu.targetTitle = ""
+    }
+
     function closeContextMenus() {
         if (tabContextMenu.visible)
             tabContextMenu.close()
@@ -1586,12 +1592,14 @@ Item {
                 if (rowHost.length > 0) {
                     items.push({ id: "open-in-fallback", label: qsTr("Open in Fallback Browser"), shortcut: "Ctrl+Shift+F" })
                     var alreadyFallback = FallbackLauncher.matchesConfiguredDomain(rowUrl)
-                    items.push({
-                        id: "toggle-fallback-domain",
-                        label: alreadyFallback
-                            ? qsTr("Stop opening %1 in Fallback").arg(rowHost)
-                            : qsTr("Always open %1 in Fallback").arg(rowHost)
-                    })
+                    if (sidebarList.tabManager.sessionJarForWorkspace(sidebarList.tabManager.workspaceIdForTab(tabId)) === "shared") {
+                        items.push({
+                            id: "toggle-fallback-domain",
+                            label: alreadyFallback
+                                ? qsTr("Stop opening %1 in Fallback").arg(rowHost)
+                                : qsTr("Always open %1 in Fallback").arg(rowHost)
+                        })
+                    }
                 }
             }
             items.push({ separator: true })
@@ -1923,6 +1931,9 @@ Item {
     // or in the Space organizer.
     Connections {
         target: sidebarList.tabManager
+        function onPrivateSessionReset() { sidebarList.clearMenuTargets() }
+        function onActiveWorkspaceChanged() { sidebarList.clearMenuTargets() }
+        function onBrowsingDataCleared() { sidebarList.clearMenuTargets() }
         function onActiveTabChanged() {
             if (!sidebarList.organizerMode)
                 Qt.callLater(sidebarList.revealActiveRow)
@@ -3037,6 +3048,7 @@ Item {
     // Shared in-window PopoverCard for TabRow right-click context menus
     PopoverCard {
         id: tabContextMenu
+        onClosed: Qt.callLater(function() { if (!tabContextMenu.visible) tabContextMenu.targetUrl = "" })
         objectName: "tabContextMenu"
         property int targetTabId: -1
         property bool targetPinned: false
@@ -3084,7 +3096,7 @@ Item {
                     sidebarList.tabManager.openInPeekFromSource(targetUrl, targetUrl.length === 0, targetTabId)
             } else if (actionId === "open-in-fallback") {
                 FallbackLauncher.openInFallback(targetUrl, sidebarList.tabManager.isTabInSandboxedSpace(targetTabId))
-            } else if (actionId === "toggle-fallback-domain") {
+            } else if (actionId === "toggle-fallback-domain" && targetTabId >= 0 && sidebarList.tabManager.sessionJarForWorkspace(sidebarList.tabManager.workspaceIdForTab(targetTabId)) === "shared") {
                 FallbackLauncher.toggleDomainFallback(targetUrl)
             } else if (actionId === "essential") {
                 sidebarList.tabManager.setTabEssential(targetTabId, true)
@@ -3159,6 +3171,7 @@ Item {
     // Shared in-window PopoverCard for TabGroupSection right-click context menus
     PopoverCard {
         id: groupContextMenu
+        onClosed: Qt.callLater(function() { if (!groupContextMenu.visible) groupContextMenu.targetTitle = "" })
         objectName: "groupContextMenu"
         property string targetGroupId: ""
         property bool targetPinned: false

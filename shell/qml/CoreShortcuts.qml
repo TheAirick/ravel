@@ -11,6 +11,12 @@ Item {
 
     visible: false
 
+    Shortcut {
+        sequence: StandardKey.Quit
+        context: Qt.ApplicationShortcut
+        onActivated: shortcutsRoot.targetRoot.close()
+    }
+
     // RAV-92: Qt Quick Controls' shortcut matcher checks QWindow::isActive(), which is true for
     // both main and its transientParent child PeekWindow simultaneously. Gate shared shortcuts on
     // the actual QGuiApplication::focusWindow() (peekWindowFocused) so neither window is ambiguous.

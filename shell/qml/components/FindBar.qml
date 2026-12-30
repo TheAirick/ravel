@@ -43,6 +43,8 @@ Item {
         if (!open)
             return
         open = false
+        query = ""
+        findInput.text = ""
         if (tabManager) {
             if (targetTabId >= 0)
                 tabManager.endFindInTab(targetTabId)
@@ -76,8 +78,18 @@ Item {
             findInput.text = str
     }
 
+    function forgetSearch() {
+        closeFind(false)
+        query = ""
+        findInput.text = ""
+    }
+
     Connections {
         target: findBar.tabManager
+        function onActiveWorkspaceChanged() { findBar.forgetSearch() }
+        function onPrivateSessionReset() { findBar.forgetSearch() }
+        function onBrowsingDataCleared() { findBar.forgetSearch() }
+        function onWorkspaceLeftSandbox() { findBar.forgetSearch() }
         function onActiveTabChanged() {
             if (!findBar.open)
                 return

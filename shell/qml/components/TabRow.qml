@@ -664,7 +664,7 @@ Item {
             anchors.fill: parent
             source: tabRow.faviconSource
             asynchronous: true
-            cache: true
+            cache: false
             smooth: true
             sourceSize: Qt.size(32, 32)
             fillMode: Image.PreserveAspectFit
@@ -747,7 +747,7 @@ Item {
                         anchors.margins: 1
                         source: clusterChip.src
                         asynchronous: true
-                        cache: true
+                        cache: false
                         smooth: true
                         sourceSize: Qt.size(32, 32)
                         fillMode: Image.PreserveAspectFit

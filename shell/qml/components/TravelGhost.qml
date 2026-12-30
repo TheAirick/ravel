@@ -330,7 +330,7 @@ Item {
                     anchors.fill: parent
                     source: travel._from ? travel._from.faviconSource : ""
                     asynchronous: false
-                    cache: true
+                    cache: false
                     smooth: true
                     sourceSize: Qt.size(36, 36)
                     fillMode: Image.PreserveAspectFit

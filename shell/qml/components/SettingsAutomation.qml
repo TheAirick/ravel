@@ -77,7 +77,7 @@ SettingsAutomationRows {
             leftPadding: 2
             text: RavelConfig.automationEnabled
                 ? qsTr("Choose which of your Spaces scripts and assistants can access.")
-                : qsTr("Turn on \"Allow local scripts & assistants\" above to configure per-Space access.")
+                : qsTr("You can keep logins separate even when scripts and assistants are off.")
             textFormat: Text.PlainText
             color: RavelConfig.automationEnabled ? Theme.textSecondary : Theme.textTertiary
             font.family: Theme.fontFamily

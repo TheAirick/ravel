@@ -100,7 +100,7 @@ Window {
     visible: !startInPeekMode
     flags: Qt.Window | Qt.FramelessWindowHint
     color: isZeroChrome ? Theme.canvasBackdrop : "transparent"
-    title: tabManager.activeTitle.length > 0 ? (tabManager.activeTitle + " — Ravel") : qsTr("Ravel")
+    title: !tabManager.privateContext && tabManager.activeTitle.length > 0 ? (tabManager.activeTitle + " — Ravel") : qsTr("Ravel")
 
     RavelToolTipHost {}
 
@@ -139,9 +139,8 @@ Window {
 
     // A link from another app. It opens in a Mini Ravel of its own, or brings the one that has it.
     function openLinkInMiniRavel(url) {
-        if (!RavelConfig.peekEnabled
-                || (tabManager.isWorkspaceSandboxed(tabManager.activeWorkspaceId) && !tabManager.peekSupportsPrivate))
-            root.openPeekWindow(url, false)
+        if (!RavelConfig.peekEnabled)
+            root.openExternalUrlInMainWindow(url)
         else
             miniRavels.openLink(url)
     }
@@ -470,8 +469,12 @@ Window {
         peekWindow.standaloneMode = false
         if (!root.visible)
             root.visible = true
-        if (url && url.trim().length > 0)
-            tabManager.createTab(url.trim(), true)
+        if (url && url.trim().length > 0) {
+            var shared = tabManager.defaultSharedWorkspaceId()
+            if (!shared)
+                return
+            tabManager.createTabInWorkspace(shared, url.trim(), true)
+        }
         root.raise()
         root.requestActivate()
     }
@@ -1222,6 +1225,7 @@ Window {
         }
         root._windowCloseApproved = false
         root.mainWindowClosing = true
+        BrowserImportService.closeActiveFileDialog()
         if (webCanvas.autofillPopupOpen && webCanvas.autofillPopupItem)
             webCanvas.autofillPopupItem.closeInternally()
         if (webCanvas.webContextMenuOpen && webCanvas.webContextMenuPopup)
@@ -1249,6 +1253,8 @@ Window {
         pipWindow.close()
         peekWindow.close()
         close.accepted = true
+        if (!root.onlyMiniRavel)
+            Qt.callLater(Qt.quit)
     }
 
     Component.onDestruction: {

@@ -59,7 +59,7 @@ Item {
     readonly property bool showsSetupDone: afterSetup && !compact && !searchBoxHintOnly
     readonly property alias finishedIcon: setupIcon
     property real cornerRadius: 0
-    property bool isPrivate: Boolean(tabManager && tabManager.isWorkspaceSandboxed(tabManager.activeWorkspaceId))
+    property bool isPrivate: Boolean(tabManager && tabManager.privateContext)
     property color backdropColor: Theme.canvasBackdrop
     property color accentColor: Theme.workspaceAccent
     property string workspaceName: tabManager && tabManager.activeWorkspaceName.length > 0
@@ -89,7 +89,7 @@ Item {
     readonly property bool showShortcutLabels: Boolean(config && config.startPageShortcutLabels)
     readonly property bool showsShortcutsSection: !compact && !searchBoxHintOnly && layoutMode !== "search-only"
         && (shortcutTiles.length > 0 || showsCustomShortcuts)
-    readonly property bool showsCustomShortcuts: shortcutsMode === "custom" || shortcutsMode === "both"
+    readonly property bool showsCustomShortcuts: !isPrivate && (shortcutsMode === "custom" || shortcutsMode === "both")
     readonly property bool showsRecentlyClosed: !compact && !searchBoxHintOnly && !isPrivate && layoutMode === "full" && recentClosed.length > 0
     readonly property bool hasOpenOverlay: addShortcutPopup.visible || shortcutContextMenu.visible
     readonly property real _searchColWidth: Math.min(startPage.compact ? 440 : 560, Math.max(260, startPage.width - 48))
@@ -188,7 +188,7 @@ Item {
                 })
             }
         }
-        if ((shortcutsMode === "custom" || shortcutsMode === "both") && tabManager) {
+        if (showsCustomShortcuts && tabManager) {
             var custom = tabManager.startPageShortcutsForWorkspace(tabManager.activeWorkspaceId) || []
             for (var j = 0; j < custom.length; ++j) {
                 var c = custom[j]
@@ -291,6 +291,9 @@ Item {
             if (startPage._recentDirty)
                 rebuildRecentClosed()
         } else {
+            startPage.clearSearch()
+            startPage.shortcutTiles = []
+            startPage.recentClosed = []
             startPage._shortcutsDirty = true
             startPage._recentDirty = true
         }
@@ -309,6 +312,7 @@ Item {
         rebuildRecentClosed()
     }
     onIsPrivateChanged: {
+        clearSearch()
         rebuildShortcuts()
         rebuildRecentClosed()
     }
@@ -345,7 +349,10 @@ Item {
 
     Connections {
         target: startPage.visible ? startPage.tabManager : null
+        function onPrivateSessionReset() { startPage.clearSearch() }
+        function onBrowsingDataCleared() { startPage.clearSearch() }
         function onActiveWorkspaceChanged() {
+            startPage.clearSearch()
             startPage.rebuildShortcuts()
             startPage.rebuildRecentClosed()
         }
@@ -553,6 +560,7 @@ Item {
                             border.color: shortcutTile.hovered ? Theme.strokeHover : Theme.inkA(0.10)
 
                             Image {
+                                cache: false
                                 id: tileFav
                                 anchors.centerIn: parent
                                 width: 20
@@ -785,6 +793,7 @@ Item {
                                         Layout.alignment: Qt.AlignVCenter
 
                                         Image {
+                                            cache: false
                                             id: recFav
                                             anchors.fill: parent
                                             visible: String(recentRow.modelData.faviconSource || "").length > 0 && status === Image.Ready

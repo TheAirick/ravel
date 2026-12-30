@@ -2466,9 +2466,12 @@ QVariantList TabLifecycleManager::performanceRows() const
         QVariantMap const info = tabSleepInfo(tab.id);
         QVariantMap m;
         m.insert(QStringLiteral("tabId"), tab.id);
-        m.insert(QStringLiteral("title"), tab.title.isEmpty() ? tab.url : tab.title);
-        m.insert(QStringLiteral("url"), tab.url);
-        m.insert(QStringLiteral("favicon"), tab.faviconSource);
+        bool const isPrivate = m_tabManager->jarForTab(tab) != TabManager::SessionJar::Shared;
+        bool const mask = isPrivate && tab.workspaceId != m_tabManager->activeWorkspaceId();
+        m.insert(QStringLiteral("isPrivate"), isPrivate);
+        m.insert(QStringLiteral("title"), mask ? tr("Private tab") : tab.title.isEmpty() ? tab.url : tab.title);
+        m.insert(QStringLiteral("url"), mask ? QString() : tab.url);
+        m.insert(QStringLiteral("favicon"), mask ? QString() : tab.faviconSource);
         m.insert(QStringLiteral("essential"), tab.isEssential);
         QString const wsId = tab.isEssential ? QStringLiteral("__essentials__") : tab.workspaceId;
         m.insert(QStringLiteral("workspaceId"), wsId);

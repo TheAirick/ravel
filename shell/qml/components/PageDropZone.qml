@@ -54,7 +54,16 @@ Item {
         }
     }
 
+    Connections {
+        target: zone.tabManager
+        function onPrivateSessionReset() { zone.clear() }
+        function onActiveWorkspaceChanged() { zone.clear() }
+        function onBrowsingDataCleared() { zone.clear() }
+    }
+
     function clear(): void {
+        zone.tabTitle = ""
+        zone.tabFavicon = ""
         zone._key = ""
         zone._last = null
         zone.side = ""
@@ -171,6 +180,7 @@ Item {
             spacing: Theme.iconTextGap
 
             Image {
+                cache: false
                 anchors.verticalCenter: parent.verticalCenter
                 visible: zone.refusal.length === 0 && status === Image.Ready
                 width: Theme.favicon

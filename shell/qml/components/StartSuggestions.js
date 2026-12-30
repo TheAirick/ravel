@@ -57,7 +57,7 @@ function buildSuggestions(rawQuery, tabManager, paletteProvider, historyStore, c
     var includeDirect = Boolean(opts.includeDirect)
     var maxItems = opts.maxItems > 0 ? opts.maxItems : 6
     var q = String(rawQuery || "").trim()
-    var isPrivate = Boolean(tabManager && tabManager.isWorkspaceSandboxed(tabManager.activeWorkspaceId))
+    var isPrivate = Boolean(tabManager && tabManager.privateContext)
     var out = []
     var seenUrls = ({})
 
@@ -89,7 +89,7 @@ function buildSuggestions(rawQuery, tabManager, paletteProvider, historyStore, c
 
     var switchTabId = ""
     if (includeDirect && q.length > 0) {
-        out = directRows(q, paletteProvider, config)
+        out = directRows(q, paletteProvider, config).filter(item => !tabManager || tabManager.suggestionAllowed(item.id))
         if (out[1] && out[1].kind === "tab")
             switchTabId = String(out[1].id)
         // The typed address itself, if it was visited, before everything that only matches it.
@@ -104,7 +104,7 @@ function buildSuggestions(rawQuery, tabManager, paletteProvider, historyStore, c
         var pList = paletteProvider.search(q, kindFilter, 8) || []
         for (var i = 0; i < pList.length; ++i) {
             var item = pList[i]
-            if (!item)
+            if (!item || (tabManager && !tabManager.suggestionAllowed(String(item.id || ""))))
                 continue
             var k = String(item.kind || "tab")
             if (!opts.includeActions && k === "action")

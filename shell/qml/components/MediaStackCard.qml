@@ -73,12 +73,13 @@ Rectangle {
                 ? stackCard.artworkUrl : ""
             fillMode: Image.PreserveAspectCrop
             asynchronous: true
-            cache: true
+            cache: false
             sourceSize: Qt.size(64, 64)
             visible: status === Image.Ready
         }
 
         Image {
+            cache: false
             id: favImage
             anchors.centerIn: parent
             width: 14

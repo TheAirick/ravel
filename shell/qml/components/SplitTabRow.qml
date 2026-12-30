@@ -808,7 +808,7 @@ Item {
                             anchors.fill: parent
                             source: miniPill.paneFavicon
                             asynchronous: true
-                            cache: true
+                            cache: false
                             smooth: true
                             sourceSize: Qt.size(28, 28)
                             fillMode: Image.PreserveAspectFit

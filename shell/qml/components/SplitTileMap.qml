@@ -36,6 +36,7 @@ Item {
                 opacity: Boolean(pane.isActive) ? 1.0 : 0.72
 
                 Image {
+                    cache: false
                     id: picture
                     anchors.fill: parent
                     visible: status === Image.Ready

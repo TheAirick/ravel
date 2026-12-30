@@ -564,6 +564,7 @@ GlassPopup {
         hoverCard._pointerInsideCard = false
         hoverCard.stateName = "idle"
         if (immediate) {
+            hoverCard.forgetTab()
             warmTimer.stop()
             hoverCard._warmActive = false
             hoverCard._glideEnabled = false
@@ -602,7 +603,19 @@ GlassPopup {
 
     onSideChanged: hoverCard.dismiss(true)
 
+    function forgetTab(): void {
+        tabId = -1
+        tabTitle = ""
+        tabUrl = ""
+        tabFaviconSource = ""
+        targetRowItem = null
+        splitInfo = ({})
+        meterInfo = ({})
+        meterMemory = ({})
+    }
+
     onClosed: {
+        hoverCard.forgetTab()
         hoverCard.askingToClose = false
         hoverCard._glideEnabled = false
         hoverCard._pointerInsideCard = false
@@ -655,6 +668,8 @@ GlassPopup {
             hoverCard.refreshSplitEligibility()
         }
         function onActiveSplitPanesChanged() { hoverCard.refreshSplitEligibility() }
+        function onPrivateSessionReset() { hoverCard.dismiss(true) }
+        function onBrowsingDataCleared() { hoverCard.dismiss(true) }
         function onActiveWorkspaceChanged() {
             const nextWs = hoverCard.tabManager && hoverCard.tabManager.activeWorkspaceId !== undefined
                 ? String(hoverCard.tabManager.activeWorkspaceId || "")
@@ -925,7 +940,7 @@ GlassPopup {
                     anchors.fill: parent
                     source: hoverCard.tabFaviconSource
                     asynchronous: true
-                    cache: true
+                    cache: false
                     smooth: true
                     sourceSize: Qt.size(32, 32)
                     fillMode: Image.PreserveAspectFit
