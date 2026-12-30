@@ -140,6 +140,7 @@
       ladybirdSdkHeaders = "CacheLevel.h IsPrivate.h SiteBinding.h";
 
       # RAV-59 patch queue: pins/ladybird-patches/NNNN-short-name.patch, in name order.
+      # The ordered queue also includes 0004 (request veto) and 0005 (email confirmation).
       # Includes 0003-webview-isolated-world-eval.patch for browser-owned scripts.
       ladybirdQueuePatches =
         let

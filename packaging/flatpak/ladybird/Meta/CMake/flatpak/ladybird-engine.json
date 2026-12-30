@@ -901,6 +901,10 @@
         {
           "type": "patch",
           "path": "../../../patches/0003-webview-isolated-world-eval.patch"
+        },
+        {
+          "type": "patch",
+          "path": "../../../patches/0004-webview-prewire-redirect-veto.patch"
         }
       ],
       "build-options": {

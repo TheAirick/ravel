@@ -1,0 +1,137 @@
+Why: A page can send credentials before its embedder sees a forbidden redirect or subresource.
+Upstream: not filed yet
+Test: tests/ladybird-regressions/prewire/run.sh
+Drop-when: upstream enforces the embedder decision before every page request.
+
+diff --git a/Libraries/LibWebView/ViewImplementation.h b/Libraries/LibWebView/ViewImplementation.h
+--- a/Libraries/LibWebView/ViewImplementation.h
++++ b/Libraries/LibWebView/ViewImplementation.h
+@@ -822,4 +822,5 @@
+     Function<void(bool is_covered)> on_page_cover_change;
+     Function<void()> on_before_browser_initiated_navigation;
++    Function<bool(URL::URL const&, ByteString const&)> on_allow_network_request;
+     Function<void(URL::URL const&, URL::Origin const&, ExternalURLHandler const&, Function<void(bool)>)> on_request_external_url_confirmation;
+     Function<void()> on_request_accept_dialog;
+diff --git a/Libraries/LibWebView/ExtensionTabs.h b/Libraries/LibWebView/ExtensionTabs.h
+--- a/Libraries/LibWebView/ExtensionTabs.h
++++ b/Libraries/LibWebView/ExtensionTabs.h
+@@ -160,4 +160,5 @@
+ // The tab of the page with the ID, in the process of the RequestServer client, or the tab that the client loads
+ // navigations for.
++Optional<u64> view_id_of_request(int client_id, Optional<u64> page_id);
+ Optional<u64> tab_of_request(int client_id, Optional<u64> page_id);
+ // The tab that the page is in, if extensions see it.
+diff --git a/Libraries/LibWebView/ExtensionTabs.cpp b/Libraries/LibWebView/ExtensionTabs.cpp
+--- a/Libraries/LibWebView/ExtensionTabs.cpp
++++ b/Libraries/LibWebView/ExtensionTabs.cpp
+@@ -1305,5 +1305,5 @@
+ }
+ 
+-Optional<u64> tab_of_request(int client_id, Optional<u64> page_id)
++Optional<u64> view_id_of_request(int client_id, Optional<u64> page_id)
+ {
+     Optional<u64> view_id;
+@@ -1327,5 +1327,10 @@
+         });
+     }
+-    return tab_with_view_id(view_id);
++    return view_id;
++}
++
++Optional<u64> tab_of_request(int client_id, Optional<u64> page_id)
++{
++    return tab_with_view_id(view_id_of_request(client_id, page_id));
+ }
+ 
+diff --git a/Libraries/LibWebView/Application.cpp b/Libraries/LibWebView/Application.cpp
+--- a/Libraries/LibWebView/Application.cpp
++++ b/Libraries/LibWebView/Application.cpp
+@@ -3820,4 +3820,15 @@
+     control_client.on_web_request_will_start = [request_server_id](int client_id, Optional<u64> page_id, u64 web_request_id, u64 web_request_chain_id, URL::URL const& url, ByteString const& method, ByteString const& resource_type, Optional<URL::URL> const& document_url, Optional<u64> document_namespace_id, Optional<u64> document_local_id, Optional<Vector<ByteString>> request_body_form_data, Optional<ByteBuffer> request_body_bytes, u64 request_body_size, Optional<ByteString> request_body_error, Requests::RequestControlClient::DecideWebRequest decide) {
+         auto session = the().session_for_request_server_client(client_id);
++        // Bind the decision to the actual page, including views invisible to extensions.
++        if (auto id = ExtensionTabs::view_id_of_request(client_id, page_id); id.has_value()) {
++            auto view = ViewImplementation::find_view_by_id(*id);
++            if (!view.has_value() || (view->on_allow_network_request && !view->on_allow_network_request(url, resource_type))) {
++                Requests::WebRequestDecision denied {};
++                denied.cancel = true;
++                return decide(move(denied));
++            }
++        }
++        if (resource_type.is_empty())
++            return decide(Requests::WebRequestDecision {});
+         auto tab_id = ExtensionTabs::tab_of_request(client_id, page_id);
+         auto frame = ExtensionWebRequests::frame_of_request(client_id, page_id, document_namespace_id, document_local_id);
+diff --git a/Services/RequestServer/Rust/src/server.rs b/Services/RequestServer/Rust/src/server.rs
+--- a/Services/RequestServer/Rust/src/server.rs
++++ b/Services/RequestServer/Rust/src/server.rs
+@@ -985,5 +985,5 @@
+                 notify_on_cache_miss: request.notify_on_cache_miss,
+                 originating_page_id: Some(request.originating_page_id),
+-                web_request: (!request.web_request_type.0.is_empty()).then_some(WebRequestHints {
++                web_request: Some(WebRequestHints {
+                     resource_type: request.web_request_type.0,
+                     document_url: request.web_request_document_url,
+@@ -1448,5 +1448,5 @@
+         // NB: The webRequest listeners of extensions see the opening handshake as a request of the document that
+         //     opens the WebSocket, unless the browser itself opens it.
+-        let web_request = (!connect.web_request_type.0.is_empty()).then(|| {
++        let web_request = Some({
+             WebSocketWebRequest::new(
+                 WebRequestHints {
+diff --git a/Services/RequestServer/Rust/src/request.rs b/Services/RequestServer/Rust/src/request.rs
+--- a/Services/RequestServer/Rust/src/request.rs
++++ b/Services/RequestServer/Rust/src/request.rs
+@@ -2850,7 +2850,6 @@
+     /// happens to it. Returns whether the request waits for the answer.
+     fn waits_for_web_request_decision(&mut self) -> bool {
+-        if self.web_request_state != WebRequestState::NotAsked
+-            || !self.server.web_request_interception(&self.url).before_request
+-        {
++        // The embedder also decides when there are no extension listeners.
++        if self.web_request_state != WebRequestState::NotAsked {
+             return false;
+         }
+@@ -2900,10 +2899,10 @@
+                     request_body_error,
+                 },
+-                move |response| on_decision(response.map(|reply| reply.decision).unwrap_or_default()),
++                move |response| on_decision(response.map(|reply| reply.decision).unwrap_or(WebRequestDecision { cancel: true, ..Default::default() })),
+             )
+             .is_err()
+         {
+-            self.web_request_state = WebRequestState::Decided;
+-            return false;
++            self.fail_with(Requests_NetworkError::CanceledByEmbedder);
++            return true;
+         }
+         self.web_request_state = WebRequestState::Waiting(web_request_id);
+diff --git a/Services/RequestServer/Rust/src/websocket_web_request.rs b/Services/RequestServer/Rust/src/websocket_web_request.rs
+--- a/Services/RequestServer/Rust/src/websocket_web_request.rs
++++ b/Services/RequestServer/Rust/src/websocket_web_request.rs
+@@ -95,5 +95,5 @@
+         let interception = server.websocket_interception(&self.url);
+         let is_intercepted = match step {
+-            WebSocketWebRequestStep::BeforeRequest => interception.before_request,
++            WebSocketWebRequestStep::BeforeRequest => true,
+             WebSocketWebRequestStep::BeforeSendHeaders => interception.before_send_headers,
+             WebSocketWebRequestStep::HeadersReceived => interception.headers_received,
+@@ -137,5 +137,5 @@
+                     request_body_error: None,
+                 },
+-                move |response| decide(response.map(|reply| reply.decision).unwrap_or_default()),
++                move |response| decide(response.map(|reply| reply.decision).unwrap_or(WebRequestDecision { cancel: true, ..Default::default() })),
+             ),
+             WebSocketWebRequestStep::BeforeSendHeaders => server.control.call_local(
+diff --git a/Services/RequestServer/Rust/src/client.rs b/Services/RequestServer/Rust/src/client.rs
+--- a/Services/RequestServer/Rust/src/client.rs
++++ b/Services/RequestServer/Rust/src/client.rs
+@@ -438,4 +438,8 @@
+             }) {
+                 socket.set(Some((web_request_id, pending)));
++                return;
++            }
++            if step == WebSocketWebRequestStep::BeforeRequest {
++                self.fail_pending_websocket(server, websocket_id, pending.web_request.as_mut(), Requests_NetworkError::CanceledByEmbedder);
+                 return;
+             }
