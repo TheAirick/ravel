@@ -1248,6 +1248,8 @@ void testRav49PublicWebPolicyAndConfig()
     };
     expect(!v6({ 0, 0, 0, 0, 0, 0, 0, 1 }), QStringLiteral("::1 is not public"));
     expect(!v6({ 0x64, 0xff9b, 1, 0, 0, 0, 0, 1 }), QStringLiteral("local NAT64"));
+    expect(!v6({ 0x64, 0xff9b, 1, 0, 0, 0, 0x7f00, 1 }), QStringLiteral("local NAT64 with embedded loopback"));
+    expect(!v6({ 0x3fff, 0, 0, 0, 0, 0, 0, 1 }), QStringLiteral("documentation prefix start"));
     expect(!v6({ 0x3fff, 0xfff, 0, 0, 0, 0, 0, 1 }), QStringLiteral("documentation prefix"));
     expect(v6({ 0x3fff, 0x1000, 0, 0, 0, 0, 0, 1 }), QStringLiteral("outside documentation prefix"));
     expect(!v6({ 0x5f00, 0, 0, 0, 0, 0, 0, 1 }), QStringLiteral("segment routing"));

@@ -256,11 +256,17 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     });
                     bool const live = loaded && navigated.value("ok").toBool()
                         && waitUntil([&] { return verifyPeekHttpServer.redirectStarts.load() == 1; }, 8000);
+                    auto const direct = sendAutomationJson(QJsonObject {
+                        { "type", "open_tab" }, { "space", fullSpaceId }, { "url", redirect }
+                    });
+                    int const directId = direct.value("tab_id").toInt(-1);
+                    bool const started = directId >= 0
+                        && waitUntil([&] { return verifyPeekHttpServer.redirectStarts.load() == 2; }, 8000);
                     auto const read = sendAutomationJson(QJsonObject {
                         { "type", "read" }, { "space", fullSpaceId }, { "auth", true }, { "url", redirect }
                     });
                     waitUntil([] { return false; }, 350);
-                    bool const blocked = live && !read.value("ok").toBool() && verifyPeekHttpServer.redirectStarts.load() == 2
+                    bool const blocked = live && started && !read.value("ok").toBool() && verifyPeekHttpServer.redirectStarts.load() == 3
                         && !verifyPeekHttpServer.forbiddenHits.load() && !verifyPeekHttpServer.forbiddenCookies.load();
                     reportStep(QStringLiteral("prewire.redirect"), blocked,
                         QStringLiteral("starts=%1 hits=%2 cookies=%3").arg(verifyPeekHttpServer.redirectStarts.load())
@@ -269,6 +275,8 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         std::cout << "RAV-514-prewire-passed\n";
                     if (id >= 0)
                         tabMgr->closeTab(id);
+                    if (directId >= 0)
+                        tabMgr->closeTab(directId);
                     auto const download = baseUrl + QStringLiteral("/prewire-download");
                     auto const opened = sendAutomationJson(QJsonObject {
                         { "type", "open_tab" }, { "space", fullSpaceId }, { "url", download }

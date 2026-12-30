@@ -518,7 +518,13 @@ mod tests {
 
     #[test]
     fn ipv6_classification() {
-        for addr in ["64:ff9b:1::1", "3fff::1", "3fff:fff::1", "5f00::1"] {
+        for addr in [
+            "64:ff9b:1::1",
+            "64:ff9b:1::127.0.0.1",
+            "3fff::1",
+            "3fff:fff::1",
+            "5f00::1",
+        ] {
             assert!(!is_public_ipv6(addr.parse().unwrap()), "{addr}");
         }
         assert!(is_public_ipv6("3fff:1000::1".parse().unwrap()));
