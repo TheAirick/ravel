@@ -206,8 +206,9 @@ void TabManager::applySettingsHistoryUrl(int row, QString const& url)
     tab.canGoForward = fwd;
     if (!urlChanged && !navChanged)
         return;
+    int const id = tab.id;
     emitRowDataChanged(row, { UrlRole, InitialUrlRole, CanGoBackRole, CanGoForwardRole });
-    if (m_activeTabId == tab.id)
+    if (m_activeTabId == id)
         emit activeTabStateChanged();
     if (urlChanged) {
         emit structureChanged();

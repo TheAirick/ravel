@@ -1,3 +1,4 @@
+#include "model/SafeStateFile.h"
 #include "model/TabManager.h"
 #include "model/TabManagerInternal.h"
 
@@ -30,13 +31,15 @@ QString validatedFavicon(QString const& source)
     return isValidFaviconDataUrl(source) ? source : QString();
 }
 
+constexpr int kMaxSavedId = 1'000'000'000;
+
 int numeric_suffix_for_prefix(QString const& value, QString const& prefix)
 {
     if (!value.startsWith(prefix))
         return 0;
     bool ok = false;
     int const parsed = value.mid(prefix.size()).toInt(&ok);
-    return (ok && parsed > 0) ? parsed : 0;
+    return (ok && parsed > 0 && parsed <= kMaxSavedId) ? parsed : 0;
 }
 
 QColor parse_optional_color(QString const& hex)
@@ -109,10 +112,8 @@ void TabManager::scheduleSessionSave()
     m_sessionSaveTimer.start();
 }
 
-// RAV-55 finding 6: what a session save needs, copied on the GUI thread. The group, stack,
-// split, Space and archive lists are Qt implicitly shared containers of plain values, so
-// copying them is a reference-count bump; tabs are copied field by field (no web view, no
-// upstream state). Building the JSON and encoding it happen later, on the save thread.
+// The worker receives a value snapshot. It never sees the GUI's row handles,
+// web views or upstream state.
 struct SessionSnapshot {
     struct Tab {
         int id { 0 };
@@ -471,11 +472,14 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
     bool healedAutomationIcon = false;
     QJsonArray const workspacesArr = root.value(QStringLiteral("workspaces")).toArray();
     for (auto const& v : workspacesArr) {
+        if (nextWorkspaces.size() >= 64)
+            break;
         if (!v.isObject())
             continue;
         QJsonObject const obj = v.toObject();
         QString const id = obj.value(QStringLiteral("id")).toString().trimmed();
-        if (id.isEmpty() || seenWorkspaceIds.contains(id))
+        if (id.isEmpty() || id.size() > 128 || seenWorkspaceIds.contains(id)
+            || (id.startsWith(QStringLiteral("space-")) && !numeric_suffix_for_prefix(id, QStringLiteral("space-"))))
             continue;
         seenWorkspaceIds.insert(id);
         maxSpaceNum = std::max(maxSpaceNum, numeric_suffix_for_prefix(id, QStringLiteral("space-")));
@@ -516,9 +520,9 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
                 continue;
             StartPageShortcut sc;
             sc.url = scUrl;
-            sc.title = scObj.value(QStringLiteral("title")).toString().trimmed();
+            sc.title = scObj.value(QStringLiteral("title")).toString().left(512).trimmed();
             if (sc.title.isEmpty() || isErrorPageTitle(sc.title, scUrl))
-                sc.title = displayHostForUrl(scUrl);
+                sc.title = displayHostForUrl(scUrl).left(512);
             sc.faviconSource = validatedFavicon(scObj.value(QStringLiteral("faviconSource")).toString().trimmed());
             ws.startPageShortcuts.append(std::move(sc));
         }
@@ -542,11 +546,14 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
     int maxGroupNum = 0;
     QJsonArray const groupsArr = root.value(QStringLiteral("groups")).toArray();
     for (auto const& v : groupsArr) {
+        if (nextGroups.size() >= 500)
+            break;
         if (!v.isObject())
             continue;
         QJsonObject const obj = v.toObject();
         QString const id = obj.value(QStringLiteral("id")).toString().trimmed();
-        if (id.isEmpty() || seenGroupIds.contains(id))
+        if (id.isEmpty() || id.size() > 128 || seenGroupIds.contains(id)
+            || (id.startsWith(QStringLiteral("group-")) && !numeric_suffix_for_prefix(id, QStringLiteral("group-"))))
             continue;
         seenGroupIds.insert(id);
         maxGroupNum = std::max(maxGroupNum, numeric_suffix_for_prefix(id, QStringLiteral("group-")));
@@ -566,7 +573,7 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
                     continue;
                 double const raw = kv.toDouble(-1.0);
                 int const keptId = kv.toInt(0);
-                if (keptId > 0 && std::floor(raw) == raw && !grp.collapsedKeptTabIds.contains(keptId))
+                if (keptId > 0 && keptId <= kMaxSavedId && grp.collapsedKeptTabIds.size() < 2000 && std::floor(raw) == raw && !grp.collapsedKeptTabIds.contains(keptId))
                     grp.collapsedKeptTabIds.append(keptId);
             }
         }
@@ -581,10 +588,17 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         }
         nextGroups.append(grp);
     }
+    QHash<QString, QString> parents;
+    for (auto const& grp : std::as_const(nextGroups))
+        parents.insert(grp.id, grp.parentGroupId);
     for (auto& grp : nextGroups) {
-        if (!grp.parentGroupId.isEmpty()
-            && (grp.parentGroupId == grp.id || !seenGroupIds.contains(grp.parentGroupId))) {
-            grp.parentGroupId.clear();
+        QSet<QString> visited { grp.id };
+        for (QString parent = grp.parentGroupId; !parent.isEmpty(); parent = parents.value(parent)) {
+            if (!parents.contains(parent) || visited.contains(parent) || visited.size() > 8) {
+                grp.parentGroupId.clear();
+                break;
+            }
+            visited.insert(parent);
         }
     }
 
@@ -592,19 +606,25 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
     QVector<TabEntry> nextTabs;
     QSet<int> seenTabIds;
     int maxTabId = 0;
+    int nextFreeId = 1;
     for (auto const& v : tabsArr) {
+        if (nextTabs.size() >= 2000)
+            break;
         if (!v.isObject())
             continue;
         QJsonObject const obj = v.toObject();
         int id = obj.value(QStringLiteral("id")).toInt(0);
-        if (id <= 0 || seenTabIds.contains(id))
-            id = maxTabId + 1;
+        if (id <= 0 || id > kMaxSavedId || seenTabIds.contains(id)) {
+            while (seenTabIds.contains(nextFreeId))
+                ++nextFreeId;
+            id = nextFreeId++;
+        }
         seenTabIds.insert(id);
         maxTabId = std::max(maxTabId, id);
 
         QString const rawUrl = obj.value(QStringLiteral("url")).toString().trimmed();
         QString const sanitizedUrl = SessionStore::sanitizeSessionUrl(rawUrl);
-        QString const rawTitle = obj.value(QStringLiteral("title")).toString().trimmed();
+        QString const rawTitle = obj.value(QStringLiteral("title")).toString().left(512).trimmed();
         QString const parsedInternal = internalPageForUrl(sanitizedUrl);
         // RAV-67 session migration: drop legacy empty / "Ravel — Start" / blank / about:srcdoc tabs
         // so starting on a Space with no real tabs calmly opens the Start Page.
@@ -621,7 +641,7 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         tab.initialUrl = tab.url;
         tab.title = rawTitle;
         if (tab.title.isEmpty() || isErrorPageTitle(rawTitle, tab.url)) { // saved before RAV-239
-            tab.title = displayHostForUrl(tab.url);
+            tab.title = displayHostForUrl(tab.url).left(512);
             if (tab.title.isEmpty())
                 tab.title = QStringLiteral("New Tab");
         }
@@ -633,10 +653,10 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         tab.groupId = (!tab.isEssential && seenGroupIds.contains(grpId)) ? grpId : QString();
         QString const wsId = obj.value(QStringLiteral("workspaceId")).toString().trimmed();
         tab.workspaceId = seenWorkspaceIds.contains(wsId) ? wsId : fallbackWorkspaceId;
-        qint64 const savedLastActive = static_cast<qint64>(obj.value(QStringLiteral("lastActiveMs")).toDouble(0.0));
+        qint64 const savedLastActive = safeJsonTimestampMs(obj.value(QStringLiteral("lastActiveMs")));
         tab.lastActiveMs = savedLastActive > 0 ? savedLastActive : nowMs;
         tab.lastActivatedMs = tab.lastActiveMs;
-        qint64 const savedLastUsed = static_cast<qint64>(obj.value(QStringLiteral("lastUsedMs")).toDouble(0.0));
+        qint64 const savedLastUsed = safeJsonTimestampMs(obj.value(QStringLiteral("lastUsedMs")));
         tab.lastUsedMs = savedLastUsed > 0 ? savedLastUsed : 0;
         tab.isActive = false;
         tab.isLoaded = false;
@@ -650,7 +670,8 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
             SplitReturn back;
             back.groupId = saved.toObject().value(QStringLiteral("groupId")).toString();
             for (auto const& above : saved.toObject().value(QStringLiteral("above")).toArray())
-                back.above.append(above.toInt(-1));
+                if (int const idAbove = above.toInt(-1); idAbove > 0 && idAbove <= kMaxSavedId && back.above.size() < 2000)
+                    back.above.append(idAbove);
             tab.splitReturn = back;
         }
         applyInternalPageDefaults(tab);
@@ -685,13 +706,10 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         nextTabs.append(tab);
     }
 
-    auto findNextTabIdx = [&](int tabId) -> int {
-        for (int i = 0; i < nextTabs.size(); ++i) {
-            if (nextTabs.at(i).id == tabId)
-                return i;
-        }
-        return -1;
-    };
+    QHash<int, int> rows;
+    for (int i = 0; i < nextTabs.size(); ++i)
+        rows.insert(nextTabs.at(i).id, i);
+    auto findNextTabIdx = [&](int tabId) { return rows.value(tabId, -1); };
 
     // 4. Stacks (validate >= 2 distinct existing members, bind stackId consistently)
     QVector<TabStackEntry> nextStacks;
@@ -700,11 +718,14 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
     int maxStackNum = 0;
     QJsonArray const stacksArr = root.value(QStringLiteral("stacks")).toArray();
     for (auto const& v : stacksArr) {
+        if (nextStacks.size() >= 500)
+            break;
         if (!v.isObject())
             continue;
         QJsonObject const obj = v.toObject();
         QString const id = obj.value(QStringLiteral("id")).toString().trimmed();
-        if (id.isEmpty() || seenStackIds.contains(id))
+        if (id.isEmpty() || id.size() > 128 || seenStackIds.contains(id)
+            || (id.startsWith(QStringLiteral("stack-")) && !numeric_suffix_for_prefix(id, QStringLiteral("stack-"))))
             continue;
         bool const isEssential = obj.value(QStringLiteral("isEssential")).toBool(false);
         QString wsId = obj.value(QStringLiteral("workspaceId")).toString().trimmed();
@@ -762,11 +783,14 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
     int maxSplitNum = 0;
     QJsonArray const splitGroupsArr = root.value(QStringLiteral("splitGroups")).toArray();
     for (auto const& v : splitGroupsArr) {
+        if (nextSplitGroups.size() >= 500)
+            break;
         if (!v.isObject())
             continue;
         QJsonObject const obj = v.toObject();
         QString const id = obj.value(QStringLiteral("id")).toString().trimmed();
-        if (id.isEmpty() || seenSplitGroupIds.contains(id))
+        if (id.isEmpty() || id.size() > 128 || seenSplitGroupIds.contains(id)
+            || (id.startsWith(QStringLiteral("split-")) && !numeric_suffix_for_prefix(id, QStringLiteral("split-"))))
             continue;
         QString wsId = obj.value(QStringLiteral("workspaceId")).toString().trimmed();
         if (!seenWorkspaceIds.contains(wsId))
@@ -780,7 +804,7 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         QVector<qreal> rawRatios;
         QJsonArray const paneIdsArr = obj.value(QStringLiteral("paneTabIds")).toArray();
         QJsonArray const ratiosArr = obj.value(QStringLiteral("paneRatios")).toArray();
-        for (int i = 0; i < paneIdsArr.size() && validPanes.size() < kMaxSplitPanes; ++i) {
+        for (int i = 0; i < paneIdsArr.size() && i < kMaxSplitPanes; ++i) {
             int const tid = paneIdsArr.at(i).toInt(-1);
             paneAt.append(-1);
             rawRatios.append(ratiosArr.at(i).toDouble(0.0));
@@ -809,7 +833,7 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         saved.readShape(obj.value(QStringLiteral("layout")).toObject());
 
         SplitGroupEntry sg;
-        static_cast<SplitLayout&>(sg) = saved.renamed([&](int place) { return paneAt.at(place); });
+        static_cast<SplitLayout&>(sg) = saved.renamed([&](int place) { return paneAt.value(place, -1); });
         sg.id = id;
         sg.workspaceId = wsId;
         sg.isPinned = isPinned;
@@ -910,7 +934,7 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
     qint64 maxLoadedStamp = m_lastActivationStamp;
     for (auto const& tab : nextTabs)
         maxLoadedStamp = std::max({ maxLoadedStamp, tab.lastUsedMs, tab.lastActivatedMs });
-    m_lastActivationStamp = maxLoadedStamp;
+    m_lastActivationStamp = std::min<qint64>(maxLoadedStamp, nowMs + 86'400'000 - 1);
 
     for (auto& tab : nextTabs) {
         bool const active = (tab.id == nextActiveTabId);
@@ -938,13 +962,20 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
     QSet<QString> seenArchiveIds;
     int maxArchiveNum = 0;
     QJsonArray const archivedArr = root.value(QStringLiteral("archivedTabs")).toArray();
+    int freeArchiveId = 1;
     for (auto const& v : archivedArr) {
+        if (nextArchived.size() >= 2000)
+            break;
         if (!v.isObject())
             continue;
         QJsonObject const obj = v.toObject();
         QString archId = obj.value(QStringLiteral("archiveId")).toString().trimmed();
-        if (archId.isEmpty() || seenArchiveIds.contains(archId))
-            archId = QStringLiteral("archive-%1").arg(++maxArchiveNum);
+        if (archId.isEmpty() || archId.size() > 128 || seenArchiveIds.contains(archId)
+            || (archId.startsWith(QStringLiteral("archive-")) && !numeric_suffix_for_prefix(archId, QStringLiteral("archive-")))) {
+            do {
+                archId = QStringLiteral("archive-%1").arg(freeArchiveId++);
+            } while (seenArchiveIds.contains(archId));
+        }
         seenArchiveIds.insert(archId);
         maxArchiveNum = std::max(maxArchiveNum, numeric_suffix_for_prefix(archId, QStringLiteral("archive-")));
 
@@ -955,9 +986,9 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         ArchivedTabEntry arch;
         arch.archiveId = archId;
         arch.url = sanitizedArchUrl;
-        arch.title = obj.value(QStringLiteral("title")).toString().trimmed();
+        arch.title = obj.value(QStringLiteral("title")).toString().left(512).trimmed();
         if (arch.title.isEmpty() || isErrorPageTitle(arch.title, arch.url)) {
-            arch.title = displayHostForUrl(arch.url);
+            arch.title = displayHostForUrl(arch.url).left(512);
             if (arch.title.isEmpty())
                 arch.title = QStringLiteral("Archived Tab");
         }
@@ -966,7 +997,7 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         arch.workspaceId = seenWorkspaceIds.contains(wsId) ? wsId : fallbackWorkspaceId;
         QString const grpId = obj.value(QStringLiteral("groupId")).toString().trimmed();
         arch.groupId = seenGroupIds.contains(grpId) ? grpId : QString();
-        qint64 const savedArchMs = static_cast<qint64>(obj.value(QStringLiteral("archivedAtMs")).toDouble(0.0));
+        qint64 const savedArchMs = safeJsonTimestampMs(obj.value(QStringLiteral("archivedAtMs")));
         arch.archivedAtMs = savedArchMs > 0 ? savedArchMs : nowMs;
         arch.sandboxed = obj.value(QStringLiteral("sandboxed")).toBool(false);
         nextArchived.append(arch);
@@ -984,12 +1015,12 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         disconnectTabConnections(tab);
 
     beginResetModel();
-    m_workspaces = std::move(nextWorkspaces);
-    m_groups = std::move(nextGroups);
-    m_stacks = std::move(nextStacks);
-    m_splitGroups = std::move(nextSplitGroups);
+    m_workspaces.replace(std::move(nextWorkspaces), this);
+    m_groups.replace(std::move(nextGroups), this);
+    m_stacks.replace(std::move(nextStacks), this);
+    m_splitGroups.replace(std::move(nextSplitGroups), this);
     m_essentialSlots = std::move(nextEssentialSlots);
-    m_tabs = std::move(nextTabs);
+    m_tabs.replace(std::move(nextTabs), this);
     m_miniRavelTabId = -1;
     m_miniRavelTabs.clear();
     for (auto& tab : m_tabs) {
@@ -1014,7 +1045,7 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
     m_nextGroupId = std::max(1, maxGroupNum + 1);
     m_nextStackId = std::max(1, maxStackNum + 1);
     m_nextSplitGroupId = std::max(1, maxSplitNum + 1);
-    int const savedNextWsId = root.value(QStringLiteral("nextWorkspaceId")).toInt(1);
+    int const savedNextWsId = std::clamp(root.value(QStringLiteral("nextWorkspaceId")).toInt(1), 1, kMaxSavedId);
     int maxConfigSpaceNum = 0;
     if (auto* cfg = effectiveConfig()) {
         for (QString const& key : cfg->configuredAutomationSpaceKeys())
@@ -1098,9 +1129,7 @@ bool TabManager::loadSession(bool deferAllTabs)
             if ((!QFileInfo::exists(SessionStore::lastGoodBackupPath(path))
                     || !QFileInfo::exists(SessionStore::dailyBackupPath(path, SessionStore::currentBackupDate())))
                 && SessionStore::isMeaningfulSession(res.root)) {
-                QFile rawFile(path);
-                if (rawFile.open(QIODevice::ReadOnly))
-                    SessionStore::updateSessionBackups(path, rawFile.readAll());
+                SessionStore::updateSessionBackups(path, res.rawBytes);
             }
             return true;
         }
@@ -1119,13 +1148,9 @@ bool TabManager::loadSession(bool deferAllTabs)
         SessionStore::LoadResult const cand = SessionStore::inspectJsonFile(candPath, SessionStore::kSchemaVersion);
         if (cand.status != SessionStore::LoadStatus::Ok)
             continue;
-        QFile candFile(candPath);
-        if (!candFile.open(QIODevice::ReadOnly))
-            continue;
-        QByteArray const candBytes = candFile.readAll();
         if (!restoreSessionFromJson(cand.root, deferAllTabs))
             continue;
-        SessionStore::saveBytesToFile(path, candBytes, nullptr, SessionStore::DirSync::Yes);
+        SessionStore::saveBytesToFile(path, cand.rawBytes, nullptr, SessionStore::DirSync::Yes);
         m_sessionNotice = QStringLiteral("Your tabs were restored from a backup.");
         emit sessionNoticeChanged();
         std::cerr << "; restored from backup " << candPath.toStdString() << "\n";

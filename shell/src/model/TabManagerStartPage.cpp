@@ -29,26 +29,34 @@ int TabManager::newTabInsertIndexForWorkspace(QString const& workspaceId) const
 void TabManager::removeUntouchedDraftTabs(int* adjustIndex)
 {
     bool clearedActive = false;
-    for (int i = static_cast<int>(m_tabs.size()) - 1; i >= 0; --i) {
-        if (!m_tabs.at(i).isDraftTab)
+    QVector<int> drafts;
+    for (auto const& tab : m_tabs) {
+        if (tab.isDraftTab)
+            drafts.append(tab.id);
+    }
+    for (auto it = drafts.crbegin(); it != drafts.crend(); ++it) {
+        int const tabId = *it;
+        auto const* tab = tabById(tabId);
+        if (!tab || !tab->isDraftTab)
             continue;
-        int const tabId = m_tabs.at(i).id;
-        QString const splitId = m_tabs.at(i).splitGroupId;
-        if (!splitId.isEmpty())
+        if (!tab->splitGroupId.isEmpty())
             removeTabFromSplitInternal(tabId);
-        int const row = findIndexById(tabId);
-        if (row < 0)
-            continue;
-        if (adjustIndex && *adjustIndex > row)
-            --(*adjustIndex);
         notifyBeforeTabWake(tabId);
+        int row = findIndexById(tabId);
+        if (row < 0 || !m_tabs[row].isDraftTab)
+            continue;
         clearReaderModelSilent(m_tabs[row]);
         m_testNavGenOverrides.remove(tabId);
         disconnectTabConnections(m_tabs[row]);
         if (m_tabs[row].webView)
             m_tabs[row].webView->shutdown();
+        row = findIndexById(tabId);
+        if (row < 0)
+            continue;
+        if (adjustIndex && *adjustIndex > row)
+            --(*adjustIndex);
         beginRemoveRows(QModelIndex(), row, row);
-        m_tabs.remove(row);
+        m_tabs.remove(row, this);
         endRemoveRows();
         for (auto& ws : m_workspaces) {
             if (ws.lastActiveTabId == tabId)

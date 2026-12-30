@@ -904,7 +904,7 @@ QVariantMap TabManager::applyWorkspaceMove(
             int const sIdx = findStackIndexById(sid);
             if (sIdx >= 0) {
                 QVector<int> const members = m_stacks.at(sIdx).memberTabIds;
-                m_stacks.remove(sIdx);
+                m_stacks.remove(sIdx, this);
                 for (int mid : members) {
                     if (int const mr = findIndexById(mid); mr >= 0)
                         m_tabs[mr].stackId.clear();
@@ -1070,7 +1070,7 @@ QVariantMap TabManager::applyWorkspaceMove(
                 remaining.append(g);
         }
         remaining.append(carried);
-        m_groups = std::move(remaining);
+        m_groups.replace(std::move(remaining), this);
     }
 
     // Step 8: Space bookkeeping.
@@ -1893,21 +1893,15 @@ bool TabManager::deleteWorkspace(QString const& id)
     }
 
     // Remove Pinned stacks, split groups, and groups scoped to the deleted workspace.
-    m_stacks.erase(
-        std::remove_if(m_stacks.begin(), m_stacks.end(), [&](TabStackEntry const& st) {
-            return !st.isEssential && st.workspaceId == id;
-        }),
-        m_stacks.end());
-    m_splitGroups.erase(
-        std::remove_if(m_splitGroups.begin(), m_splitGroups.end(), [&](SplitGroupEntry const& sg) {
-            return sg.workspaceId == id;
-        }),
-        m_splitGroups.end());
-    m_groups.erase(
-        std::remove_if(m_groups.begin(), m_groups.end(), [&](TabGroupEntry const& g) {
-            return g.workspaceId == id;
-        }),
-        m_groups.end());
+    m_stacks.removeIf([&](TabStackEntry const& st) {
+        return !st.isEssential && st.workspaceId == id;
+    }, this);
+    m_splitGroups.removeIf([&](SplitGroupEntry const& sg) {
+        return sg.workspaceId == id;
+    }, this);
+    m_groups.removeIf([&](TabGroupEntry const& g) {
+        return g.workspaceId == id;
+    }, this);
 
     // Close non-Essential tabs belonging to the deleted workspace.
     QVector<int> tabIdsToRemove;
@@ -1949,7 +1943,7 @@ bool TabManager::deleteWorkspace(QString const& id)
 
     int const removeWsIdx = findWorkspaceIndexById(id);
     if (removeWsIdx >= 0)
-        m_workspaces.remove(removeWsIdx);
+        m_workspaces.remove(removeWsIdx, this);
     m_lastWorkspaceSandboxed.remove(id);
     m_lastWorkspaceAllowAuth.remove(id);
 
@@ -2079,7 +2073,7 @@ bool TabManager::moveWorkspace(QString const& workspaceId, int targetVisibleInde
     if (fromRaw < 0)
         return false;
 
-    WorkspaceEntry moved = m_workspaces.takeAt(fromRaw);
+    WorkspaceEntry moved = m_workspaces.takeAt(fromRaw, this);
     int const anchorRaw = findWorkspaceIndexById(anchorId);
     if (anchorRaw < 0) {
         m_workspaces.insert(std::min(fromRaw, static_cast<int>(m_workspaces.size())), std::move(moved));

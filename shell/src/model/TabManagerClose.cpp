@@ -213,6 +213,10 @@ void TabManager::advanceQuitPreflight()
         m_quitCurrentTabId = tabId;
         quint64 const generation = ++m_quitPreflightGeneration;
         notifyBeforeTabWake(tabId);
+        tab = tabById(tabId);
+        if (!tab || generation != m_quitPreflightGeneration || m_quitCurrentTabId != tabId)
+            return;
+        QPointer<RavelWebViewItem> view = tab->webView;
         m_quitTimer.start(m_closeTimeoutMs);
 
 #ifdef RAVEL_UNIT_TESTS
@@ -220,9 +224,9 @@ void TabManager::advanceQuitPreflight()
             m_closeHooksForTesting.requestClosePreflight(tabId);
         } else
 #endif
-        if (tab->webView) {
+        if (view) {
             QPointer<TabManager> safeThis(this);
-            tab->webView->requestClosePreflight([safeThis, tabId, generation](bool approved) {
+            view->requestClosePreflight([safeThis, tabId, generation](bool approved) {
                 if (safeThis)
                     safeThis->handleQuitPreflightResult(tabId, generation, approved);
             });
@@ -324,13 +328,17 @@ void TabManager::beginQuitDrain()
             continue;
         }
         notifyBeforeTabWake(tabId);
+        tab = tabById(tabId);
+        if (!tab || !m_quitDrainingTabs.contains(tabId))
+            continue;
+        QPointer<RavelWebViewItem> view = tab->webView;
 #ifdef RAVEL_UNIT_TESTS
         if (m_closeHooksForTesting.requestCloseWithoutPrompting)
             m_closeHooksForTesting.requestCloseWithoutPrompting(tabId);
         else
 #endif
-        if (tab->webView)
-            tab->webView->requestCloseWithoutPrompting();
+        if (view)
+            view->requestCloseWithoutPrompting();
     }
 
     if (m_quitPhase == QuitPhase::Draining && m_quitDrainingTabs.isEmpty())
@@ -339,9 +347,9 @@ void TabManager::beginQuitDrain()
 
 void TabManager::finishDrainedQuitTab(int tabId)
 {
-    int const row = findIndexById(tabId);
-    if (row >= 0) {
+    if (tabById(tabId))
         notifyBeforeTabWake(tabId);
+    if (int const row = findIndexById(tabId); row >= 0) {
         clearReaderModelSilent(m_tabs[row]);
         if (m_batchCloseKind == BatchCloseKind::RestartCallback) {
             if (!m_restartDrainedTabIds.contains(tabId))
@@ -479,17 +487,25 @@ bool TabManager::requestCloseTab(int tabId)
 
     if (!needsBeforeUnloadCheckForTab(tab)) {
         notifyBeforeTabWake(tabId);
+        auto const* current = tabById(tabId);
+        if (!current)
+            return true;
+        QPointer<RavelWebViewItem> view = current->webView;
 #ifdef RAVEL_UNIT_TESTS
         if (m_closeHooksForTesting.requestClose)
             m_closeHooksForTesting.requestClose(tabId);
         else
 #endif
-        if (tab.webView)
-            tab.webView->detachForCleanClose(m_closeTimeoutMs);
+        if (view)
+            view->detachForCleanClose(m_closeTimeoutMs);
         return (findIndexById(tabId) >= 0) ? closeTab(tabId) : true;
     }
 
     notifyBeforeTabWake(tabId);
+    auto const* current = tabById(tabId);
+    if (!current)
+        return true;
+    QPointer<RavelWebViewItem> view = current->webView;
 
     armPendingTabClose(tabId, {});
 
@@ -498,8 +514,8 @@ bool TabManager::requestCloseTab(int tabId)
         m_closeHooksForTesting.requestClose(tabId);
     else
 #endif
-    if (tab.webView)
-        tab.webView->requestClose();
+    if (view)
+        view->requestClose();
     return true;
 }
 
@@ -517,6 +533,10 @@ bool TabManager::requestUnloadTab(int tabId)
         return true;
 
     notifyBeforeTabWake(tabId);
+    auto const* current = tabById(tabId);
+    if (!current)
+        return true;
+    QPointer<RavelWebViewItem> view = current->webView;
 
     PendingTabClose pending;
     pending.unloadOnly = true;
@@ -527,8 +547,8 @@ bool TabManager::requestUnloadTab(int tabId)
         m_closeHooksForTesting.requestClose(tabId);
     else
 #endif
-    if (tab.webView)
-        tab.webView->requestClose();
+    if (view)
+        view->requestClose();
     return true;
 }
 
@@ -598,6 +618,10 @@ bool TabManager::requestSleepDiscardCheck(int tabId, std::function<void()> onApp
     QString const returnWorkspaceId = m_currentWorkspaceId;
     int const returnTabId = m_activeTabId;
     notifyBeforeTabWake(tabId);
+    auto const* current = tabById(tabId);
+    if (!current)
+        return true;
+    QPointer<RavelWebViewItem> view = current->webView;
 
     PendingTabClose pending;
     pending.unloadOnly = true;
@@ -611,9 +635,9 @@ bool TabManager::requestSleepDiscardCheck(int tabId, std::function<void()> onApp
         m_closeHooksForTesting.requestClosePreflight(tabId);
     } else
 #endif
-    if (tab.webView) {
+    if (view) {
         QPointer<TabManager> safeThis(this);
-        tab.webView->requestClosePreflight([safeThis, tabId](bool approved) {
+        view->requestClosePreflight([safeThis, tabId](bool approved) {
             if (safeThis)
                 safeThis->finishSmartDiscardCheck(tabId, approved);
         });
@@ -1037,7 +1061,7 @@ bool TabManager::teardownAndRemoveClosingTab(int tabId)
     // Synchronously thaw BEFORE tearing down WebContent so IPC/exit never stalls on a frozen process.
     notifyBeforeTabWake(tabId);
     endMiniRavelHosting(tabId, QStringLiteral("closed"));
-    int const removeRow = findIndexById(tabId);
+    int removeRow = findIndexById(tabId);
     if (removeRow < 0)
         return false;
     clearReaderModelSilent(m_tabs[removeRow]);
@@ -1046,8 +1070,11 @@ bool TabManager::teardownAndRemoveClosingTab(int tabId)
     if (m_tabs[removeRow].webView)
         m_tabs[removeRow].webView->shutdown();
 
+    removeRow = findIndexById(tabId);
+    if (removeRow < 0)
+        return false;
     beginRemoveRows(QModelIndex(), removeRow, removeRow);
-    m_tabs.remove(removeRow);
+    m_tabs.remove(removeRow, this);
     endRemoveRows();
 
     for (auto& ws : m_workspaces) {
@@ -1103,16 +1130,16 @@ bool TabManager::closeTabInternal(int tabId, bool quiet, int miniRavelUndo)
     if (!closingSplitId.isEmpty()) {
         if (auto const* sg = splitGroupById(closingSplitId)) {
             for (int const id : sg->nearest(tabId)) {
-                if (asleepSplitPage < 0 && !tabById(id)->isDraftTab)
+                if (auto const* page = tabById(id); asleepSplitPage < 0 && page && !page->isDraftTab)
                     asleepSplitPage = id;
             }
-            if (awakeSplitPage >= 0 && !tabById(awakeSplitPage)->isDraftTab)
+            if (auto const* page = tabById(awakeSplitPage); page && !page->isDraftTab)
                 asleepSplitPage = -1;
         }
         removeTabFromSplitInternal(tabId);
     }
 
-    if (!m_tabs.at(refreshedRow).stackId.isEmpty())
+    if (auto const* current = tabById(tabId); current && !current->stackId.isEmpty())
         removeTabFromStackInternal(tabId, /*insertBesideInEssentials=*/false);
     else if (wasEssential)
         m_essentialSlots.removeAll(essential_tab_slot_key(tabId));
@@ -1298,7 +1325,8 @@ TabManager::ClosedTabsStep TabManager::closedStepForTabs(
         kept.append(tabId);
     }
     if (kind == ClosedTabsStep::Kind::Split && !kept.isEmpty()) {
-        if (auto const* sg = splitGroupById(tabById(kept.first())->splitGroupId))
+        auto const* first = tabById(kept.first());
+        if (auto const* sg = first ? splitGroupById(first->splitGroupId) : nullptr)
             step.layout = sg->renamed([&](int id) { return static_cast<int>(kept.indexOf(id)); });
     }
     // The rest were Ravel's own pages or empty: what is left is one ordinary closed tab.
@@ -1476,6 +1504,8 @@ int TabManager::clearDraftsBeforeReopening(ClosedTabsStep const& step)
 // `stack` says what the stack is like; its id is the one it had.
 void TabManager::attachReopenedStack(QVector<int> const& ids, TabStackEntry stack, int essentialSlot)
 {
+    if (ids.size() < 2 || std::any_of(ids.begin(), ids.end(), [this](int id) { return !tabById(id); }))
+        return;
     // Its old name tag, so a tab closed out of this stack earlier still finds its way back into it.
     if (stack.id.isEmpty() || stackById(stack.id))
         stack.id = QStringLiteral("stack-%1").arg(m_nextStackId++);
@@ -1494,26 +1524,37 @@ void TabManager::attachReopenedStack(QVector<int> const& ids, TabStackEntry stac
         m_essentialSlots.insert(slot, essential_stack_slot_key(stack.id));
     }
     for (int const id : ids) {
-        int const row = findIndexById(id);
-        m_tabs[row].stackId = stack.id;
-        emitRowDataChanged(row, { StackIdRole });
+        if (int const row = findIndexById(id); row >= 0)
+            m_tabs[row].stackId = stack.id;
+    }
+    for (int const id : ids) {
+        if (int const row = findIndexById(id); row >= 0)
+            emitRowDataChanged(row, { StackIdRole });
     }
 }
 
 void TabManager::attachReopenedSplit(SplitLayout const& layout)
 {
-    TabEntry const& pane = *tabById(layout.paneTabIds.first());
+    if (layout.paneTabIds.isEmpty()
+        || std::any_of(layout.paneTabIds.begin(), layout.paneTabIds.end(), [this](int id) { return !tabById(id); }))
+        return;
+    auto const* pane = tabById(layout.paneTabIds.first());
+    if (!pane)
+        return;
     SplitGroupEntry sg;
     static_cast<SplitLayout&>(sg) = layout;
     sg.id = QStringLiteral("split-%1").arg(m_nextSplitGroupId++);
-    sg.workspaceId = pane.workspaceId;
-    sg.isPinned = pane.isPinned;
-    sg.groupId = pane.groupId;
+    sg.workspaceId = pane->workspaceId;
+    sg.isPinned = pane->isPinned;
+    sg.groupId = pane->groupId;
     m_splitGroups.append(sg);
     for (int const id : layout.paneTabIds) {
-        int const row = findIndexById(id);
-        m_tabs[row].splitGroupId = sg.id;
-        emitRowDataChanged(row, { SplitGroupIdRole });
+        if (int const row = findIndexById(id); row >= 0)
+            m_tabs[row].splitGroupId = sg.id;
+    }
+    for (int const id : layout.paneTabIds) {
+        if (int const row = findIndexById(id); row >= 0)
+            emitRowDataChanged(row, { SplitGroupIdRole });
     }
 }
 
@@ -1536,7 +1577,8 @@ void TabManager::rejoinReopenedSplit(ClosedTabRecord const& rec, int tabId)
         return;
     SplitLayout const rest = rec.split.without(rec.splitTabId);
     auto const* page = rest.paneTabIds.isEmpty() ? nullptr : tabById(rest.paneTabIds.first());
-    if (!page || !page->stackId.isEmpty() || page->workspaceId != tabById(tabId)->workspaceId)
+    auto const* reopened = tabById(tabId);
+    if (!page || !reopened || !page->stackId.isEmpty() || page->workspaceId != reopened->workspaceId)
         return;
     auto const* sg = splitGroupById(page->splitGroupId);
     bool const stands = sg ? (sg->paneTabIds == rest.paneTabIds && sg->sameShape(rest)) : rest.count() == 1;
@@ -1544,7 +1586,7 @@ void TabManager::rejoinReopenedSplit(ClosedTabRecord const& rec, int tabId)
         return;
     auto const asItWas = [&](SplitLayout const&) { return std::optional(renamed(rec.split)); };
     // The one page left went back to its place in Pinned: it is that one that joins, as it did before.
-    if (!sg && page->isPinned && !tabById(tabId)->isPinned) {
+    if (!sg && page->isPinned && !reopened->isPinned) {
         joinSplit(tabId, page->id, asItWas, false);
         activateTab(tabId);
         return;
@@ -1607,12 +1649,14 @@ int TabManager::reopenClosedFolder(ClosedTabsStep const& step)
         opts.startUnloaded = true;
         ids.append(createTabInternal(opts));
         // Nobody unloaded it on purpose, so it wakes together with the rest of its split.
-        m_tabs[findIndexById(ids.last())].explicitlyUnloaded = false;
+        if (int const row = findIndexById(ids.last()); row >= 0)
+            m_tabs[row].explicitlyUnloaded = false;
     }
     auto idsAt = [&](QVector<int> const& places) {
         QVector<int> out;
         for (int const place : places)
-            out.append(ids.at(place));
+            if (place >= 0 && place < ids.size())
+                out.append(ids.at(place));
         return out;
     };
 
@@ -1624,11 +1668,15 @@ int TabManager::reopenClosedFolder(ClosedTabsStep const& step)
         entry.id = stack.stackId;
         entry.name = stack.stackName;
         entry.workspaceId = targetWorkspace;
-        entry.mruTabId = ids.at(stack.stackShown >= 0 ? stack.stackShown : stack.tabs.first());
+        if (stack.tabs.isEmpty())
+            continue;
+        entry.mruTabId = ids.value(stack.stackShown >= 0 ? stack.stackShown : stack.tabs.first(), -1);
+        if (entry.mruTabId < 0)
+            continue;
         attachReopenedStack(idsAt(stack.tabs), entry, -1);
     }
     for (auto const& split : step.splits)
-        attachReopenedSplit(split.renamed([&](int place) { return ids.at(place); }));
+        attachReopenedSplit(split.renamed([&](int place) { return ids.value(place, -1); }));
     for (auto const& removed : step.folders) {
         if (auto* folder = mutableGroupById(folderIds.value(removed.folder.id)))
             folder->collapsedKeptTabIds = idsAt(removed.folder.collapsedKeptTabIds);
@@ -1640,7 +1688,9 @@ int TabManager::reopenClosedFolder(ClosedTabsStep const& step)
         emit pinnedCollapsedChanged();
     }
 
-    int const shownId = ids.at(step.shownIndex);
+    int const shownId = ids.value(step.shownIndex, -1);
+    if (!tabById(shownId))
+        return -1;
     activateTab(shownId);
     emit activeTabStateChanged();
     emit workspacesChanged();
@@ -1707,9 +1757,10 @@ int TabManager::reopenClosedTogether(ClosedTabsStep const& step)
         stack.mruTabId = shownId;
         attachReopenedStack(ids, stack, step.essentialSlot);
     } else {
-        attachReopenedSplit(step.layout.renamed([&](int place) { return ids.at(place); }));
+        attachReopenedSplit(step.layout.renamed([&](int place) { return ids.value(place, -1); }));
         for (int i = 0; i < ids.size(); ++i)
-            m_tabs[findIndexById(ids.at(i))].splitReturn = step.tabs.at(i).splitReturn;
+            if (int const row = findIndexById(ids.at(i)); row >= 0)
+                m_tabs[row].splitReturn = step.tabs.at(i).splitReturn;
     }
 
     activateTab(shownId);
@@ -1754,8 +1805,8 @@ int TabManager::reopenClosedTab(ClosedTabRecord const& rec)
         return reopenedId;
     if (rec.splitTabId >= 0) {
         rejoinReopenedSplit(rec, reopenedId);
-        if (rec.splitReturn) {
-            m_tabs[findIndexById(reopenedId)].splitReturn = rec.splitReturn;
+        if (int const row = findIndexById(reopenedId); row >= 0 && rec.splitReturn) {
+            m_tabs[row].splitReturn = rec.splitReturn;
             emit structureChanged();
         }
     }

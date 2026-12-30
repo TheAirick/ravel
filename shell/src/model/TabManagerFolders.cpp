@@ -648,11 +648,9 @@ bool TabManager::closeGroup(QString const& groupId)
 
     ClosedTabsStep closedStep = closedStepForFolder(groupId);
 
-    m_groups.erase(
-        std::remove_if(m_groups.begin(), m_groups.end(), [&](TabGroupEntry const& g) {
-            return closingGroups.contains(g.id);
-        }),
-        m_groups.end());
+    m_groups.removeIf([&](TabGroupEntry const& g) {
+        return closingGroups.contains(g.id);
+    }, this);
 
     QVector<int> memberTabIds;
     for (auto const& tab : std::as_const(m_tabs)) {

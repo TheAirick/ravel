@@ -3,6 +3,7 @@
 #include "lifecycle/DiscardSnapshot.h"
 #include "lifecycle/SleepPolicy.h"
 #include "model/SplitLayout.h"
+#include "model/StableList.h"
 
 #include "credentials/CredentialManager.h"
 #include "credentials/CredentialTypes.h"
@@ -1057,17 +1058,17 @@ public:
     int createPopupTabInWorkspace(QString const& workspaceId, bool activate);
     TabEntry const* tabAt(int index) const;
     TabEntry const* tabById(int tabId) const;
-    QVector<TabEntry> const& tabs() const { return m_tabs; }
+    StableList<TabEntry> const& tabs() const { return m_tabs; }
     QVector<ArchivedTabEntry> const& archivedTabEntries() const { return m_archivedTabs; }
-    QVector<TabGroupEntry> const& groups() const { return m_groups; }
+    StableList<TabGroupEntry> const& groups() const { return m_groups; }
     TabGroupEntry const* groupById(QString const& groupId) const;
-    QVector<TabStackEntry> const& stacks() const { return m_stacks; }
+    StableList<TabStackEntry> const& stacks() const { return m_stacks; }
     TabStackEntry const* stackById(QString const& stackId) const;
     TabEntry const* representativeTabForStack(TabStackEntry const& stack) const;
-    QVector<SplitGroupEntry> const& splitGroups() const { return m_splitGroups; }
+    StableList<SplitGroupEntry> const& splitGroups() const { return m_splitGroups; }
     SplitGroupEntry const* splitGroupById(QString const& splitGroupId) const;
     QStringList const& essentialSlots() const { return m_essentialSlots; }
-    QVector<WorkspaceEntry> const& workspaces() const { return m_workspaces; }
+    StableList<WorkspaceEntry> const& workspaces() const { return m_workspaces; }
     WorkspaceEntry const* workspaceById(QString const& workspaceId) const;
     int workspaceTabCount(QString const& workspaceId) const;
     RavelConfig* effectiveConfig() const;
@@ -1536,12 +1537,12 @@ private:
     QHash<int, int> m_cachedPaneIndices;
     bool m_refreshingLayoutSignals { false };
     bool m_layoutRefreshPending { false };
-    QVector<TabEntry> m_tabs;
-    QVector<TabGroupEntry> m_groups;
-    QVector<TabStackEntry> m_stacks;
-    QVector<SplitGroupEntry> m_splitGroups;
+    StableList<TabEntry> m_tabs;
+    StableList<TabGroupEntry> m_groups;
+    StableList<TabStackEntry> m_stacks;
+    StableList<SplitGroupEntry> m_splitGroups;
     QStringList m_essentialSlots;
-    QVector<WorkspaceEntry> m_workspaces;
+    StableList<WorkspaceEntry> m_workspaces;
     QVector<ArchivedTabEntry> m_archivedTabs;
     QVector<ClosedTabsStep> m_closedTabs;
     QStringList m_lastArchivedIds;

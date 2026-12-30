@@ -282,10 +282,11 @@ void TabManager::handleReaderExtractionResult(
         entry.readerUrlNoFragment.clear();
         entry.readerUnavailableUrl = urlNoFragmentSnapshot;
         entry.readerUnavailableReason = res.reason.isEmpty() ? QStringLiteral("error") : res.reason;
+        QString const reason = entry.readerUnavailableReason;
         emitRowDataChanged(row, { ReaderStateRole, ReaderOnRole });
         if (m_activeTabId == tabId)
             emit activeTabStateChanged();
-        emit readerUnavailable(tabId, entry.readerUnavailableReason);
+        emit readerUnavailable(tabId, reason);
         return;
     }
 

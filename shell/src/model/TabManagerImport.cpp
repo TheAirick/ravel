@@ -329,7 +329,8 @@ bool TabManager::undoImportBatch(QString const& batchId)
                 }
                 disconnectTabConnections(m_tabs[r]);
             }
-            m_tabs.erase(m_tabs.begin() + rangeStart, m_tabs.begin() + rangeEnd + 1);
+            for (int row = rangeEnd; row >= rangeStart; --row)
+                m_tabs.removeAt(row, this);
             endRemoveRows();
             --i;
         }
@@ -348,11 +349,9 @@ bool TabManager::undoImportBatch(QString const& batchId)
                 if (!g.parentGroupId.isEmpty())
                     nonEmptyGroups.insert(g.parentGroupId);
             }
-            m_groups.erase(
-                std::remove_if(m_groups.begin(), m_groups.end(), [&](TabGroupEntry const& g) {
-                    return batchGroupIds.contains(g.id) && !nonEmptyGroups.contains(g.id);
-                }),
-                m_groups.end());
+            m_groups.removeIf([&](TabGroupEntry const& g) {
+                return batchGroupIds.contains(g.id) && !nonEmptyGroups.contains(g.id);
+            }, this);
         }
     }
 

@@ -6125,13 +6125,16 @@ bool AgentBridgeService::sleepTabNow(int tabId)
     clearTabAgentTimer(tabId);
     m_tabManager->setTabAgentActive(tabId, false);
     removeTabFromLiveOrder(tabId);
+    tabBefore = m_tabManager ? m_tabManager->tabById(tabId) : nullptr;
+    if (!tabBefore)
+        return false;
     bool slept = !tabBefore->isLoaded || tabBefore->lifecycleState == LifecycleState::Frozen;
     if (!slept && m_lifecycleManager && m_lifecycleManager->canFreezeTab(tabId)) {
         m_lifecycleManager->freezeTabNow(tabId);
-        auto const* afterFreeze = m_tabManager->tabById(tabId);
+        auto const* afterFreeze = m_tabManager ? m_tabManager->tabById(tabId) : nullptr;
         slept = afterFreeze && afterFreeze->lifecycleState == LifecycleState::Frozen;
     }
-    if (!slept)
+    if (!slept && m_tabManager)
         slept = m_tabManager->unloadTab(tabId);
     return slept;
 }

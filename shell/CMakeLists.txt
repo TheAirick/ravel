@@ -1767,6 +1767,11 @@ target_link_libraries(ravel-tabmodel-tests PRIVATE ${_ravel_test_tabmodel_objs} 
 _ravel_configure_full_test(ravel-tabmodel-tests)
 add_test(NAME ravel-tabmodel-tests COMMAND ravel-tabmodel-tests)
 
+add_executable(ravel-tabmodel-reentrancy tests/test_tabmodel_reentrancy.cpp)
+_ravel_copy_test_settings(ravel-tabmodel-reentrancy ravel-tabmodel-tests)
+add_test(NAME ravel-tabmodel-reentrancy COMMAND ravel-tabmodel-reentrancy)
+set_tests_properties(ravel-tabmodel-reentrancy PROPERTIES TIMEOUT 30)
+
 add_executable(ravel-secret-hygiene-and-trust-tests
     tests/test_secret_hygiene_and_trust.cpp
     ${_ravel_actions_sources}

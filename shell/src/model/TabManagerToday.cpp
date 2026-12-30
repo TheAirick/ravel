@@ -18,6 +18,17 @@ namespace Ravel {
 
 namespace {
 
+constexpr qsizetype kMaxArchivedTabs = 500;
+
+void appendArchive(QVector<ArchivedTabEntry>& archive, QStringList& lastIds, QVector<ArchivedTabEntry> const& entries)
+{
+    archive.append(entries);
+    if (archive.size() > kMaxArchivedTabs)
+        archive.remove(0, archive.size() - kMaxArchivedTabs);
+    for (qsizetype i = std::max<qsizetype>(0, entries.size() - kMaxArchivedTabs); i < entries.size(); ++i)
+        lastIds.append(entries.at(i).archiveId);
+}
+
 constexpr qint64 kHourMs = 3600LL * 1000LL;
 constexpr qint64 kDayMs = 24LL * kHourMs;
 
@@ -199,10 +210,7 @@ int TabManager::runAutoArchivePass(qint64 nowMs)
         m_lastArchivedIds.clear();
         m_lastClearedFolders.clear();
         m_lastArchiveReason = QStringLiteral("archived");
-        for (auto const& entry : newEntries) {
-            m_archivedTabs.append(entry);
-            m_lastArchivedIds.append(entry.archiveId);
-        }
+        appendArchive(m_archivedTabs, m_lastArchivedIds, newEntries);
         m_archiveNoticeTimer.start();
     }
 
@@ -243,15 +251,13 @@ int TabManager::undoLastArchive()
     }
 
     QVector<ArchivedTabEntry> batch;
-    for (QString const& id : idsToRestore) {
-        for (int i = 0; i < m_archivedTabs.size(); ++i) {
-            if (m_archivedTabs.at(i).archiveId == id) {
-                batch.append(m_archivedTabs.at(i));
-                m_archivedTabs.remove(i);
-                break;
-            }
-        }
-    }
+    QSet<QString> const wanted(idsToRestore.cbegin(), idsToRestore.cend());
+    m_archivedTabs.removeIf([&](ArchivedTabEntry const& entry) {
+        if (!wanted.contains(entry.archiveId))
+            return false;
+        batch.append(entry);
+        return true;
+    });
 
     // Sort by originalTodayOrder ascending so inserting in sequence reproduces original order.
     std::stable_sort(batch.begin(), batch.end(), [](ArchivedTabEntry const& a, ArchivedTabEntry const& b) {
@@ -296,8 +302,10 @@ int TabManager::undoLastArchive()
         opts.startUnloaded = internalPageForUrl(entry.url).isEmpty();
         int const tabId = createTabInternal(opts);
         // Nobody unloaded it on purpose, so it wakes together with the rest of a split it joins.
-        m_tabs[findIndexById(tabId)].explicitlyUnloaded = false;
-        ++restored;
+        if (int const row = findIndexById(tabId); row >= 0) {
+            m_tabs[row].explicitlyUnloaded = false;
+            ++restored;
+        }
     }
 
     emit archiveChanged();
@@ -551,14 +559,11 @@ int TabManager::clearTodayTabsByIds(QSet<int> const* onlyTabIds, int restoreActi
         m_lastClearedFolders.append({ g, i });
         m_lastClearedFolders.last().folder.collapsedKeptTabIds.clear();
     }
-    m_groups = std::move(keptGroups);
+    m_groups.replace(std::move(keptGroups), this);
 
     m_lastArchivedIds.clear();
     m_lastArchiveReason = QStringLiteral("cleared");
-    for (auto const& entry : newEntries) {
-        m_archivedTabs.append(entry);
-        m_lastArchivedIds.append(entry.archiveId);
-    }
+    appendArchive(m_archivedTabs, m_lastArchivedIds, newEntries);
 
     m_archiveNoticeTimer.start();
 
@@ -779,12 +784,12 @@ int TabManager::tidyTodayTabs()
             if (folder) {
                 m_tabs[row].isPinned = folder->isPinned;
                 m_tabs[row].groupId = folder->id;
-                emitRowDataChanged(row, { IsPinnedRole, GroupIdRole });
                 movedTabIds.insert(tabId);
                 ++movedToExistingCount;
                 movedToExistingByFolderName[folder->name] += 1;
                 if (folder->isPinned)
                     movedIntoPinned = true;
+                emitRowDataChanged(row, { IsPinnedRole, GroupIdRole });
                 continue;
             }
         }
@@ -825,7 +830,6 @@ int TabManager::tidyTodayTabs()
             if (row >= 0) {
                 m_tabs[row].isPinned = folderPinned;
                 m_tabs[row].groupId = targetGroupId;
-                emitRowDataChanged(row, { IsPinnedRole, GroupIdRole });
                 movedTabIds.insert(tabId);
             }
         }
@@ -943,17 +947,15 @@ int TabManager::undoLastTidy()
     // Remove newly created Tidy folders that are now empty.
     if (!snapshot.createdGroupIds.isEmpty()) {
         QSet<QString> const createdSet(snapshot.createdGroupIds.begin(), snapshot.createdGroupIds.end());
-        m_groups.erase(
-            std::remove_if(m_groups.begin(), m_groups.end(), [&](TabGroupEntry const& g) {
-                if (!createdSet.contains(g.id))
+        m_groups.removeIf([&](TabGroupEntry const& g) {
+            if (!createdSet.contains(g.id))
+                return false;
+            for (auto const& tab : m_tabs) {
+                if (tab.groupId == g.id)
                     return false;
-                for (auto const& tab : m_tabs) {
-                    if (tab.groupId == g.id)
-                        return false;
-                }
-                return true;
-            }),
-            m_groups.end());
+            }
+            return true;
+        }, this);
     }
 
     if (!snapshot.prevSortMode.isEmpty())

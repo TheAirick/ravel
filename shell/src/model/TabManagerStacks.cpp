@@ -67,7 +67,7 @@ void TabManager::removeTabFromStackInternal(int tabId, bool insertBesideInEssent
         } else if (isEssentialStack) {
             m_essentialSlots.removeAll(stackSlotKey);
         }
-        m_stacks.remove(stackIdx);
+        m_stacks.remove(stackIdx, this);
         return;
     }
 
@@ -234,8 +234,8 @@ QString TabManager::stackTabs(int targetTabId, int draggedTabId)
     // Cleanly unsplit either tab first so Stacks and Split Groups never conflict (RAV-29).
     QString const activeSplitBefore = activeSplitGroupId();
     bool affectedActiveSplit = false;
-    if (!target.splitGroupId.isEmpty()) {
-        if (!activeSplitBefore.isEmpty() && target.splitGroupId == activeSplitBefore)
+    if (auto const* current = tabById(targetTabId); current && !current->splitGroupId.isEmpty()) {
+        if (!activeSplitBefore.isEmpty() && current->splitGroupId == activeSplitBefore)
             affectedActiveSplit = true;
         removeTabFromSplitInternal(targetTabId);
     }
@@ -253,6 +253,8 @@ QString TabManager::stackTabs(int targetTabId, int draggedTabId)
     TabEntry const& targetRef = m_tabs.at(refreshedTargetRow);
     TabEntry const& draggedRef = m_tabs.at(refreshedDraggedRow);
 
+    QString const targetGroupId = targetRef.groupId;
+    QString const targetWorkspaceId = targetRef.workspaceId;
     if (!targetRef.stackId.isEmpty() && targetRef.stackId == draggedRef.stackId)
         return targetRef.stackId;
 
@@ -282,13 +284,12 @@ QString TabManager::stackTabs(int targetTabId, int draggedTabId)
             m_essentialSlots.removeAll(essential_stack_slot_key(oldDraggedStackId));
         int const oldIdx = findStackIndexById(oldDraggedStackId);
         if (oldIdx >= 0)
-            m_stacks.remove(oldIdx);
+            m_stacks.remove(oldIdx, this);
     } else if (bothEssential) {
         m_essentialSlots.removeAll(essential_tab_slot_key(draggedTabId));
     }
 
     QString resultStackId;
-    QString const targetGroupId = bothPinnedSameSpace ? target.groupId : QString();
 
     if (!existingTargetStackId.isEmpty()) {
         auto* targetStack = mutableStackById(existingTargetStackId);
@@ -302,7 +303,6 @@ QString TabManager::stackTabs(int targetTabId, int draggedTabId)
                 m_tabs[mRow].stackId = resultStackId;
                 if (bothPinnedSameSpace)
                     m_tabs[mRow].groupId = targetGroupId;
-                emitRowDataChanged(mRow, { StackIdRole, GroupIdRole });
             }
             if (memberId == m_activeTabId)
                 targetStack->mruTabId = m_activeTabId;
@@ -312,7 +312,7 @@ QString TabManager::stackTabs(int targetTabId, int draggedTabId)
         newStack.id = QStringLiteral("stack-%1").arg(m_nextStackId++);
         newStack.name = QStringLiteral("Stack");
         newStack.isEssential = bothEssential;
-        newStack.workspaceId = bothEssential ? QString() : target.workspaceId;
+        newStack.workspaceId = bothEssential ? QString() : targetWorkspaceId;
         newStack.memberTabIds.append(targetTabId);
         for (int memberId : incomingIds) {
             if (!newStack.memberTabIds.contains(memberId))
@@ -337,11 +337,17 @@ QString TabManager::stackTabs(int targetTabId, int draggedTabId)
                 m_tabs[mRow].stackId = resultStackId;
                 if (bothPinnedSameSpace)
                     m_tabs[mRow].groupId = targetGroupId;
-                emitRowDataChanged(mRow, { StackIdRole, GroupIdRole });
             }
         }
     }
 
+    // Publish the complete membership before any callback can dissolve the stack.
+    if (existingTargetStackId.isEmpty())
+        incomingIds.prepend(targetTabId);
+    for (int memberId : incomingIds) {
+        if (int const row = findIndexById(memberId); row >= 0)
+            emitRowDataChanged(row, { StackIdRole, GroupIdRole });
+    }
     if (affectedActiveSplit || activeSplitGroupId() != activeSplitBefore)
         emit activeTabStateChanged();
     emit structureChanged();
@@ -392,7 +398,7 @@ bool TabManager::unstackAll(QString const& stackId)
         return false;
 
     TabStackEntry const stack = m_stacks.at(stackIdx);
-    m_stacks.remove(stackIdx);
+    m_stacks.remove(stackIdx, this);
 
     if (stack.isEssential) {
         QString const stackSlotKey = essential_stack_slot_key(stackId);
@@ -450,7 +456,7 @@ bool TabManager::closeStack(QString const& stackId)
     ClosedTabsStep closedStep = closedStepForTabs(ClosedTabsStep::Kind::Stack, stack.memberTabIds, stack.mruTabId);
     if (stack.isEssential)
         closedStep.essentialSlot = static_cast<int>(m_essentialSlots.indexOf(essential_stack_slot_key(stackId)));
-    m_stacks.remove(stackIdx);
+    m_stacks.remove(stackIdx, this);
     if (stack.isEssential)
         m_essentialSlots.removeAll(essential_stack_slot_key(stackId));
 

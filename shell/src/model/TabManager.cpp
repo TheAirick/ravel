@@ -233,6 +233,12 @@ TabManager::~TabManager()
     }
     for (auto& tab : m_tabs)
         disconnectTabConnections(tab);
+    disconnect();
+    m_tabs.drainRetired();
+    m_groups.drainRetired();
+    m_stacks.drainRetired();
+    m_splitGroups.drainRetired();
+    m_workspaces.drainRetired();
 }
 
 RavelConfig* TabManager::effectiveConfig() const
@@ -870,7 +876,7 @@ int TabManager::createTabInternal(CreateTabOptions const& opts)
     if (shouldActivate && !opts.isDraftTab)
         removeUntouchedDraftTabs(insertIdx >= 0 ? &insertIdx : nullptr);
 
-    int const row = (insertIdx < 0 || insertIdx > m_tabs.size())
+    int row = (insertIdx < 0 || insertIdx > m_tabs.size())
         ? static_cast<int>(m_tabs.size())
         : insertIdx;
 
@@ -943,14 +949,17 @@ int TabManager::createTabInternal(CreateTabOptions const& opts)
 
     if (opts.askedByPerson)
         RavelWebViewItem::expectLoadAskedByPerson(entry.id);
+    row = std::clamp<int>(row, 0, m_tabs.size());
     beginInsertRows(QModelIndex(), row, row);
     m_tabs.insert(row, entry);
     endInsertRows();
 
-    if (entry.isEssential)
+    if (entry.isEssential && tabById(entry.id))
         m_essentialSlots.append(essential_tab_slot_key(entry.id));
 
     emit countChanged();
+    if (!tabById(entry.id))
+        return -1;
 
     if (shouldActivate) {
         m_startPageHandoffTimer.stop();
@@ -2553,8 +2562,10 @@ void TabManager::emitRowDataChanged(int row, QList<int> const& roles)
     if (row < 0 || row >= m_tabs.size())
         return;
     QModelIndex const idx = index(row, 0);
+    // A direct dataChanged handler can close this tab or move another into its row.
+    bool const inMiniRavel = m_tabs.at(row).inMiniRavel;
     emit dataChanged(idx, idx, roles);
-    if (m_tabs.at(row).inMiniRavel)
+    if (inMiniRavel)
         scheduleMiniRavelsChanged();
 }
 
