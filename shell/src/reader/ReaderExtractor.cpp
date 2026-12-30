@@ -23,7 +23,7 @@ namespace {
 
 bool isInvisibleCodeUnit(ushort u)
 {
-    return (u >= 0x200B && u <= 0x200F)
+    return u == 0x061C || (u >= 0x200B && u <= 0x200F)
         || (u >= 0x202A && u <= 0x202E)
         || (u >= 0x2060 && u <= 0x2064)
         || (u >= 0x2066 && u <= 0x2069)

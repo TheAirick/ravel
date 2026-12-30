@@ -1977,6 +1977,8 @@ target_link_libraries(ravel-importer-tests PRIVATE Qt6::Core Qt6::Sql SQLite::SQ
 add_test(NAME ravel-importer-tests COMMAND ravel-importer-tests)
 
 add_executable(ravel-reader-tests
+    src/reader/ReaderText.h
+    src/reader/ReaderText.cpp
     tests/test_reader_extractor.cpp
     src/engine/EmbeddedMetadata.h
     src/engine/EmbeddedMetadata.cpp

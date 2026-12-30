@@ -165,14 +165,14 @@ QString ReaderText::linkPreviewText(QString const& url) const
         return {};
     QString const host = display_host_for_url(safe);
     QUrl const u(safe, QUrl::TolerantMode);
-    QString path = u.path();
+    QString path = u.path(QUrl::FullyEncoded);
     if (path == QStringLiteral("/"))
         path.clear();
     if (u.hasQuery())
-        path += QLatin1Char('?') + u.query();
+        path += QLatin1Char('?') + u.query(QUrl::FullyEncoded);
     if (path.size() > 72)
         path = path.left(71) + QChar(0x2026);
-    return host + path;
+    return strip_url_display_controls(host + path);
 }
 
 QString ReaderText::safeLink(QString const& url) const

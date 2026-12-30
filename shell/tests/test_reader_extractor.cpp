@@ -1,5 +1,6 @@
 #include "reader/ReaderArticleModel.h"
 #include "reader/ReaderExtractor.h"
+#include "reader/ReaderText.h"
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -554,6 +555,9 @@ int main(int argc, char** argv)
     testUrlAllowList();
     testEscapingAndProperty();
     testModelLinksRoleAndIndices();
+    auto const preview = Ravel::ReaderText().linkPreviewText(QStringLiteral("https://evil.test/%E2%80%AEcod.sh?x=%D8%9C"));
+    check(preview.startsWith(QStringLiteral("evil.test/")) && !preview.contains(QChar(0x202e)) && !preview.contains(QChar(0x061c)),
+        QStringLiteral("RAV-521 reader link previews keep encoded direction controls inert"));
     testTextHygiene();
     testCaps();
     testHostileShapes();
