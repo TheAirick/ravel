@@ -69,6 +69,7 @@ public:
     Q_INVOKABLE void setToolbarFolder(QString const& name);
     Q_INVOKABLE void setArdiaOptions(bool includeEssentials, bool includeOpenTabs);
     Q_INVOKABLE void importSelected();
+    Q_INVOKABLE void closeActiveFileDialog();
     Q_INVOKABLE void chooseHtmlFile();
     Q_INVOKABLE void cancel();
     Q_INVOKABLE bool undoLastImport();

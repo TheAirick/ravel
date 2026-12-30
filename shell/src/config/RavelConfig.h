@@ -648,6 +648,7 @@ public:
     bool privacyUpdateListsDaily() const { return m_state.privacyUpdateListsDaily; }
     Q_INVOKABLE void setPrivacyUpdateListsDaily(bool enabled);
     QStringList privacyAllowedSites() const { return m_state.privacyAllowedSites; }
+    void setSiteChangeGuard(std::function<bool()> guard) { m_siteChangeGuard = std::move(guard); }
     Q_INVOKABLE bool setPrivacySiteAllowed(QString const& site, bool allowed);
     Q_INVOKABLE bool isPrivacySiteAllowed(QString const& site) const;
     Q_INVOKABLE QString normalizePrivacySite(QString const& raw) const;
@@ -982,6 +983,7 @@ private:
     QString m_themePath;
     QString m_resolvedThemeFilePath;
     QStringList m_includedThemePaths;
+    std::function<bool()> m_siteChangeGuard;
     bool m_watchFiles { false };
     bool m_hasLoadedSuccessfullyOnce { false };
     QFileSystemWatcher m_watcher;

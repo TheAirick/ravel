@@ -125,6 +125,7 @@ QMap<QString, QString> AgentSessionStore::keyAttributes(QByteArray const& keyId)
 bool AgentSessionStore::hasLoginsToLoad(RavelConfig const& config, QString const& filePath)
 {
     return !filePath.isEmpty() && config.automationEnabled() && config.automationSpaceEnabled()
+        && config.spaceAutomationTrust(kAutomationSpaceId) != "off"
         && config.spaceKeepsLogins(kAutomationSpaceId) && (QFileInfo::exists(filePath) || !setAsideFiles(filePath).isEmpty());
 }
 
@@ -146,7 +147,7 @@ void AgentSessionStore::start(
     connect(tabManager, &TabManager::loginsPolicyAboutToApply, this, &AgentSessionStore::refresh);
     connect(tabManager, &TabManager::workspacesChanged, this, &AgentSessionStore::refresh);
     connect(tabManager, &TabManager::privateSessionReset, this, &AgentSessionStore::onPrivateSessionReset);
-    connect(tabManager, &TabManager::sessionSavedSync, this, [this]() { saveNow(kQuitWaitMs / 2); });
+    connect(tabManager, &TabManager::sessionSavedSync, this, [this]() { queueSave(); });
     connect(tabManager, &TabManager::tabWebViewAttached, this, &AgentSessionStore::watchView);
     connect(tabManager, &TabManager::tabClosed, this, [this](int tabId) {
         for (auto const& connection : m_viewConns.take(tabId))
@@ -671,6 +672,8 @@ bool AgentSessionStore::signOutAgents()
 {
     if (!m_started || m_shutdown || !m_tabManager)
         return false;
+    ++m_loadId;
+    m_loadDeadline.stop();
     bool const ok = deleteSaved();
     m_replacingSession = true;
     m_tabManager->clearSandbox();

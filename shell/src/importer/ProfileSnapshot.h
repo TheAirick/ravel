@@ -10,6 +10,8 @@
 
 namespace Ravel {
 
+void removeAbandonedImportSnapshots();
+
 enum class CopyFileStatus {
     Ok,
     NotFound,

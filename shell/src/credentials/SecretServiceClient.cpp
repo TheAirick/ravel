@@ -146,7 +146,13 @@ QMap<QString, QString> unpackStringMap(QVariant const& arg)
 }
 
 class QtDbusSecretServiceClient final : public SecretServiceClient {
+    int const m_timeoutMs;
+
 public:
+    explicit QtDbusSecretServiceClient(int timeoutMs)
+        : m_timeoutMs(timeoutMs)
+    {
+    }
     bool isServiceRegistered() override
     {
         ensureSecretServiceDbusMetaTypes();
@@ -178,7 +184,7 @@ public:
         QMap<QString, QString> const emptyFilter;
         searchCall << QVariant::fromValue(emptyFilter);
 
-        QDBusMessage const searchReply = scoped.bus.call(searchCall, QDBus::Block, kDbusTimeoutMs);
+        QDBusMessage const searchReply = scoped.bus.call(searchCall, QDBus::Block, m_timeoutMs);
         if (searchReply.type() == QDBusMessage::ErrorMessage) {
             errorOut = QStringLiteral("Could not query Linux Secret Store items.");
             return false;
@@ -217,7 +223,7 @@ public:
                 QStringLiteral("GetAll"));
             propCall << QStringLiteral("org.freedesktop.Secret.Item");
 
-            QDBusMessage const propReply = scoped.bus.call(propCall, QDBus::Block, kDbusTimeoutMs);
+            QDBusMessage const propReply = scoped.bus.call(propCall, QDBus::Block, m_timeoutMs);
             if (propReply.type() == QDBusMessage::ErrorMessage || propReply.arguments().isEmpty())
                 continue;
 
@@ -263,7 +269,7 @@ public:
                 QStringLiteral("org.freedesktop.DBus.Properties"),
                 QStringLiteral("Get"));
             lockCall << QStringLiteral("org.freedesktop.Secret.Item") << QStringLiteral("Locked");
-            QDBusMessage const lockReply = scoped.bus.call(lockCall, QDBus::Block, kDbusTimeoutMs);
+            QDBusMessage const lockReply = scoped.bus.call(lockCall, QDBus::Block, m_timeoutMs);
             if (lockReply.type() != QDBusMessage::ErrorMessage && !lockReply.arguments().isEmpty()) {
                 QDBusVariant const v = lockReply.arguments().at(0).value<QDBusVariant>();
                 if (v.variant().toBool()) {
@@ -282,7 +288,7 @@ public:
             QStringLiteral("OpenSession"));
         openCall << QStringLiteral("plain") << QVariant::fromValue(QDBusVariant(QString()));
 
-        QDBusMessage const openReply = scoped.bus.call(openCall, QDBus::Block, kDbusTimeoutMs);
+        QDBusMessage const openReply = scoped.bus.call(openCall, QDBus::Block, m_timeoutMs);
         if (openReply.type() == QDBusMessage::ErrorMessage || openReply.arguments().size() < 2) {
             errorOut = QStringLiteral("Could not open a Linux Secret Store session.");
             return false;
@@ -317,7 +323,7 @@ public:
             QStringLiteral("GetSecret"));
         getCall << QVariant::fromValue(sessionPath);
 
-        QDBusMessage const getReply = scoped.bus.call(getCall, QDBus::Block, kDbusTimeoutMs);
+        QDBusMessage const getReply = scoped.bus.call(getCall, QDBus::Block, m_timeoutMs);
         if (getReply.type() == QDBusMessage::ErrorMessage || getReply.arguments().isEmpty()) {
             QString const errName = getReply.errorName();
             if (errName.contains(QStringLiteral("IsLocked"), Qt::CaseInsensitive)) {
@@ -482,7 +488,7 @@ private:
         message.setArguments(arguments);
         // Never let the keyring ask for a password on Ravel's behalf.
         message.setInteractiveAuthorizationAllowed(false);
-        replyOut = scoped.bus.call(message, QDBus::Block, kDbusTimeoutMs);
+        replyOut = scoped.bus.call(message, QDBus::Block, m_timeoutMs);
         if (replyOut.type() != QDBusMessage::ErrorMessage)
             return SecretStoreStatus::Ok;
         QString const name = replyOut.errorName();
@@ -589,11 +595,12 @@ public:
 
 }
 
-std::shared_ptr<SecretServiceClient> SecretServiceClient::createDefault()
+std::shared_ptr<SecretServiceClient> SecretServiceClient::createDefault(int timeoutMs)
 {
 #ifdef RAVEL_HAS_QT_DBUS
-    return std::make_shared<QtDbusSecretServiceClient>();
+    return std::make_shared<QtDbusSecretServiceClient>(timeoutMs);
 #else
+    Q_UNUSED(timeoutMs);
     return std::make_shared<UnavailableSecretServiceClient>();
 #endif
 }

@@ -4,6 +4,11 @@
 #include "config/AppIconManager.h"
 #include "config/BuildInfo.h"
 #include "config/ChromeResolver.h"
+#include "importer/ProfileSnapshot.h"
+#include <sys/stat.h>
+#include <signal.h>
+#include <cerrno>
+#include <unistd.h>
 #include "config/FallbackLauncher.h"
 #include "config/HostEnvironment.h"
 #include "config/OnboardingManager.h"
@@ -295,6 +300,22 @@ void apply_standalone_qt_env_fallbacks()
 
 }
 
+static void removeAbandonedPrivateStorage()
+{
+    QDir const tmp("/tmp");
+    QString const prefix = QStringLiteral("ladybird-file-system-");
+    for (auto const& name : tmp.entryList({ prefix + "*" }, QDir::Dirs | QDir::NoSymLinks)) {
+        auto const pid = name.mid(prefix.size()).toInt();
+        auto const path = tmp.filePath(name);
+        struct stat st {};
+        if (pid <= 0 || name != prefix + QString::number(pid)
+            || ::lstat(QFile::encodeName(path).constData(), &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != ::geteuid())
+            continue;
+        if (::kill(pid, 0) == -1 && errno == ESRCH)
+            QDir(path).removeRecursively();
+    }
+}
+
 int main(int argc, char* argv[])
 {
     Ravel::HostEnvironment::scrubSecrets();
@@ -436,6 +457,9 @@ int main(int argc, char* argv[])
 
 #endif
     QApplication app(argc, argv);
+    removeAbandonedPrivateStorage();
+    Ravel::removeAbandonedImportSnapshots();
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, &removeAbandonedPrivateStorage);
     QString const rawLaunchArg0 = (argc > 0 && argv[0]) ? QFile::decodeName(argv[0]) : QString();
     QString const initialLaunchArg0 = (!rawLaunchArg0.isEmpty() && rawLaunchArg0.contains(QLatin1Char('/')))
         ? QDir::cleanPath(QFileInfo(rawLaunchArg0).absoluteFilePath())
@@ -1520,7 +1544,8 @@ int main(int argc, char* argv[])
                 return;
             blockerState->lastAppliedPrivacy = nextPrivacy;
             webApp->set_filter_list_updates_allowed(nextPrivacy.updateListsDaily);
-            Ravel::ContentBlockerBridge::applyPolicy(*webApp, nextPrivacy);
+            if (!Ravel::ContentBlockerBridge::applyPolicy(*webApp, nextPrivacy))
+                emit config->configReloadWarning(QObject::tr("Some ads and trackers may get through because Ravel could not load its blocking lists."));
         }, Qt::DirectConnection);
         // The engine has already waited for the GPU probe while launching its helpers.
         if (auto const& gpu = Ravel::presentation_gpu_info(); gpu.has_value())
@@ -1908,7 +1933,8 @@ int main(int argc, char* argv[])
                 if (webApp && WebView::Application::is_initialized()) {
                     blockerState->lastAppliedPrivacy = config->privacySettings();
                     webApp->set_filter_list_updates_allowed(blockerState->lastAppliedPrivacy.updateListsDaily);
-                    Ravel::ContentBlockerBridge::applyPolicy(*webApp, blockerState->lastAppliedPrivacy);
+                    if (!Ravel::ContentBlockerBridge::applyPolicy(*webApp, blockerState->lastAppliedPrivacy))
+                        emit config->configReloadWarning(QObject::tr("Some ads and trackers may get through because Ravel could not load its blocking lists."));
                     if (afterFirstFrame)
                         Ravel::ContentBlockerBridge::markStartupPolicyAppliedAfterFirstFrame();
                 }
@@ -2103,6 +2129,10 @@ int main(int argc, char* argv[])
             authReadService.setTabManager(tabMgr);
             agentBridgeService.setTabManager(tabMgr);
             privateSessionKeeper.setTabManager(tabMgr);
+            config->setSiteChangeGuard([tabs = QPointer(tabMgr)] {
+                return tabs && !tabs->isActiveContextSandboxed()
+                    && !tabs->isAutomationWorkspace(tabs->activeWorkspaceId());
+            });
             QObject::connect(tabMgr, &Ravel::TabManager::privateSessionReset, Ravel::DownloadsManager::instance(), &Ravel::DownloadsManager::forgetDetachedDownloads);
             if (sessionPersistenceEnabled && !sessionCookiesSnapshotPath.isEmpty()) {
                 sessionCookiesStore.setSnapshotPath(sessionCookiesSnapshotPath);
@@ -2113,7 +2143,7 @@ int main(int argc, char* argv[])
                 auto* agentSession = Ravel::AgentSessionStore::instance();
                 QObject::connect(agentSession, &Ravel::AgentSessionStore::readyForPages,
                     &authReadService, &Ravel::AuthReadService::flushPendingStartupReads);
-                agentSession->start(config, tabMgr, agentSessionPath, Ravel::SecretServiceClient::createDefault());
+                agentSession->start(config, tabMgr, agentSessionPath, Ravel::SecretServiceClient::createDefault(650));
             }
         }
         if (sessionPersistenceEnabled && !sessionCookiesSnapshotPath.isEmpty()) {

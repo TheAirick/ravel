@@ -1355,7 +1355,7 @@ void setAsideLogins(Scenario& s)
     s.report(QStringLiteral("20.other-profile-keeps-its-key"), keptOther);
     s.sandbox.setKeys({ other });
     s.report(QStringLiteral("21.sign-in-again"), s.run(QStringLiteral("sign-in")).exitFailures == 0 && s.sandbox.keyring.items().size() == 2);
-    s.sandbox.writeConfig(true, "[automation.spaces.automation]\nlogins = \"sandboxed\"\n");
+    s.sandbox.writeConfig(true, "[automation.spaces.automation]\ntrust = \"read-only\"\nlogins = \"sandboxed\"\n");
     s.sandbox.keyring.setMode(FakeSecretService::Mode::Hangs);
     answer = s.run(QStringLiteral("look"));
     s.report(QStringLiteral("21.private-with-a-silent-keyring"),
@@ -1472,14 +1472,14 @@ void runVerifyAgentLoginsPhase(QQmlApplicationEngine& engine, QString const& pha
         return;
     }
     if (phase == QStringLiteral("sign-in") || phase == QStringLiteral("sign-in-then-crash")) {
-        // Before there is an Automation Space, an agent's background page can come and go. The engine ends
-        // a private session with its last owner; the store must own the one it watches, or what agents
-        // sign in to from here on lands in another session and is never saved.
+        // An early page must not cause the store to retain logins for a nonexistent Space.
+        bool const authorized = child.tabs->hasAutomationSpace() && child.config->spaceAutomationTrust(kAutomation) != "off";
         auto const session = WebView::Application::session_for_new_view(WebView::IsPrivate::Yes);
         session->add_browsing_owner();
         session->remove_browsing_owner();
-        child.check(QStringLiteral("session-outlives-an-early-page"),
-            !session->browsing_has_ended() && WebView::Application::private_session_if_open() == session);
+        child.check(QStringLiteral("early-session-requires-authorized-space"),
+            authorized ? !session->browsing_has_ended() && WebView::Application::private_session_if_open() == session
+                       : session->browsing_has_ended() && child.store->state() == "off");
     }
     if (child.config->automationEnabled())
         child.check(QStringLiteral("automation-space"), child.tabs->ensureAutomationSpace() == kAutomation);

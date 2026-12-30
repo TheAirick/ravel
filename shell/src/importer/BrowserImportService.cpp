@@ -365,6 +365,20 @@ void BrowserImportService::previewHtmlFileForTesting(QString const& path)
     startHtmlPreview(path);
 }
 
+void BrowserImportService::closeActiveFileDialog()
+{
+    if (auto dialog = m_activeFileDialog) {
+        dialog->reject();
+        if (dialog)
+            dialog->deleteLater();
+        m_activeFileDialog.clear();
+    }
+    for (auto* widget : QApplication::topLevelWidgets()) {
+        if (auto* dialog = qobject_cast<QFileDialog*>(widget))
+            dialog->reject();
+    }
+}
+
 void BrowserImportService::chooseHtmlFile()
 {
     if (!qobject_cast<QApplication*>(QCoreApplication::instance()))

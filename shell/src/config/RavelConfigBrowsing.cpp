@@ -119,6 +119,8 @@ void RavelConfig::setPrivacyUpdateListsDaily(bool enabled)
 
 bool RavelConfig::setPrivacySiteAllowed(QString const& site, bool allowed)
 {
+    if (m_siteChangeGuard && !m_siteChangeGuard())
+        return false;
     bool ok = false;
     QString const clean = normalizePrivacySitePattern(site, &ok);
     if (!ok)

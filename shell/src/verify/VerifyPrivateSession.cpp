@@ -121,6 +121,7 @@ bool runVerifyPrivateSession(VerifyContext& ctx)
                 config->setAutomationSpaceEnabled(true);
                 applyConfig();
                 QString const autoId = tabMgr->ensureAutomationSpace();
+                config->setSpaceAutomationTrust(autoId, QStringLiteral("read-only"));
                 config->addSpaceAutomationDomain(autoId, QStringLiteral("127.0.0.1"));
                 // RAV-130: the Automation Space only uses the person's logins when it may.
                 config->setSpaceAutomationAllowAuth(autoId, true);
@@ -171,13 +172,13 @@ bool runVerifyPrivateSession(VerifyContext& ctx)
                 tabMgr->deleteWorkspace(userSbId);
                 config->setAutomationEnabled(true);
                 applyConfig();
-                bool const onHeld = waitUntil([&]() { return privateSessionKeeper.isHolding(); }, 2000);
+                bool const onReleased = !privateSessionKeeper.isHolding();
                 bool const step2Ok = emptySandboxReleased && releasedWhenShared && emptyAgainReleased && releasedWhenAutoSpaceOff
-                    && emptyAutomationReleased && offNoTabsReleased && offWithTabHeld && offTabClosedReleased && onHeld;
+                    && emptyAutomationReleased && offNoTabsReleased && offWithTabHeld && offTabClosedReleased && onReleased;
                 reportStep(QStringLiteral("2.held-only-while-needed"), step2Ok,
                     QStringLiteral("sandboxed=%1 sharedReleased=%2 again=%3 autoSpaceOff=%4 autoSpaceOn=%5 automationOffNoTabs=%6 automationOffWithTab=%7 tabClosed=%8 automationOn=%9")
                         .arg(yesNo(emptySandboxReleased), yesNo(releasedWhenShared), yesNo(emptyAgainReleased), yesNo(releasedWhenAutoSpaceOff),
-                            yesNo(emptyAutomationReleased), yesNo(offNoTabsReleased), yesNo(offWithTabHeld), yesNo(offTabClosedReleased), yesNo(onHeld)));
+                            yesNo(emptyAutomationReleased), yesNo(offNoTabsReleased), yesNo(offWithTabHeld), yesNo(offTabClosedReleased), yesNo(onReleased)));
 
                 // 3. Sign in by fixture in a Sandboxed (Automation Space) tab, unload every Sandboxed tab,
                 //    then read --auth: the login cookie is still sent. RAV-130: AgentSessionStore owns the

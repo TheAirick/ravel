@@ -43,7 +43,7 @@ public:
     static BlockedSummary summarizeBlockedHosts(QList<QString> const& hosts);
     static BlockedSummary summarizeBlockedSnapshot(WebView::ContentBlockingSnapshot const& snapshot);
 
-    static void applyPolicy(
+    static bool applyPolicy(
         WebView::Application& app,
         RavelConfig::PrivacySettings const& policy);
 

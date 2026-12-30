@@ -1,5 +1,6 @@
 #include "engine/ContentBlockerBridge.h"
 #include "config/PrivateFolders.h"
+#include "config/SafeFileRead.h"
 #include "engine/EngineSettings.h"
 #include "engine/StringUtils.h"
 
@@ -83,7 +84,7 @@ bool hasAllBundledLists(QString const& dirPath)
         return false;
     for (char const* fileName : kBundledListFiles) {
         QFileInfo const info(dir.filePath(QString::fromLatin1(fileName)));
-        if (!info.exists() || !info.isFile() || info.size() <= 0)
+        if (!info.exists() || !info.isFile() || info.isSymLink() || info.size() <= 0 || info.size() > 16 * 1024 * 1024)
             return false;
     }
     return true;
@@ -94,11 +95,11 @@ bool readBundledManifest(QString const& dirPath, QString& revOut, QDateTime& dat
     revOut = QStringLiteral("bundled");
     dateOut = QDateTime();
 
-    QFile f(QDir(dirPath).filePath(QStringLiteral("manifest.json")));
-    if (!f.open(QIODevice::ReadOnly))
+    auto const manifest = readRegularFileUtf8(QDir(dirPath).filePath("manifest.json"), 16 * 1024 * 1024, { .noFollow = true });
+    if (manifest.status != ReadFileStatus::Ok)
         return false;
     QJsonParseError err;
-    QJsonDocument const doc = QJsonDocument::fromJson(f.readAll(), &err);
+    QJsonDocument const doc = QJsonDocument::fromJson(manifest.rawBytes, &err);
     if (err.error != QJsonParseError::NoError || !doc.isObject())
         return false;
     QJsonObject const obj = doc.object();
@@ -118,10 +119,8 @@ bool readBundledManifest(QString const& dirPath, QString& revOut, QDateTime& dat
 
 QString readTextFileTrimmed(QString const& path)
 {
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly))
-        return {};
-    return QString::fromUtf8(f.readAll()).trimmed();
+    auto const read = readRegularFileUtf8(path, 16 * 1024 * 1024, { .noFollow = true });
+    return read.status == ReadFileStatus::Ok ? read.content.trimmed() : QString();
 }
 
 bool writeBytesAtomically(QString const& dstPath, QByteArray const& bytes, QDateTime const& mtimeUtc)
@@ -132,15 +131,14 @@ bool writeBytesAtomically(QString const& dstPath, QByteArray const& bytes, QDate
     qint64 written = 0;
     while (written < bytes.size()) {
         qint64 const n = out.write(bytes.constData() + written, bytes.size() - written);
-        if (n < 0) {
+        if (n <= 0) {
             out.cancelWriting();
             return false;
         }
         written += n;
     }
-    out.setPermissions(
-        QFileDevice::ReadOwner | QFileDevice::WriteOwner
-        | QFileDevice::ReadGroup | QFileDevice::ReadOther);
+    if (!out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner))
+        return false;
     if (!out.commit())
         return false;
 
@@ -151,7 +149,7 @@ bool writeBytesAtomically(QString const& dstPath, QByteArray const& bytes, QDate
             times[0].tv_sec = secs;
             times[1].tv_sec = secs;
             QByteArray const utf8 = dstPath.toUtf8();
-            ::utimensat(AT_FDCWD, utf8.constData(), times.data(), 0);
+            ::utimensat(AT_FDCWD, utf8.constData(), times.data(), AT_SYMLINK_NOFOLLOW);
         }
     }
     return true;
@@ -159,13 +157,8 @@ bool writeBytesAtomically(QString const& dstPath, QByteArray const& bytes, QDate
 
 bool copyFileAtomically(QString const& srcPath, QString const& dstPath, QDateTime const& mtimeUtc)
 {
-    QFile src(srcPath);
-    if (!src.open(QIODevice::ReadOnly))
-        return false;
-    QByteArray const bytes = src.readAll();
-    if (bytes.isEmpty() && src.error() != QFileDevice::NoError)
-        return false;
-    return writeBytesAtomically(dstPath, bytes, mtimeUtc);
+    auto const read = readRegularFileUtf8(srcPath, 16 * 1024 * 1024, { .noFollow = true });
+    return read.status == ReadFileStatus::Ok && !read.rawBytes.isEmpty() && writeBytesAtomically(dstPath, read.rawBytes, mtimeUtc);
 }
 
 }
@@ -211,7 +204,8 @@ bool ContentBlockerBridge::seedBundledListsFromDir(
 
     QString bundledRev;
     QDateTime bundledDate;
-    readBundledManifest(bundledDir, bundledRev, bundledDate);
+    if (!readBundledManifest(bundledDir, bundledRev, bundledDate))
+        return false;
 
     QDir targetDir(targetListsDir);
     if (!makePrivateFolder(targetListsDir)) {
@@ -221,6 +215,8 @@ bool ContentBlockerBridge::seedBundledListsFromDir(
     }
 
     QString const revStampPath = targetDir.filePath(QStringLiteral(".ravel-bundled-rev"));
+    if (QFileInfo(revStampPath).isSymLink())
+        return false;
     QString const installedRev = readTextFileTrimmed(revStampPath);
     bool const revChanged = (installedRev != bundledRev);
 
@@ -232,7 +228,11 @@ bool ContentBlockerBridge::seedBundledListsFromDir(
         QString const srcPath = srcDir.filePath(name);
         QString const dstPath = targetDir.filePath(name);
         QFileInfo const dstInfo(dstPath);
-        bool const dstPresent = dstInfo.exists() && dstInfo.isFile() && !dstInfo.isSymLink() && dstInfo.size() > 0;
+        if (dstInfo.isSymLink() || (dstInfo.exists() && !dstInfo.isFile())) {
+            allOk = false;
+            continue;
+        }
+        bool const dstPresent = dstInfo.exists() && dstInfo.size() > 0 && dstInfo.size() <= 16 * 1024 * 1024;
 
         bool shouldCopy = !dstPresent;
         if (!shouldCopy && revChanged) {
@@ -255,7 +255,7 @@ bool ContentBlockerBridge::seedBundledListsFromDir(
 
     if (allOk && revChanged) {
         QByteArray const stampBytes = bundledRev.toUtf8() + '\n';
-        writeBytesAtomically(revStampPath, stampBytes, QDateTime());
+        allOk = writeBytesAtomically(revStampPath, stampBytes, QDateTime());
     }
 
     if (wroteAnyFileOut)
@@ -297,16 +297,19 @@ ContentBlockerBridge::BlockedSummary ContentBlockerBridge::summarizeBlockedSnaps
     return summarizeBlockedHosts(hosts);
 }
 
-void ContentBlockerBridge::applyPolicy(
+bool ContentBlockerBridge::applyPolicy(
     WebView::Application& app,
     RavelConfig::PrivacySettings const& policy)
 {
     bool const enableAnyBlocking = policy.blockAdsAndTrackers || policy.hideCookiePopups;
     bool wroteAnyFile = false;
+    bool listsReady = true;
     if (enableAnyBlocking) {
         QString const dataDir = qstring_from_ak_string(WebView::Application::profile().paths().data.view());
         QString const targetListsDir = QDir(dataDir).filePath(QStringLiteral("ContentBlocking/Lists"));
-        seedBundledLists(targetListsDir, policy.updateListsDaily, &wroteAnyFile);
+        listsReady = seedBundledLists(targetListsDir, policy.updateListsDaily, &wroteAnyFile);
+        if (!listsReady)
+            std::cerr << "ravel-shell: warning: some ads and trackers may not be blocked because the lists could not be loaded.\n";
     }
 
     JsonObject const current = EngineSettings::read(app.settings());
@@ -363,6 +366,7 @@ void ContentBlockerBridge::applyPolicy(
     }
 
     EngineSettings::replace_unsaved(app.settings(), root);
+    return listsReady;
 }
 
 bool ContentBlockerBridge::isStartupPolicyPending()

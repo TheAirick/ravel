@@ -7,6 +7,10 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QStorageInfo>
+#include <QStandardPaths>
+#include <QDateTime>
+#include <QCoreApplication>
+#include <signal.h>
 
 #include <atomic>
 #include <cerrno>
@@ -16,6 +20,25 @@
 #include <vector>
 
 namespace Ravel {
+
+void removeAbandonedImportSnapshots()
+{
+    QDir const dir(QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + "/ravel");
+    if (QFileInfo(dir.absolutePath()).isSymLink())
+        return;
+    auto const started = QFileInfo("/proc/self").lastModified();
+    if (!started.isValid())
+        return;
+    for (auto const& info : dir.entryInfoList({ "import-snapshot-*" }, QDir::Dirs | QDir::NoSymLinks)) {
+        if (info.ownerId() != ::geteuid() || info.lastModified() >= started)
+            continue;
+        // Legacy snapshots have a single random suffix. New ones also name their owner.
+        auto const owner = info.fileName().section('-', 2, 2).toInt();
+        if (owner > 0 && (::kill(owner, 0) == 0 || errno != ESRCH))
+            continue;
+        QDir(info.absoluteFilePath()).removeRecursively();
+    }
+}
 
 namespace {
 
@@ -260,7 +283,7 @@ FirefoxSnapshot snapshotFirefoxPlaces(
     if (!env.cacheHome.isEmpty()) {
         QString const cacheRavel = QDir(env.cacheHome).filePath(QStringLiteral("ravel"));
         if (makePrivateFolder(cacheRavel))
-            baseTemplate = QDir(cacheRavel).filePath(QStringLiteral("import-snapshot-XXXXXX"));
+            baseTemplate = QDir(cacheRavel).filePath(QStringLiteral("import-snapshot-%1-XXXXXX").arg(QCoreApplication::applicationPid()));
     }
     if (baseTemplate.isEmpty())
         baseTemplate = QDir(QDir::tempPath()).filePath(QStringLiteral("ravel-import-XXXXXX"));

@@ -78,7 +78,7 @@ public:
     virtual void cancel() { }
 
     static bool isValidSecretServiceObjectPath(QString const& path);
-    static std::shared_ptr<SecretServiceClient> createDefault();
+    static std::shared_ptr<SecretServiceClient> createDefault(int timeoutMs = kDbusTimeoutMs);
 };
 
 }
