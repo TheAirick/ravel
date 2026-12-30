@@ -42,6 +42,11 @@ bool RavelConfig::isValidSearchCustomUrl(QString const& url, QString* outError)
     if (trimmed.isEmpty())
         return setErr(QStringLiteral("Enter a search web address with %s"));
 
+    // FIX-04 (ROUTE-02): Count Unicode scalar values (matching Rust `.chars().count()`)
+    // and disallow multi-%s amplification.
+    if (trimmed.toStdU32String().size() > 1024)
+        return setErr(QStringLiteral("Search web address must be 1024 characters or fewer"));
+
     if (TomlLite::hasAsciiControlChars(trimmed))
         return setErr(QStringLiteral("Remove spaces or invalid characters"));
 
@@ -50,8 +55,11 @@ bool RavelConfig::isValidSearchCustomUrl(QString const& url, QString* outError)
             return setErr(QStringLiteral("Remove spaces or invalid characters"));
     }
 
-    if (!trimmed.contains(QStringLiteral("%s")))
+    qsizetype const placeholderCount = trimmed.count(QStringLiteral("%s"));
+    if (placeholderCount == 0)
         return setErr(QStringLiteral("Include %s where your search words go"));
+    if (placeholderCount > 1)
+        return setErr(QStringLiteral("Include %s only once"));
 
     qsizetype const schemeLen = WebAuthority::schemeLength(trimmed);
     if (!schemeLen)
@@ -575,6 +583,186 @@ QString plain_host(QString const& host)
     return ascii ? host.toLower() : QString::fromLatin1(QUrl::toAce(host)).toLower();
 }
 
+bool is_single_label_lan_host(QString const& host)
+{
+    if (host.isEmpty() || host.size() > 63 || host.contains(QLatin1Char('.')))
+        return false;
+    if (host.startsWith(QLatin1Char('-')) || host.endsWith(QLatin1Char('-')))
+        return false;
+    bool allDigits = true;
+    for (QChar const ch : host) {
+        ushort const u = ch.unicode();
+        bool const ok = (u >= 'a' && u <= 'z') || (u >= '0' && u <= '9') || u == '-';
+        if (!ok)
+            return false;
+        if (u < '0' || u > '9')
+            allDigits = false;
+    }
+    return !allDigits;
+}
+
+bool is_executable_data_mime(QString const& lowerDataUrl)
+{
+    QString const rest = lowerDataUrl.mid(5).trimmed();
+    qsizetype const comma = rest.indexOf(QLatin1Char(','));
+    QString const meta = (comma >= 0 ? rest.left(comma) : rest).trimmed();
+    qsizetype const semi = meta.indexOf(QLatin1Char(';'));
+    QString const mime = (semi >= 0 ? meta.left(semi) : meta).trimmed();
+    return mime == QStringLiteral("text/html")
+        || mime == QStringLiteral("image/svg+xml")
+        || mime == QStringLiteral("application/xhtml+xml")
+        || mime == QStringLiteral("text/javascript")
+        || mime == QStringLiteral("application/javascript")
+        || mime == QStringLiteral("text/ecmascript");
+}
+
+}
+
+QString RavelConfig::sanitizePastedAddress(QString const& raw)
+{
+    // FIX-04 (L4-79 / UI-04): Apply the full C0/DEL/C1/BiDi/ALM/Unicode-separator display
+    // sanitization policy first, then strip leading javascript:/vbscript: prefixes to fixed
+    // point, and block pasted file:// or executable data: URIs. Cap cleanly at 4096 code
+    // units without splitting a UTF-16 surrogate pair.
+    QString cleaned = strip_url_display_controls(raw);
+    if (cleaned.size() > 4096) {
+        qsizetype cut = 4096;
+        if (cleaned.at(cut - 1).isHighSurrogate())
+            --cut;
+        cleaned.truncate(cut);
+    }
+    cleaned = cleaned.trimmed();
+    if (cleaned.isEmpty())
+        return {};
+
+    for (;;) {
+        QString const lower = cleaned.toLower();
+        if (lower.startsWith(QStringLiteral("javascript:"))) {
+            cleaned = cleaned.mid(11).trimmed();
+        } else if (lower.startsWith(QStringLiteral("vbscript:"))) {
+            cleaned = cleaned.mid(9).trimmed();
+        } else {
+            break;
+        }
+    }
+
+    QString const finalLower = cleaned.toLower();
+    if (finalLower.startsWith(QStringLiteral("file://"))
+        || finalLower.startsWith(QStringLiteral("file:/"))) {
+        return {};
+    }
+    if (finalLower.startsWith(QStringLiteral("data:")) && is_executable_data_mime(finalLower))
+        return {};
+
+    if (cleaned.size() > 4096) {
+        qsizetype cut = 4096;
+        if (cleaned.at(cut - 1).isHighSurrogate())
+            --cut;
+        cleaned.truncate(cut);
+    }
+    return cleaned;
+}
+
+QString RavelConfig::stripAddressControlChars(QString const& raw)
+{
+    return strip_url_display_controls(raw);
+}
+
+QVariantMap RavelConfig::classifyTypedInput(QString const& raw)
+{
+    QVariantMap out;
+    TypedText const judged = judgeTypedText(raw);
+    switch (judged.kind) {
+    case TypedTextKind::Address:
+        out.insert(QStringLiteral("kind"), QStringLiteral("address"));
+        out.insert(QStringLiteral("url"), judged.url);
+        return out;
+    case TypedTextKind::Unclear:
+        out.insert(QStringLiteral("kind"), QStringLiteral("unclear"));
+        out.insert(QStringLiteral("url"), judged.url);
+        return out;
+    case TypedTextKind::InternalAddress:
+        out.insert(QStringLiteral("kind"), QStringLiteral("internal"));
+        out.insert(QStringLiteral("url"), judged.url);
+        return out;
+    case TypedTextKind::Search:
+        break;
+    }
+    if (isSensitiveNonSearchInput(raw)) {
+        out.insert(QStringLiteral("kind"), QStringLiteral("blocked"));
+        out.insert(QStringLiteral("url"), QString());
+        return out;
+    }
+    out.insert(QStringLiteral("kind"), QStringLiteral("search"));
+    out.insert(QStringLiteral("url"), QString());
+    return out;
+}
+
+bool RavelConfig::isSensitiveNonSearchInput(QString const& raw)
+{
+    QString const trimmed = raw.trimmed();
+    if (trimmed.isEmpty() || trimmed.startsWith(QLatin1Char('?')))
+        return false;
+
+    // Local filesystem paths must NEVER be leaked to an external search engine (ROUTE-01).
+    if (trimmed.startsWith(QLatin1Char('/'))
+        || trimmed.startsWith(QLatin1Char('\\'))
+        || trimmed == QStringLiteral("~")
+        || trimmed.startsWith(QStringLiteral("~/"))
+        || trimmed.startsWith(QStringLiteral("./"))
+        || trimmed.startsWith(QStringLiteral("../"))) {
+        return true;
+    }
+
+    QString const lower = trimmed.toLower();
+    if (lower.startsWith(QStringLiteral("javascript:")) || lower.startsWith(QStringLiteral("vbscript:")))
+        return true;
+    // Explicit non-web scheme:// with a non-empty target (e.g. postgres://user:pw@db, ssh://root@host)
+    // must never fall back to external search. Bare "https://" with nothing behind it is not sensitive.
+    qsizetype const sep = lower.indexOf(QStringLiteral("://"));
+    if (sep > 0 && sep + 3 < lower.size()) {
+        QString const scheme = lower.left(sep);
+        bool validScheme = !scheme.isEmpty() && scheme.at(0).unicode() >= 'a' && scheme.at(0).unicode() <= 'z';
+        for (qsizetype i = 1; validScheme && i < scheme.size(); ++i) {
+            ushort const u = scheme.at(i).unicode();
+            validScheme = (u >= 'a' && u <= 'z') || (u >= '0' && u <= '9') || u == '+' || u == '-' || u == '.';
+        }
+        if (validScheme
+            && scheme != QStringLiteral("http")
+            && scheme != QStringLiteral("https")
+            && scheme != QStringLiteral("ravel")
+            && scheme != QStringLiteral("file")) {
+            return true;
+        }
+    }
+
+    // Schemeless credential/DSN tokens like `admin:pw@192.168.1.1` (colon before '@' in the
+    // authority token, no spaces) must never be sent to an external search engine.
+    // Plain email addresses like `someone@example.com` have no ':' before '@' and still search.
+    bool hasSpace = false;
+    for (QChar const ch : trimmed) {
+        if (ch.isSpace()) {
+            hasSpace = true;
+            break;
+        }
+    }
+    if (!hasSpace) {
+        qsizetype siteEnd = trimmed.size();
+        for (QChar const ch : { QLatin1Char('/'), QLatin1Char('?'), QLatin1Char('#') }) {
+            qsizetype const idx = trimmed.indexOf(ch);
+            if (idx >= 0 && idx < siteEnd)
+                siteEnd = idx;
+        }
+        QString const site = trimmed.left(siteEnd);
+        qsizetype const atIdx = site.lastIndexOf(QLatin1Char('@'));
+        if (atIdx > 0 && atIdx + 1 < site.size()) {
+            qsizetype const colonIdx = site.indexOf(QLatin1Char(':'));
+            if (colonIdx > 0 && colonIdx < atIdx)
+                return true;
+        }
+    }
+
+    return false;
 }
 
 RavelConfig::TypedText RavelConfig::judgeTypedText(QString const& rawInput)
@@ -583,16 +771,29 @@ RavelConfig::TypedText RavelConfig::judgeTypedText(QString const& rawInput)
     // `?query` always searches, even if the query looks like an address.
     if (trimmed.isEmpty() || trimmed.startsWith(QLatin1Char('?')))
         return {};
+    auto address = [](QString const& url) { return TypedText { TypedTextKind::Address, url }; };
+    auto internal = [](QString const& url) { return TypedText { TypedTextKind::InternalAddress, url }; };
+
+    // FIX-04 (ROUTE-01): Match explicit file://, file:/, and data: URIs BEFORE the space
+    // rejection so space-containing local paths like `file:///home/u/My File.pdf` or
+    // `data:text/plain,hello world` never leak to an external search engine.
+    QString const lower = trimmed.toLower();
+    if (lower.startsWith(QStringLiteral("file://")) || lower.startsWith(QStringLiteral("file:/"))) {
+        QString encoded = trimmed;
+        if (encoded.contains(QLatin1Char(' ')))
+            encoded.replace(QLatin1Char(' '), QStringLiteral("%20"));
+        return internal(encoded);
+    }
+    if (lower.startsWith(QStringLiteral("data:")))
+        return internal(trimmed);
+
     for (QChar const ch : trimmed) {
         if (ch.isSpace())
             return {};
     }
-    auto address = [](QString const& url) { return TypedText { TypedTextKind::Address, url }; };
-    auto internal = [](QString const& url) { return TypedText { TypedTextKind::InternalAddress, url }; };
 
-    // Internal Ravel/about pages and written-out web/file/data addresses go there unchanged,
+    // Internal Ravel/about pages and written-out web addresses go there unchanged,
     // except about:settings (RAV-98 S3), which always maps to Ravel's own ravel://settings.
-    QString const lower = trimmed.toLower();
     if (lower == QStringLiteral("about:settings")
         || lower.startsWith(QStringLiteral("about:settings/"))
         || lower.startsWith(QStringLiteral("about:settings?"))
@@ -608,11 +809,13 @@ RavelConfig::TypedText RavelConfig::judgeTypedText(QString const& rawInput)
     }
     if (lower.startsWith(QStringLiteral("ravel://"))
         || lower.startsWith(QStringLiteral("about:"))
-        || lower.startsWith(QStringLiteral("chrome://settings"))
-        || lower.startsWith(QStringLiteral("file://"))
-        || lower.startsWith(QStringLiteral("data:"))) {
+        || lower.startsWith(QStringLiteral("chrome://settings"))) {
         return internal(trimmed);
     }
+
+    // Local filesystem paths and non-web scheme:// URIs never resolve as web addresses.
+    if (isSensitiveNonSearchInput(trimmed))
+        return {};
 
     // The site part ends at the first '/', '?', or '#'.
     qsizetype siteEnd = trimmed.size();
@@ -653,6 +856,10 @@ RavelConfig::TypedText RavelConfig::judgeTypedText(QString const& rawInput)
     }
     host = plain_host(host);
     if (host == QStringLiteral("localhost") || host == QStringLiteral("127.0.0.1"))
+        return address(QStringLiteral("http://") + trimmed);
+    // FIX-04 (ROUTE-01): Single-label LAN hosts with explicit port or path (e.g. `nas:8080/a`,
+    // `router/admin`) route locally over http:// instead of leaking internal hostnames to search.
+    if ((hasPort || trimmed.mid(siteEnd).startsWith(QLatin1Char('/'))) && is_single_label_lan_host(host))
         return address(QStringLiteral("http://") + trimmed);
     QString const url = QStringLiteral("https://") + trimmed;
     if (is_ipv4_host(host))
@@ -714,13 +921,9 @@ AddressParts split_address(QString const& url)
         return parts;
     }
     if (page.has_value() && !page->serialized_host().is_empty()) {
+        // FIX-04 (L4-85): Keep ASCII ACE punycode (never PrettyDecoded Unicode) so IDN
+        // homographs like xn--80ak6aa92e.com never spoof brand names in "Go to ..." rows.
         parts.plainSite = parts.shownSite = text(page->serialized_host());
-        if (parts.plainSite.contains(QStringLiteral("xn--")) && !url.contains(parts.plainSite, Qt::CaseInsensitive)) {
-            QUrl readable;
-            readable.setHost(parts.plainSite);
-            if (QString const name = readable.host(QUrl::PrettyDecoded); !name.isEmpty())
-                parts.shownSite = name;
-        }
         if (page->port().has_value())
             parts.port = QLatin1Char(':') + QString::number(*page->port());
         if (QString const path = text(page->serialize_path()); path != QStringLiteral("/"))
@@ -763,10 +966,15 @@ QString RavelConfig::resolveAddressInput(QString const& rawInput, QString const&
     TypedText const typed = judgeTypedText(rawInput);
     if (typed.kind == TypedTextKind::Address || typed.kind == TypedTextKind::InternalAddress)
         return typed.url;
+    // FIX-04 (ROUTE-01): Never leak local paths (/..., ~/..., ./...), schemeless credentials
+    // (user:pass@host), or non-web scheme:// URIs to an external search engine.
+    if (isSensitiveNonSearchInput(rawInput))
+        return {};
     QString query = rawInput.trimmed();
     if (query.startsWith(QLatin1Char('?')))
         query = query.mid(1).trimmed();
-    return query.isEmpty() ? QString() : format_search_query_url(query, searchTemplate);
+    // FIX-04 (ROUTE-02): Always normalize/bound search queries through searchUrlForQuery().
+    return query.isEmpty() ? QString() : searchUrlForQuery(query, searchTemplate);
 }
 
 void RavelConfig::setSearchEngine(QString const& engine)

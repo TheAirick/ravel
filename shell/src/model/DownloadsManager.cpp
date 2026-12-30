@@ -1,4 +1,5 @@
 #include "model/DownloadsManager.h"
+#include "model/UrlDisplayParts.h"
 #include "config/HostEnvironment.h"
 
 #include "engine/RavelWebApplication.h"
@@ -18,7 +19,13 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <array>
+#include <cerrno>
 #include <cmath>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace Ravel {
 
@@ -38,25 +45,6 @@ QString mapNativeStatus(WebView::FileDownloader::DownloadStatus status)
         return QStringLiteral("failed");
     }
     return QStringLiteral("downloading");
-}
-
-bool isDangerousFilenameChar(QChar ch)
-{
-    ushort const u = ch.unicode();
-    if (u < 0x20 || u == 0x7f)
-        return true;
-    // Strip Unicode control, format, bidi override/isolate/mark, and line/paragraph separators
-    // to prevent filename extension spoofing (e.g. U+202E RLO "invoice<RLO>fdp.exe").
-    auto const cat = ch.category();
-    if (cat == QChar::Other_Control || cat == QChar::Other_Format)
-        return true;
-    if ((u >= 0x202A && u <= 0x202E)
-        || (u >= 0x2066 && u <= 0x2069)
-        || u == 0x200E || u == 0x200F || u == 0x061C
-        || u == 0x2028 || u == 0x2029) {
-        return true;
-    }
-    return false;
 }
 
 QString truncateUtf8Safe(QString const& text, qsizetype maxUtf8Bytes)
@@ -194,6 +182,7 @@ QVariantMap DownloadItem::toVariantMap() const
         { QStringLiteral("error"), error },
         { QStringLiteral("startedAtMs"), startedAtMs },
         { QStringLiteral("untouched"), untouched },
+        { QStringLiteral("isDangerous"), isDangerous },
     };
 }
 
@@ -327,59 +316,156 @@ QString DownloadsManager::downloadsDirectory() const
 
 QString DownloadsManager::sanitizeFilename(QString const& rawName)
 {
-    QString stripped;
-    stripped.reserve(rawName.size());
-    for (QChar const ch : rawName) {
-        if (isDangerousFilenameChar(ch))
-            continue;
-        stripped.append(ch);
+    return sanitize_download_filename(rawName, kMaxSanitizedFilenameUtf8Bytes);
+}
+
+bool DownloadsManager::isDangerousFilename(QString const& filenameOrPath)
+{
+    QString const trimmed = filenameOrPath.trimmed();
+    if (trimmed.isEmpty())
+        return false;
+
+    QFileInfo const info(trimmed);
+    QString name = info.fileName().trimmed();
+    while (name.endsWith(QLatin1Char('.')) || name.endsWith(QLatin1Char(' ')))
+        name.chop(1);
+    QString const lowerName = name.toLower();
+    qsizetype const dot = lowerName.lastIndexOf(QLatin1Char('.'));
+    if (dot > 0 && dot + 1 < lowerName.size()) {
+        QString const ext = lowerName.mid(dot);
+        static QSet<QString> const kDangerousExtensions = {
+            QStringLiteral(".desktop"),
+            QStringLiteral(".sh"),
+            QStringLiteral(".bash"),
+            QStringLiteral(".zsh"),
+            QStringLiteral(".fish"),
+            QStringLiteral(".csh"),
+            QStringLiteral(".ksh"),
+            QStringLiteral(".py"),
+            QStringLiteral(".pyw"),
+            QStringLiteral(".pl"),
+            QStringLiteral(".rb"),
+            QStringLiteral(".js"),
+            QStringLiteral(".mjs"),
+            QStringLiteral(".cjs"),
+            QStringLiteral(".appimage"),
+            QStringLiteral(".jar"),
+            QStringLiteral(".jnlp"),
+            QStringLiteral(".exe"),
+            QStringLiteral(".msi"),
+            QStringLiteral(".bat"),
+            QStringLiteral(".cmd"),
+            QStringLiteral(".com"),
+            QStringLiteral(".scr"),
+            QStringLiteral(".vbs"),
+            QStringLiteral(".vbe"),
+            QStringLiteral(".wsf"),
+            QStringLiteral(".ps1"),
+            QStringLiteral(".flatpakref"),
+            QStringLiteral(".flatpakrepo"),
+            QStringLiteral(".deb"),
+            QStringLiteral(".rpm"),
+            QStringLiteral(".run"),
+            QStringLiteral(".bin"),
+            QStringLiteral(".elf"),
+            QStringLiteral(".so"),
+            QStringLiteral(".html"),
+            QStringLiteral(".htm"),
+            QStringLiteral(".xhtml"),
+            QStringLiteral(".svg"),
+            QStringLiteral(".mhtml"),
+            QStringLiteral(".mht"),
+            QStringLiteral(".hta"),
+            QStringLiteral(".url"),
+            QStringLiteral(".webloc"),
+        };
+        if (kDangerousExtensions.contains(ext))
+            return true;
     }
+    return false;
+}
 
-    // Take only the final path component across both POSIX '/' and Windows '\' separators.
-    qsizetype const lastSlash = std::max(stripped.lastIndexOf(QLatin1Char('/')), stripped.lastIndexOf(QLatin1Char('\\')));
-    QString base = (lastSlash >= 0) ? stripped.mid(lastSlash + 1) : stripped;
-    base = base.trimmed();
+DownloadsManager::FileSafety DownloadsManager::classifyDownloadFile(QString const& filePath)
+{
+    QString const trimmed = filePath.trimmed();
+    if (trimmed.isEmpty())
+        return FileSafety::Inconclusive;
 
-    // Reject dot-only names before replacement, then strip leading dots and any embedded '..'.
-    if (base.isEmpty() || base == QStringLiteral(".") || base == QStringLiteral(".."))
-        return QStringLiteral("download");
-    while (base.startsWith(QLatin1Char('.')))
-        base.remove(0, 1);
-    while (base.contains(QStringLiteral("..")))
-        base.replace(QStringLiteral(".."), QStringLiteral("_"));
-    base = base.trimmed();
+    if (isDangerousFilename(trimmed))
+        return FileSafety::Dangerous;
 
-    // Remove any remaining unsafe filename characters.
-    base.replace(QLatin1Char('/'), QLatin1Char('_'));
-    base.replace(QLatin1Char('\\'), QLatin1Char('_'));
+    // Magic-byte & active-content inspection (L4-113 / UI-05 / UI-13):
+    // open non-blocking without following symlinks so FIFOs/symlinks can never hang or escape.
+    // Any open/stat/read error or non-regular file returns Inconclusive (fail closed), distinct
+    // from a genuinely empty regular file (n == 0 -> Safe).
+    QByteArray const encoded = QFile::encodeName(trimmed);
+    int const fd = ::open(encoded.constData(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0)
+        return FileSafety::Inconclusive;
+    struct stat st {};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        ::close(fd);
+        return FileSafety::Inconclusive;
+    }
+    std::array<char, 256> buf {};
+    ssize_t n = 0;
+    do {
+        n = ::read(fd, buf.data(), buf.size());
+    } while (n < 0 && errno == EINTR);
+    ::close(fd);
+    if (n < 0)
+        return FileSafety::Inconclusive;
+    if (n == 0)
+        return FileSafety::Safe;
 
-    if (base.isEmpty() || base == QStringLiteral(".") || base == QStringLiteral(".."))
-        return QStringLiteral("download");
+    if (n >= 4 && buf[0] == 0x7f && buf[1] == 'E' && buf[2] == 'L' && buf[3] == 'F')
+        return FileSafety::Dangerous;
+    if (n >= 2 && buf[0] == '#' && buf[1] == '!')
+        return FileSafety::Dangerous;
+    if (n >= 2 && buf[0] == 'M' && buf[1] == 'Z')
+        return FileSafety::Dangerous;
 
-    // Cap encoded UTF-8 byte length to <= 235 bytes (safe headroom inside Linux NAME_MAX=255
-    // for " (9999)" collision suffixes), truncating cleanly on UTF-16 code-point boundaries.
-    if (QFile::encodeName(base).size() > kMaxSanitizedFilenameUtf8Bytes) {
-        qsizetype const dot = base.lastIndexOf(QLatin1Char('.'));
-        if (dot > 0) {
-            QString const ext = base.mid(dot);
-            qsizetype const extBytes = QFile::encodeName(ext).size();
-            if (extBytes > 1 && extBytes <= 32 && extBytes < kMaxSanitizedFilenameUtf8Bytes) {
-                QString stem = truncateUtf8Safe(base.left(dot), kMaxSanitizedFilenameUtf8Bytes - extBytes).trimmed();
-                if (stem.isEmpty())
-                    stem = QStringLiteral("download");
-                base = stem + ext;
-            } else {
-                base = truncateUtf8Safe(base, kMaxSanitizedFilenameUtf8Bytes).trimmed();
-            }
-        } else {
-            base = truncateUtf8Safe(base, kMaxSanitizedFilenameUtf8Bytes).trimmed();
+    // Skip optional UTF-8 BOM and leading ASCII whitespace before text-header sniffing.
+    size_t pos = 0;
+    size_t const len = static_cast<size_t>(n);
+    if (len >= 3
+        && static_cast<unsigned char>(buf[0]) == 0xEF
+        && static_cast<unsigned char>(buf[1]) == 0xBB
+        && static_cast<unsigned char>(buf[2]) == 0xBF) {
+        pos = 3;
+    }
+    while (pos < len && (buf[pos] == ' ' || buf[pos] == '\t' || buf[pos] == '\r' || buf[pos] == '\n'))
+        ++pos;
+
+    constexpr char const kDesktopHeader[] = "[Desktop Entry]";
+    constexpr size_t kDesktopHeaderLen = sizeof(kDesktopHeader) - 1;
+    if (len - pos >= kDesktopHeaderLen && std::memcmp(buf.data() + pos, kDesktopHeader, kDesktopHeaderLen) == 0)
+        return FileSafety::Dangerous;
+
+    // Sniff active HTML / SVG / XHTML payloads (including extensionless or disguised files).
+    if (pos < len && buf[pos] == '<') {
+        QByteArray const lowerHead = QByteArray(buf.data() + pos, static_cast<qsizetype>(len - pos)).toLower();
+        if (lowerHead.startsWith("<!doctype html")
+            || lowerHead.startsWith("<html")
+            || lowerHead.startsWith("<script")
+            || lowerHead.startsWith("<svg")
+            || lowerHead.startsWith("<!doctype svg")
+            || (lowerHead.startsWith("<?xml")
+                && (lowerHead.contains("<svg")
+                    || lowerHead.contains("<html")
+                    || lowerHead.contains("<!doctype html")
+                    || lowerHead.contains("<!doctype svg")
+                    || lowerHead.contains("<script")))) {
+            return FileSafety::Dangerous;
         }
     }
 
-    if (base.isEmpty() || base == QStringLiteral(".") || base == QStringLiteral(".."))
-        return QStringLiteral("download");
+    return FileSafety::Safe;
+}
 
-    return base;
+bool DownloadsManager::isDangerousDownloadFile(QString const& filePath)
+{
+    return classifyDownloadFile(filePath) != FileSafety::Safe;
 }
 
 bool DownloadsManager::isPathInsideDirectory(QString const& filePath, QString const& directory)
@@ -428,7 +514,13 @@ QString DownloadsManager::resolveUniqueDestinationPath(
         QString const ext = (dot > 0) ? safeName.mid(dot) : QString();
         bool found = false;
         for (int n = 1; n <= 9999; ++n) {
-            QString const numbered = QStringLiteral("%1 (%2)%3").arg(stem).arg(n).arg(ext);
+            // Single-pass concatenation (never chained QString::arg, which expands `%3` placeholders
+            // in attacker filenames exponentially) and strict 255-byte UTF-8 NAME_MAX cap (L4-80).
+            QString const suffix = QStringLiteral(" (") + QString::number(n) + QLatin1Char(')');
+            qsizetype const maxStemBytes = std::max<qsizetype>(
+                1, 255 - QFile::encodeName(suffix).size() - QFile::encodeName(ext).size());
+            QString const boundedStem = truncateUtf8Safe(stem, maxStemBytes);
+            QString const numbered = boundedStem + suffix + ext;
             QString const trial = QDir::cleanPath(dirObj.filePath(numbered));
             if (!isOccupied(trial)) {
                 candidate = trial;
@@ -560,6 +652,9 @@ void DownloadsManager::syncFromNativeDownload(
         item.progress = std::clamp(progress, 0.0, 1.0);
         item.state = state;
         item.error = error;
+        item.isDangerous = (state == QStringLiteral("completed"))
+            ? (classifyDownloadFile(destinationPath) != FileSafety::Safe)
+            : isDangerousFilename(item.filename);
         if (startedAtMs > 0)
             item.startedAtMs = startedAtMs;
 
@@ -584,6 +679,9 @@ void DownloadsManager::syncFromNativeDownload(
     next.error = error;
     next.startedAtMs = startedAtMs > 0 ? startedAtMs : QDateTime::currentMSecsSinceEpoch();
     next.untouched = true;
+    next.isDangerous = (state == QStringLiteral("completed"))
+        ? (classifyDownloadFile(destinationPath) != FileSafety::Safe)
+        : isDangerousFilename(next.filename);
     m_items.prepend(std::move(next));
     emitDownloadsChangedImmediate();
 }
@@ -663,6 +761,13 @@ bool DownloadsManager::openDownload(QString const& id)
     QString const canonical = fi.canonicalFilePath();
     if (!isPathInsideDirectory(canonical, downloadsDirectory()))
         return false;
+    // L4-113 / UI-05 / UI-13: Only a positively classified Safe regular file may open
+    // directly via HostEnvironment::openUrl(). Dangerous or inconclusive files fall back to
+    // revealing the containing folder safely and return false.
+    if (classifyDownloadFile(canonical) != FileSafety::Safe) {
+        revealDownload(id);
+        return false;
+    }
     if (m_openUrlOverride)
         return m_openUrlOverride(canonical);
     return HostEnvironment::openUrl(QUrl::fromLocalFile(canonical));
@@ -674,12 +779,25 @@ bool DownloadsManager::revealDownload(QString const& id)
     if (idx < 0)
         return false;
     DownloadItem const& item = m_items.at(idx);
-    if (!isPathInsideDirectory(item.destinationPath, downloadsDirectory()))
+    QString const dlDir = downloadsDirectory();
+    if (!isPathInsideDirectory(item.destinationPath, dlDir))
         return false;
-    QFileInfo const dirInfo(QFileInfo(item.destinationPath).absolutePath());
+    QFileInfo const fileInfo(item.destinationPath);
+    // PREFIX-08: Refuse symlink escapes if the file itself resolves outside downloadsDirectory.
+    if (fileInfo.exists() || fileInfo.isSymLink()) {
+        QString const canonFile = fileInfo.canonicalFilePath();
+        if (canonFile.isEmpty() || !isPathInsideDirectory(canonFile, dlDir))
+            return false;
+    }
+    QFileInfo const dirInfo(fileInfo.absolutePath());
     if (!dirInfo.exists() || !dirInfo.isDir())
         return false;
     QString const canonicalDir = dirInfo.canonicalFilePath();
+    QString const canonicalDlDir = canonicalizeWithMissingLeaf(dlDir);
+    if (canonicalDir.isEmpty() || canonicalDlDir.isEmpty())
+        return false;
+    if (canonicalDir != canonicalDlDir && !isPathInsideDirectory(canonicalDir, canonicalDlDir))
+        return false;
     if (m_openUrlOverride)
         return m_openUrlOverride(canonicalDir);
     return HostEnvironment::openUrl(QUrl::fromLocalFile(canonicalDir));
@@ -763,6 +881,9 @@ QString DownloadsManager::upsertDownloadForTesting(
         item.progress = progress;
         item.state = state;
         item.error = error;
+        item.isDangerous = (state == QStringLiteral("completed"))
+            ? (classifyDownloadFile(destinationPath) != FileSafety::Safe)
+            : isDangerousFilename(filename);
         emitDownloadsChangedImmediate();
         return effectiveId;
     }
@@ -780,6 +901,9 @@ QString DownloadsManager::upsertDownloadForTesting(
     next.error = error;
     next.startedAtMs = QDateTime::currentMSecsSinceEpoch();
     next.untouched = true;
+    next.isDangerous = (state == QStringLiteral("completed"))
+        ? (classifyDownloadFile(destinationPath) != FileSafety::Safe)
+        : isDangerousFilename(filename);
     m_items.prepend(std::move(next));
     emitDownloadsChangedImmediate();
     return effectiveId;

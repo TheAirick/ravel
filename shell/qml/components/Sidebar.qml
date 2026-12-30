@@ -1422,6 +1422,7 @@ Item {
             objectName: "urlPill"
             Layout.fillWidth: true
             tabManager: sidebar.tabManager
+            activeWebView: sidebar.tabManager ? sidebar.tabManager.activeWebView : null
             activeTabId: sidebar.tabManager ? sidebar.tabManager.activeTabId : -1
             startPageActive: Boolean(sidebar.tabManager && sidebar.tabManager.activeTabId < 0)
             url: sidebar.tabManager ? sidebar.tabManager.activeUrl : ""

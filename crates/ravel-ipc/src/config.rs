@@ -72,8 +72,17 @@ fn parse_http_url(raw: &str, kind: HttpUrlKind) -> Result<(String, String), Stri
             "{field} must not contain control characters or whitespace"
         ));
     }
-    if kind == Search && !trimmed.contains("%s") {
-        return Err("search.custom_url must contain '%s' placeholder".to_owned());
+    if kind == Search {
+        if trimmed.chars().count() > 1024 {
+            return Err("search.custom_url must be at most 1024 characters".to_owned());
+        }
+        let placeholders = trimmed.matches("%s").count();
+        if placeholders == 0 {
+            return Err("search.custom_url must contain '%s' placeholder".to_owned());
+        }
+        if placeholders > 1 {
+            return Err("search.custom_url must contain '%s' placeholder only once".to_owned());
+        }
     }
 
     let scheme_error = match kind {
@@ -5039,6 +5048,47 @@ upload_folders = ["~/Pictures/", " ~/Work//Assets/ ", "/home/user/uploads/", "~/
                 RavelConfig::from_toml_str(bad).is_err(),
                 "{label} must be rejected"
             );
+        }
+    }
+
+    #[test]
+    fn fix04_custom_search_url_bounds() {
+        let ok = RavelConfig::from_toml_str(
+            "[search]\nengine = \"custom\"\ncustom_url = \"https://search.example/?q=%s\"\n",
+        );
+        assert!(ok.is_ok());
+
+        let multi = RavelConfig::from_toml_str(
+            "[search]\nengine = \"custom\"\ncustom_url = \"https://search.example/?q=%s&b=%s\"\n",
+        );
+        assert!(multi.is_err(), "multiple %s placeholders must be rejected");
+
+        let long_url = format!("https://search.example/{}?q=%s", "a".repeat(1020));
+        let over = RavelConfig::from_toml_str(&format!(
+            "[search]\nengine = \"custom\"\ncustom_url = \"{long_url}\"\n"
+        ));
+        assert!(
+            over.is_err(),
+            "custom_url > 1024 scalar values must be rejected"
+        );
+
+        // Shared Unicode scalar value boundary tests (1023, 1024, 1025) matching C++:
+        // BMP multibyte (`é`, U+00E9, 2 UTF-8 bytes) and supplementary (`😀`, U+1F600, 4 UTF-8 bytes).
+        let prefix = "https://search.example/"; // 23 scalars
+        let suffix = "?q=%s"; // 5 scalars (28 total)
+        for (label, ch) in [("BMP-e-acute", "é"), ("supplementary-emoji", "😀")] {
+            for (len, expect_ok) in [(1023usize, true), (1024usize, true), (1025usize, false)] {
+                let candidate = format!("{prefix}{}{suffix}", ch.repeat(len - 28));
+                assert_eq!(candidate.chars().count(), len);
+                let parsed = RavelConfig::from_toml_str(&format!(
+                    "[search]\nengine = \"custom\"\ncustom_url = \"{candidate}\"\n"
+                ));
+                assert_eq!(
+                    parsed.is_ok(),
+                    expect_ok,
+                    "{label} length {len} scalar values expected ok={expect_ok}"
+                );
+            }
         }
     }
 }

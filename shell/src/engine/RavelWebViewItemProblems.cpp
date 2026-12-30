@@ -59,6 +59,7 @@ void RavelWebViewItem::handleWebContentCrashed(QString const& crashReasonName)
     clearSelectDropdown();
     resetHangProbe();
     updateWebContentPid();
+    updateConnectionSecure();
     syncHangProbeTimer();
     if (m_crashed)
         refreshCrashDetails();
@@ -154,6 +155,7 @@ void RavelWebViewItem::syncCrashStateFromPageView(bool active)
         m_lastCrashTimestampMs = -1;
     }
     emit crashStateChanged();
+    updateConnectionSecure();
     syncHangProbeTimer();
 }
 
@@ -262,6 +264,7 @@ void RavelWebViewItem::clearCrashAndHangState()
         m_lastCrashTimestampMs = -1;
         emit crashStateChanged();
     }
+    updateConnectionSecure();
     syncHangProbeTimer();
 }
 
@@ -462,6 +465,7 @@ void RavelWebViewItem::setCrashStateForTesting(bool crashed, bool forMemory)
         m_lastCrashTimestampMs = -1;
     }
     emit crashStateChanged();
+    updateConnectionSecure();
 }
 
 void RavelWebViewItem::waitForUnresponsivePage()

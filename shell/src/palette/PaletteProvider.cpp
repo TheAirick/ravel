@@ -6,6 +6,7 @@
 #include "model/HistoryStore.h"
 #include "model/TabManager.h"
 #include "model/TextMatch.h"
+#include "model/UrlDisplayParts.h"
 
 #include <QJsonArray>
 #include <QJSEngine>
@@ -447,7 +448,7 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
                     cleanSubtitle = tab.url;
             }
 
-            QString title = tab.title.trimmed();
+            QString title = strip_url_display_controls(tab.title).trimmed();
             if (title.isEmpty() || (title == QStringLiteral("New Tab") && !cleanSubtitle.isEmpty()))
                 title = !cleanSubtitle.isEmpty() ? cleanSubtitle : QStringLiteral("New Tab");
 
@@ -544,7 +545,7 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
             QString subtitle = HistoryStore::displayHostForUrl(entry.url);
             if (subtitle.isEmpty())
                 subtitle = entry.url;
-            QString title = entry.title.trimmed();
+            QString title = strip_url_display_controls(entry.title).trimmed();
             if (title.isEmpty())
                 title = subtitle;
 
@@ -646,7 +647,7 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
             if (entry.archiveId.isEmpty() || (forSocket && (entry.sandboxed || isWorkspaceHiddenFromSocket(entry.workspaceId))))
                 continue;
 
-            QString title = entry.title.trimmed();
+            QString title = strip_url_display_controls(entry.title).trimmed();
             QString subtitle;
             if (!emptyQuery || title.isEmpty())
                 subtitle = subtitleFor(entry.url);
@@ -820,11 +821,15 @@ QVariantMap PaletteProvider::buildWebSearchItem(QString const& query) const
 QVariantMap PaletteProvider::buildGoToItem(QString const& query) const
 {
     RavelConfig::TypedText const typed = RavelConfig::judgeTypedText(query);
-    if (typed.kind != RavelConfig::TypedTextKind::Address && typed.kind != RavelConfig::TypedTextKind::Unclear)
+    if (typed.kind != RavelConfig::TypedTextKind::Address
+        && typed.kind != RavelConfig::TypedTextKind::Unclear
+        && typed.kind != RavelConfig::TypedTextKind::InternalAddress) {
         return {};
+    }
     QString plainName, site;
     QString const title = RavelConfig::goToAddressLabel(typed.url, 60, &plainName, &site);
     QString const opens = QStringLiteral("Open in new tab");
+    bool const isInternal = (typed.kind == RavelConfig::TypedTextKind::InternalAddress);
     return {
         { QStringLiteral("id"), QStringLiteral("go:address") },
         { QStringLiteral("kind"), QStringLiteral("navigate") },
@@ -833,7 +838,8 @@ QVariantMap PaletteProvider::buildGoToItem(QString const& query) const
         { QStringLiteral("url"), typed.url },
         { QStringLiteral("plainName"), plainName },
         { QStringLiteral("site"), site },
-        { QStringLiteral("isAddress"), typed.kind == RavelConfig::TypedTextKind::Address },
+        { QStringLiteral("isAddress"), typed.kind == RavelConfig::TypedTextKind::Address || isInternal },
+        { QStringLiteral("isInternal"), isInternal },
         { QStringLiteral("workspace"), QString() },
         { QStringLiteral("workspaceAccent"), QString() },
         { QStringLiteral("favicon"), QString() },
@@ -872,7 +878,11 @@ QVariantList PaletteProvider::searchCommandPalette(QString const& query, QString
     QVariantList const matches = search(query, kind, limit);
     int const clampedLimit = std::clamp(limit <= 0 ? kDefaultSearchLimit : limit, 1, kMaxSearchLimit);
     QVariantMap const goTo = buildGoToItem(query);
-    QVariantMap const webSearch = buildWebSearchItem(query);
+    bool const isInternal = goTo.value(QStringLiteral("isInternal")).toBool();
+    // FIX-04 (ROUTE-01): Never offer an external web search row for internal/local addresses
+    // (file://, about:, ravel://, data:) or sensitive local paths / credentials.
+    bool const suppressWebSearch = isInternal || RavelConfig::isSensitiveNonSearchInput(query);
+    QVariantMap const webSearch = suppressWebSearch ? QVariantMap() : buildWebSearchItem(query);
 
     // RAV-223: an address goes there first; anything else is found first, then searched for, and
     // only then opened as the address it might be.
@@ -884,7 +894,8 @@ QVariantList PaletteProvider::searchCommandPalette(QString const& query, QString
             : QVariantMap();
         if (!openTab.isEmpty())
             out.append(openTab);
-        out.append(webSearch);
+        if (!webSearch.isEmpty())
+            out.append(webSearch);
         for (QVariant const& match : matches) {
             if (openTab.isEmpty() || match.toMap().value(QStringLiteral("id")) != openTab.value(QStringLiteral("id")))
                 out.append(match);

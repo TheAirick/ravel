@@ -110,7 +110,10 @@ Window {
     readonly property string hoveredUrl: isSettingsMode ? "" : (activeWebView && activeWebView.hoveredUrl ? activeWebView.hoveredUrl : "")
     readonly property string presentationMode: activeWebView && activeWebView.presentationMode ? activeWebView.presentationMode : "none"
     readonly property bool urlBarFocused: peekUrlInput.activeFocus
-    readonly property string hostLabel: isSettingsMode ? qsTr("Settings") : extractDisplayHost(currentUrl)
+    readonly property var peekParts: isSettingsMode
+        ? ({ host: qsTr("Settings"), path: "", kind: "internal", secure: false, showMore: false })
+        : RavelConfig.urlDisplayParts(currentUrl)
+    readonly property string hostLabel: isSettingsMode ? qsTr("Settings") : String(peekParts.host || "")
     readonly property string editableUrl: {
         var s = currentUrl ? currentUrl.trim() : ""
         if (s.length === 0 || s.toLowerCase() === "about:blank")
@@ -118,7 +121,18 @@ Window {
         return s
     }
     readonly property string searchPlaceholder: qsTr("Search with %1 or enter URL").arg(RavelConfig.searchEngineDisplayName)
-    readonly property bool isInsecure: !isSettingsMode && currentUrl.toLowerCase().startsWith("http://")
+    readonly property bool isVerifiedSecure: !isSettingsMode
+        && String(peekParts.kind || "blank") === "web"
+        && Boolean(peekParts.secure)
+        && Boolean(activeWebView && activeWebView.connectionSecure)
+    readonly property bool isInsecure: {
+        if (isSettingsMode || !currentUrl || currentUrl.length === 0)
+            return false
+        var kind = String(peekParts.kind || "blank")
+        if (kind === "file" || kind === "blank" || kind === "internal")
+            return false
+        return !isVerifiedSecure
+    }
     readonly property string resolvedSpaceId: sourceWorkspaceId.length > 0
         ? sourceWorkspaceId
         : (tabManager ? tabManager.activeWorkspaceId : "default")
@@ -266,30 +280,6 @@ Window {
         }
         var hashIdx = raw ? raw.indexOf("#") : -1
         return hashIdx >= 0 ? raw.slice(hashIdx + 1).trim().toLowerCase() : ""
-    }
-
-    function extractDisplayHost(raw) {
-        if (!raw)
-            return ""
-        var s = raw.trim()
-        if (s.length === 0 || s === "about:blank")
-            return ""
-        if (isInternalSettingsUrl(s))
-            return qsTr("Settings")
-        if (s.toLowerCase().indexOf("data:") === 0)
-            return "data"
-        var schemeEnd = s.indexOf("://")
-        var rest = schemeEnd >= 0 ? s.slice(schemeEnd + 3) : s
-        var slashIdx = rest.indexOf("/")
-        var hostPort = slashIdx >= 0 ? rest.slice(0, slashIdx) : rest
-        var atIdx = hostPort.lastIndexOf("@")
-        if (atIdx >= 0)
-            hostPort = hostPort.slice(atIdx + 1)
-        var colonIdx = hostPort.indexOf(":")
-        var host = colonIdx >= 0 ? hostPort.slice(0, colonIdx) : hostPort
-        if (host.toLowerCase().indexOf("www.") === 0 && host.length > 4)
-            host = host.slice(4)
-        return host.length > 0 ? host : s
     }
 
     function applyInitialGeometry() {
@@ -1619,7 +1609,8 @@ Window {
                             font.pixelSize: 12
                             font.weight: peekWin.hostLabel.length > 0 ? Theme.fontWeightSemiBold : Theme.fontWeightRegular
                             font.hintingPreference: Font.PreferNoHinting
-                            elide: Text.ElideRight
+                            textFormat: Text.PlainText
+                            elide: Text.ElideLeft
                             Layout.maximumWidth: peekUrlPill.width * 0.48
                         }
 
@@ -1644,6 +1635,7 @@ Window {
                             font.pixelSize: 12
                             font.weight: Theme.fontWeightRegular
                             font.hintingPreference: Font.PreferNoHinting
+                            textFormat: Text.PlainText
                             elide: Text.ElideRight
                         }
 
@@ -1694,8 +1686,42 @@ Window {
                         font.hintingPreference: Font.PreferNoHinting
                         clip: true
                         selectByMouse: true
+                        maximumLength: 4096
                         opacity: peekWin.urlBarFocused ? 1.0 : 0.0
                         text: peekWin.editableUrl
+                        property string _lastSafeText: ""
+                        property bool _pendingKeyInput: false
+
+                        function pasteSanitized(useSelection) {
+                            if (!peekWin.tabManager || !peekWin.tabManager.prepareClipboardPaste)
+                                return false
+                            var res = peekWin.tabManager.prepareClipboardPaste(Boolean(useSelection))
+                            if (res.blocked)
+                                return true
+                            var clean = String(res.clean || "")
+                            if (clean.length === 0)
+                                return true
+                            if (selectionStart !== selectionEnd)
+                                remove(selectionStart, selectionEnd)
+                            insert(cursorPosition, clean)
+                            _lastSafeText = text
+                            return true
+                        }
+
+                        function paste() {
+                            pasteSanitized(false)
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            acceptedButtons: Qt.MiddleButton
+                            cursorShape: Qt.IBeamCursor
+                            onPressed: function(mouse) {
+                                peekUrlInput.forceActiveFocus()
+                                if (peekUrlInput.pasteSanitized(true))
+                                    mouse.accepted = true
+                            }
+                        }
 
                         Behavior on opacity {
                             enabled: Motion.scale > 0.0
@@ -1709,9 +1735,57 @@ Window {
                         onActiveFocusChanged: {
                             if (activeFocus) {
                                 text = peekWin.editableUrl
+                                _lastSafeText = text
+                                _pendingKeyInput = false
                                 selectAll()
                             } else {
                                 text = peekWin.editableUrl
+                                _lastSafeText = text
+                                _pendingKeyInput = false
+                            }
+                        }
+
+                        onTextEdited: {
+                            var wasKey = _pendingKeyInput
+                            _pendingKeyInput = false
+                            var noCtrl = RavelConfig.stripAddressControlChars(text)
+                            if (noCtrl !== text) {
+                                if (noCtrl.length === 0 && _lastSafeText.length > 0) {
+                                    text = _lastSafeText
+                                    cursorPosition = text.length
+                                    return
+                                }
+                                var cpos = Math.min(cursorPosition, noCtrl.length)
+                                text = noCtrl
+                                cursorPosition = cpos
+                            }
+                            if (!wasKey) {
+                                var clean = RavelConfig.sanitizePastedAddress(text)
+                                if (clean.length === 0 && text.trim().length > 0) {
+                                    text = _lastSafeText
+                                    cursorPosition = text.length
+                                    return
+                                }
+                                if (clean !== text) {
+                                    var pos = Math.min(cursorPosition, clean.length)
+                                    text = clean
+                                    cursorPosition = pos
+                                }
+                            }
+                            _lastSafeText = text
+                        }
+
+                        Keys.onPressed: function(event) {
+                            if (event.matches(StandardKey.Paste)) {
+                                _pendingKeyInput = false
+                                if (pasteSanitized(false))
+                                    event.accepted = true
+                            } else if (event.key === Qt.Key_Backspace || event.key === Qt.Key_Delete
+                                       || event.matches(StandardKey.Cut)
+                                       || (event.text.length > 0 && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)))) {
+                                _pendingKeyInput = true
+                            } else {
+                                _pendingKeyInput = false
                             }
                         }
 

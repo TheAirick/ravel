@@ -77,6 +77,7 @@ Rectangle {
     RavelToolTipHost {}
 
     property var tabManager: null
+    property var activeWebView: tabManager ? tabManager.activeWebView : null
     property string url: ""
     property int activeTabId: -1
     property bool isLoading: false
@@ -115,7 +116,14 @@ Rectangle {
     readonly property string urlKind: String(pill.parts.kind || "blank")
     readonly property bool isSettingsUrl: pill.urlKind === "internal" && pill.hostLabel === "Settings"
     readonly property bool isUnknownSchemeUrl: pill.urlKind === "unknown"
-    readonly property bool isSecure: Boolean(pill.parts.secure !== undefined ? pill.parts.secure : true)
+    readonly property bool isSecure: pill.urlKind === "web"
+        && Boolean(pill.parts.secure)
+        && Boolean(pill.activeWebView && pill.activeWebView.connectionSecure)
+    readonly property bool showWarningIcon: !pill.isSettingsUrl
+        && pill.urlKind !== "file"
+        && pill.urlKind !== "blank"
+        && !pill.isSecure
+        && pill.url.length > 0
     readonly property string hostLabel: String(pill.parts.host || "")
     readonly property string pathLabel: String(pill.parts.path || "")
     readonly property bool showMore: Boolean(pill.parts.showMore)
@@ -179,7 +187,7 @@ Rectangle {
         return pill.restRightInset
     }
 
-    readonly property real leadingIconReserve: (pill.isSettingsUrl || (!pill.isSecure && pill.url.length > 0))
+    readonly property real leadingIconReserve: (pill.isSettingsUrl || pill.showWarningIcon)
         ? (16 + Theme.iconTextGap)
         : 0
     // Account for the 24px right-edge fade zone and keep the overflow decision bound to restRightInset
@@ -365,7 +373,7 @@ Rectangle {
         }
 
         WonderIcon {
-            visible: !pill.isSettingsUrl && !pill.isSecure && pill.url.length > 0
+            visible: pill.showWarningIcon
             anchors.verticalCenter: parent.verticalCenter
             name: "warning"
             opticalSize: 16
@@ -803,8 +811,42 @@ Rectangle {
         font.hintingPreference: Font.PreferNoHinting
         clip: true
         selectByMouse: true
+        maximumLength: 4096
         opacity: pill.editing ? 1.0 : 0.0
         text: pill.editableUrl
+        property string _lastSafeText: ""
+        property bool _pendingKeyInput: false
+
+        function pasteSanitized(useSelection) {
+            if (!pill.tabManager || !pill.tabManager.prepareClipboardPaste)
+                return false
+            var res = pill.tabManager.prepareClipboardPaste(Boolean(useSelection))
+            if (res.blocked)
+                return true
+            var clean = String(res.clean || "")
+            if (clean.length === 0)
+                return true
+            if (selectionStart !== selectionEnd)
+                remove(selectionStart, selectionEnd)
+            insert(cursorPosition, clean)
+            _lastSafeText = text
+            return true
+        }
+
+        function paste() {
+            pasteSanitized(false)
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.MiddleButton
+            cursorShape: Qt.IBeamCursor
+            onPressed: function(mouse) {
+                urlInput.forceActiveFocus()
+                if (urlInput.pasteSanitized(true))
+                    mouse.accepted = true
+            }
+        }
 
         Behavior on opacity {
             enabled: !Motion.reducedMotion
@@ -818,9 +860,57 @@ Rectangle {
         onActiveFocusChanged: {
             if (activeFocus) {
                 text = pill.editableUrl
+                _lastSafeText = text
+                _pendingKeyInput = false
                 selectAll()
             } else {
                 text = pill.editableUrl
+                _lastSafeText = text
+                _pendingKeyInput = false
+            }
+        }
+
+        onTextEdited: {
+            var wasKey = _pendingKeyInput
+            _pendingKeyInput = false
+            var noCtrl = RavelConfig.stripAddressControlChars(text)
+            if (noCtrl !== text) {
+                if (noCtrl.length === 0 && _lastSafeText.length > 0) {
+                    text = _lastSafeText
+                    cursorPosition = text.length
+                    return
+                }
+                var cpos = Math.min(cursorPosition, noCtrl.length)
+                text = noCtrl
+                cursorPosition = cpos
+            }
+            if (!wasKey) {
+                var clean = RavelConfig.sanitizePastedAddress(text)
+                if (clean.length === 0 && text.trim().length > 0) {
+                    text = _lastSafeText
+                    cursorPosition = text.length
+                    return
+                }
+                if (clean !== text) {
+                    var pos = Math.min(cursorPosition, clean.length)
+                    text = clean
+                    cursorPosition = pos
+                }
+            }
+            _lastSafeText = text
+        }
+
+        Keys.onPressed: function(event) {
+            if (event.matches(StandardKey.Paste)) {
+                _pendingKeyInput = false
+                if (pasteSanitized(false))
+                    event.accepted = true
+            } else if (event.key === Qt.Key_Backspace || event.key === Qt.Key_Delete
+                       || event.matches(StandardKey.Cut)
+                       || (event.text.length > 0 && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)))) {
+                _pendingKeyInput = true
+            } else {
+                _pendingKeyInput = false
             }
         }
 

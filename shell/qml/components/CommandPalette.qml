@@ -923,8 +923,74 @@ Popup {
                             font.hintingPreference: Font.PreferNoHinting
                             clip: true
                             focus: true
+                            maximumLength: 4096
+                            property string _lastSafeText: ""
+                            property bool _pendingKeyInput: false
+
+                            function pasteSanitized(useSelection) {
+                                if (!palettePopup.tabManager || !palettePopup.tabManager.prepareClipboardPaste)
+                                    return false
+                                var res = palettePopup.tabManager.prepareClipboardPaste(Boolean(useSelection))
+                                if (res.blocked)
+                                    return true
+                                var clean = String(res.clean || "")
+                                if (clean.length === 0)
+                                    return true
+                                if (selectionStart !== selectionEnd)
+                                    remove(selectionStart, selectionEnd)
+                                insert(cursorPosition, clean)
+                                _lastSafeText = text
+                                return true
+                            }
+
+                            function paste() {
+                                pasteSanitized(false)
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                acceptedButtons: Qt.MiddleButton
+                                cursorShape: Qt.IBeamCursor
+                                onPressed: function(mouse) {
+                                    searchInput.forceActiveFocus()
+                                    if (searchInput.pasteSanitized(true))
+                                        mouse.accepted = true
+                                }
+                            }
+
+                            onTextEdited: {
+                                var wasKey = _pendingKeyInput
+                                _pendingKeyInput = false
+                                var noCtrl = RavelConfig.stripAddressControlChars(text)
+                                if (noCtrl !== text) {
+                                    if (noCtrl.length === 0 && _lastSafeText.length > 0) {
+                                        text = _lastSafeText
+                                        cursorPosition = text.length
+                                        return
+                                    }
+                                    var cpos = Math.min(cursorPosition, noCtrl.length)
+                                    text = noCtrl
+                                    cursorPosition = cpos
+                                }
+                                if (!wasKey) {
+                                    var clean = RavelConfig.sanitizePastedAddress(text)
+                                    if (clean.length === 0 && text.trim().length > 0) {
+                                        text = _lastSafeText
+                                        cursorPosition = text.length
+                                        return
+                                    }
+                                    if (clean !== text) {
+                                        var pos = Math.min(cursorPosition, clean.length)
+                                        text = clean
+                                        cursorPosition = pos
+                                    }
+                                }
+                                _lastSafeText = text
+                            }
 
                             onTextChanged: {
+                                if (palettePopup._applyingPrefill || !activeFocus)
+                                    _lastSafeText = text
                                 if (!palettePopup._applyingPrefill)
                                     palettePopup._userEditedSinceOpen = true
                                 if (palettePopup.query !== text) {
@@ -975,15 +1041,28 @@ Popup {
                                 event.accepted = true
                             }
                             Keys.onPressed: function(event) {
-                                if (event.key === Qt.Key_Backspace && searchInput.text.length === 0 && palettePopup.activeScope !== "all") {
+                                if (event.matches(StandardKey.Paste)) {
+                                    _pendingKeyInput = false
+                                    if (pasteSanitized(false))
+                                        event.accepted = true
+                                } else if (event.key === Qt.Key_Backspace && searchInput.text.length === 0 && palettePopup.activeScope !== "all") {
+                                    _pendingKeyInput = false
                                     palettePopup.clearScope()
                                     event.accepted = true
                                 } else if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_N) {
+                                    _pendingKeyInput = false
                                     palettePopup.moveSelection(1)
                                     event.accepted = true
                                 } else if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_P) {
+                                    _pendingKeyInput = false
                                     palettePopup.moveSelection(-1)
                                     event.accepted = true
+                                } else if (event.key === Qt.Key_Backspace || event.key === Qt.Key_Delete
+                                           || event.matches(StandardKey.Cut)
+                                           || (event.text.length > 0 && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)))) {
+                                    _pendingKeyInput = true
+                                } else {
+                                    _pendingKeyInput = false
                                 }
                             }
                         }

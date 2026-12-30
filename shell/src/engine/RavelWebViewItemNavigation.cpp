@@ -2,6 +2,7 @@
 
 #include "AgentSessionGate.h"
 #include "ContentBlockerBridge.h"
+#include "ErrorPage.h"
 #include "RavelPageView.h"
 #include "RavelWebViewItemInternal.h"
 #include "StringUtils.h"
@@ -201,7 +202,9 @@ void RavelWebViewItem::dispatchInitialOrPendingNavigation()
         loadUrlInternal(url, fromAgent);
     } else if (restoreStillWanted && m_pageView->discard_bridge().restore(*pendingRestore, restoreResumeUrl)) {
         m_pageView->has_committed_document = true;
+        m_pendingNavigationUnverified = false;
         m_lastLoadRestoredKeptState = true;
+        updateConnectionSecure();
         // Ravel's own mute setting is the tab's; upstream restored the page's earlier one.
         m_pageView->set_page_mute_state(m_isMuted ? Web::HTML::MuteState::Muted : Web::HTML::MuteState::Unmuted);
         setCanGoBack(m_pageView->can_navigate_back());
@@ -288,6 +291,63 @@ bool RavelWebViewItem::blockIfDisallowedAboutWebUi(QString const& serializedUrl)
     return true;
 }
 
+void RavelWebViewItem::invalidateConnectionSecure()
+{
+    m_pendingNavigationUnverified = true;
+    bool const nextHasError = m_crashed;
+    if (m_connectionSecure || m_hasTlsOrLoadError != nextHasError) {
+        m_connectionSecure = false;
+        m_hasTlsOrLoadError = nextHasError;
+        emit connectionSecureChanged();
+    }
+}
+
+void RavelWebViewItem::updateConnectionSecure()
+{
+    // UI-06: Default unverified (false). Never fall back to URL-only secure status when no
+    // committed matching HTTPS document exists in a live, error-free page view.
+    bool nextHasError = m_crashed;
+    bool nextSecure = false;
+    if (m_pageView && m_pageView->has_traversable()) {
+        bool const errorPage = showsErrorPage(this);
+        bool const certWarning = m_pageView->certificate_warning().has_value();
+        nextHasError = nextHasError || errorPage || certWarning;
+        if (!nextHasError && !m_pendingNavigationUnverified && m_pageView->has_committed_document
+            && m_pageView->url().scheme() == "https"sv) {
+            QString const displayedOrigin = canonical_origin_key(m_url);
+            QString const committedOrigin = canonical_origin_key(qstring_from_ak_string(m_pageView->url().serialize()));
+            nextSecure = !displayedOrigin.isEmpty() && displayedOrigin == committedOrigin;
+        }
+    }
+
+    if (m_connectionSecure != nextSecure || m_hasTlsOrLoadError != nextHasError) {
+        m_connectionSecure = nextSecure;
+        m_hasTlsOrLoadError = nextHasError;
+        emit connectionSecureChanged();
+    }
+}
+
+#ifdef RAVEL_UNIT_TESTS
+void RavelWebViewItem::setConnectionStateForTesting(QString const& url, bool hasCommittedHttps, bool hasErrorOrCertWarning)
+{
+    bool const urlChangedFlag = (m_url != url);
+    m_pendingNavigationUnverified = !hasCommittedHttps;
+    bool const nextHasError = m_crashed || hasErrorOrCertWarning;
+    QString const origin = canonical_origin_key(url);
+    bool const nextSecure = !nextHasError && hasCommittedHttps
+        && !origin.isEmpty() && origin.startsWith(QStringLiteral("https://"));
+    bool const secChanged = (m_connectionSecure != nextSecure || m_hasTlsOrLoadError != nextHasError);
+    m_connectionSecure = nextSecure;
+    m_hasTlsOrLoadError = nextHasError;
+    if (urlChangedFlag) {
+        m_url = url;
+        emit urlChanged();
+    }
+    if (secChanged)
+        emit connectionSecureChanged();
+}
+#endif
+
 void RavelWebViewItem::loadUrlInternal(QString const& url, bool fromAgent)
 {
     clearPeekLoadStartSwallow();
@@ -301,7 +361,9 @@ void RavelWebViewItem::loadUrlInternal(QString const& url, bool fromAgent)
     bool const askedByPerson = s_loadsAskedByPerson.remove(m_tabId);
 
     bool const hasCertWarning = m_pageView && m_pageView->certificate_warning().has_value();
-    if (is_blocked_about_webui_url(trimmed, hasCertWarning)) {
+    if (is_blocked_about_webui_url(trimmed, hasCertWarning)
+        || (parsed.has_value()
+            && is_blocked_about_webui_url(qstring_from_ak_string(parsed->serialize()), hasCertWarning))) {
         setStartupNavigationHeld(false);
         return;
     }
@@ -317,6 +379,7 @@ void RavelWebViewItem::loadUrlInternal(QString const& url, bool fromAgent)
         m_pendingUrlFromAgent = fromAgent;
         if (m_pageView && isNavigationOnHold())
             setStartupNavigationHeld(true);
+        invalidateConnectionSecure();
         QString const prevUrl = m_url;
         if (m_url != trimmed) {
             m_url = trimmed;
@@ -353,6 +416,7 @@ void RavelWebViewItem::loadUrlInternal(QString const& url, bool fromAgent)
         m_agentNavBeforeUnloadTimer.stop();
     }
     auto const normalized = qstring_from_ak_string(parsed->serialize());
+    invalidateConnectionSecure();
     QString const prevUrl = m_url;
     if (m_url != normalized) {
         m_url = normalized;
@@ -380,6 +444,7 @@ void RavelWebViewItem::loadHtml(QString const& html)
 {
     clearPeekLoadStartSwallow();
     takePendingPeekNavigation({});
+    invalidateConnectionSecure();
     if (!m_faviconSource.isEmpty()) {
         m_faviconSource.clear();
         m_faviconUrl.clear();

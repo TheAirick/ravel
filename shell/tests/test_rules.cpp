@@ -180,6 +180,138 @@ void testHelpers()
     expect(Rules::normalizeUrl(QStringLiteral("http://x.org:8080?q")) == QStringLiteral("http://x.org:8080/?q"), QStringLiteral("normalizeUrl keeps other ports"));
     expect(Rules::globMatch(QStringLiteral("https://*.reddit.com/*"), QStringLiteral("https://old.reddit.com/r/x")), QStringLiteral("glob * matches across dots"));
     expect(!Rules::globMatch(QStringLiteral("https://reddit.com/*"), QStringLiteral("https://old.reddit.com/")), QStringLiteral("glob is anchored"));
+    // RAV-497 (DIFF-01 / PREFIX-03 / PREFIX-06): WHATWG backslash normalization, host-glob boundary, download_to confinement.
+    expect(Rules::normalizeUrl(QStringLiteral("https://evil.com\\@bank.com/"), &host) == QStringLiteral("https://evil.com/@bank.com/")
+            && host == QStringLiteral("evil.com"),
+        QStringLiteral("DIFF-01: normalizeUrl converts special-scheme backslashes before ?/#"));
+    expect(Rules::normalizeUrl(QStringLiteral("ht\ttps://bank.com...:0443/app"), &host) == QStringLiteral("https://bank.com/app")
+            && host == QStringLiteral("bank.com"),
+        QStringLiteral("DIFF-01: normalizeUrl strips tabs, multiple trailing dots, and leading-zero default ports"));
+    expect(Rules::globMatch(QStringLiteral("https://*.bank.test/*"), QStringLiteral("https://sub.bank.test/app")),
+        QStringLiteral("PREFIX-03: subdomain glob matches real subdomain"));
+    expect(!Rules::globMatch(QStringLiteral("https://*.bank.test/*"), QStringLiteral("https://evil.test/.bank.test/")),
+        QStringLiteral("PREFIX-03: host glob * never crosses / into path"));
+    expect(!Rules::globMatch(QStringLiteral("https://*.bank.test/*"), QStringLiteral("https://evil.test/?bank.test/")),
+        QStringLiteral("PREFIX-03: host glob * never crosses ? into query"));
+    expect(!Rules::globMatch(QStringLiteral("https://*.bank.test/*"), QStringLiteral("https://bank.test.evil.test/")),
+        QStringLiteral("PREFIX-03: host glob rejects attacker suffix TLD"));
+    expect(!Rules::globMatch(QStringLiteral("https://*.bank.test/*"), QStringLiteral("https://bank.test@evil.test/")),
+        QStringLiteral("PREFIX-03: host glob * never crosses @ userinfo"));
+    expect(!Rules::globMatch(QStringLiteral("https://bank.test*"), QStringLiteral("https://bank.test.evil.test/")),
+        QStringLiteral("PREFIX-03: trailing host * rejects suffix-extended domain"));
+    expect(Rules::globMatch(QStringLiteral("https://bank.test*"), QStringLiteral("https://bank.test/login")),
+        QStringLiteral("PREFIX-03: trailing host * matches exact host with path"));
+    // Structured host+port wildcard positive & negative fixtures (mirroring Rust `rules.rs`):
+    expect(Rules::globMatch(QStringLiteral("https://*.bank.test:8443/*"), QStringLiteral("https://sub.bank.test:8443/app")),
+        QStringLiteral("PREFIX-03: structured host+port glob matches exact port"));
+    expect(!Rules::globMatch(QStringLiteral("https://*.bank.test:8443/*"), QStringLiteral("https://sub.bank.test:9443/app")),
+        QStringLiteral("PREFIX-03: structured host+port glob rejects wrong port"));
+    expect(!Rules::globMatch(QStringLiteral("https://*.bank.test:8443/*"), QStringLiteral("https://sub.bank.test/app")),
+        QStringLiteral("PREFIX-03: structured host+port glob rejects omitted port"));
+    expect(!Rules::globMatch(QStringLiteral("https://*.bank.test:8443/*"), QStringLiteral("https://bank.test.evil.test:8443/app")),
+        QStringLiteral("PREFIX-03: structured host+port glob rejects attacker suffix domain"));
+    expect(Rules::globMatch(QStringLiteral("https://*.bank.test:*/*"), QStringLiteral("https://sub.bank.test:8443/app"))
+            && Rules::globMatch(QStringLiteral("https://*.bank.test:*/*"), QStringLiteral("https://sub.bank.test/app"))
+            && !Rules::globMatch(QStringLiteral("https://*.bank.test:*/*"), QStringLiteral("https://evil.test/.bank.test:8443/app")),
+        QStringLiteral("PREFIX-03: wildcard port :* matches any port on matched host only"));
+    expect(Rules::globMatch(QStringLiteral("https://bank.test:80*/*"), QStringLiteral("https://bank.test:8080/app"))
+            && !Rules::globMatch(QStringLiteral("https://bank.test:80*/*"), QStringLiteral("https://bank.test:9080/app"))
+            && !Rules::globMatch(QStringLiteral("https://bank.test:80*/*"), QStringLiteral("https://bank.test/app")),
+        QStringLiteral("PREFIX-03: port prefix wildcard 80* matches 8080 only"));
+    expect(Rules::globMatch(QStringLiteral("https://[::1]:8443/*"), QStringLiteral("https://[::1]:8443/api"))
+            && !Rules::globMatch(QStringLiteral("https://[::1]:8443/*"), QStringLiteral("https://[::1]:9443/api")),
+        QStringLiteral("PREFIX-03: bracketed IPv6 host+port structured match"));
+    expect(Rules::globMatch(QStringLiteral("https://www.youtube.com/watch*"), QStringLiteral("https://www.youtube.com/watch?v=123"))
+            && !Rules::globMatch(QStringLiteral("https://www.youtube.com/watch*"), QStringLiteral("https://www.youtube.com:8443/watch?v=123")),
+        QStringLiteral("PREFIX-03: established path wildcard preserved and enforces default port"));
+    {
+        QByteArray const badDl = "[[rule]]\nhost = \"a.example\"\ndownload_to = \"/etc/cron.d\"\n"
+                                 "[[rule]]\nhost = \"b.example\"\ndownload_to = \"/tmp\"\n"
+                                 "[[rule]]\nhost = \"c.example\"\ndownload_to = \"~/bin\"\n"
+                                 "[[rule]]\nhost = \"d.example\"\ndownload_to = \"~\"\n"
+                                 "[[rule]]\nhost = \"e.example\"\ndownload_to = \"~/Downloads/../.ssh\"\n"
+                                 "[[rule]]\nhost = \"f.example\"\ndownload_to = \"~/Downloads/Invoices\"\n"
+                                 "[[rule]]\nhost = \"g.example\"\ndownload_to = \"~/Documents/Papers\"\n";
+        Rules::FileResult const dlRes = Rules::parseFile(badDl, QStringLiteral("dl.toml"));
+        expect(dlRes.ok && dlRes.rules.size() == 7
+                && dlRes.rules.at(0).downloadTo.isEmpty()
+                && dlRes.rules.at(1).downloadTo.isEmpty()
+                && dlRes.rules.at(2).downloadTo.isEmpty()
+                && dlRes.rules.at(3).downloadTo.isEmpty()
+                && dlRes.rules.at(4).downloadTo.isEmpty()
+                && dlRes.rules.at(5).downloadTo == QStringLiteral("~/Downloads/Invoices")
+                && dlRes.rules.at(6).downloadTo == QStringLiteral("~/Documents/Papers"),
+            QStringLiteral("PREFIX-06: download_to confined strictly to ~/Downloads and ~/Documents"));
+
+        // PREFIX-06 O_NOFOLLOW existing-directory component checks (root & nested symlinks + non-dir)
+        QTemporaryDir symTmp;
+        QString const fakeHome = symTmp.filePath(QStringLiteral("home"));
+        QString const outsideDir = symTmp.filePath(QStringLiteral("outside"));
+        QDir().mkpath(fakeHome + QStringLiteral("/Downloads/Invoices"));
+        QDir().mkpath(outsideDir);
+        expect(Rules::downloadToDirectorySafe(QStringLiteral("~/Downloads/Invoices"), fakeHome),
+            QStringLiteral("PREFIX-06 O_NOFOLLOW: real ~/Downloads/Invoices directory passes"));
+        expect(Rules::downloadToDirectorySafe(QStringLiteral("~/Downloads/FutureSub"), fakeHome),
+            QStringLiteral("PREFIX-06 O_NOFOLLOW: missing trailing subdirectory passes"));
+        expect(QFile::link(outsideDir, fakeHome + QStringLiteral("/Downloads/Escape")),
+            QStringLiteral("PREFIX-06 O_NOFOLLOW: created nested symlink fixture"));
+        expect(!Rules::downloadToDirectorySafe(QStringLiteral("~/Downloads/Escape"), fakeHome)
+                && !Rules::downloadToDirectorySafe(QStringLiteral("~/Downloads/Escape/Sub"), fakeHome),
+            QStringLiteral("PREFIX-06 O_NOFOLLOW: nested symlink rejected"));
+        expect(QFile::link(outsideDir, fakeHome + QStringLiteral("/Documents")),
+            QStringLiteral("PREFIX-06 O_NOFOLLOW: created root symlink fixture"));
+        expect(!Rules::downloadToDirectorySafe(QStringLiteral("~/Documents"), fakeHome)
+                && !Rules::downloadToDirectorySafe(QStringLiteral("~/Documents/Papers"), fakeHome),
+            QStringLiteral("PREFIX-06 O_NOFOLLOW: root ~/Documents symlink rejected"));
+        // Non-directory regular file along prefix rejected too
+        saveInPlace(fakeHome + QStringLiteral("/Downloads/NotADir"), "x");
+        expect(!Rules::downloadToDirectorySafe(QStringLiteral("~/Downloads/NotADir/Sub"), fakeHome),
+            QStringLiteral("PREFIX-06 O_NOFOLLOW: non-directory component rejected"));
+
+        // LOC-07 end-to-end production reader checks (both Rules::parseFile and RulesManager):
+        // symlinked & non-directory download_to targets are dropped with a Warning while legitimate ones survive.
+        QByteArray const prodToml = "[[rule]]\nhost = \"ok.example\"\ndownload_to = \"~/Downloads/Invoices\"\n"
+                                    "[[rule]]\nhost = \"root-sym.example\"\ndownload_to = \"~/Documents/Papers\"\n"
+                                    "[[rule]]\nhost = \"nested-sym.example\"\ndownload_to = \"~/Downloads/Escape/Sub\"\n"
+                                    "[[rule]]\nhost = \"nondir.example\"\ndownload_to = \"~/Downloads/NotADir/Sub\"\n";
+        Rules::FileResult const parsed = Rules::parseFile(prodToml, QStringLiteral("rules.toml"), fakeHome);
+        int symWarnings = 0;
+        for (Rules::Problem const& p : parsed.problems) {
+            if (p.severity == Rules::Severity::Warning && p.message.contains(QStringLiteral("symbolic link")))
+                ++symWarnings;
+        }
+        expect(parsed.ok && parsed.rules.size() == 4
+                && parsed.rules.at(0).downloadTo == QStringLiteral("~/Downloads/Invoices")
+                && parsed.rules.at(1).downloadTo.isEmpty()
+                && parsed.rules.at(2).downloadTo.isEmpty()
+                && parsed.rules.at(3).downloadTo.isEmpty()
+                && symWarnings == 3,
+            QStringLiteral("LOC-07: production parseFile drops symlinked/non-dir download_to with warnings and keeps valid destination"));
+
+        QByteArray const savedHome = qgetenv("HOME");
+        qputenv("HOME", QFile::encodeName(fakeHome));
+        QString const cfgDir = symTmp.filePath(QStringLiteral("cfg/ravel"));
+        QDir().mkpath(cfgDir);
+        saveInPlace(QDir(cfgDir).filePath(QStringLiteral("rules.toml")), prodToml);
+        RulesManager rm(true);
+        rm.configure({ true, QString(), cfgDir });
+        int rmSymWarnings = 0;
+        for (Rules::Problem const& p : rm.ruleSet().problems) {
+            if (p.severity == Rules::Severity::Warning && p.message.contains(QStringLiteral("symbolic link")))
+                ++rmSymWarnings;
+        }
+        expect(rm.ruleCount() == 4
+                && rm.ruleSet().rules.at(0).downloadTo == QStringLiteral("~/Downloads/Invoices")
+                && rm.ruleSet().rules.at(1).downloadTo.isEmpty()
+                && rm.ruleSet().rules.at(2).downloadTo.isEmpty()
+                && rm.ruleSet().rules.at(3).downloadTo.isEmpty()
+                && rmSymWarnings == 3,
+            QStringLiteral("LOC-07: production RulesManager enforces O_NOFOLLOW on download_to with warnings"));
+        if (savedHome.isEmpty())
+            qunsetenv("HOME");
+        else
+            qputenv("HOME", savedHome);
+    }
     expect(Rules::hostMatches(QStringLiteral("slack.com"), QStringLiteral("app.slack.com")), QStringLiteral("a bare host covers its subdomains"));
     expect(Rules::hostMatches(QStringLiteral("*.slack.com"), QStringLiteral("slack.com")), QStringLiteral("*.host covers the host itself"));
     expect(!Rules::hostMatches(QStringLiteral("slack.com"), QStringLiteral("notslack.com")), QStringLiteral("host match respects the dot boundary"));

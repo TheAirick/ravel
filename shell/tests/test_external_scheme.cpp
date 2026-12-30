@@ -729,6 +729,12 @@ void testOriginKeysIdnResetDurableRevocationAndDiagnostics()
             && !handler->isAlwaysAllowed(idnOrigin, QStringLiteral("unityhub"), hAlt, false, QString()),
         QStringLiteral("Always allow binds to exact handlerId (handler swap invalidates auto-allow)"));
 
+    // RAV-497 (L4-01): mailto: must NEVER be stored or honored as always-allowed.
+    QString const hMail = QStringLiteral("desktop:thunderbird.desktop:/usr/bin/thunderbird");
+    handler->setAlwaysAllowed(idnOrigin, QStringLiteral("mailto"), hMail, false, QString(), true);
+    check(!handler->isAlwaysAllowed(idnOrigin, QStringLiteral("mailto"), hMail, false, QString()),
+        QStringLiteral("L4-01: mailto: is never stored or matched as always-allowed"));
+
     // Distinct trailing-dot origin is NOT matched by non-trailing-dot grant!
     check(!handler->isAlwaysAllowed(QStringLiteral("https://xn--bcher-kva.example."), QStringLiteral("unityhub"), hUnity, false, QString()),
         QStringLiteral("trailing-dot origin does not match non-trailing-dot grant"));
@@ -839,8 +845,33 @@ void testPrivateSpaceIsolationAndScopeRevalidation()
     check(!handler->isAlwaysAllowed(origin, scheme, hUnity, true, QStringLiteral("space-b")),
         QStringLiteral("clearPrivatePermissions clears all Private Spaces"));
 
-    // 6. RavelWebViewItem scope snapshot & re-validation across Space switch and Private boundary.
-    Ravel::RavelWebViewItem view;
+    // 6. RavelWebViewItem scope snapshot & re-validation across Space switch, Private boundary,
+    //    missing window, and two-window foreground activation changes (L4-51).
+    {
+        Ravel::RavelWebViewItem detachedView;
+        detachedView.setDeferredLoad(true);
+        bool detachedCb = false;
+        bool detachedAllowed = true;
+        detachedView.requestExternalAppConfirmationForTesting(
+            QStringLiteral("unityhub://login?code=DETACHED"),
+            origin,
+            QStringLiteral("Unity Hub"),
+            hUnity,
+            [&](bool allow) {
+                detachedCb = true;
+                detachedAllowed = allow;
+            });
+        check(detachedCb && !detachedAllowed && !detachedView.externalAppPromptPending(),
+            QStringLiteral("L4-51: detached view without an attached active window fails closed"));
+    }
+
+    QQuickWindow scopeWin;
+    scopeWin.setGeometry(0, 0, 800, 600);
+    scopeWin.show();
+    scopeWin.requestActivate();
+    QCoreApplication::processEvents();
+    Ravel::RavelWebViewItem view(scopeWin.contentItem());
+    view.setSize(QSizeF(800, 600));
     view.setDeferredLoad(true);
     view.setPrivateSession(true);
     view.setWorkspaceId(QString()); // Unknown Space ID in private mode -> checkbox disabled!
@@ -1342,12 +1373,383 @@ void testQmlPageQuestionsMainNarrowMiniRavelAndKeyboard()
         handler->resetForTesting();
     };
 
+    // RAV-497 (L4-01 / PREFIX-09): xdg-email dispatcher refused; ravelry.desktop not falsely blocked; U+061C ALM stripped.
+    {
+        QTemporaryDir fix04Tmp;
+        QString const fCfg = fix04Tmp.filePath(QStringLiteral("config"));
+        QString const fApps = fix04Tmp.filePath(QStringLiteral("share/applications"));
+        QString const fBin = fix04Tmp.filePath(QStringLiteral("bin"));
+        QString const xdgEmailBin = fBin + QStringLiteral("/xdg-email");
+        QString const ravelryBin = fBin + QStringLiteral("/ravelry-app");
+        check(writeTextFile(xdgEmailBin, QStringLiteral("#!/bin/sh\nexit 0\n"), true)
+                && writeTextFile(ravelryBin, QStringLiteral("#!/bin/sh\nexit 0\n"), true),
+            QStringLiteral("L4-01/PREFIX-09: created xdg-email and ravelry-app fixtures"));
+        check(writeTextFile(fCfg + QStringLiteral("/mimeapps.list"),
+                  QStringLiteral("[Default Applications]\n"
+                                 "x-scheme-handler/mailto=xdg-email-wrap.desktop;\n"
+                                 "x-scheme-handler/ravelry=ravelry.desktop;\n")),
+            QStringLiteral("L4-01/PREFIX-09: wrote mimeapps.list"));
+        check(writeTextFile(fApps + QStringLiteral("/xdg-email-wrap.desktop"),
+                  QStringLiteral("[Desktop Entry]\nType=Application\nName=MailWrap\nExec=%1 %u\n"
+                                 "MimeType=x-scheme-handler/mailto;\n")
+                      .arg(xdgEmailBin)),
+            QStringLiteral("L4-01: wrote xdg-email-wrap.desktop"));
+        check(writeTextFile(fApps + QStringLiteral("/ravelry.desktop"),
+                  QStringLiteral("[Desktop Entry]\nType=Application\nName=Ravelry\u061CApp\nExec=%1 %u\n"
+                                 "MimeType=x-scheme-handler/ravelry;\n")
+                      .arg(ravelryBin)),
+            QStringLiteral("PREFIX-09: wrote ravelry.desktop with U+061C ALM in Name"));
+        ExternalProtocolHandler::LookupEnv fixEnv;
+        fixEnv.configDirs = { fCfg };
+        fixEnv.dataDirs = { fix04Tmp.filePath(QStringLiteral("share")) };
+        fixEnv.pathDirs = { fBin };
+        fixEnv.locale = QStringLiteral("en_US");
+        fixEnv.selfDesktopId = QStringLiteral("com.ravelbrowser.ravel.desktop");
+        auto const mailRes = ExternalProtocolHandler::resolveHandlerInEnv(QStringLiteral("mailto"), fixEnv);
+        check(!mailRes.found && mailRes.refusedLoopback, QStringLiteral("L4-01: xdg-email dispatcher refused for mailto:"));
+        auto const ravRes = ExternalProtocolHandler::resolveHandlerInEnv(QStringLiteral("ravelry"), fixEnv);
+        check(ravRes.found && !ravRes.appName.contains(QChar(0x061C)) && ravRes.appName == QStringLiteral("RavelryApp"),
+            QStringLiteral("PREFIX-09: ravelry.desktop not falsely blocked as self-loop and U+061C stripped (got '%1')").arg(ravRes.appName));
+    }
+
     verifyHost(1024, 720, /*compact=*/false, QString(), QStringLiteral("main-window"));
     verifyHost(380, 480, /*compact=*/true, QStringLiteral("peek"), QStringLiteral("mini-ravel-narrow"));
 
     for (auto const& w : warnings)
         std::cerr << "QML warning: " << w.toString().toStdString() << '\n';
     check(warnings.isEmpty(), QStringLiteral("zero QML warnings across main window and narrow Mini Ravel (%1)").arg(warnings.size()));
+}
+
+void testMailtoRequesterOwnershipAndPromptFlow()
+{
+    using Ravel::ExternalProtocolHandler;
+    auto* handler = ExternalProtocolHandler::instance();
+    handler->resetForTesting();
+
+    QTemporaryDir mailTmp;
+    QString const fakeMailer = mailTmp.filePath(QStringLiteral("thunderbird"));
+    check(writeTextFile(fakeMailer, QStringLiteral("#!/bin/sh\nexit 0\n"), true),
+        QStringLiteral("L4-01: created fake mailer executable"));
+    QString const canonMailer = QFileInfo(fakeMailer).canonicalFilePath();
+
+    QStringList launchedArgs;
+    int launchCount = 0;
+    handler->setProcessLaunchHookForTesting([&](QString const& bin, QStringList const& args) {
+        ++launchCount;
+        launchedArgs = QStringList { bin } + args;
+        return true;
+    });
+
+    ExternalProtocolHandler::DesktopHandlerInfo boundMail;
+    boundMail.found = true;
+    boundMail.scheme = QStringLiteral("mailto");
+    boundMail.appName = QStringLiteral("Thunderbird");
+    boundMail.desktopId = QStringLiteral("thunderbird.desktop");
+    boundMail.desktopFilePath = mailTmp.filePath(QStringLiteral("thunderbird.desktop"));
+    boundMail.execProgram = canonMailer;
+    boundMail.canonicalExecutable = canonMailer;
+    boundMail.argTemplate = { QStringLiteral("%u") };
+    boundMail.handlerId = ExternalProtocolHandler::makeHandlerId(boundMail.desktopId, canonMailer);
+
+    // 1. Two distinct visible hosts: Main Window (with Split View sibling pane) vs Mini Ravel (peekWindow)
+    QQuickWindow mainWin;
+    mainWin.setGeometry(0, 0, 800, 600);
+    mainWin.show();
+    Ravel::RavelWebViewItem mainView(mainWin.contentItem());
+    mainView.setDeferredLoad(true);
+    mainView.setSize(QSizeF(400, 600));
+    mainView.setVisible(true);
+    mainView.setWorkspaceId(QStringLiteral("default"));
+    Ravel::RavelWebViewItem splitSiblingView(mainWin.contentItem());
+    splitSiblingView.setDeferredLoad(true);
+    splitSiblingView.setPosition(QPointF(400, 0));
+    splitSiblingView.setSize(QSizeF(400, 600));
+    splitSiblingView.setVisible(true);
+    splitSiblingView.setWorkspaceId(QStringLiteral("default"));
+
+    QQuickWindow peekWin;
+    peekWin.setProperty("peekWindow", true);
+    peekWin.setTransientParent(&mainWin);
+    peekWin.setGeometry(0, 0, 420, 520);
+    peekWin.show();
+    Ravel::RavelWebViewItem peekView(peekWin.contentItem());
+    peekView.setDeferredLoad(true);
+    peekView.setSize(QSizeF(420, 520));
+    peekView.setVisible(true);
+    peekView.setWorkspaceId(QStringLiteral("work"));
+
+    // Activate Main Window (with transient child peekWin — Qt reports isActive()==true on BOTH
+    // windows, so only QGuiApplication::focusWindow() distinguishes the actual foreground window!)
+    mainWin.requestActivate();
+    QCoreApplication::processEvents();
+
+    QString const mailUrl = QStringLiteral("mailto:team@example.com?subject=Hello");
+    QString const mainOrigin = QStringLiteral("https://mail-main.example");
+    QString const peekOrigin = QStringLiteral("https://mail-peek.example");
+
+    // 1b. Transient parent/child two-window foreground focus gating (L4-51):
+    //     - Unfocused transient child is rejected BEFORE remembered Always-allow decision!
+    //     - Switching focus to transient child rejects pending answer in parent AND allows child!
+    {
+        QString const hUnity = QStringLiteral("desktop:unityhub.desktop:/opt/unityhub/unityhub");
+        handler->setAlwaysAllowed(peekOrigin, QStringLiteral("unityhub"), hUnity, false, QString(), true);
+        handler->setAlwaysAllowed(mainOrigin, QStringLiteral("unityhub"), hUnity, false, QString(), true);
+        int bgCalls = 0;
+        bool bgAllowed = true;
+        peekView.requestExternalAppConfirmationForTesting(
+            QStringLiteral("unityhub://login?code=BG_TRANSIENT_CHILD"),
+            peekOrigin,
+            QStringLiteral("Unity Hub"),
+            hUnity,
+            [&](bool ok) {
+                ++bgCalls;
+                bgAllowed = ok;
+            });
+        check(QGuiApplication::focusWindow() == &mainWin
+                && bgCalls == 1 && !bgAllowed && !peekView.externalAppPromptPending(),
+            QStringLiteral("L4-51: unfocused transient child Mini Ravel is rejected BEFORE remembered Always-allow grant"));
+
+        // Both visible Split View panes inside the actual focusWindow (mainWin) are allowed!
+        handler->resetSitePermissions(mainOrigin, false, QString());
+        int splitCalls = 0;
+        bool splitAllowed = false;
+        splitSiblingView.requestExternalAppConfirmationForTesting(
+            QStringLiteral("unityhub://login?code=SPLIT_ACTIVE"),
+            mainOrigin,
+            QStringLiteral("Unity Hub"),
+            hUnity,
+            [&](bool ok) {
+                ++splitCalls;
+                splitAllowed = ok;
+            });
+        check(splitSiblingView.externalAppPromptPending() && splitCalls == 0,
+            QStringLiteral("L4-51: visible Split View pane in focusWindow opens prompt cleanly"));
+        // Stealing focus to transient child while parent's prompt is pending rejects parent's reply!
+        peekWin.requestActivate();
+        QCoreApplication::processEvents();
+        splitSiblingView.answerExternalAppPrompt(true, false);
+        check(QGuiApplication::focusWindow() == &peekWin
+                && splitCalls == 1 && !splitAllowed && !splitSiblingView.externalAppPromptPending(),
+            QStringLiteral("L4-51: moving focus to transient child while prompt is pending rejects parent reply fail-closed"));
+
+        // Now peekWin IS focusWindow -> remembered grant on foreground Mini Ravel works,
+        // while remembered grant on unfocused transient parent (mainWin) is REJECTED!
+        handler->setAlwaysAllowed(mainOrigin, QStringLiteral("unityhub"), hUnity, false, QString(), true);
+        int parentCalls = 0;
+        bool parentAllowed = true;
+        mainView.requestExternalAppConfirmationForTesting(
+            QStringLiteral("unityhub://login?code=BG_TRANSIENT_PARENT"),
+            mainOrigin,
+            QStringLiteral("Unity Hub"),
+            hUnity,
+            [&](bool ok) {
+                ++parentCalls;
+                parentAllowed = ok;
+            });
+        check(parentCalls == 1 && !parentAllowed && !mainView.externalAppPromptPending(),
+            QStringLiteral("L4-51: unfocused transient parent is rejected BEFORE remembered Always-allow grant"));
+
+        bgCalls = 0;
+        bgAllowed = false;
+        peekView.requestExternalAppConfirmationForTesting(
+            QStringLiteral("unityhub://login?code=FG_ACTIVE"),
+            peekOrigin,
+            QStringLiteral("Unity Hub"),
+            hUnity,
+            [&](bool ok) {
+                ++bgCalls;
+                bgAllowed = ok;
+            });
+        check(bgCalls == 1 && bgAllowed && !peekView.externalAppPromptPending(),
+            QStringLiteral("L4-51: focused transient child Mini Ravel honors remembered grant"));
+
+        handler->resetSitePermissions(peekOrigin, false, QString());
+        handler->resetSitePermissions(mainOrigin, false, QString());
+        mainWin.requestActivate();
+        QCoreApplication::processEvents();
+    }
+
+    // 2. Main window requester gets prompt with exact origin & identity, never remembers choice
+    bool cbCalled = false;
+    bool cbAllowed = false;
+    bool const mainPrompted = handler->requestMailtoLaunch(boundMail, mailUrl, &mainView, mainOrigin,
+        [&](bool ok) {
+            cbCalled = true;
+            cbAllowed = ok;
+        });
+    check(mainPrompted && mainView.externalAppPromptPending() && !peekView.externalAppPromptPending()
+            && mainView.externalAppPromptSite() == mainOrigin
+            && mainView.externalAppPromptAppName() == QStringLiteral("Thunderbird")
+            && mainView.externalAppPromptScheme() == QStringLiteral("mailto")
+            && !mainView.externalAppPromptCanAlwaysAllow()
+            && launchCount == 0,
+        QStringLiteral("L4-01: main window mailto: attaches to main requester with exact origin, identity text, and Always-allow disabled"));
+
+    // Cancel refuses launch
+    mainView.answerExternalAppPrompt(false, false);
+    check(cbCalled && !cbAllowed && !mainView.externalAppPromptPending() && launchCount == 0,
+        QStringLiteral("L4-01: cancelling mailto: prompt does not launch handler"));
+
+    // Approve launches bound handler with exact mailto URL; remember=true is ignored for mailto:
+    cbCalled = false;
+    cbAllowed = false;
+    check(handler->requestMailtoLaunch(boundMail, mailUrl, &mainView, mainOrigin,
+              [&](bool ok) {
+                  cbCalled = true;
+                  cbAllowed = ok;
+              }),
+        QStringLiteral("L4-01: second mailto: request opens prompt cleanly"));
+    mainView.answerExternalAppPrompt(true, true);
+    check(cbCalled && cbAllowed && launchCount == 1
+            && launchedArgs == QStringList({ canonMailer, mailUrl })
+            && !handler->isAlwaysAllowed(mainOrigin, QStringLiteral("mailto"), boundMail.handlerId, false, QString()),
+        QStringLiteral("L4-01: approving mailto: launches bound handler once and never stores Always-allow"));
+
+    // Repeat request STILL prompts (no remembered choice)
+    check(handler->requestMailtoLaunch(boundMail, mailUrl, &mainView, mainOrigin, {})
+            && mainView.externalAppPromptPending() && launchCount == 1,
+        QStringLiteral("L4-01: repeat mailto: request always prompts again"));
+    mainView.answerExternalAppPrompt(false, false);
+
+    // 3. Mini Ravel requester (when foreground active) gets its own distinct origin and never bleeds into main window
+    peekWin.requestActivate();
+    QCoreApplication::processEvents();
+    check(handler->requestMailtoLaunch(boundMail, mailUrl, &peekView, peekOrigin, {})
+            && peekView.externalAppPromptPending() && !mainView.externalAppPromptPending()
+            && peekView.externalAppPromptSite() == peekOrigin
+            && peekView.externalAppPromptAppName() == QStringLiteral("Thunderbird")
+            && !peekView.externalAppPromptCanAlwaysAllow(),
+        QStringLiteral("L4-01: Mini Ravel mailto: attaches to foreground peek requester with its own distinct origin"));
+    peekView.answerExternalAppPrompt(true, false);
+    check(launchCount == 2, QStringLiteral("L4-01: Mini Ravel mailto: approval launches cleanly"));
+
+    // 4. Production external URL resolver (resolveForUrl -> RavelExternalURLHandler) across both
+    //    Ladybird engine paths:
+    //    - Prompt path with differing source iframe origin vs outer top-level URL -> 1 prompt showing
+    //      verified iframe origin, 1 launch on approval (ZERO double-prompt!).
+    //    - Prompt path with opaque "null" origin -> declines fail-closed (NEVER shows "This page"!).
+    //    - Direct unconfirmed Launch path (no request-bound confirmation / unknown owner) -> declines
+    //      fail-closed without inferring top-level document origin!
+    {
+        QString const mailCfg = mailTmp.filePath(QStringLiteral("config"));
+        QString const mailApps = mailTmp.filePath(QStringLiteral("share/applications"));
+        check(writeTextFile(mailCfg + QStringLiteral("/mimeapps.list"),
+                  QStringLiteral("[Default Applications]\nx-scheme-handler/mailto=thunderbird.desktop;\n"))
+                && writeTextFile(mailApps + QStringLiteral("/thunderbird.desktop"),
+                    QStringLiteral("[Desktop Entry]\nType=Application\nName=Thunderbird\nExec=%1 %u\n"
+                                   "MimeType=x-scheme-handler/mailto;\n")
+                        .arg(canonMailer)),
+            QStringLiteral("L4-01: wrote XDG mailto fixture for production resolver"));
+        ExternalProtocolHandler::LookupEnv mailEnv;
+        mailEnv.configDirs = { mailCfg };
+        mailEnv.dataDirs = { mailTmp.filePath(QStringLiteral("share")) };
+        mailEnv.pathDirs = { mailTmp.path() };
+        mailEnv.locale = QStringLiteral("en_US");
+        mailEnv.selfDesktopId = QStringLiteral("com.ravelbrowser.ravel.desktop");
+        handler->setLookupEnvOverrideForTesting(mailEnv);
+
+        mainWin.requestActivate();
+        QCoreApplication::processEvents();
+        mainView.loadUrl(QStringLiteral("https://outer-top-level.example/page"));
+        QString const frameOrigin = QStringLiteral("https://embedded-frame.example");
+
+        bool promptDone = false;
+        bool promptOk = false;
+        handler->exerciseResolvedMailtoPathForTesting(
+            mailUrl, /*usePromptPath=*/true, &mainView, frameOrigin,
+            [&](bool ok) {
+                promptDone = true;
+                promptOk = ok;
+            });
+        check(mainView.externalAppPromptPending()
+                && mainView.externalAppPromptSite() == frameOrigin
+                && mainView.externalAppPromptSite() != QStringLiteral("https://outer-top-level.example")
+                && mainView.externalAppPromptAppName() == QStringLiteral("Thunderbird")
+                && !mainView.externalAppPromptCanAlwaysAllow()
+                && launchCount == 2,
+            QStringLiteral("L4-01 (Production resolver Prompt path): uses verified iframe origin (never outer URL) and prompts once"));
+        mainView.answerExternalAppPrompt(true, false);
+        check(promptDone && promptOk && !mainView.externalAppPromptPending() && launchCount == 3,
+            QStringLiteral("L4-01 (Production resolver Prompt path): single approval launches once with ZERO double-prompt"));
+
+        // Opaque "null" origin on Prompt path MUST decline fail-closed (never prompt as "This page"!)
+        bool opaqueDone = false;
+        bool opaqueOk = true;
+        handler->exerciseResolvedMailtoPathForTesting(
+            mailUrl, /*usePromptPath=*/true, &mainView, QStringLiteral("null"),
+            [&](bool ok) {
+                opaqueDone = true;
+                opaqueOk = ok;
+            });
+        check(opaqueDone && !opaqueOk && !mainView.externalAppPromptPending() && launchCount == 3,
+            QStringLiteral("L4-01 (Production resolver Prompt path): opaque 'null' origin declines fail-closed (0 prompts, 0 launches)"));
+
+        // Direct unconfirmed Launch path (bypassing Prompt / unknown owner) MUST decline fail-closed!
+        bool directDone = false;
+        bool directOk = true;
+        handler->exerciseResolvedMailtoPathForTesting(
+            mailUrl, /*usePromptPath=*/false, &mainView, mainOrigin,
+            [&](bool ok) {
+                directDone = true;
+                directOk = ok;
+            });
+        check(directDone && !directOk && !mainView.externalAppPromptPending() && launchCount == 3,
+            QStringLiteral("L4-01 (Production resolver Launch path): unconfirmed direct launch declines fail-closed (no inferred origin)"));
+
+        bool unkDone = false;
+        bool unkOk = true;
+        handler->exerciseResolvedMailtoPathForTesting(
+            mailUrl, /*usePromptPath=*/false, nullptr, QString(),
+            [&](bool ok) {
+                unkDone = true;
+                unkOk = ok;
+            });
+        check(unkDone && !unkOk && !mainView.externalAppPromptPending() && launchCount == 3,
+            QStringLiteral("L4-01 (Production resolver Launch path): unknown owner declines fail-closed"));
+
+        handler->setLookupEnvOverrideForTesting(std::nullopt);
+    }
+
+    // 5. Fail closed on null, empty/opaque origin, hidden, and crashed requesters
+    bool nullCb = false;
+    bool nullOk = true;
+    check(!handler->requestMailtoLaunch(boundMail, mailUrl, nullptr, mainOrigin,
+              [&](bool ok) {
+                  nullCb = true;
+                  nullOk = ok;
+              })
+            && nullCb && !nullOk && launchCount == 3,
+        QStringLiteral("L4-01: null requester fails closed without launching"));
+    check(!handler->requestMailtoLaunch(boundMail, mailUrl, &mainView, QString(), {})
+            && !handler->requestMailtoLaunch(boundMail, mailUrl, &mainView, QStringLiteral("null"), {})
+            && !mainView.externalAppPromptPending() && launchCount == 3,
+        QStringLiteral("L4-01: empty and opaque 'null' initiatorOrigin fail closed without showing prompt or launching"));
+
+    mainView.setVisible(false);
+    check(!handler->requestMailtoLaunch(boundMail, mailUrl, &mainView, mainOrigin, {})
+            && !mainView.externalAppPromptPending() && launchCount == 3,
+        QStringLiteral("L4-01: hidden requester fails closed without showing prompt or launching"));
+    mainView.setVisible(true);
+
+    mainView.setCrashStateForTesting(true, false);
+    check(!handler->requestMailtoLaunch(boundMail, mailUrl, &mainView, mainOrigin, {})
+            && !mainView.externalAppPromptPending() && launchCount == 3,
+        QStringLiteral("L4-01: crashed requester fails closed without showing prompt or launching"));
+    mainView.setCrashStateForTesting(false, false);
+
+    // 6. Hiding requester while prompt is open refuses launch on reply
+    check(handler->requestMailtoLaunch(boundMail, mailUrl, &mainView, mainOrigin, {})
+            && mainView.externalAppPromptPending(),
+        QStringLiteral("L4-01: prompt opened for foreground requester before hide-race check"));
+    mainView.setVisible(false);
+    mainView.answerExternalAppPrompt(true, false);
+    check(launchCount == 3 && !mainView.externalAppPromptPending(),
+        QStringLiteral("L4-01: requester hidden before reply refuses launch"));
+
+    mainWin.close();
+    peekWin.close();
+    handler->setProcessLaunchHookForTesting({});
+    handler->resetForTesting();
 }
 
 } // namespace
@@ -1371,6 +1773,7 @@ int main(int argc, char** argv)
     testOriginKeysIdnResetDurableRevocationAndDiagnostics();
     testPrivateSpaceIsolationAndScopeRevalidation();
     testQmlPageQuestionsMainNarrowMiniRavelAndKeyboard();
+    testMailtoRequesterOwnershipAndPromptFlow();
 
     if (g_failures > 0) {
         std::cerr << "ravel-external-scheme-tests: FAILED (" << g_failures << " failure(s))\n";

@@ -164,6 +164,8 @@ Item {
                     id: commandUrlPill
                     objectName: "zeroChromeUrlPill"
                     Layout.fillWidth: true
+                    tabManager: cmdRoot.tabManager
+                    activeWebView: cmdRoot.tabManager ? cmdRoot.tabManager.activeWebView : null
                     quickActionsEnabled: false
                     url: cmdRoot.tabManager ? cmdRoot.tabManager.activeUrl : ""
                     isLoading: cmdRoot.tabManager ? cmdRoot.tabManager.activeIsLoading : false

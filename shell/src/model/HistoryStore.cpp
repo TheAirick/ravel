@@ -9,6 +9,7 @@
 #include "model/SessionStore.h"
 #include "model/TabManager.h"
 #include "model/TextMatch.h"
+#include "model/UrlDisplayParts.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -118,7 +119,7 @@ QString HistoryStore::defaultHistoryPath()
 
 QString HistoryStore::sanitizeUrlForHistory(QString const& rawUrl)
 {
-    QString const trimmed = rawUrl.trimmed();
+    QString const trimmed = normalize_special_scheme_url(rawUrl);
     if (trimmed.isEmpty())
         return {};
     QUrl const url(trimmed);
@@ -127,7 +128,7 @@ QString HistoryStore::sanitizeUrlForHistory(QString const& rawUrl)
     QString const scheme = url.scheme().toLower();
     if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https"))
         return {};
-    if (url.host().trimmed().isEmpty())
+    if (url.host(QUrl::EncodeUnicode).trimmed().isEmpty())
         return {};
     return url.toString(QUrl::RemoveUserInfo | QUrl::RemoveFragment);
 }
@@ -161,12 +162,15 @@ bool HistoryStore::isValidStableId(QString const& stableId)
 
 QString HistoryStore::displayHostForUrl(QString const& rawUrl)
 {
-    QUrl const url(rawUrl.trimmed());
+    // FIX-04 (L4-85): Delegate to canonical display_host_for_url() so History & Palette
+    // History keep ASCII ACE punycode and WHATWG backslash normalization.
+    QString const normalized = normalize_special_scheme_url(rawUrl);
+    QUrl const url(normalized);
     if (!url.isValid())
         return {};
-    QString host = url.host().toLower();
-    if (host.startsWith(QStringLiteral("www.")))
-        host = host.mid(4);
+    QString host = display_host_for_url(normalized).toLower();
+    if (host.isEmpty())
+        return {};
     if (url.port() > 0 && (host == QStringLiteral("localhost") || host == QStringLiteral("127.0.0.1")))
         host += QStringLiteral(":%1").arg(url.port());
     return host;

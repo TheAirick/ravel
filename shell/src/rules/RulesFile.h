@@ -132,7 +132,8 @@ struct Decision {
 };
 
 // Parses one file. `bytes` is the raw file content (it may be larger than kMaxFileBytes).
-FileResult parseFile(QByteArray const& bytes, QString const& fileName);
+// `homeDir` overrides $HOME for O_NOFOLLOW `download_to` directory checks (empty = $HOME).
+FileResult parseFile(QByteArray const& bytes, QString const& fileName, QString const& homeDir = QString());
 
 // Joins files in reading order, applies the rule limit and finds rules that can never apply.
 RuleSet combine(QVector<FileResult> files);
@@ -150,6 +151,11 @@ QJsonObject evaluationToJson(QVector<Decision> const& decisions);
 QString normalizeUrl(QString const& url, QString* hostOut = nullptr);
 bool globMatch(QString const& pattern, QString const& text);
 bool hostMatches(QString const& pattern, QString const& host);
+// PREFIX-06: Lexical + O_NOFOLLOW existing-directory component check beneath `homeDir`.
+// Rejects symlinks or non-directories along any existing prefix of ~/Downloads or ~/Documents.
+// Missing trailing directories (ENOENT) are permitted while `download_to` remains dormant;
+// any eventual write path must re-enforce O_NOFOLLOW at open/create time.
+bool downloadToDirectorySafe(QString const& downloadTo, QString const& homeDir);
 int editDistance(QString const& a, QString const& b);
 QString suggest(QString const& word, QStringList const& choices);
 QString severityToString(Severity severity);

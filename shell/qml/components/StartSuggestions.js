@@ -1,22 +1,33 @@
 .pragma library
 
-// file:, data:, ravel:, about: and javascript: text gets no Go to row: its single first row only names
-// what Enter does with the text as it is.
-function opensAsWritten(q) {
-    if (!/^(file|data|ravel|about|javascript|chrome):/i.test(q))
-        return false
-    if (q.indexOf("://") >= 0 || q.indexOf("ravel:") === 0)
-        return true
-    var dotIdx = q.indexOf(".")
-    return q.indexOf(" ") < 0 && dotIdx > 0 && dotIdx < q.length - 1
-}
-
-// Go to and search rows for typed text, decided by the same rule as the address bar and the command
-// palette (RavelConfig.judgeTypedText): the first one is what Enter does.
+// FIX-04 (UI-04 / ROUTE-01): Derive direct suggestions directly from RavelConfig.classifyTypedInput()
+// (the exact same C++ decision as RavelConfig::judgeTypedText + isSensitiveNonSearchInput) so QML
+// and C++ never diverge on whitespace, scheme, or Settings boundaries.
 function directRows(q, paletteProvider, config) {
     var engineName = (config && config.searchEngineDisplayName) ? String(config.searchEngineDisplayName) : "Search"
+    var classified = (config && config.classifyTypedInput)
+        ? config.classifyTypedInput(q)
+        : ({ kind: "search", url: "" })
+    var kind = String(classified.kind || "search")
+    if (kind === "blocked")
+        return []
+    if (kind === "internal") {
+        return [{
+            id: "__direct__",
+            kind: "navigate",
+            title: q,
+            subtitle: qsTr("Open website"),
+            workspace: "",
+            workspaceAccent: "",
+            favicon: "",
+            rightHint: "",
+            shortcut: "",
+            badges: [],
+            commitTarget: q
+        }]
+    }
     var goTo = (paletteProvider && paletteProvider.buildGoToItem) ? paletteProvider.buildGoToItem(q) : ({})
-    var isAddress = Boolean(goTo.isAddress)
+    var isAddress = (kind === "address")
     var rows = [{
         id: "__search__",
         kind: "search",
@@ -30,13 +41,8 @@ function directRows(q, paletteProvider, config) {
         badges: [],
         commitTarget: (isAddress && config) ? config.searchUrlForQuery(q) : q
     }]
-    if (!goTo.url) {
-        if (opensAsWritten(q)) {
-            rows[0].kind = "navigate"
-            rows[0].subtitle = qsTr("Open website")
-        }
+    if (!goTo.url)
         return rows
-    }
     goTo.subtitle = goTo.plainName ? qsTr("%1 \u00B7 Open website").arg(goTo.plainName) : qsTr("Open website")
     goTo.rightHint = ""
     goTo.commitTarget = String(goTo.url)

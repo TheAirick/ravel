@@ -5,6 +5,7 @@
 #include "RavelWebViewItemInternal.h"
 #include "StringUtils.h"
 #include "config/RavelConfig.h"
+#include "model/UrlDisplayParts.h"
 
 #include <LibWebCommon/ContentSecurityPolicy/Directives/NavigationType.h>
 #include <LibWebCommon/HTML/PreparedNavigationDescriptor.h>
@@ -256,11 +257,30 @@ void decideStagingNewTabView(quint64 id)
     if (!inspected.has_value())
         return;
 
+    // FIX-04 (L4-02 / DIFF-02 / PREFIX-04 / UI-03): Block disallowed about:* WebUI, resource://,
+    // ravel://, and cross-scheme file:// navigations inside StagingNewTabView before any promotion.
+    if (is_blocked_page_initiated_url(inspected->targetUrl, entry.sourceUrl)) {
+        entry.decided = true;
+        if (entry.fallbackTimer)
+            entry.fallbackTimer->stop();
+        entry.view->traversable().did_cancel_navigation(inspected->navigationId);
+        scheduleDropStagingView(id);
+        return;
+    }
+
     // Decide on the wrapper hop itself so link wrappers (e.g. google.com/url?q=...) never load
     // the destination twice, and ordinary same-site links (e.g. sign-in/SSO 302s) promote cleanly.
     QString const unwrapped = RavelConfig::unwrapCrossSiteRedirectWrapper(entry.sourceUrl, inspected->targetUrl);
     QString const effectiveUrl = unwrapped.isEmpty() ? inspected->targetUrl : unwrapped;
-    QString const lowerTarget = effectiveUrl.trimmed().toLower();
+    if (is_blocked_page_initiated_url(effectiveUrl, entry.sourceUrl)) {
+        entry.decided = true;
+        if (entry.fallbackTimer)
+            entry.fallbackTimer->stop();
+        entry.view->traversable().did_cancel_navigation(inspected->navigationId);
+        scheduleDropStagingView(id);
+        return;
+    }
+    QString const lowerTarget = strip_ascii_tab_or_newline(effectiveUrl.trimmed()).trimmed().toLower();
     if (lowerTarget.isEmpty()
         || lowerTarget == QStringLiteral("about:blank")
         || lowerTarget.startsWith(QStringLiteral("about:blank#"))
@@ -369,7 +389,25 @@ String RavelWebViewItem::createStagingPageViewForNewTab(
             auto it = map.find(id);
             if (it == map.end() || !it->second || it->second->decided)
                 return;
-            it->second->decided = true;
+            auto& entry = *it->second;
+            entry.decided = true;
+            // FIX-04 (L4-58): Drop staged views whose uncommitted or current URL is a blocked
+            // WebUI/resource scheme or which never left about:blank without an opener.
+            if (entry.view && entry.view->has_traversable()) {
+                QString const curUrl = qstring_from_ak_string(entry.view->url().serialize());
+                if (is_blocked_page_initiated_url(curUrl, entry.sourceUrl)) {
+                    scheduleDropStagingView(id);
+                    return;
+                }
+                bool const openerAlive = entry.hasOpener
+                    && entry.view->traversable().active_browsing_context().opener_browsing_context() != nullptr;
+                QString const lowerCur = curUrl.trimmed().toLower();
+                if (!openerAlive && !entry.deferredExternalUrl.has_value()
+                    && (lowerCur.isEmpty() || lowerCur == QStringLiteral("about:blank"))) {
+                    scheduleDropStagingView(id);
+                    return;
+                }
+            }
             schedulePromoteStagingView(id);
         });
         entry->fallbackTimer = timer;

@@ -7,6 +7,7 @@
 #include "model/DownloadGuard.h"
 #include "model/DownloadsManager.h"
 #include "model/TabManager.h"
+#include "model/UrlDisplayParts.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -228,6 +229,8 @@ void runDownloadFloodVerify(QQmlApplicationEngine& engine, DownloadFloodFixtureS
     QString const baseB = siteB.baseUrl();
     QString const siteKeyA = DownloadGuard::siteKeyForUrl(baseA);
     QString const siteKeyB = DownloadGuard::siteKeyForUrl(baseB);
+    QString const promptHostA = display_host_for_url(baseA);
+    QString const promptHostB = display_host_for_url(baseB);
     QString const shotDir = qEnvironmentVariable("RAVEL_DOWNLOAD_SHOT_DIR");
 
     auto saved = [&](QString const& tag) {
@@ -290,8 +293,8 @@ void runDownloadFloodVerify(QQmlApplicationEngine& engine, DownloadFloodFixtureS
     }
     bool const burstHeld = waitForHeldBurst(QStringLiteral("a"), 12);
     QString const message = barText();
-    QString const expectedMessage = QStringLiteral("%1 wants to download multiple files · 11 files").arg(siteKeyA);
-    h.step(QStringLiteral("2.first-saved-rest-held"), burstHeld && pending() && guard->promptSite(view) == siteKeyA,
+    QString const expectedMessage = QStringLiteral("%1 wants to download multiple files · 11 files").arg(promptHostA);
+    h.step(QStringLiteral("2.first-saved-rest-held"), burstHeld && pending() && guard->promptSite(view) == promptHostA,
         QStringLiteral("saved=%1 held=%2 partial files=%3 site=%4").arg(saved(QStringLiteral("a"))).arg(heldCount()).arg(partials()).arg(guard->promptSite(view)));
     h.step(QStringLiteral("3.prompt-bar-text"), message == expectedMessage,
         QStringLiteral("\"%1\"").arg(message));
@@ -323,7 +326,7 @@ void runDownloadFloodVerify(QQmlApplicationEngine& engine, DownloadFloodFixtureS
     // ---- 4. Block on another site: nothing more is saved, and it is remembered ----
     bool const loadedB = load(baseB + QStringLiteral("/flood?n=6&t=c"), QStringLiteral("flood-c"));
     bool const heldB = loadedB && waitForHeldBurst(QStringLiteral("c"), 6);
-    h.step(QStringLiteral("8.other-site-asks"), heldB && guard->promptSite(view) == siteKeyB && barText().contains(QStringLiteral("5 files")),
+    h.step(QStringLiteral("8.other-site-asks"), heldB && guard->promptSite(view) == promptHostB && barText().contains(QStringLiteral("5 files")),
         QStringLiteral("saved=%1 held=%2 text=\"%3\"").arg(saved(QStringLiteral("c"))).arg(heldCount()).arg(barText()));
     if (auto* b = bar())
         QMetaObject::invokeMethod(b, "denyClicked");

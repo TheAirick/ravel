@@ -91,7 +91,8 @@ public:
         QString const& rawUrl,
         bool fromNewTab = false,
         int sourceTabId = -1,
-        bool activateNewTab = true);
+        bool activateNewTab = true,
+        bool isPrivate = false);
 
     // Test hooks (override discovery environment so tests use isolated temp XDG dirs and stub
     // scripts and NEVER launch a real visible browser window).

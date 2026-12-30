@@ -1,4 +1,5 @@
 #include "model/DownloadGate.h"
+#include "model/UrlDisplayParts.h"
 
 #include <QStringList>
 #include <QUrl>
@@ -31,37 +32,20 @@ AutoDownloadPermission autoDownloadPermissionFromString(QString const& value)
     return AutoDownloadPermission::Ask;
 }
 
-namespace {
-
-QString hostOf(QString const& rawUrl)
-{
-    QUrl url(rawUrl.trimmed());
-    if (!url.isValid())
-        return {};
-    // blob:https://example.com/<uuid> belongs to https://example.com.
-    if (url.scheme().compare(QStringLiteral("blob"), Qt::CaseInsensitive) == 0)
-        url = QUrl(url.path());
-    QString host = url.host().toLower();
-    while (host.endsWith(QLatin1Char('.')))
-        host.chop(1);
-    return host;
-}
-
-}
-
 QString DownloadGate::siteKeyForUrl(QString const& url)
 {
-    QString host = hostOf(url);
-    if (host.startsWith(QStringLiteral("www.")))
-        host = host.mid(4);
-    return host;
+    // DIFF-03 / L4-70: Canonical WHATWG origin key (`scheme://ascii-host[:non-default-port]`),
+    // unwrapping `blob:http(s)` only and normalizing special-scheme backslashes so HTTP vs HTTPS,
+    // distinct ports, `www.`, and `blob:ftp://` can never share or bypass download permissions.
+    return canonical_origin_key(url);
 }
 
 bool DownloadGate::HeldDownload::canFetchAgain() const
 {
     if (!isGet)
         return false;
-    QString const scheme = url.section(QLatin1Char(':'), 0, 0).trimmed().toLower();
+    QString const cleaned = strip_ascii_tab_or_newline(url.trimmed()).trimmed();
+    QString const scheme = cleaned.section(QLatin1Char(':'), 0, 0).trimmed().toLower();
     return scheme == QStringLiteral("http") || scheme == QStringLiteral("https");
 }
 

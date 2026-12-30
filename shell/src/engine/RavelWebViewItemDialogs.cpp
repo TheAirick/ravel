@@ -10,8 +10,10 @@
 #include <LibWebView/ExternalURLHandler.h>
 
 #include <QFileDialog>
+#include <QGuiApplication>
 #include <QMimeDatabase>
 #include <QMimeType>
+#include <QQuickWindow>
 #include <QTimer>
 
 #include <algorithm>
@@ -59,7 +61,42 @@ void RavelWebViewItem::handleExternalUrlConfirmationRequest(
         qstring_from_ak_string(initiatorOrigin.serialize()),
         info.appName,
         info.handlerId,
-        move(onComplete));
+        move(onComplete),
+        &handler);
+}
+
+#ifdef RAVEL_UNIT_TESTS
+void RavelWebViewItem::handleExternalUrlConfirmationRequestForTesting(
+    URL::URL const& url,
+    URL::Origin const& initiatorOrigin,
+    WebView::ExternalURLHandler const& handler,
+    Function<void(bool)> onComplete)
+{
+    handleExternalUrlConfirmationRequest(url, initiatorOrigin, handler, move(onComplete));
+}
+#endif
+
+bool RavelWebViewItem::isEligibleForegroundPromptSurface() const
+{
+    if (!isVisible() || m_crashed)
+        return false;
+    // FIX-04 (L4-51): Require an attached, visible, non-minimized window that IS the actual
+    // foreground focusWindow() (QWindow::isActive() is true for BOTH a main window and its
+    // transient-parent Mini Ravel child). Preserves visible Split View panes in the focus window.
+    auto const* win = window();
+    if (!win || !win->isVisible() || win->visibility() == QWindow::Minimized || !win->isActive())
+        return false;
+    if (QGuiApplication::focusWindow() != win)
+        return false;
+    if (QObject const* tm = ExternalProtocolHandler::instance()->tabManager()) {
+        QString const activeWs = tm->property("activeWorkspaceId").toString().trimmed();
+        QString const myWs = m_workspaceId.trimmed();
+        bool const isMiniRavelWindow = win->property("peekWindow").toBool()
+            || win->objectName().contains(QStringLiteral("peek"), Qt::CaseInsensitive);
+        if (!isMiniRavelWindow && !activeWs.isEmpty() && !myWs.isEmpty() && myWs != activeWs)
+            return false;
+    }
+    return true;
 }
 
 void RavelWebViewItem::handleExternalUrlConfirmationInternal(
@@ -67,9 +104,12 @@ void RavelWebViewItem::handleExternalUrlConfirmationInternal(
     QString const& rawOrigin,
     QString const& appName,
     QString const& handlerId,
-    Function<void(bool)> onComplete)
+    Function<void(bool)> onComplete,
+    WebView::ExternalURLHandler const* engineHandler)
 {
-    if (!ExternalProtocolHandler::isAllowedExternalUrl(targetUrl)) {
+    // FIX-04 (L4-51): Reject background, minimized, crashed, or inactive-Space external app
+    // launch requests before checking Always Allow so hidden tabs can never silently launch apps.
+    if (!isEligibleForegroundPromptSurface() || !ExternalProtocolHandler::isAllowedExternalUrl(targetUrl)) {
         if (onComplete)
             onComplete(false);
         return;
@@ -80,8 +120,18 @@ void RavelWebViewItem::handleExternalUrlConfirmationInternal(
     QString const cleanHandlerId = handlerId.trimmed();
     bool const isPrivate = isPageViewPrivate();
     QString const spaceId = m_workspaceId.trimmed();
+    bool const isMailto = (scheme == QStringLiteral("mailto"));
 
-    if (!originKey.isEmpty() && !cleanHandlerId.isEmpty()
+    // FIX-04 (L4-01): mailto: MUST have a verified non-opaque origin (reject serialized "null"
+    // / opaque origins instead of normalizing them to "This page").
+    if (isMailto && originKey.isEmpty()) {
+        if (onComplete)
+            onComplete(false);
+        return;
+    }
+
+    // FIX-04 (L4-01): mailto: ALWAYS requires explicit user confirmation (never auto-launched).
+    if (!isMailto && !originKey.isEmpty() && !cleanHandlerId.isEmpty()
         && ExternalProtocolHandler::instance()->isAlwaysAllowed(originKey, scheme, cleanHandlerId, isPrivate, spaceId)) {
         if (onComplete)
             onComplete(true);
@@ -90,6 +140,8 @@ void RavelWebViewItem::handleExternalUrlConfirmationInternal(
 
     cancelPendingExternalAppPrompt(true);
     m_pendingExternalUrlCallback = move(onComplete);
+    m_pendingExternalUrlEngineHandler = engineHandler;
+    m_pendingExternalUrlTarget = targetUrl;
     m_externalAppPromptOrigin = originKey;
     m_externalAppPromptSite = ExternalProtocolHandler::displayOriginForPrompt(originKey);
     m_externalAppPromptAppName = ExternalProtocolHandler::sanitizeDisplayName(appName, scheme);
@@ -97,8 +149,9 @@ void RavelWebViewItem::handleExternalUrlConfirmationInternal(
     m_externalAppPromptHandlerId = cleanHandlerId;
     m_externalAppPromptSpaceId = spaceId;
     m_externalAppPromptIsPrivate = isPrivate;
-    // Private Spaces fail closed when Space ID is unknown; opaque origins cannot be remembered.
-    m_externalAppPromptCanAlwaysAllow = !originKey.isEmpty()
+    // Private Spaces fail closed when Space ID is unknown; opaque origins and mailto: cannot be remembered.
+    m_externalAppPromptCanAlwaysAllow = !isMailto
+        && !originKey.isEmpty()
         && !cleanHandlerId.isEmpty()
         && (!isPrivate || !spaceId.isEmpty());
     m_externalAppPromptNavGen = m_navigationGeneration;
@@ -110,6 +163,8 @@ void RavelWebViewItem::answerExternalAppPrompt(bool allow, bool alwaysAllow)
 {
     auto callback = move(m_pendingExternalUrlCallback);
     m_pendingExternalUrlCallback = nullptr;
+    WebView::ExternalURLHandler const* engineHandler = std::exchange(m_pendingExternalUrlEngineHandler, nullptr);
+    QString const targetUrl = std::exchange(m_pendingExternalUrlTarget, QString());
     QString const origin = std::exchange(m_externalAppPromptOrigin, QString());
     QString const scheme = std::exchange(m_externalAppPromptScheme, QString());
     QString const handlerId = std::exchange(m_externalAppPromptHandlerId, QString());
@@ -124,15 +179,22 @@ void RavelWebViewItem::answerExternalAppPrompt(bool allow, bool alwaysAllow)
         emit externalAppPromptChanged();
     }
 
-    // Re-validate scope before persisting or launching: reject if the view changed Space,
-    // crossed a private/normal session boundary, or navigated while the prompt was open.
-    bool const scopeMatches = (m_workspaceId.trimmed() == snapSpaceId)
+    // Re-validate foreground eligibility and scope before persisting or launching: reject if the
+    // view became hidden/crashed, inactive, changed Space, crossed a private/normal boundary, or navigated.
+    bool const scopeMatches = isEligibleForegroundPromptSurface()
+        && (m_workspaceId.trimmed() == snapSpaceId)
         && (isPageViewPrivate() == snapPrivate)
         && (m_navigationGeneration == snapNavGen);
     bool const effectiveAllow = allow && scopeMatches;
     if (effectiveAllow && alwaysAllow && canRemember && !origin.isEmpty() && !scheme.isEmpty() && !handlerId.isEmpty()) {
         ExternalProtocolHandler::instance()->setAlwaysAllowed(
             origin, scheme, handlerId, snapPrivate, snapSpaceId, true);
+    }
+    // Single-confirmation handoff for Ladybird's Prompt path on mailto:: mark this exact
+    // handler+URL as already confirmed so the synchronous handler->launch() immediately
+    // following callback(true) launches once without double-prompting.
+    if (effectiveAllow && scheme == QStringLiteral("mailto") && engineHandler && !targetUrl.isEmpty()) {
+        ExternalProtocolHandler::grantSingleUseMailtoConfirmation(engineHandler, targetUrl);
     }
     if (callback)
         callback(effectiveAllow);
@@ -142,6 +204,8 @@ void RavelWebViewItem::cancelPendingExternalAppPrompt(bool answerDeny)
 {
     auto callback = move(m_pendingExternalUrlCallback);
     m_pendingExternalUrlCallback = nullptr;
+    m_pendingExternalUrlEngineHandler = nullptr;
+    m_pendingExternalUrlTarget.clear();
     m_externalAppPromptOrigin.clear();
     m_externalAppPromptSite.clear();
     m_externalAppPromptAppName.clear();
@@ -159,8 +223,7 @@ void RavelWebViewItem::cancelPendingExternalAppPrompt(bool answerDeny)
         callback(false);
 }
 
-#ifdef RAVEL_UNIT_TESTS
-void RavelWebViewItem::requestExternalAppConfirmationForTesting(
+void RavelWebViewItem::requestExternalAppConfirmation(
     QString const& targetUrl,
     QString const& initiatorOrigin,
     QString const& appName,
@@ -169,11 +232,24 @@ void RavelWebViewItem::requestExternalAppConfirmationForTesting(
 {
     Function<void(bool)> cb;
     if (onComplete) {
-        cb = [fn = std::move(onComplete)](bool allow) {
-            fn(allow);
+        auto holder = std::make_shared<std::function<void(bool)>>(std::move(onComplete));
+        cb = [holder = std::move(holder)](bool allow) {
+            if (holder && *holder)
+                (*holder)(allow);
         };
     }
     handleExternalUrlConfirmationInternal(targetUrl, initiatorOrigin, appName, handlerId, move(cb));
+}
+
+#ifdef RAVEL_UNIT_TESTS
+void RavelWebViewItem::requestExternalAppConfirmationForTesting(
+    QString const& targetUrl,
+    QString const& initiatorOrigin,
+    QString const& appName,
+    QString const& handlerId,
+    std::function<void(bool)> onComplete)
+{
+    requestExternalAppConfirmation(targetUrl, initiatorOrigin, appName, handlerId, std::move(onComplete));
 }
 #endif
 

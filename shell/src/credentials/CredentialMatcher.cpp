@@ -2,6 +2,11 @@
 
 #include "config/RavelConfig.h"
 #include "config/TomlLite.h"
+#include "model/UrlDisplayParts.h"
+
+#include <AK/StringView.h>
+#include <LibURL/Parser.h>
+#include <LibURL/PublicSuffixData.h>
 
 #include <QSet>
 #include <QUrl>
@@ -229,7 +234,14 @@ bool CredentialMatcher::isKnownPublicSuffix(QString const& normalizedHost)
         return false;
     if (!hasAtLeastTwoLabels(normalizedHost))
         return true; // Bare TLD / single label (e.g. "com", "org", "at")
-    return multiPartPublicSuffixes().contains(normalizedHost);
+    if (multiPartPublicSuffixes().contains(normalizedHost))
+        return true;
+    // FIX-04 (L4-86): Delegate to pinned Ladybird's complete Mozilla Public Suffix List
+    // (ICANN + private multi-tenant domains) with star-rule support.
+    QByteArray const utf8 = normalizedHost.toUtf8();
+    return URL::PublicSuffixData::is_matching_public_suffix(
+        AK::StringView(utf8.constData(), static_cast<size_t>(utf8.size())),
+        URL::PublicSuffixData::IncludeStarRule::Yes);
 }
 
 QString CredentialMatcher::normalizeHost(QString const& rawHostOrUrl)
@@ -244,17 +256,21 @@ QString CredentialMatcher::normalizeHost(QString const& rawHostOrUrl)
 
     QString host;
     if (trimmed.contains(QStringLiteral("://"))) {
-        QUrl const parsed(trimmed, QUrl::StrictMode);
+        QString const normalizedUrl = normalize_special_scheme_url(trimmed);
+        QUrl const parsed(normalizedUrl, QUrl::StrictMode);
         if (!parsed.isValid() || !parsed.userInfo().isEmpty())
             return {};
         QString const scheme = parsed.scheme().toLower();
         if (scheme != QStringLiteral("https") && scheme != QStringLiteral("http"))
             return {};
-        host = parsed.host(QUrl::FullyEncoded).toLower();
+        host = parsed.host(QUrl::EncodeUnicode).toLower();
     } else {
         qsizetype const slashIdx = trimmed.indexOf(QLatin1Char('/'));
         if (slashIdx >= 0)
             trimmed = trimmed.left(slashIdx);
+        qsizetype const bsIdx = trimmed.indexOf(QLatin1Char('\\'));
+        if (bsIdx >= 0)
+            return {};
         qsizetype const qIdx = trimmed.indexOf(QLatin1Char('?'));
         if (qIdx >= 0)
             trimmed = trimmed.left(qIdx);
@@ -282,6 +298,19 @@ QString CredentialMatcher::normalizeHost(QString const& rawHostOrUrl)
     if (host.isEmpty())
         return {};
 
+    // FIX-04 (DIFF-07): Canonicalize WHATWG IPv4/IDN forms via Ladybird's URL::Parser so
+    // octal/hex/shorthand IPv4 literals (0177.0.0.1, 127.1, 2130706433) never bypass IP matching.
+    if (!isIpv6Literal(host)) {
+        QByteArray const probe = (QStringLiteral("https://") + host + QLatin1Char('/')).toUtf8();
+        if (auto parsed = URL::Parser::basic_parse(AK::StringView(probe.constData(), static_cast<size_t>(probe.size())));
+            parsed.has_value() && !parsed->serialized_host().is_empty()) {
+            AK::StringView const sv = parsed->serialized_host();
+            host = QString::fromUtf8(sv.characters_without_null_termination(), static_cast<qsizetype>(sv.length())).toLower();
+            while (host.endsWith(QLatin1Char('.')))
+                host.chop(1);
+        }
+    }
+
     if (isIpAddress(host))
         return host;
 
@@ -298,30 +327,46 @@ ParsedAutofillOrigin CredentialMatcher::parseEligibleOrigin(QString const& rawUr
     if (trimmed.isEmpty() || TomlLite::hasAsciiControlChars(trimmed))
         return result;
 
-    QUrl const url(trimmed, QUrl::StrictMode);
-    if (!url.isValid() || url.isRelative())
+    QString const normalized = normalize_special_scheme_url(trimmed);
+    // Reject embedded userinfo (`@` in authority before `/`, `?`, `#`) as a phishing defense.
+    qsizetype const sep = normalized.indexOf(QStringLiteral("://"));
+    if (sep <= 0)
         return result;
-    // Reject embedded userinfo (e.g. https://evil.com@github.com) as a phishing defense.
-    if (!url.userInfo().isEmpty())
+    qsizetype const authStart = sep + 3;
+    qsizetype authEnd = normalized.size();
+    for (qsizetype i = authStart; i < normalized.size(); ++i) {
+        QChar const c = normalized.at(i);
+        if (c == QLatin1Char('/') || c == QLatin1Char('?') || c == QLatin1Char('#')) {
+            authEnd = i;
+            break;
+        }
+    }
+    if (normalized.mid(authStart, authEnd - authStart).contains(QLatin1Char('@')))
         return result;
 
-    QString const scheme = url.scheme().toLower();
-    QString host = url.host(QUrl::FullyEncoded).toLower();
-    while (host.endsWith(QLatin1Char('.')))
-        host.chop(1);
+    QByteArray const utf8 = normalized.toUtf8();
+    auto const parsed = URL::Parser::basic_parse(AK::StringView(utf8.constData(), static_cast<size_t>(utf8.size())));
+    if (!parsed.has_value() || parsed->serialized_host().is_empty())
+        return result;
 
+    auto fromSv = [](AK::StringView sv) {
+        return QString::fromUtf8(sv.characters_without_null_termination(), static_cast<qsizetype>(sv.length()));
+    };
+    QString const scheme = fromSv(parsed->scheme()).toLower();
+    QString host = normalizeHost(fromSv(parsed->serialized_host()));
     if (host.isEmpty())
-        return result;
-    if (!isIpAddress(host) && !isValidHostnameSyntax(host))
         return result;
 
     bool const isHttps = (scheme == QStringLiteral("https"));
     bool const isLocalDevHttp = (scheme == QStringLiteral("http"))
-        && (host == QStringLiteral("localhost") || host == QStringLiteral("127.0.0.1"));
+        && (host == QStringLiteral("localhost") || host == QStringLiteral("127.0.0.1") || host == QStringLiteral("::1"));
     if (!isHttps && !isLocalDevHttp)
         return result;
 
-    int port = url.port(-1);
+    int port = parsed->port().has_value() ? static_cast<int>(*parsed->port()) : -1;
+    // UI-03: Reject explicit port 0 consistently with UrlDisplayParts::canonical_origin_key().
+    if (port == 0)
+        return result;
     if (isHttps && port == 443)
         port = -1;
     else if (!isHttps && port == 80)
@@ -331,10 +376,13 @@ ParsedAutofillOrigin CredentialMatcher::parseEligibleOrigin(QString const& rawUr
     result.scheme = scheme;
     result.host = host;
     result.port = port;
+    QString const serializedHost = (host.contains(QLatin1Char(':')) && !host.startsWith(QLatin1Char('[')))
+        ? (QLatin1Char('[') + host + QLatin1Char(']'))
+        : host;
     if (port > 0)
-        result.origin = QStringLiteral("%1://%2:%3").arg(scheme, host).arg(port);
+        result.origin = QStringLiteral("%1://%2:%3").arg(scheme, serializedHost).arg(port);
     else
-        result.origin = QStringLiteral("%1://%2").arg(scheme, host);
+        result.origin = QStringLiteral("%1://%2").arg(scheme, serializedHost);
     return result;
 }
 

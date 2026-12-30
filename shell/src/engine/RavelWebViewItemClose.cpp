@@ -191,6 +191,7 @@ void RavelWebViewItem::teardownPageViewState()
 
 void RavelWebViewItem::unloadPageViewInternal(OwnPtr<RavelPageView>* handover)
 {
+    invalidateConnectionSecure();
     clearPeekLoadStartSwallow();
     resetPendingPageWorkForTeardown();
     m_viewportSyncDeferred = false;
@@ -264,6 +265,7 @@ void RavelWebViewItem::unloadPageViewInternal(OwnPtr<RavelPageView>* handover)
 
     clearCrashAndHangState();
     updateWebContentPid();
+    updateConnectionSecure();
     setPresentationMode(QStringLiteral("none"));
     update();
 }

@@ -99,6 +99,10 @@ class RavelWebViewItem : public QQuickItem {
     QML_ELEMENT
 
     Q_PROPERTY(QString url READ url NOTIFY urlChanged)
+    // FIX-04 (L4-81): True ONLY when the active view is a verified https:// page with no
+    // TLS/certificate warning, no engine error page (about:error), and no renderer crash.
+    Q_PROPERTY(bool connectionSecure READ connectionSecure NOTIFY connectionSecureChanged)
+    Q_PROPERTY(bool hasTlsOrLoadError READ hasTlsOrLoadError NOTIFY connectionSecureChanged)
     // RAV-57 M6: the engine's id of this view's page view (-1 without one), which the engine's
     // download hook names when a page starts a download. No NOTIFY: DownloadGuard reads it on
     // demand, when a download asks, and never binds to it.
@@ -170,6 +174,13 @@ public:
     ~RavelWebViewItem() override;
 
     QString url() const { return m_url; }
+    bool connectionSecure() const { return m_connectionSecure; }
+    bool hasTlsOrLoadError() const { return m_hasTlsOrLoadError; }
+    void invalidateConnectionSecure();
+    void updateConnectionSecure();
+#ifdef RAVEL_UNIT_TESTS
+    void setConnectionStateForTesting(QString const& url, bool hasCommittedHttps, bool hasErrorOrCertWarning);
+#endif
     QString title() const { return m_title; }
     // A new page is titled with its address until it gives a name of its own, if it ever does (RAV-250).
     bool titleIsPageAddress() const { return m_titleIsPageAddress; }
@@ -445,6 +456,7 @@ public:
     QString externalAppPromptScheme() const { return m_externalAppPromptScheme; }
     bool externalAppPromptCanAlwaysAllow() const { return m_externalAppPromptCanAlwaysAllow; }
     Q_INVOKABLE void answerExternalAppPrompt(bool allow, bool alwaysAllow = false);
+    bool isEligibleForegroundPromptSurface() const;
 #ifdef RAVEL_UNIT_TESTS
     void requestExternalAppConfirmationForTesting(
         QString const& targetUrl,
@@ -452,7 +464,20 @@ public:
         QString const& appName,
         QString const& handlerId,
         std::function<void(bool)> onComplete = {});
+    void handleExternalUrlConfirmationRequestForTesting(
+        URL::URL const& url,
+        URL::Origin const& initiatorOrigin,
+        WebView::ExternalURLHandler const& handler,
+        Function<void(bool)> onComplete);
 #endif
+    // FIX-04 (L4-01): Prompts the user before launching a mailto: handler when Ladybird's
+    // upstream ExternalURLAction::Launch skips on_request_external_url_confirmation.
+    void requestExternalAppConfirmation(
+        QString const& targetUrl,
+        QString const& initiatorOrigin,
+        QString const& appName,
+        QString const& handlerId,
+        std::function<void(bool)> onComplete);
     // Single production delivery guard shared by adopted staging views (ensurePageView) and unit tests.
     void scheduleAdoptedExternalUrlDelivery(
         std::function<void()> deliverRequest,
@@ -614,6 +639,7 @@ public:
 
 signals:
     void urlChanged();
+    void connectionSecureChanged();
     void titleChanged();
     void hoveredUrlChanged();
     void isLoadingChanged();
@@ -787,7 +813,8 @@ private:
         QString const& rawOrigin,
         QString const& appName,
         QString const& handlerId,
-        Function<void(bool)> onComplete);
+        Function<void(bool)> onComplete,
+        WebView::ExternalURLHandler const* engineHandler = nullptr);
     void cancelPendingExternalAppPrompt(bool answerDeny = false);
     void loadUrlInternal(QString const& url, bool fromAgent);
     LinkNavigation takePendingPeekNavigation(QString const& url) const;
@@ -1012,6 +1039,9 @@ private:
     bool m_swallowListenerLoadStartAfterPeekIntercept { false };
     quint64 m_peekInterceptSwallowGen { 0 };
     bool m_crashed { false };
+    bool m_connectionSecure { false };
+    bool m_hasTlsOrLoadError { false };
+    bool m_pendingNavigationUnverified { true };
     bool m_crashedForMemory { false };
     QString m_crashedUrl;
     QString m_crashDetails;
@@ -1149,6 +1179,8 @@ private:
     Function<void(bool)> m_pendingPasteConfirmationCallback;
     bool m_pasteConfirmationPending { false };
     Function<void(bool)> m_pendingExternalUrlCallback;
+    WebView::ExternalURLHandler const* m_pendingExternalUrlEngineHandler { nullptr };
+    QString m_pendingExternalUrlTarget;
     bool m_externalAppPromptPending { false };
     QString m_externalAppPromptOrigin;
     QString m_externalAppPromptSite;

@@ -12,8 +12,10 @@
 
 use serde_json::{json, Map, Value as Json};
 use std::collections::HashMap;
+use std::ffi::CString;
 use std::fs;
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 pub const MAX_FILE_BYTES: usize = 256 * 1024;
@@ -342,13 +344,58 @@ fn scheme_end(t: &str) -> Option<usize> {
     }
 }
 
+fn strip_ascii_tab_or_newline(s: &str) -> String {
+    s.chars()
+        .filter(|&c| c != '\t' && c != '\r' && c != '\n')
+        .collect()
+}
+
+fn is_special_scheme(scheme: &str) -> bool {
+    matches!(scheme, "http" | "https" | "ws" | "wss" | "ftp")
+}
+
+fn normalize_numeric_port(port: &str) -> String {
+    if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+        return port.to_owned();
+    }
+    let trimmed = port.trim_start_matches('0');
+    if trimmed.is_empty() {
+        "0".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 fn normalize_url_impl(url: &str, pattern: bool) -> (String, String) {
-    let t = url.trim();
+    let owned;
+    let t = if pattern {
+        url.trim()
+    } else {
+        owned = strip_ascii_tab_or_newline(url);
+        owned.trim()
+    };
     let Some(j) = scheme_end(t) else {
         return (t.to_owned(), String::new());
     };
     let scheme = t[..j].to_ascii_lowercase();
-    let rest = &t[j + 1..];
+    let rest_raw = &t[j + 1..];
+    // WHATWG special-scheme backslash normalization (DIFF-01 / RULES-04):
+    // convert backslashes before '?' or '#' into '/' so `https://evil.com\@bank.com/`
+    // normalizes to `https://evil.com/@bank.com/`, matching Ladybird's URL::Parser.
+    let rest_owned;
+    let rest = if is_special_scheme(&scheme)
+        && rest_raw.len() >= 2
+        && matches!(rest_raw.as_bytes()[0], b'/' | b'\\')
+        && matches!(rest_raw.as_bytes()[1], b'/' | b'\\')
+    {
+        let end_idx = rest_raw.find(['?', '#']).unwrap_or(rest_raw.len());
+        let mut norm = rest_raw[..end_idx].replace('\\', "/");
+        norm.push_str(&rest_raw[end_idx..]);
+        rest_owned = norm;
+        rest_owned.as_str()
+    } else {
+        rest_raw
+    };
     let Some(after_slashes) = rest.strip_prefix("//") else {
         return (format!("{scheme}:{}", strip_fragment(rest)), String::new());
     };
@@ -360,7 +407,7 @@ fn normalize_url_impl(url: &str, pattern: bool) -> (String, String) {
     if let Some(at) = authority.rfind('@') {
         authority = &authority[at + 1..];
     }
-    let (mut host, port) = if authority.starts_with('[') {
+    let (mut host, raw_port) = if authority.starts_with('[') {
         match authority.find(']') {
             None => (authority.to_owned(), String::new()),
             Some(close) => {
@@ -379,9 +426,10 @@ fn normalize_url_impl(url: &str, pattern: bool) -> (String, String) {
         }
     };
     host = host.to_ascii_lowercase();
-    if host.ends_with('.') {
+    while host.ends_with('.') {
         host.pop();
     }
+    let port = normalize_numeric_port(&raw_port);
     let default_port = port.is_empty()
         || ((scheme == "http" || scheme == "ws") && port == "80")
         || ((scheme == "https" || scheme == "wss") && port == "443");
@@ -404,8 +452,7 @@ pub fn normalize_url(url: &str) -> (String, String) {
     normalize_url_impl(url, false)
 }
 
-/// `*` matches any run of characters (including `/`); nothing else is special.
-pub fn glob_match(pattern: &str, text: &str) -> bool {
+fn raw_glob_match(pattern: &str, text: &str) -> bool {
     let p: Vec<char> = pattern.chars().collect();
     let t: Vec<char> = text.chars().collect();
     let (mut pi, mut ti) = (0usize, 0usize);
@@ -433,6 +480,154 @@ pub fn glob_match(pattern: &str, text: &str) -> bool {
     pi == p.len()
 }
 
+fn split_url_for_glob(s: &str, sep_idx: usize) -> (&str, &str, &str) {
+    let scheme = &s[..sep_idx];
+    let after = &s[sep_idx + 3..];
+    let auth_end = after.find(['/', '?', '#']).unwrap_or(after.len());
+    (scheme, &after[..auth_end], &after[auth_end..])
+}
+
+fn split_authority_host_port(auth: &str) -> (&str, &str) {
+    if auth.starts_with('[') {
+        match auth.find(']') {
+            None => (auth, ""),
+            Some(close) => {
+                let host = &auth[..=close];
+                let after = &auth[close + 1..];
+                let port = after.strip_prefix(':').unwrap_or("");
+                (host, port)
+            }
+        }
+    } else {
+        match auth.find(':') {
+            Some(colon) => (&auth[..colon], &auth[colon + 1..]),
+            None => (auth, ""),
+        }
+    }
+}
+
+fn match_host_glob(p_host: &str, t_host: &str) -> bool {
+    if t_host.is_empty() {
+        return false;
+    }
+    if p_host == "*" {
+        return true;
+    }
+    if let Some(prefix) = p_host.strip_suffix('*') {
+        if prefix.is_empty() {
+            return true;
+        }
+        if prefix.ends_with('.') {
+            let Some(last_dot) = t_host.rfind('.') else {
+                return false;
+            };
+            if last_dot + 1 >= t_host.len() {
+                return false;
+            }
+            return raw_glob_match(prefix, &t_host[..=last_dot]);
+        }
+        return raw_glob_match(prefix, t_host);
+    }
+    raw_glob_match(p_host, t_host)
+}
+
+/// Structured (scheme, host, port, tail) URL glob matcher (PREFIX-03): host and port are parsed
+/// and matched independently so `*` in a host pattern never crosses `/`, `?`, `#`, `:`, or `@`,
+/// and a trailing host `*` (e.g. `https://bank.test*`) never matches a suffix-extended domain
+/// like `https://bank.test.evil.test/`.
+pub fn glob_match(pattern: &str, text: &str) -> bool {
+    let Some(p_sep) = pattern.find("://") else {
+        return raw_glob_match(pattern, text);
+    };
+    let Some(t_sep) = text.find("://") else {
+        return false;
+    };
+    let (p_scheme, p_auth, p_tail) = split_url_for_glob(pattern, p_sep);
+    let (t_scheme, t_auth, t_tail) = split_url_for_glob(text, t_sep);
+
+    if !raw_glob_match(p_scheme, t_scheme) {
+        return false;
+    }
+    if t_auth.is_empty() {
+        return false;
+    }
+    if t_auth.contains('@') && !p_auth.contains('@') {
+        return false;
+    }
+
+    let (p_host, p_port) = split_authority_host_port(p_auth);
+    let (t_host, t_port) = split_authority_host_port(t_auth);
+
+    if !match_host_glob(p_host, t_host) {
+        return false;
+    }
+
+    let terminal_host_wild = p_port.is_empty() && p_tail.is_empty() && p_host.ends_with('*');
+    if terminal_host_wild {
+        return true;
+    }
+
+    if p_port.is_empty() {
+        if !t_port.is_empty() {
+            return false;
+        }
+    } else if !raw_glob_match(p_port, t_port) {
+        return false;
+    }
+
+    if p_tail.is_empty() && p_port.ends_with('*') {
+        return true;
+    }
+    raw_glob_match(p_tail, t_tail)
+}
+
+/// PREFIX-06: Lexical + `O_NOFOLLOW` existing-directory component check beneath `home_dir`.
+/// Rejects symlinks or non-directories along any existing prefix of `~/Downloads` or
+/// `~/Documents`. Missing trailing directories (`ENOENT`) are allowed while `download_to`
+/// remains a dormant later action; any eventual write must re-enforce `O_NOFOLLOW` at open time.
+pub fn download_to_directory_safe(download_to: &str, home_dir: &Path) -> bool {
+    let t = download_to.trim();
+    if !download_to_valid(t) || home_dir.as_os_str().is_empty() {
+        return false;
+    }
+    let rel = &t[2..]; // strip leading "~/"
+    let Ok(home_c) = CString::new(home_dir.as_os_str().as_bytes()) else {
+        return false;
+    };
+    let mut cur_fd = unsafe {
+        libc::open(
+            home_c.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    if cur_fd < 0 {
+        let err = io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        return err == libc::ENOENT;
+    }
+    for comp in rel.split('/').filter(|s| !s.is_empty()) {
+        let Ok(comp_c) = CString::new(comp.as_bytes()) else {
+            unsafe { libc::close(cur_fd) };
+            return false;
+        };
+        let next_fd = unsafe {
+            libc::openat(
+                cur_fd,
+                comp_c.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if next_fd < 0 {
+            let err = io::Error::last_os_error().raw_os_error().unwrap_or(0);
+            unsafe { libc::close(cur_fd) };
+            return err == libc::ENOENT;
+        }
+        unsafe { libc::close(cur_fd) };
+        cur_fd = next_fd;
+    }
+    unsafe { libc::close(cur_fd) };
+    true
+}
+
 fn strip_star(host: &str) -> &str {
     host.strip_prefix("*.").unwrap_or(host)
 }
@@ -440,7 +635,7 @@ fn strip_star(host: &str) -> &str {
 /// `slack.com` and `*.slack.com` both match `slack.com` and every subdomain; `*` matches any host.
 pub fn host_matches(pattern: &str, host: &str) -> bool {
     let mut h = host.to_ascii_lowercase();
-    if h.ends_with('.') {
+    while h.ends_with('.') {
         h.pop();
     }
     if h.is_empty() {
@@ -629,10 +824,17 @@ fn rewrite_problem(v: &Value) -> Option<String> {
 }
 
 fn download_to_valid(t: &str) -> bool {
-    if t.is_empty() || has_control(t, false) {
+    if t.is_empty() || has_control(t, false) || t.contains('\\') {
         return false;
     }
-    if !(t == "~" || t.starts_with("~/") || t.starts_with('/')) {
+    // PREFIX-06 / RULES-04: Confine `download_to` strictly to ~/Downloads or ~/Documents
+    // (or non-hidden subdirectories within them). Never allow arbitrary absolute paths
+    // (/etc/cron.d, /tmp), bare ~, ~/bin, or dot-prefixed segments (.., .config, .ssh).
+    let in_allowed_root = t == "~/Downloads"
+        || t.starts_with("~/Downloads/")
+        || t == "~/Documents"
+        || t.starts_with("~/Documents/");
+    if !in_allowed_root {
         return false;
     }
     !t.split('/').any(|comp| comp.starts_with('.'))
@@ -725,6 +927,7 @@ enum St {
 struct Parser {
     lines: Vec<Vec<char>>,
     file: String,
+    home_dir: Option<PathBuf>,
     li: usize,
     ci: usize,
     list_open: (usize, usize),
@@ -1543,14 +1746,30 @@ impl Parser {
                 Value::Str(s) => s.trim().to_owned(),
                 _ => String::new(),
             };
-            if download_to_valid(&t) {
-                rule.download_to = t;
-            } else {
+            if !download_to_valid(&t) {
                 self.add_problem(
                     e.line,
                     Severity::Warning,
                     format!("download_to must be a folder in your home, like \"~/Documents/Papers\".{SKIPPED}"),
                 );
+            } else {
+                match self.home_dir.as_deref() {
+                    None => self.add_problem(
+                        e.line,
+                        Severity::Warning,
+                        format!(
+                            "download_to couldn't be verified because your home folder isn't set.{SKIPPED}"
+                        ),
+                    ),
+                    Some(home) if !download_to_directory_safe(&t, home) => self.add_problem(
+                        e.line,
+                        Severity::Warning,
+                        format!(
+                            "download_to must not point through a symbolic link or non-folder.{SKIPPED}"
+                        ),
+                    ),
+                    Some(_) => rule.download_to = t,
+                }
             }
         }
         let mut on_st = St::Absent;
@@ -1664,7 +1883,21 @@ impl Parser {
 }
 
 /// Parses one file. `bytes` is the raw file content (it may be larger than [`MAX_FILE_BYTES`]).
+/// Enforces `O_NOFOLLOW` directory safety for `download_to` beneath `$HOME` (fails closed with a
+/// warning when `$HOME` is unset or empty).
 pub fn parse_file(raw_bytes: &[u8], file_name: &str) -> FileResult {
+    let home = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    parse_file_with_home(raw_bytes, file_name, home.as_deref())
+}
+
+/// Parses one file using an explicit `home_dir` for `O_NOFOLLOW` `download_to` validation.
+pub fn parse_file_with_home(
+    raw_bytes: &[u8],
+    file_name: &str,
+    home_dir: Option<&Path>,
+) -> FileResult {
     let mut bytes = raw_bytes;
     let mut truncated = false;
     if bytes.len() > MAX_FILE_BYTES {
@@ -1712,6 +1945,7 @@ pub fn parse_file(raw_bytes: &[u8], file_name: &str) -> FileResult {
     let mut parser = Parser {
         lines,
         file: file_name.to_owned(),
+        home_dir: home_dir.map(Path::to_path_buf),
         li: 0,
         ci: 0,
         list_open: (0, 0),
@@ -2174,6 +2408,14 @@ fn open_regular_file(path: &Path) -> io::Result<Option<fs::File>> {
 /// Reads and parses one file. An unreadable file becomes a file-level error; so does a
 /// directory, a FIFO or a device, with the same message the shell shows.
 pub fn load_source(source: &RulesSource) -> FileResult {
+    let home = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    load_source_with_home(source, home.as_deref())
+}
+
+/// Reads and parses one file using an explicit `home_dir` for `O_NOFOLLOW` `download_to` checks.
+pub fn load_source_with_home(source: &RulesSource, home_dir: Option<&Path>) -> FileResult {
     let unreadable = |message: String| FileResult {
         file: source.display.clone(),
         ok: false,
@@ -2194,7 +2436,7 @@ pub fn load_source(source: &RulesSource) -> FileResult {
         Ok(Some(buf))
     });
     match read {
-        Ok(Some(bytes)) => parse_file(&bytes, &source.display),
+        Ok(Some(bytes)) => parse_file_with_home(&bytes, &source.display, home_dir),
         Ok(None) => unreadable("this isn't a regular file".to_owned()),
         Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
             unreadable("Ravel isn't allowed to read this file".to_owned())
@@ -2391,6 +2633,242 @@ mod tests {
         assert_eq!(
             names,
             vec!["rules.toml", "rules.d/10-a.toml", "rules.d/20-b.toml"]
+        );
+    }
+
+    #[test]
+    fn fix04_glob_boundary_backslash_and_download_to_confinement() {
+        // DIFF-01: WHATWG special-scheme backslash normalization & leading-zero default port
+        let (norm, host) = normalize_url("https://evil.com\\@bank.com/");
+        assert_eq!(norm, "https://evil.com/@bank.com/");
+        assert_eq!(host, "evil.com");
+        let (norm2, host2) = normalize_url("ht\ttps://bank.com...:0443/app");
+        assert_eq!(norm2, "https://bank.com/app");
+        assert_eq!(host2, "bank.com");
+
+        // PREFIX-03: Host-vs-path glob boundaries
+        assert!(glob_match(
+            "https://*.bank.test/*",
+            "https://sub.bank.test/app"
+        ));
+        assert!(!glob_match(
+            "https://*.bank.test/*",
+            "https://evil.test/.bank.test/"
+        ));
+        assert!(!glob_match(
+            "https://*.bank.test/*",
+            "https://evil.test/?bank.test/"
+        ));
+        assert!(!glob_match(
+            "https://*.bank.test/*",
+            "https://bank.test.evil.test/"
+        ));
+        assert!(!glob_match(
+            "https://*.bank.test/*",
+            "https://bank.test@evil.test/"
+        ));
+        assert!(!glob_match(
+            "https://bank.test*",
+            "https://bank.test.evil.test/"
+        ));
+        assert!(glob_match("https://bank.test*", "https://bank.test/login"));
+
+        // Structured host+port wildcard positive & negative fixtures (mirroring C++ `test_rules.cpp`):
+        assert!(glob_match(
+            "https://*.bank.test:8443/*",
+            "https://sub.bank.test:8443/app"
+        ));
+        assert!(!glob_match(
+            "https://*.bank.test:8443/*",
+            "https://sub.bank.test:9443/app"
+        ));
+        assert!(!glob_match(
+            "https://*.bank.test:8443/*",
+            "https://sub.bank.test/app"
+        ));
+        assert!(!glob_match(
+            "https://*.bank.test:8443/*",
+            "https://bank.test.evil.test:8443/app"
+        ));
+        assert!(glob_match(
+            "https://*.bank.test:*/*",
+            "https://sub.bank.test:8443/app"
+        ));
+        assert!(glob_match(
+            "https://*.bank.test:*/*",
+            "https://sub.bank.test/app"
+        ));
+        assert!(!glob_match(
+            "https://*.bank.test:*/*",
+            "https://evil.test/.bank.test:8443/app"
+        ));
+        assert!(glob_match(
+            "https://bank.test:80*/*",
+            "https://bank.test:8080/app"
+        ));
+        assert!(!glob_match(
+            "https://bank.test:80*/*",
+            "https://bank.test:9080/app"
+        ));
+        assert!(!glob_match(
+            "https://bank.test:80*/*",
+            "https://bank.test/app"
+        ));
+        assert!(glob_match("https://[::1]:8443/*", "https://[::1]:8443/api"));
+        assert!(!glob_match(
+            "https://[::1]:8443/*",
+            "https://[::1]:9443/api"
+        ));
+        assert!(glob_match(
+            "https://www.youtube.com/watch*",
+            "https://www.youtube.com/watch?v=123"
+        ));
+        assert!(!glob_match(
+            "https://www.youtube.com/watch*",
+            "https://www.youtube.com:8443/watch?v=123"
+        ));
+
+        // PREFIX-06: download_to strictly confined to ~/Downloads and ~/Documents
+        let toml = "\
+[[rule]]\nhost = \"a.example\"\ndownload_to = \"/etc/cron.d\"\n\
+[[rule]]\nhost = \"b.example\"\ndownload_to = \"/tmp\"\n\
+[[rule]]\nhost = \"c.example\"\ndownload_to = \"~/bin\"\n\
+[[rule]]\nhost = \"d.example\"\ndownload_to = \"~\"\n\
+[[rule]]\nhost = \"e.example\"\ndownload_to = \"~/Downloads/../.ssh\"\n\
+[[rule]]\nhost = \"f.example\"\ndownload_to = \"~/Downloads/Invoices\"\n\
+[[rule]]\nhost = \"g.example\"\ndownload_to = \"~/Documents/Papers\"\n";
+        let res = parse_file(toml.as_bytes(), "dl.toml");
+        assert!(res.ok);
+        assert_eq!(res.rules.len(), 7);
+        for (i, rule) in res.rules.iter().enumerate().take(5) {
+            assert!(
+                rule.download_to.is_empty(),
+                "rule {i} must reject unsafe download_to"
+            );
+        }
+        assert_eq!(res.rules[5].download_to, "~/Downloads/Invoices");
+        assert_eq!(res.rules[6].download_to, "~/Documents/Papers");
+
+        // PREFIX-06 O_NOFOLLOW existing-directory component checks (disposable root & nested symlinks)
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let fake_home = tmp.path().join("home");
+        let outside = tmp.path().join("outside");
+        fs::create_dir_all(fake_home.join("Downloads/Invoices")).expect("mkdir downloads");
+        fs::create_dir_all(&outside).expect("mkdir outside");
+        assert!(download_to_directory_safe(
+            "~/Downloads/Invoices",
+            &fake_home
+        ));
+        assert!(download_to_directory_safe(
+            "~/Downloads/FutureSub",
+            &fake_home
+        ));
+        std::os::unix::fs::symlink(&outside, fake_home.join("Downloads/Escape"))
+            .expect("nested symlink");
+        assert!(!download_to_directory_safe(
+            "~/Downloads/Escape",
+            &fake_home
+        ));
+        assert!(!download_to_directory_safe(
+            "~/Downloads/Escape/Sub",
+            &fake_home
+        ));
+        std::os::unix::fs::symlink(&outside, fake_home.join("Documents")).expect("root symlink");
+        assert!(!download_to_directory_safe("~/Documents", &fake_home));
+        assert!(!download_to_directory_safe(
+            "~/Documents/Papers",
+            &fake_home
+        ));
+        fs::write(fake_home.join("Downloads/NotADir"), b"x").expect("write file");
+        assert!(!download_to_directory_safe(
+            "~/Downloads/NotADir/Sub",
+            &fake_home
+        ));
+
+        // LOC-07 end-to-end production reader checks (`parse_file_with_home` + `load_source_with_home`):
+        // symlinked & non-directory download_to targets are dropped with a Warning while legitimate ones survive.
+        let prod_toml = "\
+[[rule]]\nhost = \"ok.example\"\ndownload_to = \"~/Downloads/Invoices\"\n\
+[[rule]]\nhost = \"root-sym.example\"\ndownload_to = \"~/Documents/Papers\"\n\
+[[rule]]\nhost = \"nested-sym.example\"\ndownload_to = \"~/Downloads/Escape/Sub\"\n\
+[[rule]]\nhost = \"nondir.example\"\ndownload_to = \"~/Downloads/NotADir/Sub\"\n";
+        let rules_path = tmp.path().join("rules.toml");
+        fs::write(&rules_path, prod_toml).expect("write rules.toml");
+        let src = RulesSource {
+            path: rules_path,
+            display: "rules.toml".to_owned(),
+        };
+        let loaded = load_source_with_home(&src, Some(&fake_home));
+        assert!(loaded.ok);
+        assert_eq!(loaded.rules.len(), 4);
+        assert_eq!(loaded.rules[0].download_to, "~/Downloads/Invoices");
+        assert!(loaded.rules[1].download_to.is_empty());
+        assert!(loaded.rules[2].download_to.is_empty());
+        assert!(loaded.rules[3].download_to.is_empty());
+        let sym_warnings = loaded
+            .problems
+            .iter()
+            .filter(|p| p.severity == Severity::Warning && p.message.contains("symbolic link"))
+            .count();
+        assert_eq!(sym_warnings, 3);
+    }
+
+    #[test]
+    fn fix04_unset_home_child_probe() {
+        if std::env::var_os("RAVEL_TEST_UNSET_HOME_CHILD").is_none() {
+            return;
+        }
+        assert!(std::env::var_os("HOME").is_none());
+        let toml = "[[rule]]\nhost = \"ok.example\"\ndownload_to = \"~/Downloads/Invoices\"\n";
+        let parsed = parse_file(toml.as_bytes(), "rules.toml");
+        assert!(parsed.ok);
+        assert_eq!(parsed.rules.len(), 1);
+        assert!(
+            parsed.rules[0].download_to.is_empty(),
+            "public parse_file must fail closed on download_to when HOME is unset"
+        );
+        assert!(parsed
+            .problems
+            .iter()
+            .any(|p| p.severity == Severity::Warning && p.message.contains("home folder")));
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("rules.toml");
+        fs::write(&path, toml).expect("write rules.toml");
+        let loaded = load_source(&RulesSource {
+            path,
+            display: "rules.toml".to_owned(),
+        });
+        assert!(loaded.ok);
+        assert_eq!(loaded.rules.len(), 1);
+        assert!(
+            loaded.rules[0].download_to.is_empty(),
+            "public load_source must fail closed on download_to when HOME is unset"
+        );
+        assert!(loaded
+            .problems
+            .iter()
+            .any(|p| p.severity == Severity::Warning && p.message.contains("home folder")));
+    }
+
+    #[test]
+    fn fix04_unset_home_fails_closed_in_isolated_process() {
+        let exe = std::env::current_exe().expect("current_exe");
+        let out = std::process::Command::new(exe)
+            .env_remove("HOME")
+            .env("RAVEL_TEST_UNSET_HOME_CHILD", "1")
+            .args([
+                "--exact",
+                "rules::tests::fix04_unset_home_child_probe",
+                "--nocapture",
+            ])
+            .output()
+            .expect("spawn unset-HOME child test");
+        assert!(
+            out.status.success(),
+            "unset-HOME child probe failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
         );
     }
 }

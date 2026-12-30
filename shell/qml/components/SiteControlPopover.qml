@@ -18,7 +18,7 @@ GlassPopup {
     // AOT-safe merged site snapshot refreshed via Connections + refresh().
     property var site: ({
         url: "",
-        parts: { host: "", path: "", kind: "blank", secure: true, showMore: false },
+        parts: { host: "", path: "", kind: "blank", secure: false, showMore: false },
         boost: { eligible: false, host: "", exists: false, domain: "", hasCss: false, hasJs: false, enabled: false, fileLabel: "" },
         fallbackHost: "",
         fallbackBrowser: "",
@@ -53,6 +53,13 @@ GlassPopup {
     readonly property int tileW: Math.floor((contentW - 3 * tileGap) / 4)
 
     readonly property string urlKind: String(siteControls.site.parts ? siteControls.site.parts.kind : "blank")
+    readonly property bool isVerifiedSecure: siteControls.urlKind === "web"
+        && Boolean(siteControls.site.parts && siteControls.site.parts.secure)
+        && Boolean(siteControls.tabManager && siteControls.tabManager.activeWebView
+            && siteControls.tabManager.activeWebView.connectionSecure)
+    readonly property bool isNotSecureStatus: siteControls.urlKind !== "file"
+        && siteControls.urlKind !== "internal"
+        && !siteControls.isVerifiedSecure
     readonly property bool isInternalPage: siteControls.urlKind === "internal"
         || String(siteControls.site.activeInternalPage || "").length > 0
     readonly property bool isWebUrl: siteControls.urlKind === "web" || siteControls.urlKind === "insecure"
@@ -1367,18 +1374,19 @@ GlassPopup {
                         spacing: 5
 
                         WonderIcon {
+                            objectName: "siteControlsStatusIcon"
                             anchors.verticalCenter: parent.verticalCenter
                             opticalSize: 14
                             name: {
-                                if (siteControls.urlKind === "insecure")
-                                    return "warning"
                                 if (siteControls.urlKind === "file")
                                     return "globe"
                                 if (siteControls.urlKind === "internal")
                                     return "shield-check"
-                                return "lock"
+                                if (siteControls.isVerifiedSecure)
+                                    return "lock"
+                                return "warning"
                             }
-                            color: siteControls.urlKind === "insecure"
+                            color: siteControls.isNotSecureStatus
                                 ? Theme.settingsWarningTone
                                 : Theme.textSecondary
                         }
@@ -1388,15 +1396,15 @@ GlassPopup {
                             objectName: "siteControlsStatusText"
                             anchors.verticalCenter: parent.verticalCenter
                             text: {
-                                if (siteControls.urlKind === "insecure")
-                                    return qsTr("Not Secure")
                                 if (siteControls.urlKind === "file")
                                     return qsTr("Local File")
                                 if (siteControls.urlKind === "internal")
                                     return qsTr("Ravel Page")
-                                return qsTr("Secure")
+                                if (siteControls.isVerifiedSecure)
+                                    return qsTr("Secure")
+                                return qsTr("Not Secure")
                             }
-                            color: siteControls.urlKind === "insecure"
+                            color: siteControls.isNotSecureStatus
                                 ? Theme.settingsWarningTone
                                 : Theme.textSecondary
                             font.family: Theme.fontFamily

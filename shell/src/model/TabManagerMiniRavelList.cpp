@@ -125,9 +125,11 @@ bool TabManager::openNewTabInMiniRavel(QString const& url, QString const& worksp
 {
     if (!m_onlyMiniRavel)
         return false;
-    // A javascript: address has no page to run on.
-    if (!url.trimmed().startsWith(QStringLiteral("javascript:"), Qt::CaseInsensitive))
-        emit miniRavelNewTabOpened(createMiniRavelTab(url, workspaceId));
+    // FIX-04 (PREFIX-05 / L4-59): Enforce strict http:// / https:// allowlist instead of a
+    // javascript:-only denylist so data:, file://, about:settings, and resource:// never open.
+    QString const trimmed = url.trimmed();
+    if (isWebNavigableUrl(trimmed))
+        emit miniRavelNewTabOpened(createMiniRavelTab(trimmed, workspaceId));
     return true;
 }
 

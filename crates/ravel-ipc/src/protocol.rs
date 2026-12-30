@@ -1061,25 +1061,38 @@ pub struct UrlValidationError {
     pub reason: String,
 }
 
-/// Validates and normalizes a URL accepted by Ravel CLI and `raveld`.
+/// Validates and normalizes a URL for trusted local/offscreen automation (`raveld` / CLI).
 ///
-/// Accepts `http://`, `https://`, `data:`, `file://`, `about:`, as well as bare
-/// hostnames such as `example.com` or `localhost:8080`. Rejects empty input,
-/// control characters, whitespace-only or malformed URLs, and unsupported schemes
-/// such as `javascript:`.
+/// This trusted local entry point allows `http://`, `https://`, `data:`, `file://`,
+/// `about:blank`, `about:srcdoc`, and bare hostnames (`example.com`, `localhost:8080`).
+/// Control and BiDi formatting characters are rejected on the **raw** input before trimming.
+///
+/// For visible windows and untrusted/external web entry points (which must never open
+/// `file://`, `data:`, or `about:`), call [`validate_visible_url`] instead.
+fn has_disallowed_url_control_or_bidi(s: &str) -> bool {
+    s.chars().any(|c| {
+        let u = c as u32;
+        u < 0x20
+            || (0x7f..=0x9f).contains(&u)
+            || (0x202a..=0x202e).contains(&u)
+            || (0x2066..=0x2069).contains(&u)
+            || matches!(u, 0x200e | 0x200f | 0x061c | 0x2028 | 0x2029)
+    })
+}
+
 pub fn validate_url(raw: &str) -> Result<String, UrlValidationError> {
+    if has_disallowed_url_control_or_bidi(raw) {
+        return Err(UrlValidationError {
+            url: raw.to_owned(),
+            reason: "URL must not contain control or bidi formatting characters".to_owned(),
+        });
+    }
+
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(UrlValidationError {
             url: raw.to_owned(),
             reason: "expected a non-empty URL".to_owned(),
-        });
-    }
-
-    if trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
-        return Err(UrlValidationError {
-            url: raw.to_owned(),
-            reason: "URL must not contain control characters".to_owned(),
         });
     }
 
@@ -1102,11 +1115,18 @@ pub fn validate_url(raw: &str) -> Result<String, UrlValidationError> {
         return Ok(trimmed.to_owned());
     }
 
-    if lower.starts_with("about:") {
+    if let Some(about_rest) = lower.strip_prefix("about:") {
         if trimmed.len() <= 6 || trimmed.chars().any(char::is_whitespace) {
             return Err(UrlValidationError {
                 url: raw.to_owned(),
                 reason: "about: URL must specify a non-empty target without spaces".to_owned(),
+            });
+        }
+        let target = about_rest.split(['?', '#']).next().unwrap_or("");
+        if target != "blank" && target != "srcdoc" {
+            return Err(UrlValidationError {
+                url: raw.to_owned(),
+                reason: "only about:blank and about:srcdoc are allowed".to_owned(),
             });
         }
         return Ok(trimmed.to_owned());
@@ -1160,7 +1180,8 @@ pub fn validate_url(raw: &str) -> Result<String, UrlValidationError> {
         .map_or(host_part, |(host, _)| host);
     if host_only.eq_ignore_ascii_case("localhost")
         || host_only == "127.0.0.1"
-        || host_part.starts_with("[::1]")
+        || host_part == "[::1]"
+        || host_part.starts_with("[::1]:")
     {
         check_port(raw, host_part)?;
         return Ok(format!("http://{trimmed}"));
@@ -1707,5 +1728,55 @@ mod tests {
         let resp_raw = serde_json::to_string(&resp).expect("serialize resp");
         let resp_back: AgentResponse = serde_json::from_str(&resp_raw).expect("deserialize resp");
         assert_eq!(resp_back.crashes.as_ref().map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn fix04_validate_url_rejects_controls_bidi_ipv6_prefix_and_about_webui() {
+        // PREFIX-07: [::1] prefix confusion and non-blank about: WebUI rejected
+        assert!(validate_url("[::1]evil.com").is_err());
+        assert!(validate_url("[::1]@evil.com").is_err());
+        assert_eq!(
+            validate_url("[::1]:8080/ok").unwrap(),
+            "http://[::1]:8080/ok"
+        );
+        assert_eq!(validate_url("[::1]/ok").unwrap(), "http://[::1]/ok");
+        assert!(validate_url("about:settings").is_err());
+        assert!(validate_url("about:crashes").is_err());
+        assert!(validate_url("about:welcome").is_err());
+        assert_eq!(validate_url("about:blank").unwrap(), "about:blank");
+        assert_eq!(validate_url("about:srcdoc").unwrap(), "about:srcdoc");
+        // Control chars and BiDi overrides rejected on RAW input BEFORE trimming
+        assert!(validate_url("https://example.com/\x1b[31m").is_err());
+        assert!(validate_url("https://example.com/\u{202E}fdp").is_err());
+        assert!(validate_url("https://example.com/\u{061C}x").is_err());
+        assert!(validate_url("https://example.com/\u{0085}x").is_err());
+        assert!(validate_url("\nhttps://example.com").is_err());
+        assert!(validate_url("https://example.com\r").is_err());
+        assert!(validate_url("\thttps://example.com").is_err());
+        assert!(validate_url("\u{202E}https://example.com").is_err());
+        // Surrounding ASCII spaces remain tolerated by validate_url
+        assert_eq!(
+            validate_url("  https://example.com/ok  ").unwrap(),
+            "https://example.com/ok"
+        );
+        // Clear separation: validate_url allows trusted local/offscreen file:/data:/about:blank,
+        // while validate_visible_url restricts visible windows strictly to http(s)://.
+        assert_eq!(
+            validate_url("file:///tmp/test.html").unwrap(),
+            "file:///tmp/test.html"
+        );
+        assert_eq!(
+            validate_url("data:text/plain,hello").unwrap(),
+            "data:text/plain,hello"
+        );
+        assert!(validate_visible_url("file:///tmp/test.html").is_err());
+        assert!(validate_visible_url("data:text/plain,hello").is_err());
+        assert!(validate_visible_url("about:blank").is_err());
+        assert!(validate_visible_url("about:srcdoc").is_err());
+        assert!(validate_visible_url("\nhttps://example.com").is_err());
+        assert_eq!(
+            validate_visible_url("https://example.com/ok").unwrap(),
+            "https://example.com/ok"
+        );
     }
 }

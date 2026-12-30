@@ -261,6 +261,17 @@ public:
     Q_INVOKABLE static QString shortenForLabel(QString const& rawText, int maxChars);
     Q_INVOKABLE static QString extractNavigableWebUrl(QString const& rawText);
     Q_INVOKABLE static QString formatOpenAddressLabel(QString const& rawUrl, int maxChars = 28);
+    // FIX-04 (L4-79): Fixed-point paste sanitizer for address bars (strips C0/DEL/C1/BiDi/ALM/
+    // Unicode line separators, nested javascript:/vbscript: prefixes, and blocks pasted file://
+    // or executable data: URIs).
+    Q_INVOKABLE static QString sanitizePastedAddress(QString const& raw);
+    // Strips C0/DEL/C1/BiDi/ALM/Unicode line separators unconditionally on every address edit.
+    Q_INVOKABLE static QString stripAddressControlChars(QString const& raw);
+    // FIX-04 (ROUTE-01): Returns true for local paths (/..., ~/..., ./...), schemeless
+    // user:pass@host credentials, or non-web scheme:// URIs that must NEVER leak to a search engine.
+    Q_INVOKABLE static bool isSensitiveNonSearchInput(QString const& raw);
+    // Single source of truth for QML/JS (StartSuggestions.js) mirroring classifyTypedText().
+    Q_INVOKABLE static QVariantMap classifyTypedInput(QString const& raw);
 
     // RAV-223: the one rule for what typed text means, used by the address bar, the command palette,
     // the address box, the start page and Mini Ravel. Enter goes to an Address and searches for the

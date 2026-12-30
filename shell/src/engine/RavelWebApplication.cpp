@@ -361,7 +361,8 @@ void RavelWebApplication::open_url_in_new_tab(
     Web::HTML::ActivateTab activate_tab,
     WebView::ViewImplementation const* source_view) const
 {
-    if (is_blocked_about_webui_url(qstring_from_ak_string(url.serialize())))
+    QString const sourceUrl = source_view ? qstring_from_ak_string(source_view->url().serialize()) : QString();
+    if (is_blocked_page_initiated_url(qstring_from_ak_string(url.serialize()), sourceUrl))
         return;
     if (m_on_open_url_in_new_tab)
         m_on_open_url_in_new_tab(url, activate_tab, source_view);
@@ -371,7 +372,8 @@ void RavelWebApplication::open_url_in_new_tab(
 
 void RavelWebApplication::open_url_in_new_window(URL::URL const& url, WebView::IsPrivate)
 {
-    if (is_blocked_about_webui_url(qstring_from_ak_string(url.serialize())))
+    QString const sourceUrl = m_active_view ? qstring_from_ak_string(m_active_view->url().serialize()) : QString();
+    if (is_blocked_page_initiated_url(qstring_from_ak_string(url.serialize()), sourceUrl))
         return;
     if (m_on_open_url_in_new_tab)
         m_on_open_url_in_new_tab(url, Web::HTML::ActivateTab::Yes, m_active_view);
@@ -384,7 +386,8 @@ void RavelWebApplication::open_navigation_in_new_tab(
     Web::HTML::ActivateTab activate_tab,
     WebView::ViewImplementation const* source_view) const
 {
-    if (is_blocked_about_webui_url(qstring_from_ak_string(navigation.descriptor.url.serialize())))
+    QString const sourceUrl = source_view ? qstring_from_ak_string(source_view->url().serialize()) : QString();
+    if (is_blocked_page_initiated_url(qstring_from_ak_string(navigation.descriptor.url.serialize()), sourceUrl))
         return;
     if (m_on_open_navigation_in_new_tab) {
         m_on_open_navigation_in_new_tab(navigation, activate_tab, source_view);

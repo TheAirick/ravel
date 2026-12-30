@@ -1,13 +1,18 @@
 #include "rules/RulesFile.h"
 
+#include <QDir>
+#include <QFile>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonValue>
 #include <QStringDecoder>
 
 #include <algorithm>
+#include <cerrno>
+#include <fcntl.h>
 #include <limits>
 #include <string>
+#include <unistd.h>
 
 // Keep this file and crates/ravel-ipc/src/rules.rs in step: same order of checks, same messages.
 
@@ -292,11 +297,45 @@ QString stripFragment(QString const& s)
     return hash >= 0 ? s.left(hash) : s;
 }
 
+QString stripAsciiTabOrNewline(QString const& s)
+{
+    QString out;
+    out.reserve(s.size());
+    for (QChar const ch : s) {
+        if (ch != QLatin1Char('\t') && ch != QLatin1Char('\r') && ch != QLatin1Char('\n'))
+            out.append(ch);
+    }
+    return out;
+}
+
+bool isSpecialScheme(QString const& scheme)
+{
+    return scheme == QLatin1String("http")
+        || scheme == QLatin1String("https")
+        || scheme == QLatin1String("ws")
+        || scheme == QLatin1String("wss")
+        || scheme == QLatin1String("ftp");
+}
+
+QString normalizeNumericPort(QString const& port)
+{
+    if (port.isEmpty())
+        return {};
+    for (QChar const c : port) {
+        if (!isAsciiDigit(c.unicode()))
+            return port;
+    }
+    qsizetype i = 0;
+    while (i + 1 < port.size() && port.at(i) == QLatin1Char('0'))
+        ++i;
+    return port.mid(i);
+}
+
 QString normalizeUrlImpl(QString const& url, bool pattern, QString* hostOut)
 {
     if (hostOut)
         hostOut->clear();
-    QString const t = url.trimmed();
+    QString const t = (pattern ? url : stripAsciiTabOrNewline(url)).trimmed();
     if (t.isEmpty() || !isAsciiAlpha(t.at(0).unicode()))
         return t;
     qsizetype j = 1;
@@ -310,7 +349,25 @@ QString normalizeUrlImpl(QString const& url, bool pattern, QString* hostOut)
     if (j >= t.size() || t.at(j) != QLatin1Char(':'))
         return t;
     QString const scheme = asciiLower(t.left(j));
-    QString const rest = t.mid(j + 1);
+    QString rest = t.mid(j + 1);
+    // WHATWG special-scheme backslash normalization (DIFF-01 / RULES-04):
+    // convert backslashes before '?' or '#' into '/' so `https://evil.com\@bank.com/`
+    // normalizes to `https://evil.com/@bank.com/`, matching Ladybird's URL::Parser.
+    if (isSpecialScheme(scheme) && rest.size() >= 2
+        && (rest.at(0) == QLatin1Char('/') || rest.at(0) == QLatin1Char('\\'))
+        && (rest.at(1) == QLatin1Char('/') || rest.at(1) == QLatin1Char('\\'))) {
+        qsizetype endIdx = rest.size();
+        for (qsizetype k = 0; k < rest.size(); ++k) {
+            if (rest.at(k) == QLatin1Char('?') || rest.at(k) == QLatin1Char('#')) {
+                endIdx = k;
+                break;
+            }
+        }
+        for (qsizetype k = 0; k < endIdx; ++k) {
+            if (rest.at(k) == QLatin1Char('\\'))
+                rest[k] = QLatin1Char('/');
+        }
+    }
     if (!rest.startsWith(QStringLiteral("//")))
         return scheme + QLatin1Char(':') + stripFragment(rest);
 
@@ -347,8 +404,9 @@ QString normalizeUrlImpl(QString const& url, bool pattern, QString* hostOut)
         port = colon >= 0 ? authority.mid(colon + 1) : QString();
     }
     host = asciiLower(host);
-    if (host.endsWith(QLatin1Char('.')))
+    while (host.endsWith(QLatin1Char('.')))
         host.chop(1);
+    port = normalizeNumericPort(port);
 
     bool const defaultPort = port.isEmpty()
         || ((scheme == QLatin1String("http") || scheme == QLatin1String("ws")) && port == QLatin1String("80"))
@@ -539,9 +597,16 @@ QString rewriteProblem(Value const& v)
 
 bool downloadToValid(QString const& t)
 {
-    if (t.isEmpty() || hasControl(t))
+    if (t.isEmpty() || hasControl(t) || t.contains(QLatin1Char('\\')))
         return false;
-    if (!(t == QLatin1String("~") || t.startsWith(QStringLiteral("~/")) || t.startsWith(QLatin1Char('/'))))
+    // PREFIX-06 / RULES-04: Confine `download_to` strictly to ~/Downloads or ~/Documents
+    // (or non-hidden subdirectories within them). Never allow arbitrary absolute paths
+    // (/etc/cron.d, /tmp), bare ~, ~/bin, or dot-prefixed segments (.., .config, .ssh).
+    bool const inAllowedRoot = (t == QLatin1String("~/Downloads")
+        || t.startsWith(QStringLiteral("~/Downloads/"))
+        || t == QLatin1String("~/Documents")
+        || t.startsWith(QStringLiteral("~/Documents/")));
+    if (!inAllowedRoot)
         return false;
     for (QString const& comp : t.split(QLatin1Char('/'))) {
         if (comp.startsWith(QLatin1Char('.')))
@@ -587,9 +652,10 @@ bool allAsciiDigits(QString const& t)
 
 class Parser {
 public:
-    Parser(QVector<U32> lines, QString file)
+    Parser(QVector<U32> lines, QString file, QString homeDir)
         : m_lines(std::move(lines))
         , m_file(std::move(file))
+        , m_homeDir(std::move(homeDir))
     {
     }
 
@@ -1295,11 +1361,18 @@ private:
         }
         if (Entry const* e = raw.find(QStringLiteral("download_to"))) {
             QString const t = e->value.kind == Value::Kind::Str ? e->value.s.trimmed() : QString();
-            if (!downloadToValid(t))
+            if (!downloadToValid(t)) {
                 addProblem(e->line, Severity::Warning,
                     QStringLiteral("download_to must be a folder in your home, like \"~/Documents/Papers\".") + kSkipped);
-            else
+            } else if (m_homeDir.isEmpty()) {
+                addProblem(e->line, Severity::Warning,
+                    QStringLiteral("download_to couldn't be verified because your home folder isn't set.") + kSkipped);
+            } else if (!downloadToDirectorySafe(t, m_homeDir)) {
+                addProblem(e->line, Severity::Warning,
+                    QStringLiteral("download_to must not point through a symbolic link or non-folder.") + kSkipped);
+            } else {
                 rule.downloadTo = t;
+            }
         }
         St onSt = St::Absent;
         QString onValue;
@@ -1372,6 +1445,7 @@ private:
 
     QVector<U32> m_lines;
     QString m_file;
+    QString m_homeDir;
     int m_li { 0 };
     size_t m_ci { 0 };
     int m_listOpenLine { 0 };
@@ -1657,7 +1731,9 @@ QString normalizeUrl(QString const& url, QString* hostOut)
     return normalizeUrlImpl(url, /*pattern=*/false, hostOut);
 }
 
-bool globMatch(QString const& pattern, QString const& text)
+namespace {
+
+bool rawGlobMatch(QString const& pattern, QString const& text)
 {
     qsizetype p = 0;
     qsizetype t = 0;
@@ -1684,10 +1760,155 @@ bool globMatch(QString const& pattern, QString const& text)
     return p == pn;
 }
 
+void splitUrlForGlob(QString const& s, qsizetype sepIdx, QString& scheme, QString& authority, QString& tail)
+{
+    scheme = s.left(sepIdx);
+    qsizetype const authStart = sepIdx + 3;
+    qsizetype authEnd = s.size();
+    for (qsizetype k = authStart; k < s.size(); ++k) {
+        QChar const c = s.at(k);
+        if (c == QLatin1Char('/') || c == QLatin1Char('?') || c == QLatin1Char('#')) {
+            authEnd = k;
+            break;
+        }
+    }
+    authority = s.mid(authStart, authEnd - authStart);
+    tail = s.mid(authEnd);
+}
+
+void splitAuthorityHostPort(QString const& auth, QString& host, QString& port)
+{
+    host.clear();
+    port.clear();
+    if (auth.startsWith(QLatin1Char('['))) {
+        qsizetype const close = auth.indexOf(QLatin1Char(']'));
+        if (close < 0) {
+            host = auth;
+            return;
+        }
+        host = auth.left(close + 1);
+        QString const after = auth.mid(close + 1);
+        if (after.startsWith(QLatin1Char(':')))
+            port = after.mid(1);
+        return;
+    }
+    qsizetype const colon = auth.indexOf(QLatin1Char(':'));
+    if (colon >= 0) {
+        host = auth.left(colon);
+        port = auth.mid(colon + 1);
+    } else {
+        host = auth;
+    }
+}
+
+bool matchHostGlob(QString const& pHost, QString const& tHost)
+{
+    if (tHost.isEmpty())
+        return false;
+    if (pHost == QLatin1String("*"))
+        return true;
+    // Trailing `*` on a host pattern (e.g. `bank.test*` or `*.bank.test*`) must NEVER
+    // allow suffix-extended domain labels such as `bank.test.evil.test`.
+    // Explicit single-TLD wildcards (`bank.*`) match one label without crossing `.`.
+    if (pHost.endsWith(QLatin1Char('*'))) {
+        QString const prefix = pHost.left(pHost.size() - 1);
+        if (prefix.isEmpty())
+            return true;
+        if (prefix.endsWith(QLatin1Char('.'))) {
+            qsizetype const lastDot = tHost.lastIndexOf(QLatin1Char('.'));
+            if (lastDot < 0 || lastDot + 1 >= tHost.size())
+                return false;
+            return rawGlobMatch(prefix, tHost.left(lastDot + 1));
+        }
+        return rawGlobMatch(prefix, tHost);
+    }
+    return rawGlobMatch(pHost, tHost);
+}
+
+}
+
+bool globMatch(QString const& pattern, QString const& text)
+{
+    // PREFIX-03: Structured (scheme, host, port, tail) URL glob matching.
+    // Host and port are parsed and matched independently so `*` in a host pattern can NEVER
+    // cross '/', '?', '#', ':', or '@', and a trailing host `*` (e.g. `https://bank.test*`)
+    // never matches a suffix-extended domain like `https://bank.test.evil.test/`.
+    qsizetype const pSep = pattern.indexOf(QStringLiteral("://"));
+    if (pSep < 0)
+        return rawGlobMatch(pattern, text);
+    qsizetype const tSep = text.indexOf(QStringLiteral("://"));
+    if (tSep < 0)
+        return false;
+
+    QString pScheme, pAuth, pTail;
+    QString tScheme, tAuth, tTail;
+    splitUrlForGlob(pattern, pSep, pScheme, pAuth, pTail);
+    splitUrlForGlob(text, tSep, tScheme, tAuth, tTail);
+
+    if (!rawGlobMatch(pScheme, tScheme))
+        return false;
+    if (tAuth.isEmpty())
+        return false;
+    if (tAuth.contains(QLatin1Char('@')) && !pAuth.contains(QLatin1Char('@')))
+        return false;
+
+    QString pHost, pPort;
+    QString tHost, tPort;
+    splitAuthorityHostPort(pAuth, pHost, pPort);
+    splitAuthorityHostPort(tAuth, tHost, tPort);
+
+    if (!matchHostGlob(pHost, tHost))
+        return false;
+
+    bool const terminalHostWild = pPort.isEmpty() && pTail.isEmpty() && pHost.endsWith(QLatin1Char('*'));
+    if (terminalHostWild) {
+        // e.g. `https://*` or `https://bank.test*` (with no explicit port or path) covers
+        // any port and any path on the matched host.
+        return true;
+    }
+
+    if (pPort.isEmpty()) {
+        if (!tPort.isEmpty())
+            return false;
+    } else if (!rawGlobMatch(pPort, tPort)) {
+        return false;
+    }
+
+    if (pTail.isEmpty() && pPort.endsWith(QLatin1Char('*')))
+        return true;
+    return rawGlobMatch(pTail, tTail);
+}
+
+bool downloadToDirectorySafe(QString const& downloadTo, QString const& homeDir)
+{
+    QString const t = downloadTo.trimmed();
+    if (!downloadToValid(t) || homeDir.isEmpty())
+        return false;
+    QString const rel = t.mid(2); // strip leading "~/"
+    QByteArray const homeBytes = QFile::encodeName(homeDir);
+    int curFd = ::open(homeBytes.constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (curFd < 0)
+        return errno == ENOENT;
+
+    for (QString const& comp : rel.split(QLatin1Char('/'), Qt::SkipEmptyParts)) {
+        QByteArray const compBytes = QFile::encodeName(comp);
+        int const nextFd = ::openat(curFd, compBytes.constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (nextFd < 0) {
+            int const err = errno;
+            ::close(curFd);
+            return err == ENOENT;
+        }
+        ::close(curFd);
+        curFd = nextFd;
+    }
+    ::close(curFd);
+    return true;
+}
+
 bool hostMatches(QString const& pattern, QString const& host)
 {
     QString h = asciiLower(host);
-    if (h.endsWith(QLatin1Char('.')))
+    while (h.endsWith(QLatin1Char('.')))
         h.chop(1);
     if (h.isEmpty())
         return false;
@@ -1735,7 +1956,7 @@ QString suggest(QString const& word, QStringList const& choices)
 
 // ---- parse / combine / evaluate ----
 
-FileResult parseFile(QByteArray const& rawBytes, QString const& fileName)
+FileResult parseFile(QByteArray const& rawBytes, QString const& fileName, QString const& homeDir)
 {
     QByteArray bytes = rawBytes;
     bool truncated = false;
@@ -1777,7 +1998,12 @@ FileResult parseFile(QByteArray const& rawBytes, QString const& fileName)
             line.chop(1);
         lines.append(line.toStdU32String());
     }
-    Parser parser(std::move(lines), fileName);
+    QString resolvedHome = homeDir;
+    if (resolvedHome.isEmpty()) {
+        QByteArray const envHome = qgetenv("HOME");
+        resolvedHome = !envHome.isEmpty() ? QFile::decodeName(envHome) : QDir::homePath();
+    }
+    Parser parser(std::move(lines), fileName, std::move(resolvedHome));
     if (truncated)
         parser.addProblem(0, Severity::Warning, QStringLiteral("this file is larger than 256 KiB; only the first 256 KiB were read."));
     return parser.run();

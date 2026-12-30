@@ -340,6 +340,10 @@ bool RavelWebViewItem::handPageOver(RavelWebViewItem& from, std::function<void()
     if (safeFrom)
         DownloadGuard::instance()->movePage(safeFrom, receiver);
     // A page still loading reports loadFinished here once it is done.
+    if (receiver && receiver->m_pageView) {
+        receiver->m_pendingNavigationUnverified = !receiver->m_pageView->has_committed_document || receiver->m_pageView->is_loading();
+        receiver->updateConnectionSecure();
+    }
     if (receiver && receiver->m_pageView && receiver->m_pageView->has_committed_document && !receiver->m_pageView->is_loading())
         emit receiver->pageAdopted(receiver->m_url);
     return taken;
@@ -434,6 +438,7 @@ bool RavelWebViewItem::applyUrlChange(QString const& serialized)
     m_hasRecentCtrlWheel = false;
     m_url = serialized;
     clearFaviconIfCrossSite(prevUrl, serialized);
+    updateConnectionSecure();
     emit urlChanged();
     return true;
 }
@@ -698,6 +703,7 @@ void RavelWebViewItem::ensurePageView()
         resetHiddenCursor();
         resetFindState();
         setLoadProgress(0.0);
+        invalidateConnectionSecure();
         emit navigationStarted();
     };
 
@@ -736,8 +742,11 @@ void RavelWebViewItem::ensurePageView()
         flushPageMetadata();
         if (m_pageView)
             m_pageView->has_committed_document = true;
-        if (!applyUrlChange(serialized))
+        m_pendingNavigationUnverified = false;
+        if (!applyUrlChange(serialized)) {
             clearFaviconIfCrossSite(m_url, serialized);
+            updateConnectionSecure();
+        }
         m_autoAcceptAgentNavigationBeforeUnload = false;
         m_agentNavBeforeUnloadTimer.stop();
         updateWebContentPid();
@@ -780,7 +789,9 @@ void RavelWebViewItem::ensurePageView()
         }
         safeCommitThis->m_hasRecentCtrlWheel = false;
         safeCommitThis->m_pageView->has_committed_document = true;
+        safeCommitThis->m_pendingNavigationUnverified = false;
         safeCommitThis->m_zoomCameWithPage = false;
+        safeCommitThis->updateConnectionSecure();
         if (!committed.isEmpty())
             emit safeCommitThis->navigationCommitted(committed);
     };

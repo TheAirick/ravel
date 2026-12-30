@@ -1361,10 +1361,14 @@ int TabManager::openUrlFromSource(QString const& url, bool activate, int sourceT
         }
     }
 
+    auto const* sourceTab = (sourceTabId > 0) ? tabById(sourceTabId) : nullptr;
+    bool const sourceIsPrivate = sourceTab
+        ? isTabSandboxedSession(*sourceTab)
+        : isWorkspaceSandboxed(m_currentWorkspaceId);
     if (backgroundAgentSpawn) {
         activate = false;
     } else if (!url.trimmed().isEmpty()
-        && FallbackLauncher::instance()->tryAutoRedirect(url, /*fromNewTab=*/true, sourceTabId, activate)) {
+        && FallbackLauncher::instance()->tryAutoRedirect(url, /*fromNewTab=*/true, sourceTabId, activate, sourceIsPrivate)) {
         return -1;
     }
 
@@ -2236,8 +2240,12 @@ void TabManager::navigateActive(QString const& rawUrl)
         return;
 
     QString const fallbackCandidate = FallbackLauncher::candidateHttpUrlFromInput(resolvedUrl);
+    auto const* activeTabForFallback = (m_activeTabId >= 0) ? tabById(m_activeTabId) : nullptr;
+    bool const activeIsPrivate = activeTabForFallback
+        ? isTabSandboxedSession(*activeTabForFallback)
+        : isWorkspaceSandboxed(m_currentWorkspaceId);
     if (!fallbackCandidate.isEmpty()
-        && FallbackLauncher::instance()->tryAutoRedirect(fallbackCandidate, /*fromNewTab=*/false, m_activeTabId, /*activateNewTab=*/true)) {
+        && FallbackLauncher::instance()->tryAutoRedirect(fallbackCandidate, /*fromNewTab=*/false, m_activeTabId, /*activateNewTab=*/true, activeIsPrivate)) {
         return;
     }
     if (m_activeTabId < 0) {
@@ -2473,6 +2481,62 @@ bool TabManager::copyActiveUrl() const
         return false;
     return copyTextToClipboard(u);
 }
+
+QString TabManager::sanitizedClipboardAddress() const
+{
+    auto const* clipboard = QGuiApplication::clipboard();
+    if (!clipboard)
+        return {};
+    return RavelConfig::sanitizePastedAddress(clipboard->text(QClipboard::Clipboard));
+}
+
+namespace {
+
+QVariantMap prepareClipboardPasteWithReader(
+    bool useSelection,
+    bool supportsSelection,
+    std::function<QString(QClipboard::Mode)> const& reader)
+{
+    QVariantMap out;
+    QString raw;
+    // UI-04: Choose the single target clipboard mode BEFORE reading so ordinary paste never reads
+    // Selection and middle-click never reads Clipboard (0 reads if Selection is unsupported).
+    if (useSelection) {
+        if (supportsSelection && reader)
+            raw = reader(QClipboard::Selection);
+    } else if (reader) {
+        raw = reader(QClipboard::Clipboard);
+    }
+    QString const clean = RavelConfig::sanitizePastedAddress(raw);
+    bool const rawNonEmpty = !raw.isEmpty();
+    out.insert(QStringLiteral("rawNonEmpty"), rawNonEmpty);
+    out.insert(QStringLiteral("clean"), clean);
+    out.insert(QStringLiteral("blocked"), rawNonEmpty && clean.isEmpty());
+    return out;
+}
+
+}
+
+QVariantMap TabManager::prepareClipboardPaste(bool useSelection) const
+{
+    auto const* clipboard = QGuiApplication::clipboard();
+    if (!clipboard)
+        return prepareClipboardPasteWithReader(useSelection, false, {});
+    return prepareClipboardPasteWithReader(
+        useSelection,
+        clipboard->supportsSelection(),
+        [clipboard](QClipboard::Mode mode) { return clipboard->text(mode); });
+}
+
+#ifdef RAVEL_UNIT_TESTS
+QVariantMap TabManager::prepareClipboardPasteWithReaderForTesting(
+    bool useSelection,
+    bool supportsSelection,
+    std::function<QString(QClipboard::Mode)> const& reader)
+{
+    return prepareClipboardPasteWithReader(useSelection, supportsSelection, reader);
+}
+#endif
 
 void TabManager::emitRowDataChanged(int row, QList<int> const& roles)
 {

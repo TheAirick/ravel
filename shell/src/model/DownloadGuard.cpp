@@ -424,7 +424,7 @@ bool DownloadGuard::decideDownload(QString const& url, QString const& filename, 
 {
     DownloadGate::Request request;
     request.url = url;
-    request.filename = filename;
+    request.filename = sanitize_download_filename(filename);
     request.isPrivate = isPrivate;
     request.isGet = isGet;
     request.viewKey = viewKeyForEngineView(engineViewId);
@@ -572,7 +572,7 @@ void DownloadGuard::addNotice(int viewKey, QStringList const& files)
         return;
     QStringList& list = m_notices[viewKey];
     for (QString const& file : files)
-        list.append(file.isEmpty() ? QStringLiteral("download") : file);
+        list.append(sanitize_download_filename(file));
     // A page can't grow the list without limit.
     if (list.size() > DownloadGate::kHeldLimit)
         list = list.mid(list.size() - DownloadGate::kHeldLimit);
