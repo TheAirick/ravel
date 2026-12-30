@@ -132,11 +132,17 @@ Item {
         strip.position = _velTargetPos + (d0 + (_velInitV + w * d0) * t) * Math.exp(-w * t)
     }
 
-    function snapPx(rawX) {
+    function snapPx(rawX: real): real {
         return Math.round(rawX * dpr) / dpr
     }
 
-    function sliverOpacity(pageX) {
+    // Stop translating whole page trees once they are fully outside the clip.
+    // Keep position itself continuous for jumps, swipes and spring retargeting.
+    function pageOffset(index: int): real {
+        return snapPx(Math.max(-1, Math.min(1, index - position)) * pagePitch)
+    }
+
+    function sliverOpacity(pageX: real): real {
         var absX = Math.abs(pageX)
         if (absX >= pagePitch)
             return 0.0
@@ -153,26 +159,11 @@ Item {
     function spaceIndexForId(wsId) {
         if (!wsId || wsId.length === 0)
             return -1
-        for (var i = 0; i < pagerSpaces.count; ++i) {
-            var mi = pagerSpaces.index(i, 0)
-            if (String(pagerSpaces.data(mi, WorkspacesModel.WorkspaceIdRole) || "") === wsId)
-                return i
-        }
-        return -1
+        return pagerSpaces.indexOfWorkspace(wsId)
     }
 
     function spaceInfoAt(idx) {
-        if (idx < 0 || idx >= pagerSpaces.count)
-            return null
-        var mi = pagerSpaces.index(idx, 0)
-        return {
-            index: idx,
-            workspaceId: String(pagerSpaces.data(mi, WorkspacesModel.WorkspaceIdRole) || ""),
-            name: String(pagerSpaces.data(mi, WorkspacesModel.NameRole) || ""),
-            icon: String(pagerSpaces.data(mi, WorkspacesModel.IconRole) || ""),
-            accent: pagerSpaces.data(mi, WorkspacesModel.AccentRole) || Theme.accent,
-            tabCount: Number(pagerSpaces.data(mi, WorkspacesModel.TabCountRole) || 0)
-        }
+        return idx < 0 || idx >= pagerSpaces.count ? null : pagerSpaces.pagerInfoAt(idx)
     }
 
     function syncInitialWorkspace() {
@@ -1281,26 +1272,13 @@ Item {
         SpacePagerPage {
             readonly property bool isStandIn: false
             property bool isArrivingProxy: false
-            property bool _shownInTransition: false
-            readonly property bool _nearViewport: cacheActive
-                && (strip.reducedCrossFading || Math.abs(pageIndex - strip.position) <= 1.25)
-            on_NearViewportChanged: {
-                if (_nearViewport && !_shownInTransition)
-                    _shownInTransition = true
-            }
-            onCacheActiveChanged: {
-                if (!cacheActive)
-                    _shownInTransition = false
-                else if (_nearViewport)
-                    _shownInTransition = true
-            }
             z: isArrivingProxy ? 2 : 1
             width: viewport.width
             height: viewport.height
             y: 0
             x: !cacheActive
                 ? 0
-                : (strip.reducedCrossFading ? 0 : strip.snapPx((pageIndex - strip.position) * strip.pagePitch))
+                : (strip.reducedCrossFading ? 0 : strip.pageOffset(pageIndex))
             opacity: !cacheActive
                 ? 0.0
                 : (isArrivingProxy
@@ -1308,13 +1286,9 @@ Item {
                     : (!strip.moving
                         ? 0.0
                         : (strip.reducedCrossFading ? (1.0 - strip.reducedProgress) : strip.sliverOpacity(x))))
-            // Stage distant multi-Space jump destination pages onto the scene graph ~60 px before
-            // they enter the viewport (so Frame 0 syncs at most 2 full pages), then latch visible
-            // until parkIdle() so Qt Quick never destroys and rebuilds subtrees mid-slide.
-            // Keep parked/off-screen cached pages under parkedPagesHost so toggling
-            // viewport.layer.enabled never walks idle cached SpacePagerPage subtrees.
-            parent: (cacheActive && _shownInTransition) ? viewport : parkedPagesHost
-            visible: cacheActive && _shownInTransition
+            // Park idle pages outside the layer. Opacity culls distant
+            // pages without recreating their rows as they cross the clip.
+            parent: cacheActive ? viewport : parkedPagesHost
             enabled: false
         }
     }
@@ -1359,7 +1333,7 @@ Item {
             y: 0
             x: !cacheActive
                 ? 0
-                : (strip.reducedCrossFading ? 0 : strip.snapPx((pageIndex - strip.position) * strip.pagePitch))
+                : (strip.reducedCrossFading ? 0 : strip.pageOffset(pageIndex))
             opacity: !cacheActive
                 ? 0.0
                 : (isArrivingProxy
@@ -1367,8 +1341,10 @@ Item {
                     : (!strip.moving
                         ? 0.0
                         : (strip.reducedCrossFading ? (1.0 - strip.reducedProgress) : strip.sliverOpacity(x))))
-            parent: (cacheActive && (strip.reducedCrossFading || opacity > 0.001)) ? viewport : parkedPagesHost
-            visible: cacheActive && (strip.reducedCrossFading || opacity > 0.001)
+            // Keep these lightweight headers attached for the jump. Reparenting
+            // on each sliver crossing forces a window-wide stacking order update.
+            parent: cacheActive ? viewport : parkedPagesHost
+            visible: cacheActive
             enabled: false
 
             Rectangle {
@@ -1497,7 +1473,7 @@ Item {
                 ? strip._liveLeavingIndex
                 : strip.activeIndex
             x: (strip.moving && !strip.reducedCrossFading)
-                ? strip.snapPx((_slotPageIndex - strip.position) * strip.pagePitch)
+                ? strip.pageOffset(_slotPageIndex)
                 : 0
             opacity: strip.reducedCrossFading
                 ? strip.reducedProgress

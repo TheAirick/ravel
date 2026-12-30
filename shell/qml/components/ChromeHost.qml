@@ -1408,7 +1408,9 @@ Item {
     ZeroChromeCommandBar {
         id: zeroChromeCommandBar
         objectName: "zeroChromeCommandBar"
-        tabManager: host.tabManager
+        // Avoid formatting a second URL and relaying page state to the hidden
+        // command bar on every tab switch. Keep it connected through fade-out.
+        tabManager: (open || visible) ? host.tabManager : null
         backdropSourceItem: (host.targetWindow && host.targetWindow.canvasBackdropSource)
             ? host.targetWindow.canvasBackdropSource
             : host.webCanvas

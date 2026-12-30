@@ -28,7 +28,7 @@ Item {
     implicitHeight: opticalSize
 
     Behavior on color {
-        enabled: icon.animateColor
+        enabled: icon.animateColor && icon.visible
         ColorAnimation {
             duration: Motion.quick
             easing.type: Easing.BezierSpline

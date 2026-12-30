@@ -59,6 +59,9 @@ public:
     QVariant data(QModelIndex const& index, int role = Qt::DisplayRole) const override;
     QHash<int, QByteArray> roleNames() const override;
 
+    Q_INVOKABLE int indexOfWorkspace(QString const& workspaceId) const;
+    Q_INVOKABLE QVariantMap pagerInfoAt(int row) const;
+
     TabManager* tabManager() const { return m_tabManager.data(); }
     void setTabManager(TabManager* manager);
 

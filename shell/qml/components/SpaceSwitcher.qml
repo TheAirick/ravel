@@ -35,7 +35,6 @@ Item {
     property real dragGrabOffsetX: 0
     property real liftK: 1.0
     property int _modelRev: 0
-    property int _widthRev: 0
     property int _pressHeldCount: 0
     readonly property bool pressHeld: _pressHeldCount > 0
     readonly property int dotGap: 4
@@ -107,9 +106,10 @@ Item {
         return _restWidthAt(i)
     }
 
+    // _liveWidthAt reads the button width directly, so each animation step
+    // already invalidates the layout without a second revision signal.
     readonly property var _slotLayout: {
         void switcher._modelRev
-        void switcher._widthRev
         var n = spaceRepeater.count
         var xs = []
         if (n <= 0)
@@ -536,7 +536,6 @@ Item {
                     height: 24
                     x: switcher.slotXForCell(spaceBtn.visualCell)
                     anchors.verticalCenter: parent.verticalCenter
-                    onWidthChanged: switcher._widthRev++
 
                     PressSpring {
                         id: spacePressSpring

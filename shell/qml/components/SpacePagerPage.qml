@@ -246,7 +246,7 @@ Item {
             anchors.fill: parent
             anchors.leftMargin: -sideRoom
             anchors.rightMargin: -sideRoom
-            anchors.bottomMargin: stickyBottomNewTabRow.visible ? (Theme.rowH + Theme.rowGap) : 0
+            anchors.bottomMargin: stickyBottomNewTabRow.shown ? (Theme.rowH + Theme.rowGap) : 0
             clip: true
 
             ListView {
@@ -583,7 +583,8 @@ Item {
                     visible: height > 0
 
                     Loader {
-                        active: parent.visible
+                        // Keep the footer warm when the cached page is parked.
+                        active: parent.height > 0
                         y: Theme.rowGap
                         width: parent.width
                         height: Theme.rowH

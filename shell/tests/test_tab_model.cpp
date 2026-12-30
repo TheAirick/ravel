@@ -1445,8 +1445,16 @@ void test_workspaces_and_isolation()
 
     // Switch to Work -> remembers Personal's lastActiveTabId (pTab2), creates fresh tab in empty Work Space,
     // updates activeWorkspaceAccent, hides Personal tabs from SidebarListModel while keeping Essentials global!
+    QList<int> activeRows;
+    auto const markerUpdates = QObject::connect(&wsModel, &QAbstractItemModel::dataChanged, &wsModel,
+        [&](QModelIndex const& first, QModelIndex const& last, QList<int> const& roles) {
+            if (first == last && roles == QList<int> { Ravel::WorkspacesModel::IsActiveRole })
+                activeRows.append(first.row());
+        });
     check(manager.switchWorkspace(workId) && manager.activeWorkspaceId() == workId,
         "switchWorkspace switches active workspace to Work");
+    QObject::disconnect(markerUpdates);
+    check(activeRows == QList<int> { 0, 1 }, "RAV-501: a Space switch updates only the two active markers");
     check(manager.activeWorkspaceAccent() == QColor(QStringLiteral("#9ECE6A")),
         "activeWorkspaceAccent updates to incoming Workspace accent");
     check(listModel.rowIndexForTab(pTab1) == -1 && listModel.rowIndexForTab(pTab2) == -1
@@ -13644,6 +13652,16 @@ void test_workspace_reordering()
     check(mgr.moveWorkspaceByDelta(work, -1), "RAV-87: move active Work Space left");
     check(visibleOrder() == QStringList({ work, personal, research, automation }),
         "RAV-87: Work moved left ahead of Personal");
+    auto const page = wsModel.pagerInfoAt(wsModel.indexOfWorkspace(work));
+    check(page.value(QStringLiteral("index")).toInt() == 0 && page.value(QStringLiteral("workspaceId")).toString() == work
+            && page.value(QStringLiteral("name")).toString() == QStringLiteral("Work")
+            && page.value(QStringLiteral("icon")).toString() == QStringLiteral("W")
+            && page.value(QStringLiteral("accent")).value<QColor>() == mgr.activeWorkspaceAccent()
+            && page.value(QStringLiteral("tabCount")).toInt() == 1,
+        "RAV-501: cached page metadata follows the moved Space");
+    check(wsModel.indexOfWorkspace(QStringLiteral("missing")) == -1 && wsModel.pagerInfoAt(-1).isEmpty()
+            && wsModel.pagerInfoAt(wsModel.rowCount()).isEmpty(),
+        "RAV-501: missing Spaces and out-of-range pages have no metadata");
     check(mgr.activeWorkspaceId() == work && mgr.activeTabId() == wTab,
         "RAV-87: active Space and tab stay active after moving active Space");
 

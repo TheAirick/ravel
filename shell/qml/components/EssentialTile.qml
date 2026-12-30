@@ -173,9 +173,9 @@ Item {
         width: parent.width + 4
         height: parent.height + 4
         radius: Theme.radiusControl + 2
-        color: Theme.withA(Theme.workspaceAccent, 0.14)
+        color: visible ? Theme.withA(Theme.workspaceAccent, 0.14) : "transparent"
         border.width: 2
-        border.color: Theme.workspaceAccent
+        border.color: visible ? Theme.workspaceAccent : "transparent"
         opacity: tile.dropTargetActive || tile.filterMatch ? 1.0 : 0.0
         visible: opacity > 0.001
 
@@ -216,7 +216,7 @@ Item {
         radius: Theme.radiusControl - 1
         color: "transparent"
         border.width: 2
-        border.color: Theme.focusRing
+        border.color: visible ? Theme.focusRing : "transparent"
         visible: tile.activeFocus && (tile.focusReason === Qt.TabFocusReason || tile.focusReason === Qt.BacktabFocusReason)
     }
 

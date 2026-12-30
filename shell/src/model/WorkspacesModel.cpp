@@ -24,6 +24,31 @@ int WorkspacesModel::rowCount(QModelIndex const& parent) const
     return static_cast<int>(m_rows.size());
 }
 
+int WorkspacesModel::indexOfWorkspace(QString const& workspaceId) const
+{
+    for (int row = 0; row < m_rows.size(); ++row) {
+        if (m_rows.at(row).workspaceId == workspaceId)
+            return row;
+    }
+    return -1;
+}
+
+// A slide needs all of these roles at once for each Space it crosses.
+QVariantMap WorkspacesModel::pagerInfoAt(int row) const
+{
+    if (row < 0 || row >= m_rows.size())
+        return {};
+    auto const& space = m_rows.at(row);
+    return {
+        { QStringLiteral("index"), row },
+        { QStringLiteral("workspaceId"), space.workspaceId },
+        { QStringLiteral("name"), space.name },
+        { QStringLiteral("icon"), space.icon },
+        { QStringLiteral("accent"), space.accent },
+        { QStringLiteral("tabCount"), space.tabCount },
+    };
+}
+
 QVariant WorkspacesModel::data(QModelIndex const& index, int role) const
 {
     if (!index.isValid() || index.row() < 0 || index.row() >= m_rows.size())
@@ -203,9 +228,16 @@ void WorkspacesModel::rebuildRows()
             for (int i = 0; i < oldCount; ++i) {
                 if (m_rows.at(i) == next.at(i))
                     continue;
-                m_rows[i] = next.at(i);
+                // A Space switch normally only moves the active marker. Avoid
+                // invalidating every role in both delegates for that case.
+                m_rows[i].isActive = next.at(i).isActive;
                 QModelIndex const idx = index(i, 0);
-                emit dataChanged(idx, idx);
+                if (m_rows.at(i) == next.at(i)) {
+                    emit dataChanged(idx, idx, { IsActiveRole });
+                } else {
+                    m_rows[i] = next.at(i);
+                    emit dataChanged(idx, idx);
+                }
             }
             return;
         }
