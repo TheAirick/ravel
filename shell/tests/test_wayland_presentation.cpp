@@ -3,6 +3,7 @@
 #include "credentials/CredentialManager.h"
 #include "config/AppIconManager.h"
 #include "config/ChromeResolver.h"
+#include "config/LocalTrustStore.h"
 #include "config/FallbackLauncher.h"
 #include "config/OnboardingManager.h"
 #include "importer/BrowserImportService.h"
@@ -83,6 +84,7 @@
 #include <QQuickWindow>
 #include <QSGNode>
 #include <QScreen>
+#include <QRegion>
 #include <QThread>
 #include <QUrl>
 #include <QtQml>
@@ -296,6 +298,8 @@ QByteArray siteControlsFixture(bool withTooltip)
         "        property string activeTitle: 'Example Article'\n"
         "        property int activeTabId: 1\n"
         "        property string activeWorkspaceId: 'default'\n"
+        "        function isWorkspaceSandboxed(id) { return false }\n"
+        "        function isTabInSandboxedSpace(id) { return false }\n"
         "        property string activeWorkspaceName: 'Work'\n"
         "        property real activeZoomLevel: 1.0\n"
         "        property bool activeTabIsSplit: false\n"
@@ -1254,6 +1258,17 @@ namespace {
 
 void test_shell_handoff_and_peek_geometry_store();
 
+void dismissToasts(QObject* root)
+{
+    for (auto const* name : { "chromeToastBanner", "actionToastBanner", "fallbackToastBanner" }) {
+        auto* toast = root->findChild<QQuickItem*>(QLatin1String(name));
+        if (toast && toast->isVisible()) {
+            QMetaObject::invokeMethod(toast, "dismiss");
+            wait_until([&] { return !toast->isVisible(); });
+        }
+    }
+}
+
 void test_hover_overlay_and_qml_policy()
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -1633,6 +1648,11 @@ void test_hover_overlay_and_qml_policy()
         Ravel::CredentialManager::instance()->setSearchPathsForTesting({});
         Ravel::CredentialManager::instance()->setSecretServiceAvailableForTesting(false);
         QTemporaryDir cleanChromeDir;
+        auto approveTestChrome = [&](QString const& slot, QString const& path) {
+            auto const file = Ravel::LocalTrustStore::read(path, 256 * 1024, cleanChromeDir.path());
+            check(Ravel::LocalTrustStore::approve("chrome_qml", slot, path, Ravel::LocalTrustStore::digest(file.rawBytes)),
+                "approved the test window controls in the temporary profile");
+        };
         Ravel::ChromeResolver::instance()->setBuiltinBaseUrlForTesting(
             QUrl::fromLocalFile(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/components/")));
         Ravel::ChromeResolver::instance()->setOverrideDirForTesting(cleanChromeDir.path(), false);
@@ -1684,6 +1704,7 @@ void test_hover_overlay_and_qml_policy()
                  "ArchiveDrawer",
                  "AutofillPopup",
                  "BottomStrip",
+                 "CaptureBadge",
                  "CardRowHighlight",
                  "ChromeHost",
                  "CommandPalette",
@@ -1839,6 +1860,9 @@ void test_hover_overlay_and_qml_policy()
                 "Main.qml exposes webView and hoverPreviewPill items");
 
             if (webView && hoverPill) {
+                // This fixture has no renderer to paint the first frame.
+                tabMgr->finishStartPageHandoff();
+                check(wait_until([&] { return !webView->overlayCovered(); }), "the start page has left before testing page overlays");
                 int overlayCoveredTransitions = 0;
                 QObject::connect(webView, &Ravel::RavelWebViewItem::overlayCoveredChanged, &app, [&]() {
                     ++overlayCoveredTransitions;
@@ -1953,7 +1977,7 @@ void test_hover_overlay_and_qml_policy()
                             "Fix 4: dismissing floating peek restores collapsedEdgePill visibility");
                     }
 
-                    // 2. Trigger peek -> floating card shows ABOVE webCanvas with ZERO canvas reflow and overlayCovered == false in qt-dmabuf.
+                    // Occlusion is tracked in both modes. Qt composites its own texture without switching modes.
                     qreal const canvasXBeforePeek = webCanvas->x();
                     qreal const canvasWidthBeforePeek = webCanvas->width();
                     QMetaObject::invokeMethod(root, "openSidebarPeek", Q_ARG(QVariant, false));
@@ -1969,8 +1993,8 @@ void test_hover_overlay_and_qml_policy()
                     check(std::abs(webCanvas->x() - canvasXBeforePeek) < 0.5
                             && std::abs(webCanvas->width() - canvasWidthBeforePeek) < 0.5,
                         "triggering peek causes zero webCanvas reflow (width and x unchanged)");
-                    check(!webView->overlayCovered(),
-                        "triggering peek keeps overlayCovered == false in qt-dmabuf mode");
+                    check(webView->overlayCovered() && webView->presentationMode() == "qt-dmabuf",
+                        "the sidebar covers the page without switching away from Qt composition");
 
                     // Verify wayland-dmabuf fallback binds overlayCovered to usesWaylandSubsurface (never presentationMode),
                     // so switching to qsg-texture during peek never triggers a QML binding loop.
@@ -1986,8 +2010,8 @@ void test_hover_overlay_and_qml_policy()
                     webView->setUsesWaylandSubsurfaceForTesting(false);
                     webView->setPresentationModeForTesting(QStringLiteral("qt-dmabuf"));
                     QCoreApplication::processEvents();
-                    check(!webView->overlayCovered(),
-                        "disabling usesWaylandSubsurface (qt-dmabuf) restores overlayCovered == false during peek");
+                    check(webView->overlayCovered() && !webView->usesWaylandSubsurface(),
+                        "returning to Qt composition preserves sidebar occlusion");
 
                     // 3. Clicking sidebar toggle inside peek pins/uncollapses sidebar back to docked mode.
                     QMetaObject::invokeMethod(sidebarItem, "toggleCollapsed");
@@ -2096,7 +2120,7 @@ void test_hover_overlay_and_qml_policy()
                                 && (menuY + menuH) <= (400.0 - 6.0 + 0.5),
                             "PopoverCard opened near bottom of 400px window clamps strictly inside [6, windowHeight - 6]");
 
-                        // Polish 4: PopoverCard sets overlayCovered == true in wayland-dmabuf fallback and false in qt-dmabuf.
+                        // The popover still covers the page if the presentation path changes.
                         auto* activeView = tabMgr->activeWebView();
                         check(activeView != nullptr, "activeWebView is available for overlayCovered popover check");
                         if (activeView) {
@@ -2106,8 +2130,8 @@ void test_hover_overlay_and_qml_policy()
                                 "wayland-dmabuf fallback sets overlayCovered == true while PopoverCard is open");
                             activeView->setUsesWaylandSubsurfaceForTesting(false);
                             QCoreApplication::processEvents();
-                            check(!activeView->overlayCovered(),
-                                "qt-dmabuf keeps overlayCovered == false while PopoverCard is open");
+                            check(activeView->overlayCovered() && !activeView->usesWaylandSubsurface(),
+                                "the popover continues to cover the page under Qt composition");
                         }
                         if (todayMenu) {
                             QMetaObject::invokeMethod(todayMenu, "close");
@@ -2146,7 +2170,7 @@ void test_hover_overlay_and_qml_policy()
 
                         if (essentialsGrid && stackPopover && bottomStrip && spaceSwitcher && archiveDrawer) {
                             // Essentials start hidden (zero height) when empty.
-                            check(!essentialsGrid->isVisible() && essentialsGrid->height() < 1.0,
+                            check(essentialsGrid->property("count").toInt() == 0 && essentialsGrid->height() < 1.0,
                                 "EssentialsGrid collapses cleanly to 0 height when empty");
 
                             int const e1 = tabMgr->createTab(QStringLiteral("https://mail.google.com"), false);
@@ -3453,6 +3477,8 @@ void test_hover_overlay_and_qml_policy()
                                             "Bug #5: clicking Archive after opens flyout submenu without closing parent menu and keeps hasOpenOverlay true");
 
                                         if (opt30d) {
+                                            wait_until([&] { return submenuObj && submenuObj->property("opened").toBool() && opt30d->width() > 0; });
+                                            (void)rootWindow->grabWindow();
                                             QPointF const optScene = opt30d->mapToScene(QPointF(opt30d->width() * 0.5, opt30d->height() * 0.5));
                                             QMouseEvent oPress(QEvent::MouseButtonPress, optScene, rootWindow->mapToGlobal(optScene), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
                                             QMouseEvent oRel(QEvent::MouseButtonRelease, optScene, rootWindow->mapToGlobal(optScene), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
@@ -3800,12 +3826,14 @@ void test_hover_overlay_and_qml_policy()
 
                             // 7d. Tier 2 broken custom QML override shows fallback toast banner and keeps browser alive
                             {
+                                Ravel::ChromeResolver::instance()->setAllowCustomQml(true);
                                 QString const brokenSidebar = cleanChromeDir.filePath(QStringLiteral("Sidebar.qml"));
                                 {
                                     QFile f(brokenSidebar);
                                     if (f.open(QIODevice::WriteOnly | QIODevice::Text))
                                         f.write("import QtQuick\nItem {\n    broken syntax here !!!\n}\n");
                                 }
+                                approveTestChrome("Sidebar", brokenSidebar);
                                 Ravel::ChromeResolver::instance()->reload();
                                 QCoreApplication::processEvents();
                                 auto* toast = root->findChild<QQuickItem*>(QStringLiteral("chromeToastBanner"));
@@ -3858,6 +3886,7 @@ void test_hover_overlay_and_qml_policy()
                                             "}\n");
                                     }
                                 }
+                                approveTestChrome("ChromeHost", customHostPath);
                                 Ravel::ChromeResolver::instance()->reload();
                                 QCoreApplication::processEvents();
                                 QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
@@ -3873,6 +3902,7 @@ void test_hover_overlay_and_qml_policy()
 
                                 // Reload back to built-in ChromeHost.qml and verify pointers stay identical
                                 QFile::remove(customHostPath);
+                                Ravel::ChromeResolver::instance()->setAllowCustomQml(false);
                                 Ravel::ChromeResolver::instance()->reload();
                                 QCoreApplication::processEvents();
                                 QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
@@ -10332,11 +10362,11 @@ void test_hover_overlay_and_qml_policy()
                         QCoreApplication::processEvents();
                         (void)autoWin->grabWindow();
 
-                        // Initially default Space trust is "off", so Logins and Allowed websites rows are cleanly collapsed!
+                        // Login isolation remains available independently of automation.
                         check(defaultCard->property("currentTrust").toString() == QStringLiteral("off")
-                                && !loginsRow->isVisible()
+                                && loginsRow->isVisible()
                                 && !domainsRow->isVisible(),
-                            "RAV-42 UX: default Space starts at trust='off' with Logins and Allowed websites rows collapsed");
+                            "RAV-42 UX: default Space starts at trust='off' with Logins available and Allowed websites collapsed");
 
                         // Click "Read-only" segment inside SettingsSegmented via real QMouseEvent!
                         std::function<QQuickItem*(QQuickItem*)> findReadOnlySeg = [&](QQuickItem* node) -> QQuickItem* {
@@ -10516,12 +10546,16 @@ void test_hover_overlay_and_qml_policy()
                                 && autoIcon.isEmpty(),
                             "RAV-42/RAV-127 UX: toggling Dedicated Automation Space OFF hides it and ON creates/restores read-only + allowAuth=false card with empty Space icon");
 
-                        // Turning master automation OFF collapses Per-Space list cleanly
+                        // Automation off still allows login isolation.
                         cfg->setAutomationEnabled(false);
                         QCoreApplication::processEvents();
                         auto* perSpaceList = findVisualItem(autoRoot, QStringLiteral("settingsAutomationPerSpaceList"));
-                        check(perSpaceList && !perSpaceList->isVisible(),
-                            "RAV-42 UX: turning master automation OFF collapses Per-Space Controls cleanly");
+                        // Toggling the dedicated Space replaces the delegates.
+                        auto* currentLogins = findVisualItem(autoRoot, QStringLiteral("settingsRow_space_logins_default"));
+                        auto* currentSites = findVisualItem(autoRoot, QStringLiteral("settingsRow_space_domains_default"));
+                        check(perSpaceList && perSpaceList->isVisible() && currentLogins && currentLogins->isVisible()
+                                && currentSites && !currentSites->isVisible(),
+                            "RAV-42 UX: turning automation off preserves Logins but hides Allowed websites");
                     }
 
                     autoWin->close();
@@ -10640,6 +10674,7 @@ void test_hover_overlay_and_qml_policy()
                         }
                     }
                     actionsMgr->setActionsDirForTesting(actionsTmp.path(), false);
+                    actionsMgr->setActionEnabled(QStringLiteral("pres-notes"), true);
                     actionsMgr->setSearchPathsForTesting({});
                     QString const prevMotionMode = cfg->motionMode();
                     cfg->setMotionMode(QStringLiteral("off"));
@@ -10664,6 +10699,8 @@ void test_hover_overlay_and_qml_policy()
 
                     if (activeView) {
                         activeView->setUsesWaylandSubsurfaceForTesting(true);
+                        activeView->setConnectionStateForTesting(QStringLiteral("https://ravelbrowser.com/guide"), true, false);
+                        dismissToasts(root);
                         check(!activeView->overlayCovered(),
                             "RAV-10: overlayCovered starts false before context menu opens");
 
@@ -11054,6 +11091,7 @@ void test_hover_overlay_and_qml_policy()
                             QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
                         }
 
+                        dismissToasts(root);
                         // Dismiss context menu via Escape -> overlayCovered clears back to false
                         QMetaObject::invokeMethod(root, "handleEscapeAction");
                         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
@@ -11165,7 +11203,7 @@ void test_hover_overlay_and_qml_policy()
                             QVariant peekInternalRes;
                             QMetaObject::invokeMethod(root, "openUrlFromPeekInMainWindow",
                                 Q_RETURN_ARG(QVariant, peekInternalRes),
-                                Q_ARG(QVariant, QStringLiteral("ravel://settings")));
+                                Q_ARG(QVariant, QStringLiteral("ravel://settings")), Q_ARG(QVariant, tabMgr->activeWorkspaceId()));
                             check(peekInternalRes.toInt() == -1 && tabMgr->rowCount() == countBeforePeekUnsafe,
                                 "RAV-10 MUST-FIX 3: PeekWindow rejects ravel://settings in openUrlFromPeekInMainWindow");
 
@@ -11410,6 +11448,7 @@ void test_hover_overlay_and_qml_policy()
                                 { QStringLiteral("height"), 36.0 },
                             };
 
+                            dismissToasts(root);
                             // 1) Inline auto-open (takeFocus=false): must NOT steal activeFocus from RavelWebViewItem, still sets overlayCovered, auto-dismisses on typing
                             QMetaObject::invokeMethod(
                                 autofillPopup,
@@ -11499,6 +11538,7 @@ void test_hover_overlay_and_qml_policy()
                             QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
                             check(autofillPopup->property("visible").toBool() && activeView->hasActiveFocus(),
                                 "RAV-9 (#bug-01a27583): inline OTP AutofillPopup keeps RavelWebViewItem focused");
+                            check(wait_until([&] { return autofillPopup->property("ready").toBool(); }), "autofill dwell completes");
                             QVariant actRes;
                             QMetaObject::invokeMethod(
                                 autofillPopup,
@@ -11528,8 +11568,11 @@ void test_hover_overlay_and_qml_policy()
                                 QStringLiteral("999888"),
                                 /*totpOnly=*/false,
                                 QStringLiteral("otp"));
+                            auto const payload = loginFillJs.section(QStringLiteral("const p = "), 1).section(';', 0, 0);
+                            auto const fields = QJsonDocument::fromJson(payload.toUtf8()).object();
                             check(loginFillJs.contains(QStringLiteral("location.origin !== p.origin"))
-                                    && loginFillJs.contains(QStringLiteral("\"origin\":\"https://github.com\""))
+                                    && fields.value("origin").toString() == QStringLiteral("https://github.com")
+                                    && fields.value("totp").isString() && fields.value("totp").toString().isEmpty()
                                     && !loginFillJs.contains(QStringLiteral("999888")),
                                 "RAV-9 M1/M3: buildSafeFillScript enforces atomic location.origin check and never embeds totp when totpOnly=false");
                         }
@@ -12712,6 +12755,7 @@ void test_hover_overlay_and_qml_policy()
                         webView->setUsesWaylandSubsurfaceForTesting(true);
                         QCoreApplication::processEvents();
 
+                        dismissToasts(root);
                         // 1. FindBar open/query/no-matches/overlayCovered/close
                         QMetaObject::invokeMethod(root, "openFindBar");
                         QCoreApplication::processEvents();
@@ -12742,6 +12786,14 @@ void test_hover_overlay_and_qml_policy()
                         QCoreApplication::processEvents();
                         check(!findBar->property("open").toBool() && webView->findQuery().isEmpty(),
                             "RAV-35: switching tabs closes FindBar and clears findQuery/highlights on the OLD tab");
+                        QMetaObject::invokeMethod(root, "openFindBar");
+                        QCoreApplication::processEvents();
+                        auto* input = findBar->findChild<QQuickItem*>(QStringLiteral("findBarInput"));
+                        check(input && input->property("text").toString().isEmpty() && findBar->property("query").toString().isEmpty()
+                                && input->property("maximumLength").toInt() == 512
+                                && tabMgr->activeWebView() && tabMgr->activeWebView()->findQuery().isEmpty(),
+                            "RAV-521 reopening Find on another tab starts without a query");
+                        QMetaObject::invokeMethod(root, "closeFindBar");
                         tabMgr->closeTab(secondFindTab);
                         tabMgr->activateTab(essTab);
                         QCoreApplication::processEvents();
@@ -13926,7 +13978,7 @@ void test_hover_overlay_and_qml_policy()
                         };
                         curWebView->setUsesWaylandSubsurfaceForTesting(false);
                         curWebView->setPresentationModeForTesting(QStringLiteral("qt-dmabuf"));
-                        bool const steadyFalse = settlesTo(false);
+                        bool const coveredInQt = settlesTo(true) && curWebView->presentationMode() == "qt-dmabuf";
 
                         curWebView->setUsesWaylandSubsurfaceForTesting(true);
                         curWebView->setPresentationModeForTesting(QStringLiteral("wayland-dmabuf"));
@@ -13936,13 +13988,13 @@ void test_hover_overlay_and_qml_policy()
                         // Drain the old Loader item before looking up the replacement by name.
                         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
                         QMetaObject::invokeMethod(curChromeHost, "openOrganizer");
-                        overlayOk = steadyFalse && covered && clear && settlesTo(true);
+                        overlayOk = coveredInQt && covered && clear && settlesTo(true);
                         curWebView->setUsesWaylandSubsurfaceForTesting(false);
                         curWebView->setPresentationModeForTesting(QStringLiteral("qt-dmabuf"));
                         QCoreApplication::processEvents();
                     }
                     check(overlayOk,
-                        "RAV-492: only the Wayland subsurface yields while the board is open");
+                        "RAV-492: the board covers the page until it closes in both presentation modes");
 
                     // Right-side organizer geometry check
                     ravelCfg->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"off\"\n[chrome]\nmode = \"sidebar\"\n[sidebar]\nside = \"right\"\n"));
@@ -15558,10 +15610,14 @@ void test_shell_handoff_and_peek_geometry_store()
             error.clear();
             return Ravel::ShellHandoff::parseRequestLine(line, parsed, &error);
         };
+        QRegion desktop;
+        for (auto* screen : QGuiApplication::screens())
+            desktop += screen->geometry();
         check(parse(R"({"action":"pip_status"})") && parse(R"({"action":"pip_exit"})")
                 && parse(R"({"action":"pip_enter"})") && !parsed.pip.externallyDocked && !parsed.pip.noFocus
                 && parse(R"({"action":"pip_toggle","rect":{"x":-32768,"y":32768,"w":7680,"h":4320}})")
-                && parsed.pip.externallyDocked && parsed.pip.noFocus && parsed.pip.rect == QRect(-32768, 32768, 7680, 4320)
+                && parsed.pip.externallyDocked && parsed.pip.noFocus && parsed.pip.rect.isValid()
+                && QRegion(parsed.pip.rect).subtracted(desktop).isEmpty()
                 && parse(R"({"action":"pip_enter","external_dock":true,"no_focus":false})")
                 && parsed.pip.externallyDocked && !parsed.pip.noFocus && !parsed.pip.rect.isValid(),
             "RAV-470: all PiP actions, defaults, implied docking and explicit no_focus false");
@@ -15702,11 +15758,11 @@ void test_shell_handoff_and_peek_geometry_store()
         server.setPipRequestHandler([&](QString const& action, Ravel::PipOptions const& options) {
             ++calls;
             check(QThread::currentThread() == server.thread() && action == QStringLiteral("pip_enter")
-                    && options.externallyDocked && options.noFocus && options.rect == QRect(-400, 0, 400, 240),
+                    && options.externallyDocked && options.noFocus && options.rect == QRect(20, 10, 400, 240),
                 "RAV-470: validated PiP request runs synchronously on the shell thread");
             return expected;
         });
-        auto const answer = exchange(R"({"action":"pip_enter","rect":{"x":-400,"y":0,"w":400,"h":240}})");
+        auto const answer = exchange(R"({"action":"pip_enter","rect":{"x":20,"y":10,"w":400,"h":240}})");
         auto const invalid = QJsonDocument::fromJson(exchange(R"({"action":"pip_toggle","rect":{}})")).object();
         check(answer == QJsonDocument(expected).toJson(QJsonDocument::Compact) + '\n'
                 && invalid.value(QStringLiteral("ok")) == QJsonValue(false)
@@ -16282,6 +16338,10 @@ void test_presentation_gpu_cache_hardening()
 
 int main()
 {
+    QTemporaryDir trustHome;
+    if (!trustHome.isValid())
+        return 2;
+    qputenv("XDG_STATE_HOME", QFile::encodeName(trustHome.path()));
     test_modifier_selection();
     test_opaque_drm_formats();
     test_presentation_gpu_cache();
