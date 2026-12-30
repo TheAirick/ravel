@@ -647,7 +647,7 @@ pub fn host_matches_automation_allowlist(host: &str, allowed_domains: &[String])
 /// to strip and warn on unknown future sections/fields while keeping strict deserialization
 /// (`from_toml_str` / `load_from_path`, used by `raveld --check-config`) fail-closed.
 const KNOWN_SECTION_FIELDS: &[(&str, &[&str])] = &[
-    ("chrome", &["mode", "sidebar_position"]),
+    ("chrome", &["mode", "sidebar_position", "allow_custom_qml"]),
     ("zero_chrome", &["command_bar"]),
     (
         "sidebar",
@@ -1425,6 +1425,8 @@ impl RavelConfig {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ChromeConfig {
+    /// Allow locally reviewed QML overrides for browser controls.
+    pub allow_custom_qml: bool,
     pub mode: ChromeMode,
     pub sidebar_position: SidebarPosition,
 }
@@ -1884,7 +1886,7 @@ pub struct PaletteConfig {
 impl Default for PaletteConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             provider: PaletteProviderMode::Builtin,
             disable_builtin_when_external: true,
             shortcut: "Ctrl+K".to_owned(),
@@ -2635,7 +2637,8 @@ mod tests {
         assert!(cfg.lifecycle.exempt_pinned);
         assert!(cfg.lifecycle.exempt_audio);
         assert_eq!(cfg.lifecycle.memory_budget, "auto");
-        assert!(cfg.palette.enabled);
+        assert!(!cfg.chrome.allow_custom_qml);
+        assert!(!cfg.palette.enabled);
         assert_eq!(cfg.palette.provider, PaletteProviderMode::Builtin);
         assert!(cfg.palette.disable_builtin_when_external);
         assert_eq!(cfg.palette.shortcut, "Ctrl+K");
@@ -3470,6 +3473,21 @@ mod tests {
             RavelConfig::from_toml_str(toml_str)
                 .expect_err(&format!("must reject {label} strictly"));
         }
+    }
+
+    #[test]
+    fn custom_controls_and_desktop_search_require_explicit_opt_in() {
+        let input = "[chrome]\nallow_custom_qml = true\n[palette]\nenabled = true\n";
+        let cfg = RavelConfig::from_toml_str(input).expect("explicit settings");
+        assert!(cfg.chrome.allow_custom_qml && cfg.palette.enabled);
+        let (compat, warnings) =
+            RavelConfig::from_toml_str_compat(input).expect("runtime settings");
+        assert!(warnings.is_empty());
+        assert_eq!(compat, cfg);
+
+        let invalid = "[chrome]\nallow_custom_qml = \"true\"\n";
+        assert!(RavelConfig::from_toml_str(invalid).is_err());
+        assert!(RavelConfig::from_toml_str_compat(invalid).is_err());
     }
 
     #[test]

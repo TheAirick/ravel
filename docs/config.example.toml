@@ -4,6 +4,8 @@
 [chrome]
 mode = "sidebar"
 sidebar_position = "left"
+# Allow reviewed local files to change the browser controls.
+allow_custom_qml = false
 
 [zero_chrome]
 command_bar = true
@@ -64,7 +66,8 @@ exempt_audio = true
 notifications_doze = true
 
 [palette]
-enabled = true
+# Let desktop launchers search Ravel. The built-in search box works with this off.
+enabled = false
 provider = "builtin"
 disable_builtin_when_external = true
 shortcut = "Ctrl+K"

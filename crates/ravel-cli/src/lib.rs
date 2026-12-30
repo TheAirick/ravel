@@ -3826,6 +3826,10 @@ mod tests {
             })
         };
 
+        let err = list(&sock_path).expect_err("desktop search is off by default");
+        assert!(matches!(err, CliError::PaletteDisabled { .. }), "{err:?}");
+        fs::write(&cfg_path, "[palette]\nenabled = true\n").expect("enable desktop search");
+
         // No socket: Ravel isn't running (exit 3 in main).
         let err = list(&sock_path).expect_err("nothing listens");
         assert!(matches!(err, CliError::PaletteNotRunning { .. }), "{err:?}");
@@ -3864,6 +3868,11 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("tempdir");
         let sock_path = dir.path().join("palette.sock");
+        fs::write(
+            dir.path().join("config.toml"),
+            "[palette]\nenabled = true\n",
+        )
+        .expect("enable desktop search");
         let listener = crate::bind_mock_socket(&sock_path).expect("bind mock palette.sock");
         // Accepts and reads the request, then says nothing (a stuck browser).
         let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
@@ -3904,6 +3913,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let cfg_path = dir.path().join("config.toml");
         let sock_path = dir.path().join("palette.sock");
+        fs::write(&cfg_path, "[palette]\nenabled = true\n").expect("enable desktop search");
 
         let listener = crate::bind_mock_socket(&sock_path).expect("bind mock palette.sock");
         let server_thread = thread::spawn(move || {

@@ -404,6 +404,15 @@ int main(int argc, char** argv)
     QTemporaryDir dir;
     expect(dir.isValid(), QStringLiteral("temp dir"));
 
+    RavelConfig privacy(false);
+    expect(!privacy.allowCustomQml() && !privacy.paletteEnabled(),
+        QStringLiteral("custom controls and desktop search default to off"));
+    expect(privacy.loadFromTomlStrings(QStringLiteral("[chrome]\nallow_custom_qml = true\n[palette]\nenabled = true\n"))
+            && privacy.allowCustomQml() && privacy.paletteEnabled(),
+        QStringLiteral("custom controls and desktop search honor explicit opt-in"));
+    expect(!privacy.loadFromTomlStrings(QStringLiteral("[chrome]\nallow_custom_qml = \"true\"\n")),
+        QStringLiteral("custom controls reject a quoted boolean"));
+
     testKnownSectionsMatchRust();
     testFixturesMatchRust(dir);
     testFuzzCorpusMatchesRust(dir);
