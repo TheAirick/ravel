@@ -1692,6 +1692,14 @@ void desktopCases(Gate& g)
     m.reset();
     desk.goTo(QStringLiteral("2"));
     m.link(QStringLiteral("l1"));
+    // The next floating window can completely cover this one. Niri then
+    // stops presenting its frames even before the workspace changes.
+    int const first = m.id(QStringLiteral("l1"));
+    auto inSight = [&]() { return g.tabs->isMiniRavelInSight(first); };
+    bool const seen = first > 0 && Gate::waitUntil([&]() {
+        auto* w = m.windowOf(first);
+        return w && w->isExposed() && inSight();
+    }, 4000);
     m.link(QStringLiteral("l2"));
     Gate::pumpMs(600);
     auto const one = desk.find(QStringLiteral("Page l1"));
@@ -1702,19 +1710,16 @@ void desktopCases(Gate& g)
         QStringLiteral("new-links-open-where-the-person-is-and-float"),
         QStringLiteral("%1; %2; main window %3").arg(one.toString(), two.toString(), main.toString()));
 
-    int const first = m.id(QStringLiteral("l1"));
-    auto inSight = [&]() {
-        bool in = false;
-        QMetaObject::invokeMethod(g.tabs, "isMiniRavelInSight", Q_RETURN_ARG(bool, in), Q_ARG(int, first));
-        return in;
-    };
-    bool const seen = first > 0 && inSight();
     desk.goTo(QStringLiteral("1"));
     bool const away = Gate::waitUntil([&]() { return !inSight(); }, 22000);
     m.link(QStringLiteral("l1")); // the same address from here
-    Gate::pumpMs(600);
+    bool const returned = Gate::waitUntil([&]() {
+        auto* w = m.windowOf(first);
+        return w && w->isExposed() && w->isActive() && inSight();
+    }, 4000);
     auto const came = desk.find(QStringLiteral("Page l1"));
-    g.check(seen && away && inSight() && came.workspace == QStringLiteral("1") && came.floating && g.server.loads(QStringLiteral("l1")) == 1
+    g.check(seen && away && returned && came.focused && m.id(QStringLiteral("l1")) == first
+            && came.workspace == QStringLiteral("1") && came.floating && g.server.loads(QStringLiteral("l1")) == 1
             && desk.find(QStringLiteral("Page l2")).workspace == QStringLiteral("2"),
         QStringLiteral("the-same-link-brings-that-one-and-only-that-one"),
         QStringLiteral("seen=%1 away=%2 %3").arg(seen).arg(away).arg(came.toString()));
