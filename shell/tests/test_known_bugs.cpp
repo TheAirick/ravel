@@ -578,10 +578,12 @@ int run_fuzz(int sessions, int steps, int firstSeed)
         m.setAutoSaveEnabled(false);
         m.createTab(QStringLiteral("https://start.example/"), true);
         for (int i = 0; i < steps; ++i) {
+            auto const previousSize = st.log.size();
             random_op(st, m);
             if (traceMode) {
                 auto const* a = m.tabById(m.activeTabId());
-                std::cout << "  " << i << ": " << st.log.last().toStdString() << "   [active=" << m.activeTabId()
+                auto const operation = st.log.size() > previousSize ? st.log.last().toStdString() : "skipped";
+                std::cout << "  " << i << ": " << operation << "   [active=" << m.activeTabId()
                           << (a ? (" ws=" + a->workspaceId.toStdString() + (a->isEssential ? " ess" : "")) : std::string(" none"))
                           << " current=" << m.activeWorkspaceId().toStdString() << "]\n";
             }

@@ -2346,6 +2346,8 @@ void MediaController::trackPlayEdges(qint64 now)
             st.endedAtMs = -1;
             st.pausedBySpaceSwitch = false;
             if (!st.lastSeenPlaying) {
+                // A later unload or in-page pause is not the old sidebar pause.
+                st.pausedHereSpaceId.clear();
                 st.leftPaused = false;
                 st.leftWhilePlaying = false;
                 st.pipClosedUnderOnScreenTabId = -1;

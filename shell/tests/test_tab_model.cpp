@@ -8829,6 +8829,11 @@ void test_media_controller_rav62_spaces()
         bool const pausedFromPlayerStays = f.shows(vid);
         check(heldThroughHold && goneAfterHold && pausedFromPlayerStays,
             "RAV-62: Don't keep drops media the moment it pauses, except what you paused from the player");
+        f.media.togglePlayPauseItem(vid);
+        bool const resumed = f.media.isTabPlaying(vid);
+        f.pauseInPage(vid, QStringLiteral("Kept"));
+        f.afterHold();
+        check(resumed && !f.shows(vid), "RAV-517: resuming clears the sidebar pause before a later in-page pause");
     }
 
     // 9. Per-item dismiss, and reappearing on play.
