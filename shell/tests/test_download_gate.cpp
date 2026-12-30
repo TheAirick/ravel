@@ -9,6 +9,7 @@
 
 #include "model/DownloadGate.h"
 #include "model/DownloadGuard.h"
+#include "model/DownloadsManager.h"
 #include "model/SitePrefsStore.h"
 #include "model/UrlDisplayParts.h"
 
@@ -1093,6 +1094,18 @@ int main(int argc, char** argv)
     test_failing_downloads_are_limited();
     test_block_while_the_first_is_running();
     test_one_file_by_itself();
+    check(Ravel::DownloadsManager::sanitizeFilename(QStringLiteral(". .dotcheck")) == QStringLiteral("dotcheck"),
+        "a dot after spaces cannot hide a download");
+    {
+        QTemporaryDir directory;
+        QString const name = QStringLiteral("%3").repeated(125) + QStringLiteral(".txt");
+        QFile first(Ravel::DownloadsManager::resolveUniqueDestinationPath(directory.path(), name));
+        check(directory.isValid() && first.open(QIODevice::WriteOnly | QIODevice::NewOnly), "seed a percent-name collision");
+        QString const second = QFileInfo(Ravel::DownloadsManager::resolveUniqueDestinationPath(directory.path(), name)).fileName();
+        check(second.startsWith(QStringLiteral("%3%3")) && second.endsWith(QStringLiteral(" (1).txt"))
+                && QFile::encodeName(second).size() <= 255,
+            "collision names preserve literal placeholders within the byte limit");
+    }
     test_guard_flood_allow_and_remember();
     test_guard_block_drip_and_site_controls();
     test_guard_blob_notice_and_idn();

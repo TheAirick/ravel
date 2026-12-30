@@ -279,7 +279,7 @@ bool UploadPolicy::isKeyOrCredentialFileName(QString const& fileName)
         QStringLiteral("env"),
         QStringLiteral("env.local"),
     };
-    if (kBlockedNames.contains(lower))
+    if (kBlockedNames.contains(lower) || lower.startsWith(QStringLiteral("env.")))
         return true;
 
     if (lower.startsWith(QStringLiteral("service-account")) && lower.endsWith(QStringLiteral(".json")))
