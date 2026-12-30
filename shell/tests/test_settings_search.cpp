@@ -598,6 +598,7 @@ void test_space_logins_search()
         const bySignedIn = search("signed in", ctx).flat.map(e => e.id);
         const byShare = search("share saved logins", ctx).flat.map(e => e.id);
         const entry = expandTemplates(ctx).find(e => e.id === "space_logins_automation");
+        const webEntry = expandTemplates(ctx).find(e => e.id === "space_public_web_automation");
         const domEntry = search("allowed websites", ctx).flat.find(e => e.id === "space_domains_default");
         return {
             foundLogins: byLogins.includes("space_logins_default") && byLogins.includes("space_logins_automation"),
@@ -612,6 +613,8 @@ void test_space_logins_search()
             valShared: valueText(entry, { spaceEffectiveLoginsMode: () => "shared" }),
             hintAutoOff: hiddenHint(entry, { automationEnabled: false }),
             hintTrustOff: hiddenHint(entry, { automationEnabled: true, spaceAutomationTrust: () => "off" }),
+            webAutoOff: hiddenHint(webEntry, { automationEnabled: false }),
+            webTrustOff: hiddenHint(webEntry, { automationEnabled: true, spaceAutomationTrust: () => "off" }),
             hintDomainsOff: hiddenHint(domEntry, {
                 automationEnabled: true,
                 spaceAutomationTrust: () => "read-only",
@@ -633,8 +636,11 @@ void test_space_logins_search()
         && res.property(QStringLiteral("valOwn")).toString() == QStringLiteral("Its own, kept")
         && res.property(QStringLiteral("foundSignOut")).toBool()
         && res.property(QStringLiteral("valShared")).toString() == QStringLiteral("Share saved logins")
-        && res.property(QStringLiteral("hintAutoOff")).toString() == QStringLiteral("Shown when Allow local scripts & assistants is on")
-        && res.property(QStringLiteral("hintTrustOff")).toString() == QStringLiteral("Shown when Space access is on")
+        // Logins stays visible even when automation or Space access is off. Public web access does not.
+        && res.property(QStringLiteral("hintAutoOff")).toString().isEmpty()
+        && res.property(QStringLiteral("hintTrustOff")).toString().isEmpty()
+        && res.property(QStringLiteral("webAutoOff")).toString() == QStringLiteral("Shown when Allow local scripts & assistants is on")
+        && res.property(QStringLiteral("webTrustOff")).toString() == QStringLiteral("Shown when Space access is on")
         && res.property(QStringLiteral("hintDomainsOff")).toString() == QStringLiteral("Shown when Logins is Share saved logins");
     check(ok, "space-logins-search", res.toVariant().toString());
 }

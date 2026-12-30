@@ -265,28 +265,28 @@ void testHandMadeBoostIsNoticed()
         }
     }
 
-    // The folder is moved away, or was a link (as dotfile managers make) and is unlinked. The folder
-    // itself isn't deleted, so only the one above it changes.
-    for (bool const link : { false, true }) {
+    // Only the parent changes. Moving the folder back restores the boost, but
+    // linking to the same files must never load them through a symlink.
+    {
         QTemporaryDir tmp;
         useHome(tmp.path(), false);
         QString const folder = BoostsManager::defaultBoostsDir();
         QString const elsewhere = tmp.filePath(QStringLiteral("dotfiles"));
-        QDir().mkpath(QFileInfo(folder).absolutePath());
-        QDir().mkpath(link ? elsewhere : folder);
-        if (link)
-            QFile::link(elsewhere, folder);
+        QDir().mkpath(folder);
         write(folder + QStringLiteral("/example.com.css"), "body { color: red }");
         boosts->setBoostsDirForTesting(folder, /*watchDir=*/true);
-        bool const foundFirst = found();
-        bool const gone = link ? QFile::remove(folder) : QDir().rename(folder, folder + QStringLiteral(".off"));
-        waitFor([&] { return !found(); }, 5000);
-        expect(foundFirst && gone && !found(),
-            link ? QStringLiteral("unlinking a linked boosts folder turns its boosts off without a restart")
-                 : QStringLiteral("renaming the boosts folder away turns its boosts off without a restart"));
-        bool const back = link ? QFile::link(elsewhere, folder) : QDir().rename(folder + QStringLiteral(".off"), folder);
+        expect(found() && QDir().rename(folder, elsewhere), QStringLiteral("moved the active boosts folder away"));
+        waitFor([&] { return boosts->discoveredDomains().isEmpty(); }, 5000);
+        expect(boosts->discoveredDomains().isEmpty(), QStringLiteral("moving the boosts folder away turns its boosts off"));
+
+        int const revision = boosts->scriptRevision();
+        expect(QFile::link(elsewhere, folder), QStringLiteral("linked the boosts folder to the moved files"));
+        waitFor([&] { return boosts->scriptRevision() != revision; }, 5000);
+        expect(boosts->scriptRevision() != revision && boosts->discoveredDomains().isEmpty(),
+            QStringLiteral("reloading a linked boosts folder keeps its boosts off"));
+        expect(QFile::remove(folder) && QDir().rename(elsewhere, folder), QStringLiteral("replaced the link with the original folder"));
         waitFor(found, 5000);
-        expect(back && found(), link ? QStringLiteral("linking it again turns them back on") : QStringLiteral("naming it back turns them on again"));
+        expect(found(), QStringLiteral("restoring the real folder turns boosts on again without a restart"));
     }
     boosts->setBoostsDirForTesting(QString(), /*watchDir=*/false);
 }
@@ -320,6 +320,11 @@ void testReadOnlyConfigIsRespected()
         expect(a.readOnly && a.state == QStringLiteral("session-only"),
             QStringLiteral("%1: treated as read-only (%2: %3)").arg(what, a.state, a.message));
     };
+    // A linked parent is rejected during the initial read, before checking whether the target is writable.
+    auto expectBlocked = [](Attempt const& a, QString const& what) {
+        expect(a.state == QStringLiteral("blocked") && !a.message.isEmpty(),
+            QStringLiteral("%1: saving blocked (%2: %3)").arg(what, a.state, a.message));
+    };
 
     // Home Manager: config.toml is a link to a read-only file in a read-only folder (the Nix store).
     {
@@ -348,7 +353,7 @@ void testReadOnlyConfigIsRespected()
         ::chmod(QFile::encodeName(store).constData(), 0555);
         QFile::link(store, tmp.filePath(QStringLiteral(".config/ravel")));
         useHome(tmp.path(), false);
-        expectSessionOnly(tryToSave(), QStringLiteral("~/.config/ravel linked to a read-only folder"));
+        expectBlocked(tryToSave(), QStringLiteral("~/.config/ravel linked to a read-only folder"));
         expect(QFileInfo(tmp.filePath(QStringLiteral(".config/ravel"))).isSymLink() && QDir(store).isEmpty(),
             QStringLiteral("the linked folder is unchanged"));
         ::chmod(QFile::encodeName(store).constData(), 0755);
@@ -360,7 +365,7 @@ void testReadOnlyConfigIsRespected()
         QDir().mkpath(tmp.filePath(QStringLiteral(".config")));
         QFile::link(tmp.filePath(QStringLiteral("gone/ravel")), tmp.filePath(QStringLiteral(".config/ravel")));
         useHome(tmp.path(), false);
-        expectSessionOnly(tryToSave(), QStringLiteral("~/.config/ravel linked to a folder that is gone"));
+        expectBlocked(tryToSave(), QStringLiteral("~/.config/ravel linked to a folder that is gone"));
         expect(QFileInfo(tmp.filePath(QStringLiteral(".config/ravel"))).isSymLink() && !QFileInfo::exists(tmp.filePath(QStringLiteral("gone"))),
             QStringLiteral("the broken link is unchanged and nothing is made at its target"));
     }

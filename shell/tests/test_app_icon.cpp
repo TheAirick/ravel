@@ -470,15 +470,14 @@ void testHardeningProbesB1S1S2()
             QStringLiteral("P7: traversal createdDirs entry rejected and victim-dir untouched"));
     }
 
-    // S1: Linux ENOTDIR/ELOOP on user-owned stow symlinks for icons & hicolor succeeds cleanly;
-    // /nix/store symlink is refused with "Your icon folder is managed elsewhere".
+    // S1: Each top-level icon link must stay under its own parent, even for user-owned targets.
     {
         QTemporaryDir tmp;
         expect(tmp.isValid(), QStringLiteral("S1: temp dir valid"));
         QString const dataHome = tmp.filePath(QStringLiteral("data"));
         QString const stateHome = tmp.filePath(QStringLiteral("state"));
-        QString const stowIcons = tmp.filePath(QStringLiteral("stow/icons"));
-        QString const stowHicolor = tmp.filePath(QStringLiteral("stow/hicolor-real"));
+        QString const stowIcons = tmp.filePath(QStringLiteral("data/stow/icons"));
+        QString const stowHicolor = QDir(stowIcons).filePath(QStringLiteral("hicolor-real"));
         QDir().mkpath(dataHome);
         QDir().mkpath(stowIcons);
         QDir().mkpath(stowHicolor);
@@ -506,6 +505,15 @@ void testHardeningProbesB1S1S2()
         expect(reverted.status == QStringLiteral("default")
                 && !QFileInfo::exists(QDir(stowHicolor).filePath(QStringLiteral("64x64/apps/ravel.png"))),
             QStringLiteral("S1: carbon revert cleans up through user-owned stow symlinks"));
+
+        QString const outside = tmp.filePath(QStringLiteral("data-other"));
+        QString const iconsLink = QDir(dataHome).filePath(QStringLiteral("icons"));
+        expect(QDir().mkdir(outside) && QFile::remove(iconsLink) && QFile::link(outside, iconsLink),
+            QStringLiteral("S1: linked icons to a user-owned sibling of the data folder"));
+        req.variant = QStringLiteral("indigo");
+        auto const escaped = Ravel::AppIconOverride::reconcile(req);
+        expect(escaped.status == QStringLiteral("error") && QDir(outside).isEmpty(),
+            QStringLiteral("S1: refused an icon folder outside the data folder without writing there"));
 
         // Verify /nix/store symlink refusal if /nix/store exists on this machine
         if (QFileInfo::exists(QStringLiteral("/nix/store"))) {
