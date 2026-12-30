@@ -326,7 +326,7 @@ if [ "$OWN_VM" = 1 ]; then
 fi
 
 # ---- 5. build -----------------------------------------------------------------------------------
-local GCROOTS="$HOME/.cache/ravel/gc-roots" attr out rc start RAVEL_NEW="" ENGINE_NEW="" ON_BUILDER=0
+local GCROOTS="$HOME/.cache/ravel/gc-roots" attr out rc start RAVEL_NEW="" ENGINE_NEW="" TESTS_NEW="" ON_BUILDER=0
 mkdir -p "$GCROOTS"
 : > "$RUN/build.tsv"
 for attr in ladybird-engine ravel ravel-tests; do
@@ -335,7 +335,7 @@ for attr in ladybird-engine ravel ravel-tests; do
     log "build .#$attr on the run's own VM"
     out=$(vm_build "$attr" "$RUN/build-$attr.log")
     rc=$?
-    if [ "$rc" = 0 ] && [ -n "$out" ] && [ "$attr" != ravel-tests ] && ! vm_copy_back "$out"; then
+    if [ "$rc" = 0 ] && [ -n "$out" ] && ! vm_copy_back "$out"; then
       echo "the run's own VM built .#$attr, but this PC could not copy it back (see $RUN/vm-copy.log), and the patch tests and the smoke need it here" \
         > "$RUN/infra.txt"
     fi
@@ -360,13 +360,14 @@ for attr in ladybird-engine ravel ravel-tests; do
   if [ -e "$out" ]; then
     nix-store --add-root "$GCROOTS/ladybird-nightly-$DATE-$attr" --indirect --realise "$out" >/dev/null 2>&1 \
       || note "Could not GC-root $out locally."
-  elif [ "$attr" != ravel-tests ]; then # those only ever run in the cloud
+  else
     log ".#$attr was built, but this PC doesn't have it (see $RUN/build-$attr.log)"
     ON_BUILDER=1
   fi
   case "$attr" in
     ladybird-engine) ENGINE_NEW=$out ;;
     ravel) RAVEL_NEW=$out ;;
+    ravel-tests) TESTS_NEW=$out ;;
   esac
 done
 lbn_prune_roots "$GCROOTS" 7
@@ -379,10 +380,10 @@ if [ -s "$RUN/queue-check.tsv" ]; then
   log "running the patch regression tests"
   local qrc
   if [ "$ON_BUILDER" = 1 ]; then
-    on_builder "patch tests" patches "$RAVEL_NEW" "$ENGINE_NEW" || { finish; return $?; }
+    on_builder "patch tests" patches "$RAVEL_NEW" "$ENGINE_NEW" "$TESTS_NEW" || { finish; return $?; }
     qrc=$(cat "$RUN/patches.rc")
   else
-    LBN_TEST_ROOT=$WT RAVEL_OUT=$RAVEL_NEW LADYBIRD_OUT=$ENGINE_NEW lbn_resolve_queue "$RUN/patches" \
+    LBN_TEST_ROOT=$WT RAVEL_OUT=$RAVEL_NEW RAVEL_TESTS_OUT=$TESTS_NEW LADYBIRD_OUT=$ENGINE_NEW lbn_resolve_queue "$RUN/patches" \
       "$RUN/queue-check.tsv" "$RUN/queue.tsv" "$RUN/patch-tests" 9>&-
     qrc=$?
   fi

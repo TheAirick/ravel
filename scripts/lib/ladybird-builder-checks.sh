@@ -3,7 +3,7 @@
 # check of the nightly on a Ravel that was built there and that the PC running the nightly couldn't
 # copy back (RAV-393). The checks are the nightly's own, unchanged.
 #
-#   bash ladybird-builder-checks.sh patches RAVEL ENGINE      lbn_resolve_queue on DIR/patches
+#   bash ladybird-builder-checks.sh patches RAVEL ENGINE TESTS   lbn_resolve_queue on DIR/patches
 #   bash ladybird-builder-checks.sh smoke NAME RAVEL [ARG...]  scripts/ladybird-smoke.sh ARG...
 #
 # DIR, the directory above this checkout's scripts/, is a throwaway one: src/ is the bump's checkout,
@@ -32,7 +32,7 @@ main() {
       [ -x "$1/bin/ravel-shell" ] && [ -d "$2" ] || return 72
       # shellcheck source=scripts/lib/ladybird-nightly.sh
       . "$dir/tools/scripts/lib/ladybird-nightly.sh" || return 70
-      LBN_TEST_ROOT="$dir/src" RAVEL_OUT=$1 LADYBIRD_OUT=$2 \
+      LBN_TEST_ROOT="$dir/src" RAVEL_OUT=$1 LADYBIRD_OUT=$2 RAVEL_TESTS_OUT=${3:-} \
         lbn_resolve_queue "$dir/patches" "$dir/queue-check.tsv" "$dir/out/queue.tsv" "$dir/out/patch-tests"
       echo $? > "$dir/out/patches.rc"
       ;;

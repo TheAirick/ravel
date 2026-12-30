@@ -101,7 +101,7 @@ cat > "$T/bin/cloud-build" <<'EOF'
 out=out real=out
 [ -n "${FAKE_REFUSED:-}" ] && { out=refused real=builder-out; }
 mkdir -p "$FAKE/$real/$2/bin"
-[ "$2" = ravel ] && { printf '#!/bin/sh\n' > "$FAKE/$real/$2/bin/ravel-shell"; chmod +x "$FAKE/$real/$2/bin/ravel-shell"; }
+[[ "$2" = ravel || "$2" = ravel-tests ]] && { printf '#!/bin/sh\n' > "$FAKE/$real/$2/bin/ravel-shell"; chmod +x "$FAKE/$real/$2/bin/ravel-shell"; }
 echo "$FAKE/$out/$2"
 exit "${FAKE_REFUSED:-0}"
 EOF
@@ -386,7 +386,10 @@ cp "$T/bin/smoke" "$R/scripts/ladybird-smoke.sh" # sent to the builder from the 
 mkdir -p "$R/tests/ladybird-regressions/fake"
 cat > "$R/tests/ladybird-regressions/fake/run.sh" <<EOF
 #!/usr/bin/env bash
-echo "ravel=\$RAVEL_OUT home=\$HOME" >> $T/patch-tests.log; [ -x "\$RAVEL_OUT/bin/ravel-shell" ] && [ -d "\$LADYBIRD_OUT" ] || exit 77; [ -e $T/bug-gone ]
+echo "ravel=\$RAVEL_OUT home=\$HOME" >> $T/patch-tests.log
+[[ "\$RAVEL_TESTS_OUT" = */ravel-tests && -x "\$RAVEL_TESTS_OUT/bin/ravel-shell" ]] || exit 77
+[ -x "\$RAVEL_OUT/bin/ravel-shell" ] && [ -d "\$LADYBIRD_OUT" ] || exit 77
+[ -e $T/bug-gone ]
 EOF
 chmod +x "$R/tests/ladybird-regressions/fake/run.sh"
 cat > "$R/pins/ladybird-patches/0001-fake.patch" <<EOF

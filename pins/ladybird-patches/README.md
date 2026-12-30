@@ -46,7 +46,8 @@ diff --git a/Libraries/LibWeb/... b/Libraries/LibWeb/...
 
 - `Test:` runs from the root of the bump's checkout with `bash -c`, offscreen
   (`QT_QPA_PLATFORM=offscreen`) in a throwaway `HOME` and XDG tree, with only `PATH`,
-  `$LADYBIRD_OUT` (the built `.#ladybird-engine`) and `$RAVEL_OUT` (the built `.#ravel`) passed in.
+  `$LADYBIRD_OUT` (the built `.#ladybird-engine`), `$RAVEL_OUT` (the built `.#ravel`) and
+  `$RAVEL_TESTS_OUT` (the built `.#ravel-tests`, for checks that need test fixtures) passed in.
   Exit 0 means the bug is not there.
 - **`Test:` must not build or test in the cloud** (no `scripts/cloud-build.sh`, `scripts/cloud-test.sh` or
   ssh to a builder). It runs on this PC, or on the builder when this PC can't have the build. The nightly holds the

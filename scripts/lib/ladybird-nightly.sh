@@ -101,7 +101,7 @@ lbn_run_patch_test() {
   (cd "${LBN_TEST_ROOT:-.}" && env -i PATH="$PATH" HOME="$sb/home" XDG_CONFIG_HOME="$sb/config" \
     XDG_DATA_HOME="$sb/data" XDG_STATE_HOME="$sb/state" XDG_CACHE_HOME="$sb/cache" \
     XDG_RUNTIME_DIR="$sb/run" TMPDIR="$sb/tmp" QT_QPA_PLATFORM=offscreen RAVEL_NO_SESSION=1 \
-    RAVEL_OUT="${RAVEL_OUT:-}" LADYBIRD_OUT="${LADYBIRD_OUT:-}" \
+    RAVEL_OUT="${RAVEL_OUT:-}" RAVEL_TESTS_OUT="${RAVEL_TESTS_OUT:-}" LADYBIRD_OUT="${LADYBIRD_OUT:-}" \
     timeout "${LBN_PATCH_TEST_TIMEOUT:-900}" "$cmd") >> "$log" 2>&1
   rc=$?
   rm -rf "$sb"
