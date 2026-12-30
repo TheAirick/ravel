@@ -129,8 +129,8 @@ NIXPKGS_REV=$(sed -n 's|.*nixpkgs.url = "github:NixOS/nixpkgs/\([0-9a-f]*\)".*|\
   echo "NIXPKGS_REV=$NIXPKGS_REV"; echo "STARTED=$(date -u +%Y-%m-%dT%H:%MZ)"; } > "$OUT/run.env"
 cloud_vm_register "ravel-launchers $RUN_ID"
 cloud_vm_start || { echo "launchers: the cloud builder could not start" >&2; return 69; }
-BOPTS=(-i "$CLOUD_KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -o ServerAliveInterval=30)
-BSSH() { cloud_nolock ssh -a "${BOPTS[@]}" "$CLOUD_HOST" "$@"; }
+BOPTS=(-i "$CLOUD_KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o ConnectTimeout=10 -o ServerAliveInterval=30)
+BSSH() { cloud_nolock ssh -a "${BOPTS[@]}" "${CLOUD_SSH_HOSTKEY_OPTS[@]}" "$CLOUD_HOST" "$@"; }
 wait_for_builder() {
   for _ in $(seq 1 30); do BSSH true 2>/dev/null && return 0; sleep 5; done
   echo "launchers: could not verify and connect to the cloud builder" >&2

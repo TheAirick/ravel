@@ -129,7 +129,7 @@ cleanup() {
     echo "matrix: leftovers check: nothing labelled ravel-matrix=1 remains" >&2
   fi
   if [ -n "${BUILDER:-}" ]; then
-    cloud_nolock ssh "${BSSH_OPTS[@]}" "$BUILDER" "rm -f ravel-matrix/roots/$RUN_ID-*" 2>/dev/null
+    cloud_nolock ssh "${BSSH_OPTS[@]}" "${CLOUD_SSH_HOSTKEY_OPTS[@]}" "$BUILDER" "rm -f ravel-matrix/roots/$RUN_ID-*" 2>/dev/null
   fi
   rm -rf "$MATRIX_TMP"
   cloud_vm_release
@@ -174,8 +174,8 @@ cloud_vm_configured || { echo "matrix: no cloud builder configured (scripts/lib/
 cloud_vm_register "ravel-matrix $RUN_ID"
 cloud_vm_start || { echo "matrix: the cloud builder $CLOUD_VM could not start" >&2; return 69; }
 BUILDER=$CLOUD_HOST
-BSSH_OPTS=(-i "$CLOUD_KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -o ServerAliveInterval=30)
-BSSH=(cloud_nolock ssh "${BSSH_OPTS[@]}" "$BUILDER")
+BSSH_OPTS=(-i "$CLOUD_KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o ConnectTimeout=10 -o ServerAliveInterval=30)
+BSSH=(cloud_nolock ssh "${BSSH_OPTS[@]}" "${CLOUD_SSH_HOSTKEY_OPTS[@]}" "$BUILDER")
 for _ in $(seq 1 30); do "${BSSH[@]}" true 2>/dev/null && break; sleep 5; done
 if "${BSSH[@]}" "nix path-info $RAVEL $RAVEL_PORTABLE $TESTS" > /dev/null 2>&1; then
   echo "matrix: $SHA$DIRTY is already built on $CLOUD_VM; nothing to build" >&2
@@ -194,7 +194,7 @@ fi
 # cloud-build.sh stops the builder if it was the last user; we are registered, but re-resolve anyway.
 cloud_vm_start || return 69
 BUILDER=$CLOUD_HOST
-BSSH=(cloud_nolock ssh "${BSSH_OPTS[@]}" "$BUILDER")
+BSSH=(cloud_nolock ssh "${BSSH_OPTS[@]}" "${CLOUD_SSH_HOSTKEY_OPTS[@]}" "$BUILDER")
 "${BSSH[@]}" "mkdir -p ravel-matrix/roots && for p in $RAVEL $RAVEL_PORTABLE $TESTS $GL_DRIVERS; do nix-store --add-root ravel-matrix/roots/$RUN_ID-\$(basename \$p) --indirect -r \$p >/dev/null || exit 1; done" \
   || { echo "matrix: could not GC-root the build on $CLOUD_VM" >&2; return 70; }
 # The tests build names its fixture sources only in UTF-16 strings (QStringLiteral), so they are not in
@@ -408,7 +408,7 @@ run_row() {
 
   say "copying the Ravel closure from the builder"
   s=$SECONDS
-  { cloud_nolock ssh -a "${BSSH_OPTS[@]}" "$BUILDER" \
+  { cloud_nolock ssh -a "${BSSH_OPTS[@]}" "${CLOUD_SSH_HOSTKEY_OPTS[@]}" "$BUILDER" \
       "set -o pipefail; nix-store -qR $RAVEL_ROW $TESTS $GL_DRIVERS $FIXTURES | sed 's|^/||' | tar -C / -cf - -T -" |
       "${VS[@]}" 'sudo bash ravel-matrix/receive-closure.sh'; } > "$rdir/ship.log" 2>&1
   rc=$?

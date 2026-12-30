@@ -72,7 +72,7 @@ esac
 . "$ROOT/scripts/lib/cloud-vm.sh"
 cloud_vm_config
 cloud_vm_configured || { echo "cloud-soak: no cloud VM configured (see scripts/lib/cloud-vm.sh)" >&2; return 69; }
-SSH_OPTS=(-a -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 -o ServerAliveInterval=30)
+SSH_OPTS=(-a -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o ConnectTimeout=15 -o ServerAliveInterval=30)
 [ -f "$CLOUD_KEY" ] && SSH_OPTS+=(-i "$CLOUD_KEY")
 KEEPER=""
 WORKTREE=""
@@ -91,7 +91,7 @@ start_keeper() {
   ( kp=""
     trap '[ -n "$kp" ] && kill "$kp" 2>/dev/null; exit 0' TERM INT HUP
     while true; do
-      ssh -N "${SSH_OPTS[@]}" "$HOST" >/dev/null 2>&1 9>&- </dev/null &
+      ssh -N "${SSH_OPTS[@]}" "${CLOUD_SSH_HOSTKEY_OPTS[@]}" "$HOST" >/dev/null 2>&1 9>&- </dev/null &
       kp=$!
       wait "$kp"
       sleep 1
@@ -134,7 +134,7 @@ OUT=${OUT:-$ROOT/docs/investigations/rav-48-cloud-soak/$LABEL}
 # ---- the VM -----------------------------------------------------------------------------------------
 cloud_vm_start || { echo "cloud-soak: VM $CLOUD_VM could not start" >&2; return 69; }
 HOST=$CLOUD_HOST
-SSH=(cloud_nolock ssh "${SSH_OPTS[@]}" "$HOST")
+SSH=(cloud_nolock ssh "${SSH_OPTS[@]}" "${CLOUD_SSH_HOSTKEY_OPTS[@]}" "$HOST")
 
 # The builder is a Spot VM with a maximum run duration (4 h at the time of RAV-48): Compute Engine
 # stops it that long after it started, whoever is using it. A soak that would outlast that is cut
@@ -240,7 +240,7 @@ vm_came_back() {
     cloud_vm_start || return 1 ;;
   esac
   HOST=$CLOUD_HOST
-  SSH=(cloud_nolock ssh "${SSH_OPTS[@]}" "$HOST")
+  SSH=(cloud_nolock ssh "${SSH_OPTS[@]}" "${CLOUD_SSH_HOSTKEY_OPTS[@]}" "$HOST")
   for _ in $(seq 1 30); do "${SSH[@]}" true 2>/dev/null && { start_keeper; return 0; }; sleep 5; done
   return 1
 }

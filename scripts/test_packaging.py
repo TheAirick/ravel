@@ -178,6 +178,74 @@ class Packaging(unittest.TestCase):
             receive("launchers", dest, nested)
         self.assertFalse((self.d / "rows").exists())
 
+    def test_cloud_host_key(self):
+        pins = self.d / ".ssh/google_compute_known_hosts"
+        pins.parent.mkdir()
+        public = self.shell("ssh-keygen -q -t ed25519 -N '' -f host; cat host.pub")
+        pins.write_text(f"compute.1234 {public}compute.* {public}")
+        script = (ROOT / "scripts/cloud-test.sh").read_text()
+        # Exercise cloud_vm_start and the real SSH options without opening a socket.
+        command = r"""
+set -o pipefail
+source "$SRC/scripts/lib/cloud-vm.sh"
+GCLOUD=fake_gcloud CLOUD_PROJECT=p CLOUD_ZONE=z CLOUD_VM=vm CLOUD_USER=test
+fake_gcloud() {
+    case "${!#}" in
+        --quiet) return 0 ;;
+        '--format=value(status)') echo RUNNING ;;
+        '--format=value(id)') echo "$ID"; return "$ID_RC" ;;
+        *natIP*) echo 192.0.2.1 ;;
+        *) exit 1 ;;
+    esac
+}
+cloud_vm_register() { :; }
+cloud_vm_lock() { :; }
+CLOUD_SSH_HOSTKEY_OPTS=(-o HostKeyAlias=stale)
+NO_LOCK=0 KEY="" ROOT="$SRC"
+""" + section(script, "SSH_OPTS=(", "ok=0\n") + r"""
+echo "${#CLOUD_SSH_HOSTKEY_OPTS[@]}"
+printf '%s\n' "${SSH[@]}"
+"""
+
+        def options(instance, rc=0, host="", key=""):
+            self.env.update(ID=instance, ID_RC=str(rc), HOST=host, HOST_KEY=key)
+            count, *args = self.shell(command).splitlines()
+            self.assertIn("StrictHostKeyChecking=yes", args)
+            self.assertIn("UpdateHostKeys=no", args)
+            self.assertEqual(args[-1], host or "test@192.0.2.1")
+            result = [a for a in args if a.startswith(("HostKeyAlias=", "UserKnownHostsFile="))]
+            if not host:
+                self.assertEqual(int(count), 2 * len(result))
+            return result
+
+        original = pins.read_bytes()
+        self.assertEqual(options("1234"), ["HostKeyAlias=compute.1234", f"UserKnownHostsFile={pins}"])
+        for invalid in ("123", "1234x", "1234\n567", ""):
+            with self.subTest(instance=invalid):
+                self.assertEqual(options(invalid), [])
+        self.assertEqual(options("1234", rc=1), [])
+        self.assertEqual(options("1234", host="user@custom", key="custom/key"),
+                         ["UserKnownHostsFile=custom/known_hosts"])
+        self.assertEqual(pins.read_bytes(), original)
+        self.assertFalse((pins.parent / "known_hosts").exists())
+        pins.write_text(f"compute.1234 {public}")
+        self.shell('ssh-keygen -q -H -f "$HOME/.ssh/google_compute_known_hosts"')
+        self.assertEqual(options("1234"), ["HostKeyAlias=compute.1234", f"UserKnownHostsFile={pins}"])
+        pins.unlink()
+        self.assertEqual(options("1234"), [])
+        self.assertFalse(pins.exists())
+
+    def test_shared_builder_clients(self):
+        for name in ("build-release-assets", "cloud-test", "cloud-fast", "arch-early-check",
+                     "ladybird-nightly", "lib/ladybird-nightly", "launchers/run", "matrix/run",
+                     "matrix/bake-images", "bench/build-figures", "bench/tab-showcase/run",
+                     "soak/cloud-soak", "chaos/run"):
+            with self.subTest(script=name):
+                source = (ROOT / f"scripts/{name}.sh").read_text()
+                self.assertIn('"${CLOUD_SSH_HOSTKEY_OPTS[@]}"', source)
+                self.assertIn("StrictHostKeyChecking=yes", source)
+                self.assertNotRegex(source, r"StrictHostKeyChecking=(?!yes)")
+
     def test_launcher_ssh(self):
         script = (ROOT / "scripts/launchers/run.sh").read_text()
         self.assertNotRegex(script, r"ssh-agent|ssh-add|SSH_AUTH_SOCK|ssh -A")

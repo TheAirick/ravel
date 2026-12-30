@@ -100,16 +100,17 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
-SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -o ServerAliveInterval=30)
+SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o ConnectTimeout=10 -o ServerAliveInterval=30)
 [ -f "$KEY" ] && SSH_OPTS+=(-i "$KEY")
 # A throwaway host's key goes next to its SSH key, not into ~/.ssh/known_hosts.
-[ -n "$HOST_KEY" ] && SSH_OPTS+=(-o UserKnownHostsFile="$(dirname "$HOST_KEY")/known_hosts")
+[ -n "$HOST" ] && [ -n "$HOST_KEY" ] && SSH_OPTS+=(-o UserKnownHostsFile="$(dirname "$HOST_KEY")/known_hosts")
 
 if [ -z "$HOST" ]; then
   cloud_vm_configured || { echo "chaos: no cloud VM configured (set RUNIC_CLOUD_* or use --host)" >&2; exit 69; }
   cloud_vm_register "ravel-chaos $ROOT"
   cloud_vm_start || { echo "chaos: VM $CLOUD_VM could not start" >&2; exit 69; }
   HOST=$CLOUD_HOST
+  SSH_OPTS+=("${CLOUD_SSH_HOSTKEY_OPTS[@]}")
 fi
 SSH=(cloud_nolock ssh "${SSH_OPTS[@]}" "$HOST")
 ok=0

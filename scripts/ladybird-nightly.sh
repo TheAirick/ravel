@@ -901,10 +901,12 @@ seed_shared_builder() {
     [ -n "${RAVEL_NIGHTLY_SIGNING_KEY:-}" ] || { echo "missing RAVEL_NIGHTLY_SIGNING_KEY"; exit 1; }
     [[ $engine =~ ^/nix/store/[a-z0-9]{32}-[A-Za-z0-9._+-]+$ ]] || exit 1
     nix store sign --recursive --key-file "$RAVEL_NIGHTLY_SIGNING_KEY" "$engine" || exit 1
-    NIX_SSHOPTS="-o StrictHostKeyChecking=yes -i $CLOUD_KEY" nix copy --substitute-on-destination \
+    local builder_opts=(-i "$CLOUD_KEY" -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o BatchMode=yes
+      "${CLOUD_SSH_HOSTKEY_OPTS[@]}")
+    NIX_SSHOPTS="${builder_opts[*]}" nix copy --substitute-on-destination \
       --to "ssh-ng://$CLOUD_HOST?ssh-key=$CLOUD_KEY" "$engine" 9>&- || exit 1
-    ssh -i "$CLOUD_KEY" -o StrictHostKeyChecking=yes -o BatchMode=yes "$CLOUD_HOST" \
-      "mkdir -p ravel-gc-roots && nix-store --add-root ravel-gc-roots/ladybird-nightly-$DATE-engine --indirect -r $engine >/dev/null" 9>&-
+    cloud_nolock ssh "${builder_opts[@]}" "$CLOUD_HOST" \
+      "mkdir -p ravel-gc-roots && nix-store --add-root ravel-gc-roots/ladybird-nightly-$DATE-engine --indirect -r $engine >/dev/null"
   ) >>"$RUN/seed-builder.log" 2>&1; then
     log "copied the new engine to the shared builder and rooted it there"
   else

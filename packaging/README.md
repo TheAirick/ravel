@@ -194,7 +194,13 @@ Use a reviewed checkout and an empty output folder. Provision the builder with
 trusted Arch, Ubuntu image signing and Fedora release keyrings for `gpgv`.
 The defaults are `/usr/share/pacman/keyrings/archlinux.gpg`,
 `/usr/share/keyrings/ubuntu-archive-keyring.gpg` and `/usr/share/keyrings/fedora.gpg`.
-Pin the builder’s SSH host key before connecting. For nightly cache seeding set
+On Debian 12, the archive keyring in `ubuntu-keyring` includes the Ubuntu CD Image
+signing key. Check the Fedora signing fingerprint again when the release changes.
+
+Pin the builder’s SSH host key before connecting. When the shared builder has an
+existing `compute.<instance-id>` pin in `~/.ssh/google_compute_known_hosts`, Ravel
+uses it across IP changes. Otherwise SSH requires a trusted key for the address.
+For nightly cache seeding set
 `RAVEL_NIGHTLY_SIGNING_KEY` to a dedicated Nix signing key whose public key
 the shared builder already trusts.
 

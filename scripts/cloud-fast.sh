@@ -55,8 +55,8 @@ for name in sorted(set(sys.stdin.buffer.read().split(b"\0")) - {b""}):
   cloud_vm_register "ravel-cloud-fast $key"
   cloud_vm_lock
   cloud_vm_start || exit 69
-  local -a remote=(ssh -o BatchMode=yes -o StrictHostKeyChecking=yes
-    -o ConnectTimeout=10 -o ConnectionAttempts=15 -o ServerAliveInterval=15 -i "$CLOUD_KEY" "$CLOUD_HOST")
+  local -a remote=(ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no
+    -o ConnectTimeout=10 -o ConnectionAttempts=15 -o ServerAliveInterval=15 -i "$CLOUD_KEY" "${CLOUD_SSH_HOSTKEY_OPTS[@]}" "$CLOUD_HOST")
   local run="ravel-fast/.run-${scratch##*/}" rc=0
   # Unique transport directory. Serialize sync, pruning and build on the VM too,
   # even if an earlier SSH client disappeared without its job exiting.

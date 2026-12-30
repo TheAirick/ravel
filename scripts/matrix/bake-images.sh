@@ -106,7 +106,7 @@ if [[ " ${WANT[*]} " == *" nixos "* ]]; then
   local want
   want=$(cd "$HERE/images" && nix eval --raw .#nixos-gce.outPath 2>/dev/null) || want=""
   if [ -n "$want" ] && cloud_nolock ssh -i "$CLOUD_KEY" -o IdentitiesOnly=yes -o BatchMode=yes \
-      -o StrictHostKeyChecking=yes -o ConnectTimeout=10 "$CLOUD_HOST" "nix path-info $want" >/dev/null 2>&1; then
+      -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o ConnectTimeout=10 "${CLOUD_SSH_HOSTKEY_OPTS[@]}" "$CLOUD_HOST" "nix path-info $want" >/dev/null 2>&1; then
     NIXOS_OUT=$want
     echo "bake: the NixOS image is already built on $CLOUD_VM" >&2
   else
@@ -156,7 +156,7 @@ for img in "${WANT[@]}"; do
       features=VIRTIO_SCSI_MULTIQUEUE ;;
     nixos)
       echo "bake: copying the NixOS image from the builder" >&2
-      cloud_nolock ssh -a -i "$CLOUD_KEY" -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o BatchMode=yes "$CLOUD_HOST" \
+      cloud_nolock ssh -a -i "$CLOUD_KEY" -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o IdentitiesOnly=yes -o BatchMode=yes "${CLOUD_SSH_HOSTKEY_OPTS[@]}" "$CLOUD_HOST" \
         "cat $NIXOS_OUT/*.raw" | "${VS[@]}" "sudo dd of=$dev bs=4M conv=fsync status=none && sudo sgdisk -e $dev >/dev/null && sudo sync" \
         || { echo "bake: NixOS image copy failed" >&2; return 70; }
       features=UEFI_COMPATIBLE,VIRTIO_SCSI_MULTIQUEUE,GVNIC ;;

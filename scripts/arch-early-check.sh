@@ -88,16 +88,17 @@ main() {
 
   # ---- the machine -------------------------------------------------------------------------------------
   local KEY=${HOST_KEY:-$CLOUD_KEY}
-  local SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10
+  local SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o ConnectTimeout=10
     -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
   [ -f "$KEY" ] && SSH_OPTS+=(-i "$KEY")
-  [ -n "$HOST_KEY" ] && SSH_OPTS+=(-o UserKnownHostsFile="$(dirname "$HOST_KEY")/known_hosts")
+  [ -n "$HOST" ] && [ -n "$HOST_KEY" ] && SSH_OPTS+=(-o UserKnownHostsFile="$(dirname "$HOST_KEY")/known_hosts")
   if [ -z "$HOST" ]; then
     cloud_vm_configured || { result 12 "no cloud machine is configured (scripts/lib/cloud-vm.sh)"; return 12; }
     cloud_vm_register "ravel-arch-early-check $LABEL"
     cloud_vm_lock
     cloud_vm_start || { result 12 "the cloud machine $CLOUD_VM could not start"; return 12; }
     HOST=$CLOUD_HOST
+    SSH_OPTS+=("${CLOUD_SSH_HOSTKEY_OPTS[@]}")
   elif [ "$NO_LOCK" = 0 ]; then
     cloud_vm_lock
   elif [ "$(readlink -f "$HOST_KEY")" = "$(readlink -f "$CLOUD_KEY")" ]; then

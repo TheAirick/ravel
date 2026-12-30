@@ -150,9 +150,9 @@ PY
   COMMIT_EPOCH=$(git -C "$SRC_CLONE" show -s --format=%ct HEAD)
   python3 "$ROOT/scripts/changelog.py" --root "$SRC_CLONE" --check-release >/dev/null 2>&1 || BUILD_LABEL="$REL_VER+dev"
 
-  local SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -o ServerAliveInterval=30)
+  local SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o ConnectTimeout=10 -o ServerAliveInterval=30)
   [ -f "$KEY" ] && SSH_OPTS+=(-i "$KEY")
-  [ -n "$HOST_KEY" ] && SSH_OPTS+=(-o UserKnownHostsFile="$(dirname "$HOST_KEY")/known_hosts")
+  [ -n "$HOST" ] && [ -n "$HOST_KEY" ] && SSH_OPTS+=(-o UserKnownHostsFile="$(dirname "$HOST_KEY")/known_hosts")
 
   if [ -z "$HOST" ]; then
     cloud_vm_configured || { echo "build-release-assets: no cloud VM configured (see scripts/lib/cloud-vm.sh)" >&2; return 69; }
@@ -160,6 +160,7 @@ PY
     cloud_vm_lock
     cloud_vm_start || { echo "build-release-assets: VM $CLOUD_VM could not start" >&2; return 69; }
     HOST=$CLOUD_HOST
+    SSH_OPTS+=("${CLOUD_SSH_HOSTKEY_OPTS[@]}")
   elif [ "$NO_LOCK" = 0 ]; then
     cloud_vm_lock
   elif [ "$(readlink -f "$HOST_KEY")" = "$(readlink -f "$CLOUD_KEY")" ]; then

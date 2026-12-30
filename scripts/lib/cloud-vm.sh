@@ -311,7 +311,23 @@ cloud_vm_wait_settled() {
   return 0
 }
 
-# cloud_vm_start: start the VM (retrying with backoff) and set CLOUD_HOST=user@ip.
+# The NAT address can change on every start. Use only a pre-existing pin for
+# this instance. Otherwise leave strict SSH checking the address as usual.
+cloud_vm_ssh_hostkey_opts() {
+  local id pins="${HOME:-}/.ssh/google_compute_known_hosts"
+  CLOUD_SSH_HOSTKEY_OPTS=()
+  [ -n "${HOME:-}" ] && [ -f "$pins" ] || return 0
+  id=$(cloud_nolock "$GCLOUD" compute instances describe "$CLOUD_VM" --project="$CLOUD_PROJECT" --zone="$CLOUD_ZONE" \
+    --format='value(id)' 2>/dev/null) || return 0
+  [[ $id =~ ^[0-9]+$ ]] || return 0
+  if ssh-keygen -F "compute.$id" -f "$pins" 2>/dev/null |
+      awk -v host="compute.$id" '($1 == host || $1 ~ /^\|1\|/) && NF >= 3 { found=1 } END { exit !found }'; then
+    # shellcheck disable=SC2034 # used by the shared builder's SSH clients
+    CLOUD_SSH_HOSTKEY_OPTS=(-o "HostKeyAlias=compute.$id" -o "UserKnownHostsFile=$pins")
+  fi
+}
+
+# cloud_vm_start: start the VM and set CLOUD_HOST=user@ip and CLOUD_SSH_HOSTKEY_OPTS.
 cloud_vm_start() {
   local delay=30 attempt ip
   for attempt in 0 1 2 3 4 5; do
@@ -322,6 +338,7 @@ cloud_vm_start() {
       if [ -n "$ip" ]; then
         # shellcheck disable=SC2034 # used by scripts/cloud-test.sh
         CLOUD_HOST="$CLOUD_USER@$ip"
+        cloud_vm_ssh_hostkey_opts
         return 0
       fi
     fi

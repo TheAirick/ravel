@@ -135,7 +135,8 @@ if [ -f "$CACHE/harness.txt" ] && [ "$(cat "$CACHE/harness.txt")" != "$want" ] &
 fi
 [ -f "$CACHE/harness.txt" ] || echo "$want" > "$CACHE/harness.txt"
 
-SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 -o ServerAliveInterval=30)
+CLOUD_SSH_HOSTKEY_OPTS=()
+SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o ConnectTimeout=15 -o ServerAliveInterval=30)
 if [ -n "$HOST_ARG" ]; then
   # Another machine: no shared VM to start or lock. cloud_nolock just runs its command.
   cloud_nolock() { "$@"; }
@@ -307,7 +308,7 @@ stop_keeper() {
 # One open SSH session keeps the builder's systemd user manager (which runs the showcase unit and
 # owns Ravel's tab scopes) alive; see scripts/soak/cloud-soak.sh.
 connect() {
-  SSH=(cloud_nolock ssh "${SSH_OPTS[@]}" "$HOST")
+  SSH=(cloud_nolock ssh "${SSH_OPTS[@]}" "${CLOUD_SSH_HOSTKEY_OPTS[@]}" "$HOST")
   local ok=0
   for _ in $(seq 1 30); do
     if "${SSH[@]}" true 2>/dev/null; then ok=1; break; fi
@@ -318,7 +319,7 @@ connect() {
   ( kp=""
     trap '[ -n "$kp" ] && kill "$kp" 2>/dev/null; exit 0' TERM INT HUP
     while true; do
-      ssh -N "${SSH_OPTS[@]}" "$HOST" >/dev/null 2>&1 9>&- </dev/null &
+      ssh -N "${SSH_OPTS[@]}" "${CLOUD_SSH_HOSTKEY_OPTS[@]}" "$HOST" >/dev/null 2>&1 9>&- </dev/null &
       kp=$!
       wait "$kp"
       sleep 1

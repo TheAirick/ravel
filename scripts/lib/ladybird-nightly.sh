@@ -175,8 +175,8 @@ lbn_builder_open() {
   [ "${RAVEL_CLOUD_LOCK_HELD:-}" = 1 ] && (cloud_vm_lock) \
     || { echo "the builder's lock is not held" >&2; return 1; }
   cloud_vm_start || { echo "the builder did not start" >&2; return 1; }
-  LBN_BUILDER_SSH=(cloud_nolock ssh -i "$CLOUD_KEY" -o BatchMode=yes -o StrictHostKeyChecking=yes
-    -o ConnectTimeout=10 -o ServerAliveInterval=30 "$CLOUD_HOST")
+  LBN_BUILDER_SSH=(cloud_nolock ssh -i "$CLOUD_KEY" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no
+    -o ConnectTimeout=10 -o ServerAliveInterval=30 "${CLOUD_SSH_HOSTKEY_OPTS[@]}" "$CLOUD_HOST")
   for _ in $(seq 1 30); do
     "${LBN_BUILDER_SSH[@]}" true 2>/dev/null && { ok=1; break; }
     sleep 5
