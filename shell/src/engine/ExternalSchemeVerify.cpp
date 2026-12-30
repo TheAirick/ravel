@@ -294,6 +294,7 @@ QByteArray signinPageHtml()
         "<a id=\"link-302\" href=\"/oauth-302\">OAuth 302</a>"
         "<button id=\"btn-js\" type=\"button\">JS Redirect</button>"
         "<a id=\"link-blank-302\" target=\"_blank\" href=\"/oauth-302\">Blank OAuth 302</a>"
+        "<a id=\"link-mail\" href=\"mailto:fixture@example.test?subject=Private\">Mail</a>"
         "<a id=\"link-shellbad\" href=\"shellbad://x?code=SECRET_SHELL_471\">Shell Bad</a>"
         "<a id=\"link-missingbad\" href=\"missingbad://x?code=SECRET_MISSING_471\">Missing Bad</a>"
         "<a id=\"link-loopbad\" href=\"loopbad://x?code=SECRET_LOOP_471\">Loop Bad</a>"
@@ -458,6 +459,7 @@ void runExternalSchemeVerify(
     auto writeMimeApps = [&](QString const& unityDesktopId) {
         return writeFile(mimeAppsPath,
             QStringLiteral("[Default Applications]\n"
+                           "x-scheme-handler/mailto=unityhub.desktop;\n"
                            "x-scheme-handler/unityhub=%1;\n"
                            "x-scheme-handler/failapp=fail-app.desktop;\n"
                            "x-scheme-handler/shellbad=shell-bad.desktop;\n"
@@ -531,6 +533,29 @@ void runExternalSchemeVerify(
 
     clearLaunchOutput(unityOut);
     clearLaunchOutput(altOut);
+    auto mailPrompt = [&] {
+        return clickElementById(window, mainView, QStringLiteral("link-mail"))
+            && EngineHarness::pumpUntil([&] { return mainBar() && mainSite(); }, 5000)
+            && mainSite()->property("text").toString() == expectedOrigin;
+    };
+    handler->resetLaunchAttemptCountForTesting();
+    bool const firstMail = mailPrompt();
+    sendEscape(window);
+    bool const mailCancelled = EngineHarness::pumpUntil([&] { return !mainBar() && !mainView->externalAppPromptPending(); }, 4000)
+        && !QFileInfo::exists(unityOut) && handler->launchAttemptCountForTesting() == 0;
+    bool const secondMail = mailPrompt();
+    if (auto* bar = mainBar())
+        QMetaObject::invokeMethod(bar, "allowClicked");
+    int mailArgc = 0;
+    QString mailArg;
+    bool const mailLaunched = waitForLaunchOutput(unityOut, mailArgc, mailArg);
+    bool const mailOk = firstMail && mailCancelled && secondMail && mailLaunched && mailArgc == 1
+        && mailArg == QStringLiteral("mailto:fixture@example.test?subject=Private")
+        && handler->launchAttemptCountForTesting() == 1;
+    recordStep(QStringLiteral("mailto.cancel-and-approve"), mailOk);
+    if (mailOk)
+        std::cout << "RAV-514-mailto-passed\n";
+    clearLaunchOutput(unityOut);
     bool const clickedDirect = clickElementById(window, mainView, QStringLiteral("link-direct"));
     bool const directPromptShown = clickedDirect && EngineHarness::pumpUntil([&]() { return mainBar() != nullptr; }, 8000);
     QString const directSiteText = mainSite() ? mainSite()->property("text").toString() : QString();
