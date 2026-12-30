@@ -505,20 +505,20 @@ Item {
         sidebarList.moveSpaceRequested(String(kind), String(id), String(wsId), anchorItem || sidebarList, options || ({}))
     }
 
-    function clearMenuTargets() {
-        closeContextMenus()
+    function clearMenuTargets(keepToday) {
+        closeContextMenus(keepToday)
         tabContextMenu.targetUrl = ""
         groupContextMenu.targetTitle = ""
     }
 
-    function closeContextMenus() {
+    function closeContextMenus(keepToday) {
         if (tabContextMenu.visible)
             tabContextMenu.close()
         if (splitContextMenu.visible)
             splitContextMenu.close()
         if (groupContextMenu.visible)
             groupContextMenu.close()
-        if (todayMenu.visible)
+        if (todayMenu.visible && !keepToday)
             todayMenu.close()
     }
 
@@ -1860,6 +1860,7 @@ Item {
         if (!sidebarList.tabManager)
             return
         todayMenu.menuItems = buildTodayMenuItems()
+        todayMenu.sourceSpaceId = sidebarList.tabManager.activeWorkspaceId
         todayMenu.openAt(anchorItem, localX, localY)
     }
 
@@ -1932,7 +1933,11 @@ Item {
     Connections {
         target: sidebarList.tabManager
         function onPrivateSessionReset() { sidebarList.clearMenuTargets() }
-        function onActiveWorkspaceChanged() { sidebarList.clearMenuTargets() }
+        function onActiveWorkspaceChanged() {
+            // A color refresh also signals activeWorkspaceChanged. Only the Today
+            // settings menu can stay up, and only in the Space that opened it.
+            sidebarList.clearMenuTargets(todayMenu.sourceSpaceId === sidebarList.tabManager.activeWorkspaceId)
+        }
         function onBrowsingDataCleared() { sidebarList.clearMenuTargets() }
         function onActiveTabChanged() {
             if (!sidebarList.organizerMode)
@@ -3216,6 +3221,7 @@ Item {
     PopoverCard {
         id: todayMenu
         objectName: "todayMenu"
+        property string sourceSpaceId: ""
 
         onMenuItemTriggered: function(actionId) {
             if (!sidebarList.tabManager)
