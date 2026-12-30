@@ -468,17 +468,23 @@ quint64 RavelWebViewItem::armAgentFilePicker(
     armed.files = approvedFiles;
     armed.expectedNavGen = expectedNavGen;
     armed.expectedHost = expectedHost.trimmed().toLower();
+    armed.origin = normalizedOriginKey(m_url);
+    armed.age.start();
     armed.onConsumed = std::move(onConsumed);
     armed.onDisarmed = std::move(onDisarmed);
     m_armedAgentFilePicker = std::move(armed);
-    m_armedAgentFilePickerTimer.start(std::clamp(timeoutMs, 100, 15000));
+    m_armedAgentFilePickerTimer.start(std::clamp(timeoutMs, 100, 500));
     return token;
 }
 
 void RavelWebViewItem::disarmAgentFilePicker(quint64 token, AgentFilePickerDisarmReason reason)
 {
-    if (!m_armedAgentFilePicker.has_value())
+    if (!m_armedAgentFilePicker.has_value()) {
+        // Invalidate delivery already queued by the engine, including on client disconnect.
+        if (!token || token + 1 == m_nextAgentFilePickerToken)
+            ++m_nextAgentFilePickerToken;
         return;
+    }
     if (token != 0 && m_armedAgentFilePicker->token != token)
         return;
     auto onDisarmed = std::move(m_armedAgentFilePicker->onDisarmed);

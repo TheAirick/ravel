@@ -121,6 +121,8 @@ private:
         QTimer* timer { nullptr };
     };
     struct CommandBudget {
+        QPointer<QObject> client;
+        bool hasClient { false };
         QElapsedTimer started;
         QDeadlineTimer respondBy; // answer before the client gives up
         QDeadlineTimer parkUntil; // last moment a parked command may still start
@@ -145,7 +147,7 @@ private:
     // the GUI thread (up to the deadline) and checks again. `then` never sees
     // address_check_pending: it gets the real decision, or a `timeout` error decision.
     void checkLiveTabPolicy(LiveTabCheck check, std::function<void(PolicyDecision const&)> then);
-    LiveTabCheck liveTabCheckFor(ResolvedTarget const& target, QString const& url, bool requireFullControl, quint64 opId, bool checkPaused = false);
+    LiveTabCheck liveTabCheckFor(ResolvedTarget const& target, QString const& url, bool requireFullControl, quint64 opId, bool checkPaused = true);
     void withCommandDeadline(QDeadlineTimer deadline, std::function<void()> const& body);
     void withWakeContext(bool woke, QDeadlineTimer deadline, std::function<void()> const& body);
     QDeadlineTimer currentCommandDeadline() const;
@@ -265,6 +267,7 @@ private:
     quint64 m_agentTabUseSeq { 0 };
     QVector<int> m_agentLiveOrder;
     QSet<int> m_busyTabs;
+    QList<qint64> m_openTimes;
     int m_agentIdleTimeoutMs { kDefaultAgentIdleMs };
     quint64 m_nextOpId { 1 };
     std::vector<std::unique_ptr<PendingOp>> m_pendingOps;

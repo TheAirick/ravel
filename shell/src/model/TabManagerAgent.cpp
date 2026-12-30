@@ -10,11 +10,11 @@ namespace Ravel {
 QString TabManager::sanitizeAgentName(QString const& raw)
 {
     QString cleaned;
-    cleaned.reserve(std::min<qsizetype>(raw.size(), 60));
+    cleaned.reserve(std::min<qsizetype>(raw.size(), 24));
     bool prevSpace = true;
     for (QChar ch : raw) {
         ushort const u = ch.unicode();
-        if (u < 0x20 || u == 0x7f)
+        if (u > 127 || (!ch.isLetterOrNumber() && !QStringLiteral(" ._+-").contains(ch)))
             continue;
         if (ch.isSpace()) {
             if (!prevSpace) {
@@ -25,10 +25,10 @@ QString TabManager::sanitizeAgentName(QString const& raw)
         }
         cleaned.append(ch);
         prevSpace = false;
-        if (cleaned.size() >= 60)
+        if (cleaned.size() >= 24)
             break;
     }
-    return cleaned.trimmed();
+    return cleaned.left(24).trimmed();
 }
 
 int TabManager::createAgentTab(QString const& workspaceId, QString const& url, bool leftForUser, QString const& leftByAgent)
@@ -218,8 +218,7 @@ void TabManager::setTabAgentActive(int tabId, bool active)
         notifyBeforeTabWake(tabId);
     }
     bool const prevActive = m_tabs[row].agentActive;
-    bool const prevPaused = m_tabs[row].agentPaused;
-    if (prevActive == active && (active || !prevPaused))
+    if (prevActive == active)
         return;
     m_tabs[row].agentActive = active;
     if (active && effectiveConfig() && effectiveConfig()->automationEnabled()
@@ -227,15 +226,9 @@ void TabManager::setTabAgentActive(int tabId, bool active)
         exitReaderMode(tabId, QStringLiteral("agent"));
     }
     QList<int> changedRoles { AgentActiveRole };
-    if (!active && m_tabs[row].agentPaused) {
-        m_tabs[row].agentPaused = false;
-        changedRoles.append(AgentPausedRole);
-    }
     emitRowDataChanged(row, changedRoles);
     if (prevActive != active)
         emit tabAgentActiveChanged(tabId, active);
-    if (prevPaused && !m_tabs[row].agentPaused)
-        emit tabAgentPausedChanged(tabId, false);
     if (m_activeTabId == tabId)
         emit activeTabStateChanged();
     emit structureChanged();

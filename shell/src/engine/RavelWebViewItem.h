@@ -605,6 +605,9 @@ public:
         int timeoutMs = kDefaultJsEvalTimeoutMs);
     void cancelPendingJsEvaluations();
     quint64 navigationGeneration() const { return m_navigationGeneration; }
+    void setAgentNetworkPolicy(std::function<bool(QString const&)> policy) { m_agentNetworkPolicy = std::move(policy); }
+    bool allowsAgentRequest(QString const& url) const { return m_agentNetworkPolicy && m_agentNetworkPolicy(url); }
+    QImage redactAgentFrames(QImage image) const;
     void enableConsoleCapture();
     void setConsoleCaptureAllowed(bool allowed);
     void setConsoleOriginValidator(std::function<bool(QString const& url)> validator);
@@ -1059,6 +1062,9 @@ private:
     quint64 m_reloadKillSerial = 0;
     quint64 m_crashRepresentSerial = 0;
     QTimer m_hangProbeTimer;
+    std::function<bool(QString const&)> m_agentNetworkPolicy;
+    QElapsedTimer m_consoleWindow;
+    int m_consoleCount { 0 };
     QElapsedTimer m_hangClock;
     quint64 m_nextHangPingId { 1 };
     int m_hangPingsOutstanding { 0 };
@@ -1172,6 +1178,8 @@ private:
         QVector<ApprovedUploadFile> files;
         quint64 expectedNavGen { 0 };
         QString expectedHost;
+        QString origin;
+        QElapsedTimer age;
         std::function<void(ArmedFilePickerResult const&)> onConsumed;
         std::function<void(AgentFilePickerDisarmReason)> onDisarmed;
     };

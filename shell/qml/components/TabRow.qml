@@ -126,9 +126,9 @@ Item {
     readonly property bool showStackChip: tabRow.isStack && tabRow.stackCount > 1 && !tabRow.rowHovered
     readonly property bool showAudio: !tabRow.isStack && (tabRow.isAudible || tabRow.isMuted)
     readonly property bool showLeftForYou: RavelConfig.automationEnabled && !tabRow.isStack && tabRow.leftForUser
-    readonly property string leftForYouLabel: tabRow.leftByAgent.length > 0
+    readonly property string leftForYouLabel: (tabRow.leftByAgent.length > 0
         ? qsTr("Left for you by %1").arg(tabRow.leftByAgent)
-        : qsTr("Left for you by your agent")
+        : qsTr("Left for you by your agent")) + " · " + RavelConfig.displayHostForUrl(tabRow.url)
     readonly property bool archiveSoon: !tabRow.isPinned && !tabRow.isActive && tabRow.archiveSoonFraction > 0.0
     readonly property int faviconX: depth > 0
         ? Math.round(pillLeftInset + Theme.rowPadL)

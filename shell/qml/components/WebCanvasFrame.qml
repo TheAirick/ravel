@@ -950,7 +950,6 @@ Item {
                                         || paneBody.pipReturnCoverOpacity > 0.005
                                         || tabWebView.crashed
                                         || tabWebView.unresponsive))
-                                && tabWebView.usesWaylandSubsurface
 
                             // While the page is in Mini Ravel, that window shows its menus and lists.
                             onContextMenuRequested: function(ctx) {
@@ -1449,7 +1448,14 @@ Item {
                                     Text {
                                         objectName: "agentStatusLabel_" + (paneBody.tabSlot ? paneBody.tabSlot.tabId : -1)
                                         anchors.verticalCenter: parent.verticalCenter
-                                        text: (paneBody.tabSlot && paneBody.tabSlot.agentPaused) ? qsTr("Assistant paused") : qsTr("Assistant active")
+                                        readonly property string space: paneBody.tabSlot ? paneBody.tabSlot.workspaceId : ""
+                                        text: (paneBody.tabSlot && paneBody.tabSlot.agentPaused ? qsTr("Assistant paused") : qsTr("Assistant active"))
+                                            + " · " + (canvasFrame.tabManager ? canvasFrame.tabManager.workspaceNameForId(space) : space)
+                                            + " · " + (RavelConfig.spaceAutomationTrust(space) === "full-control" ? qsTr("Full") : qsTr("Read-only"))
+                                            + "/" + RavelConfig.spaceEffectiveLoginsMode(space)
+                                            + " · " + RavelConfig.displayHostForUrl(paneBody.tabSlot ? paneBody.tabSlot.url : "")
+                                        elide: Text.ElideMiddle
+                                        width: Math.min(implicitWidth, paneBody.width * 0.5)
                                         color: Theme.textPrimary
                                         font.family: Theme.fontFamily
                                         font.pixelSize: Theme.fontSmall + 1

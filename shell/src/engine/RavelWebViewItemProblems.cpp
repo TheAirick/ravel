@@ -48,6 +48,7 @@ void RavelWebViewItem::handleWebContentCrashed(QString const& crashReasonName)
     m_autoAcceptAgentNavigationBeforeUnload = false;
     m_agentNavBeforeUnloadTimer.stop();
     disarmAgentFilePicker(0, AgentFilePickerDisarmReason::Crashed);
+    cancelPendingJsEvaluations();
     cancelPendingBeforeUnload(false);
     cancelPendingExternalAppPrompt(true);
     m_autofillFocusProbeTimer.stop();

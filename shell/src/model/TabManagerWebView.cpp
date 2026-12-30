@@ -231,6 +231,8 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
     });
 
     connectProp(&RavelWebViewItem::userInteracted, [this, tabId]() {
+        if (isTabAgentActive(tabId))
+            pauseAgentOnTab(tabId);
         if (auto const* tab = tabById(tabId); tab && tab->isDraftTab)
             promoteDraftTab(tabId);
     });

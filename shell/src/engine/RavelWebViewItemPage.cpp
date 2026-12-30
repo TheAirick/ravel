@@ -37,6 +37,7 @@
 #include <QFileDialog>
 #include <QMimeDatabase>
 #include <QMimeType>
+#include <QPainter>
 #include <QPointer>
 #include <QQuickWindow>
 #include <QTimer>
@@ -57,6 +58,7 @@ void clearAllPageViewCallbacks(RavelPageView& view)
 {
     view.discard_bridge().setOnReadyToDiscard({});
     view.on_ready_to_paint = nullptr;
+    view.on_allow_network_request = [](URL::URL const&, ByteString const&) { return false; };
     view.on_new_web_view = nullptr;
     view.on_activate_tab = nullptr;
     view.on_close = nullptr;
@@ -266,6 +268,34 @@ void RavelWebViewItem::recreatePageView()
     unloadPageView();
     if (!m_deferredLoad)
         ensurePageView();
+}
+
+QImage RavelWebViewItem::redactAgentFrames(QImage image) const
+{
+    if (!m_pageView || !m_pageView->has_traversable())
+        return {};
+    auto const origin = normalizedOriginKey(m_url);
+    for (auto const& frame : m_pageView->traversable().children()) {
+        auto const url = qstring_from_ak_string(frame->active_document_url().serialize());
+        if (!origin.isEmpty() && normalizedOriginKey(url) == origin && frame->children().is_empty())
+            continue;
+        // Nested or transformed frames may not have a reliable root-relative viewport.
+        // Do not release pixels if the compositor cannot identify their bounds.
+        auto const& rect = frame->viewport_rect();
+        if (!rect.has_value() || rect->is_empty() || !frame->children().is_empty() || !frameFitsView(image.width(), image.height())) {
+            image.fill(Qt::black);
+            break;
+        }
+        QRect const bounds(rect->x().value(), rect->y().value(), rect->width().value(), rect->height().value());
+        if (!bounds.intersects(image.rect())) {
+            image.fill(Qt::black);
+            break;
+        }
+        image.setDevicePixelRatio(1);
+        QPainter painter(&image);
+        painter.fillRect(bounds.adjusted(-2, -2, 2, 2), Qt::black);
+    }
+    return image;
 }
 
 bool RavelWebViewItem::frameFitsView(int frameWidth, int frameHeight) const
@@ -599,6 +629,9 @@ void RavelWebViewItem::ensurePageView()
         handleFrameReady();
     };
 
+    m_pageView->on_allow_network_request = [this](URL::URL const& url, ByteString const&) {
+        return !m_agentNetworkPolicy || allowsAgentRequest(qstring_from_ak_string(url.serialize()));
+    };
     m_pageView->on_new_web_view = [this](Web::HTML::ActivateTab activate_tab, Web::HTML::WebViewHints hints, WebView::CanonicalTraversable& traversable) -> String {
         if (s_newWebViewCallback)
             return s_newWebViewCallback(this, m_tabId, activate_tab == Web::HTML::ActivateTab::Yes, hints, traversable);
@@ -943,9 +976,24 @@ void RavelWebViewItem::ensurePageView()
     m_pageView->on_console_message = [safeThis](WebView::ConsoleOutput output) {
         if (!safeThis)
             return;
-        safeThis->noteHangRendererMessage();
         if (!safeThis->m_consoleCaptureAllowed)
             return;
+        // Token bucket with a burst of 100 messages. Each millisecond replenishes
+        // one credit and each accepted message costs ten.
+        constexpr int capacity = 1000;
+        constexpr int cost = 10;
+        if (!safeThis->m_consoleWindow.isValid()) {
+            safeThis->m_consoleWindow.start();
+            safeThis->m_consoleCount = capacity;
+        }
+        auto const elapsed = safeThis->m_consoleWindow.elapsed();
+        if (elapsed > 0) {
+            safeThis->m_consoleWindow.restart();
+            safeThis->m_consoleCount = static_cast<int>(std::min<qint64>(capacity, safeThis->m_consoleCount + elapsed));
+        }
+        if (safeThis->m_consoleCount < cost)
+            return;
+        safeThis->m_consoleCount -= cost;
         auto* cfg = RavelConfig::instance();
         if (!cfg || !cfg->automationEnabled()) {
             safeThis->m_consoleEntries.clear();
@@ -985,14 +1033,20 @@ void RavelWebViewItem::ensurePageView()
                     entry.level = QStringLiteral("log");
                     break;
                 }
-                QStringList parts;
                 for (auto const& arg : log.arguments) {
-                    if (arg.is_string())
-                        parts.append(qstring_from_ak_string(arg.as_string()));
-                    else
-                        parts.append(qstring_from_ak_string(arg.serialized()));
+                    if (entry.text.size() >= 4096)
+                        break;
+                    if (!entry.text.isEmpty())
+                        entry.text += QLatin1Char(' ');
+                    if (arg.is_string()) {
+                        AK::StringView bytes = arg.as_string();
+                        entry.text += qstring_from_ak_string(bytes.substring_view(0, std::min<size_t>(bytes.length(), 4096)));
+                    } else if (!arg.is_array() && !arg.is_object()) {
+                        entry.text += qstring_from_ak_string(arg.serialized());
+                    } else {
+                        entry.text += QStringLiteral("[object]");
+                    }
                 }
-                entry.text = parts.join(QLatin1Char(' '));
             },
             [&entry](WebView::ConsoleError const& err) {
                 entry.level = QStringLiteral("error");
@@ -1246,6 +1300,9 @@ void RavelWebViewItem::ensurePageView()
             QUrl const curParsedUrl(safeThis->m_url, QUrl::TolerantMode);
             QString const curHost = curParsedUrl.host().trimmed().toLower();
             if (safeThis->m_navigationGeneration != armed.expectedNavGen
+                || armed.age.elapsed() > 500 || armed.origin.isEmpty()
+                || armed.origin != normalizedOriginKey(safeThis->m_url)
+                || !safeThis->allowsAgentRequest(safeThis->m_url)
                 || armed.expectedHost.isEmpty()
                 || curHost != armed.expectedHost) {
                 QTimer::singleShot(0, safeThis, [safeThis, onDisarmed = std::move(armed.onDisarmed)]() {
@@ -1336,9 +1393,30 @@ void RavelWebViewItem::ensurePageView()
 
             // Must-fix 3 (TOCTOU): open each file via O_NOFOLLOW, verify identical (dev, ino, size)
             // and size <= 100 MiB, and hand the verified fd directly to Web::HTML::SelectedFile.
-            QTimer::singleShot(0, safeThis, [safeThis, files = std::move(armed.files), multipleAllowed, deliveredPaths = std::move(deliveredPaths), warnings = std::move(warnings), onConsumed = std::move(armed.onConsumed)]() mutable {
+            // Click handlers can replace or hide a field or change the form destination.
+            // Check the node saved by the isolated preflight before opening any file.
+            auto const check = QStringLiteral(R"JS((() => {
+                const state = globalThis[Symbol.for('ravel-agent-internal')];
+                if (!state || !state.uploadDelivery) return '';
+                const verify = state.uploadDelivery;
+                delete state.uploadDelivery;
+                return verify() ? 'verified' : '';
+            })())JS");
+            safeThis->evaluateJavaScriptIsolated(check, [safeThis, token = armed.token, origin = armed.origin, generation = armed.expectedNavGen, age = armed.age, files = std::move(armed.files), multipleAllowed, deliveredPaths = std::move(deliveredPaths), warnings = std::move(warnings), onConsumed = std::move(armed.onConsumed)](QString const& result) mutable {
                 if (!safeThis || !safeThis->m_pageView)
                     return;
+                if (result != QStringLiteral("verified") || token + 1 != safeThis->m_nextAgentFilePickerToken || !warnings.isEmpty() || generation != safeThis->m_navigationGeneration
+                    || age.elapsed() > 500 || origin != normalizedOriginKey(safeThis->m_url)
+                    || !safeThis->allowsAgentRequest(safeThis->m_url)) {
+                    safeThis->m_pageView->file_picker_closed({});
+                    ArmedFilePickerResult denied;
+                    denied.accepted = false;
+                    denied.rejectedChanged = true;
+                    denied.changeError = QStringLiteral("The page or its accepted file types did not match the upload.");
+                    if (onConsumed)
+                        onConsumed(denied);
+                    return;
+                }
                 Vector<Web::HTML::SelectedFile> selected;
                 QString changeErr;
                 for (ApprovedUploadFile const& file : files) {
@@ -1374,7 +1452,7 @@ void RavelWebViewItem::ensurePageView()
                 okRes.acceptedTypeWarnings = std::move(warnings);
                 if (onConsumed)
                     onConsumed(okRes);
-            });
+            }, 450);
             return;
         }
 

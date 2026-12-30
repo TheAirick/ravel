@@ -1354,6 +1354,16 @@ int TabManager::openUrlFromSource(QString const& url, bool activate, int sourceT
     bool sourceIsEssential = false;
     if (sourceTabId > 0) {
         if (auto const* src = tabById(sourceTabId)) {
+            if (src->agentOpened || src->agentActive || src->agentBusy) {
+                int count = 0;
+                for (auto const& tab : m_tabs) {
+                    if (tab.agentOpened && tab.workspaceId == src->workspaceId)
+                        ++count;
+                }
+                if (count >= 8 || src->agentPaused || src->agentTakenOver || !src->webView
+                    || (!url.isEmpty() && !src->webView->allowsAgentRequest(url)))
+                    return -1;
+            }
             sourceIsEssential = src->isEssential;
             backgroundAgentSpawn = (!src->isEssential && src->workspaceId != m_currentWorkspaceId)
                 || src->agentOpened

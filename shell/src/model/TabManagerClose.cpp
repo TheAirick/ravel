@@ -1,4 +1,5 @@
 #include "model/TabManager.h"
+#include "automation/AgentActivity.h"
 #include "model/TabManagerInternal.h"
 
 #include "config/RavelConfig.h"
@@ -970,7 +971,12 @@ bool TabManager::closeTab(int tabId)
 
 bool TabManager::closeTabFromAgent(int tabId)
 {
-    return closeTabInternal(tabId, /*quiet=*/true);
+    auto const* tab = tabById(tabId);
+    auto const space = tab ? tab->workspaceId : QString();
+    auto const host = tab ? QUrl(tab->url).host() : QString();
+    bool const closed = closeTabInternal(tabId, /*quiet=*/true);
+    recordAgentActivity(QStringLiteral("close_tab"), tabId, space, host, 0, closed);
+    return closed;
 }
 
 void TabManager::closeGroupMembers(ClosedTabsStep::Kind kind, QVector<int> const& memberTabIds,
