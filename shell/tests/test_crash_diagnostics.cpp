@@ -782,14 +782,17 @@ int main(int argc, char* argv[])
             !loadRet && store->lastLoadRecoveredCorrupt() && store->count() == 0
                 && !corruptBackups.isEmpty() && !QFileInfo::exists(logFile));
 
-        // Wrong schema version is also treated as corrupt and set aside.
+        // A newer schema belongs to a newer Ravel. Even Clear must leave it intact.
         if (corruptFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
             corruptFile.write("{\"version\":99,\"crashes\":[]}");
             corruptFile.close();
         }
         bool const wrongVerRet = store->load();
-        check("crash-log-wrong-version-set-aside",
-            !wrongVerRet && store->lastLoadRecoveredCorrupt() && store->count() == 0);
+        check("crash-log-newer-version-preserved",
+            !wrongVerRet && !store->lastLoadRecoveredCorrupt() && store->count() == 0
+                && !store->clear() && corruptFile.open(QIODevice::ReadOnly)
+                && corruptFile.readAll() == QByteArrayLiteral("{\"version\":99,\"crashes\":[]}"));
+        corruptFile.close();
 
         // Quarantined .corrupt-* backups are pruned to at most kMaxCorruptBackups (3).
         for (int i = 0; i < 5; ++i) {

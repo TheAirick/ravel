@@ -1,3 +1,4 @@
+#include "model/SafeStateFile.h"
 #include "config/OnboardingManager.h"
 
 #include "config/PrivateFolders.h"
@@ -12,7 +13,6 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QSaveFile>
 
 #include <algorithm>
 #include <sys/stat.h>
@@ -78,9 +78,11 @@ bool OnboardingManager::reloadStateFromDisk()
     QStringList from;
     QString connected;
     QVariantMap before;
-    ReadFileResult const read = readRegularFileUtf8(stateFilePath(), kMaxOnboardingStateBytes);
+    ReadFileResult const read = SafeStateFile::read(stateFilePath(), kMaxOnboardingStateBytes);
+    m_writeProtectedForNewerVersion = false;
     if (read.status == ReadFileStatus::Ok) {
         QJsonObject const obj = QJsonDocument::fromJson(read.rawBytes).object();
+        m_writeProtectedForNewerVersion = obj.value(QStringLiteral("version")).toDouble() > kOnboardingSchemaVersion;
         if (obj.value(QStringLiteral("version")).toInt(0) >= kOnboardingSchemaVersion) {
             completed = obj.value(QStringLiteral("completed")).toBool(false);
             unfinished = !completed && obj.contains(QStringLiteral("step"));
@@ -211,10 +213,8 @@ bool OnboardingManager::writeState() const
     if (!m_persistenceEnabled)
         return true;
     QString const path = stateFilePath();
-    QString const dirPath = QFileInfo(path).absolutePath();
-    if (dirPath.isEmpty() || !makePrivateFolder(dirPath))
+    if (m_writeProtectedForNewerVersion)
         return false;
-    ::chmod(QFile::encodeName(dirPath).constData(), 0700);
 
     QJsonObject obj {
         { QStringLiteral("completed"), m_completed },
@@ -230,18 +230,7 @@ bool OnboardingManager::writeState() const
         obj.insert(QStringLiteral("before"), QJsonObject::fromVariantMap(m_before));
     QByteArray const jsonBytes = QJsonDocument(obj).toJson(QJsonDocument::Compact) + '\n';
 
-    QSaveFile sf(path);
-    if (!sf.open(QIODevice::WriteOnly | QIODevice::Truncate))
-        return false;
-    if (sf.write(jsonBytes) != jsonBytes.size()) {
-        sf.cancelWriting();
-        return false;
-    }
-    if (!sf.commit())
-        return false;
-
-    ::chmod(QFile::encodeName(path).constData(), 0600);
-    return true;
+    return SafeStateFile::write(path, jsonBytes);
 }
 
 void OnboardingManager::setPathsForTesting(

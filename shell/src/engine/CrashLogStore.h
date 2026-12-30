@@ -114,6 +114,7 @@ private:
     bool quarantineCorruptFile(QString const& path);
 
     QString m_pathOverride;
+    bool m_writeProtectedForNewerVersion { false };
     bool m_persistenceEnabled { false };
     bool m_lastLoadRecoveredCorrupt { false };
     quint64 m_nextSequence { 1 };

@@ -34,8 +34,13 @@ void set_position(Value& out, toml::node const& node)
     out.endColumn = static_cast<int>(region.end.column);
 }
 
-Value convert(toml::node const& node)
+Value convert(toml::node const& node, bool& tooDeep, int depth = 0)
 {
+    constexpr int kMaxDepth = 64;
+    if (depth > kMaxDepth || tooDeep) {
+        tooDeep = true;
+        return {};
+    }
     Value out;
     set_position(out, node);
     switch (node.type()) {
@@ -65,7 +70,7 @@ Value convert(toml::node const& node)
         toml::array const& arr = *node.as_array();
         out.items.reserve(static_cast<qsizetype>(arr.size()));
         for (toml::node const& item : arr)
-            out.items.append(convert(item));
+            out.items.append(convert(item, tooDeep, depth + 1));
         break;
     }
     case toml::node_type::table: {
@@ -74,7 +79,7 @@ Value convert(toml::node const& node)
         out.inlineTable = tbl.is_inline();
         out.entries.reserve(static_cast<qsizetype>(tbl.size()));
         for (auto const& [key, child] : tbl) {
-            Value converted = convert(child);
+            Value converted = convert(child, tooDeep, depth + 1);
             converted.keyLine = static_cast<int>(key.source().begin.line);
             converted.keyColumn = static_cast<int>(key.source().begin.column);
             out.entries.append({ from_std(key.str()), std::move(converted) });
@@ -278,7 +283,13 @@ ParseResult parse(QByteArray const& utf8)
                            .arg(from_std(err.description()));
         return result;
     }
-    result.root = convert(parsed.table());
+    bool tooDeep = false;
+    result.root = convert(parsed.table(), tooDeep);
+    if (tooDeep) {
+        result.root = {};
+        result.error = QStringLiteral("TOML nesting exceeds 64 levels");
+        return result;
+    }
     QString const text = QString::fromUtf8(utf8);
     PositionMap const map(text);
     QString strictError;

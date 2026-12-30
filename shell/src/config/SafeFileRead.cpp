@@ -46,7 +46,8 @@ ReadFileResult readRegularFileUtf8(QString const& path, qint64 maxBytes, SafeRea
         return result;
     }
 
-    if (!S_ISREG(st.st_mode) || (options.requirePrivateOwner && (st.st_uid != ::geteuid() || (st.st_mode & 0022)))) {
+    if (!S_ISREG(st.st_mode) || (options.singleOwnedLink && (st.st_uid != ::geteuid() || st.st_nlink != 1))
+        || (options.requirePrivateOwner && (st.st_uid != ::geteuid() || (st.st_mode & 0022)))) {
         ::close(fd);
         result.status = ReadFileStatus::NotRegularFile;
         result.error = QStringLiteral("'%1' is not a regular file").arg(path);
@@ -89,7 +90,8 @@ ReadFileResult readRegularFileUtf8(QString const& path, qint64 maxBytes, SafeRea
     ::close(fd);
     result.status = ReadFileStatus::Ok;
     result.rawBytes = data;
-    result.content = QString::fromUtf8(data);
+    if (!options.rawOnly)
+        result.content = QString::fromUtf8(data);
     return result;
 }
 

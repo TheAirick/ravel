@@ -28,6 +28,7 @@ class TabManager;
 struct HistoryEntry {
     QString stableId;
     QString url;
+    QString host;
     QString title;
     QString faviconSource;
     QString workspaceId;

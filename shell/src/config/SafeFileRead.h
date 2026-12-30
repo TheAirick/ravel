@@ -28,6 +28,8 @@ struct SafeReadOptions {
     bool noFollow { false };
     bool requirePrivateOwner { false };
     QString canonicalRoot {};
+    bool singleOwnedLink { false };
+    bool rawOnly { false };
 };
 
 ReadFileResult readRegularFileUtf8(QString const& path, qint64 maxBytes, SafeReadOptions const& options = {});

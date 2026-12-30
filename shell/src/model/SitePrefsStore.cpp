@@ -1,3 +1,4 @@
+#include "model/SafeStateFile.h"
 #include "model/SitePrefsStore.h"
 #include "model/StatePath.h"
 
@@ -815,9 +816,11 @@ bool SitePrefsStore::load()
     if (!m_persistenceEnabled && m_pathOverride.isEmpty())
         return false;
 
-    QJsonObject root;
-    if (!SessionStore::loadJsonFromFile(prefsPath(), root))
+    auto const result = SessionStore::inspectJsonFile(prefsPath(), kSchemaVersion, SafeStateFile::smallLimit);
+    m_writeProtectedForNewerVersion = result.status == SessionStore::LoadStatus::NewerVersion;
+    if (result.status != SessionStore::LoadStatus::Ok)
         return false;
+    auto const& root = result.root;
 
     m_sitePrefs.clear();
     m_lastUsedMs.clear();
@@ -826,7 +829,7 @@ bool SitePrefsStore::load()
     QJsonObject const sitesObj = root.value(QStringLiteral("sites")).toObject();
     auto keys = sitesObj.keys();
     std::stable_sort(keys.begin(), keys.end(), [&](QString const& a, QString const& b) {
-        return usage.value(a).toInteger() > usage.value(b).toInteger();
+        return safeJsonTimestampMs(usage.value(a)) > safeJsonTimestampMs(usage.value(b));
     });
     qint64 const now = QDateTime::currentMSecsSinceEpoch();
     for (auto const& key : std::as_const(keys)) {
@@ -838,7 +841,7 @@ bool SitePrefsStore::load()
         if (siteKey.isEmpty())
             continue;
         m_sitePrefs.insert(siteKey, sitesObj.value(key).toObject().toVariantMap());
-        auto const used = std::clamp<qint64>(usage.value(key).toInteger(), 0, now + kMaxSitePrefsEntries);
+        auto const used = std::clamp<qint64>(safeJsonTimestampMs(usage.value(key)), 0, now + kMaxSitePrefsEntries);
         m_lastUsedMs.insert(siteKey, used);
         m_lastUse = std::max(m_lastUse, used);
     }
@@ -863,6 +866,8 @@ bool SitePrefsStore::load()
 
 bool SitePrefsStore::saveNow()
 {
+    if (m_writeProtectedForNewerVersion)
+        return false;
     m_saveTimer.stop();
     if (!m_persistenceEnabled && m_pathOverride.isEmpty())
         return false;

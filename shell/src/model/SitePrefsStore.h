@@ -87,6 +87,7 @@ private:
     void updatePollTimer();
 
     QString m_pathOverride;
+    bool m_writeProtectedForNewerVersion { false };
     bool m_persistenceEnabled { false };
     bool m_dirty { false };
     bool m_propagatingZoom { false };

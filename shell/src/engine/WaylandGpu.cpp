@@ -14,7 +14,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLibraryInfo>
-#include <QSaveFile>
+#include "model/SafeStateFile.h"
 #include <QStandardPaths>
 #include <QVersionNumber>
 #include <QWindow>
@@ -293,10 +293,10 @@ QByteArray presentation_gpu_cache_key(dev_t drm_device, QString const& sysfs_roo
 Optional<PresentationGpuInfo> read_presentation_gpu_cache(QString const& path, QByteArray const& key, dev_t drm_device)
 {
     // Only a small regular file: a FIFO at this path would otherwise block startup for good.
-    auto const contents = path.isEmpty() ? Optional<QByteArray>() : read_regular_file(path, presentation_gpu_cache_max_bytes);
-    if (!contents.has_value())
+    auto const file = SafeStateFile::read(path, presentation_gpu_cache_max_bytes);
+    if (file.status != ReadFileStatus::Ok)
         return {};
-    auto const object = QJsonDocument::fromJson(*contents).object();
+    auto const object = QJsonDocument::fromJson(file.rawBytes).object();
     if (object.value(QStringLiteral("format")).toInt() != presentation_gpu_cache_format
         || object.value(QStringLiteral("key")).toString().toLatin1() != key)
         return {};
@@ -333,13 +333,7 @@ bool write_presentation_gpu_cache(QString const& path, QByteArray const& key, Pr
     object.insert(QStringLiteral("device_name"), QString::fromUtf8(info.device_name.characters(), static_cast<qsizetype>(info.device_name.length())));
     object.insert(QStringLiteral("vendor_id"), static_cast<qint64>(info.vendor_id));
     object.insert(QStringLiteral("device_id"), static_cast<qint64>(info.device_id));
-    QSaveFile file(path);
-    if (!file.open(QIODevice::WriteOnly))
-        return false;
-    // Owner-only: the identity is the card's hardware UUID on NVIDIA. It never leaves the machine.
-    file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-    file.write(QJsonDocument(object).toJson(QJsonDocument::Compact));
-    return file.commit();
+    return SafeStateFile::write(path, QJsonDocument(object).toJson(QJsonDocument::Compact));
 }
 
 Optional<PresentationGpuInfo> wait_for_presentation_gpu(std::future<Optional<PresentationGpuInfo>>& pending, std::chrono::milliseconds timeout, bool& timed_out)

@@ -178,6 +178,7 @@ private:
     bool m_persistenceEnabled { false };
     bool m_shutdown { false };
     QString m_snapshotPath;
+    bool m_writeProtectedForNewerVersion { false };
     QTimer m_debounceTimer;
     QTimer m_refreshTimer;
     std::function<WebView::CookieJar*()> m_jarProviderForTesting;
@@ -191,7 +192,6 @@ private:
     QString m_lastPath;
     QVector<SessionCookieRecord> m_lastCommittedRecords;
     bool m_hasCommittedRecords { false };
-    bool m_lastDirSynced { false };
     std::atomic<quint64> m_writeCount { 0 };
     std::atomic<quint64> m_skippedWriteCount { 0 };
     CoalescingWriter<Job> m_writer { "ravel-cookies", [this](Job job) { writeInBackground(std::move(job)); } };

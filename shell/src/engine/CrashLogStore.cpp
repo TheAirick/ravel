@@ -1,3 +1,4 @@
+#include "model/SafeStateFile.h"
 #include "engine/CrashLogStore.h"
 
 #include "config/PrivateFolders.h"
@@ -35,127 +36,6 @@
 namespace Ravel {
 
 namespace {
-
-bool writeAllFd(int fd, QByteArray const& payload)
-{
-    char const* ptr = payload.constData();
-    qsizetype remaining = payload.size();
-    while (remaining > 0) {
-        ssize_t const written = ::write(fd, ptr, static_cast<size_t>(remaining));
-        if (written > 0) {
-            ptr += written;
-            remaining -= written;
-        } else if (written < 0 && errno == EINTR) {
-            continue;
-        } else {
-            return false;
-        }
-    }
-    return true;
-}
-
-// Atomic, symlink-refusing write inside dirFd: never follows, overwrites, or chmods a symlink
-// at either the parent directory or the target file path.
-bool writeBytesAtomically(QString const& filePath, QByteArray const& payload)
-{
-    if (filePath.trimmed().isEmpty())
-        return false;
-
-    QFileInfo const info(filePath);
-    QString const dirPath = info.absolutePath();
-    QString const baseName = info.fileName();
-    if (dirPath.isEmpty() || baseName.isEmpty() || baseName == QStringLiteral(".") || baseName == QStringLiteral(".."))
-        return false;
-
-    if (!makePrivateFolder(dirPath))
-        return false;
-
-    QByteArray const dirNative = QFile::encodeName(dirPath);
-    int const dirFd = ::open(dirNative.constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (dirFd < 0)
-        return false;
-
-    auto closeDir = [dirFd]() {
-        ::close(dirFd);
-    };
-
-    struct stat dirSt {};
-    if (::fstat(dirFd, &dirSt) != 0 || !S_ISDIR(dirSt.st_mode) || dirSt.st_uid != ::geteuid()) {
-        closeDir();
-        return false;
-    }
-    (void)::fchmod(dirFd, S_IRWXU);
-
-    QByteArray const baseNative = QFile::encodeName(baseName);
-    auto targetIsSafeOrAbsent = [dirFd, &baseNative]() {
-        struct stat existingSt {};
-        if (::fstatat(dirFd, baseNative.constData(), &existingSt, AT_SYMLINK_NOFOLLOW) != 0)
-            return errno == ENOENT;
-        return !S_ISLNK(existingSt.st_mode) && S_ISREG(existingSt.st_mode);
-    };
-
-    auto warnUnsafeTargetOnce = []() {
-        static std::atomic<bool> s_warnedUnsafeTarget { false };
-        if (!s_warnedUnsafeTarget.exchange(true, std::memory_order_relaxed))
-            std::cerr << "ravel-shell: crash log path is not a regular file; refusing to write\n";
-    };
-
-    if (!targetIsSafeOrAbsent()) {
-        warnUnsafeTargetOnce();
-        closeDir();
-        return false;
-    }
-
-    QByteArray tmpNative;
-    int tmpFd = -1;
-    pid_t const selfPid = ::getpid();
-    for (int attempt = 0; attempt < 64; ++attempt) {
-        tmpNative = baseNative + ".tmp." + QByteArray::number(static_cast<qint64>(selfPid))
-            + "." + QByteArray::number(attempt);
-        tmpFd = ::openat(
-            dirFd,
-            tmpNative.constData(),
-            O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
-            S_IRUSR | S_IWUSR);
-        if (tmpFd >= 0)
-            break;
-        if (errno != EEXIST) {
-            closeDir();
-            return false;
-        }
-    }
-    if (tmpFd < 0) {
-        closeDir();
-        return false;
-    }
-
-    (void)::fchmod(tmpFd, S_IRUSR | S_IWUSR);
-    bool const okWrite = writeAllFd(tmpFd, payload) && (::fsync(tmpFd) == 0);
-    bool const okClose = (::close(tmpFd) == 0);
-    if (!okWrite || !okClose) {
-        (void)::unlinkat(dirFd, tmpNative.constData(), 0);
-        closeDir();
-        return false;
-    }
-
-    // Re-verify immediately before renameat so a symlink planted during write is never replaced.
-    if (!targetIsSafeOrAbsent()) {
-        warnUnsafeTargetOnce();
-        (void)::unlinkat(dirFd, tmpNative.constData(), 0);
-        closeDir();
-        return false;
-    }
-
-    if (::renameat(dirFd, tmpNative.constData(), dirFd, baseNative.constData()) != 0) {
-        (void)::unlinkat(dirFd, tmpNative.constData(), 0);
-        closeDir();
-        return false;
-    }
-
-    (void)::fsync(dirFd);
-    closeDir();
-    return true;
-}
 
 struct BackgroundWriter {
     std::mutex mutex;
@@ -253,7 +133,7 @@ struct BackgroundWriter {
                 gen = queuedGen;
                 hasPending = false;
             }
-            bool const ok = writeBytesAtomically(path, payload);
+            bool const ok = SafeStateFile::write(path, payload);
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 lastWriteOk = ok;
@@ -421,11 +301,11 @@ bool parseEntryObject(QJsonObject const& obj, CrashLogEntry& out)
 
     qint64 tsMs = 0;
     if (obj.contains(QStringLiteral("timestamp_ms")) && obj.value(QStringLiteral("timestamp_ms")).isDouble())
-        tsMs = static_cast<qint64>(obj.value(QStringLiteral("timestamp_ms")).toDouble(0));
+        tsMs = safeJsonTimestampMs(obj.value(QStringLiteral("timestamp_ms")));
     if (tsMs <= 0 && !timeStr.isEmpty()) {
         QDateTime const parsed = QDateTime::fromString(timeStr, Qt::ISODate);
         if (parsed.isValid())
-            tsMs = parsed.toMSecsSinceEpoch();
+            tsMs = safeJsonTimestampMs(parsed.toMSecsSinceEpoch());
     }
 
     out.id = obj.value(QStringLiteral("id")).toString().trimmed();
@@ -676,7 +556,7 @@ QByteArray CrashLogStore::serializeEntriesCapped(QVector<CrashLogEntry>& entries
 void CrashLogStore::enqueueSave()
 {
     QByteArray const payload = serializeEntriesCapped(m_entries);
-    if (m_persistenceEnabled)
+    if (m_persistenceEnabled && !m_writeProtectedForNewerVersion)
         writer().enqueue(logPath(), payload);
 }
 
@@ -722,8 +602,8 @@ bool CrashLogStore::load()
 {
     writer().flush();
     m_lastLoadRecoveredCorrupt = false;
+    m_writeProtectedForNewerVersion = false;
     QString const path = logPath();
-    QByteArray const nativePath = QFile::encodeName(path);
 
     auto recoverCorrupt = [this, &path]() {
         quarantineCorruptFile(path);
@@ -733,44 +613,15 @@ bool CrashLogStore::load()
         return false;
     };
 
-    int const fd = ::open(nativePath.constData(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-    if (fd < 0) {
-        if (errno == ENOENT || errno == ENOTDIR) {
-            m_entries.clear();
-            emit entriesChanged();
-            return true;
-        }
+    auto const file = SafeStateFile::read(path, kMaxLoadFileBytes);
+    if (file.status == ReadFileStatus::NotFound) {
+        m_entries.clear();
+        emit entriesChanged();
+        return true;
+    }
+    if (file.status != ReadFileStatus::Ok)
         return recoverCorrupt();
-    }
-
-    struct stat st {};
-    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size > kMaxLoadFileBytes) {
-        ::close(fd);
-        return recoverCorrupt();
-    }
-
-    QByteArray raw;
-    if (st.st_size > 0)
-        raw.reserve(static_cast<qsizetype>(std::min<off_t>(st.st_size, kMaxLoadFileBytes)));
-    char buf[8192];
-    for (;;) {
-        ssize_t const n = ::read(fd, buf, sizeof(buf));
-        if (n > 0) {
-            raw.append(buf, static_cast<qsizetype>(n));
-            if (raw.size() > kMaxLoadFileBytes) {
-                ::close(fd);
-                return recoverCorrupt();
-            }
-        } else if (n < 0 && errno == EINTR) {
-            continue;
-        } else if (n < 0) {
-            ::close(fd);
-            return recoverCorrupt();
-        } else {
-            break;
-        }
-    }
-    ::close(fd);
+    auto const& raw = file.rawBytes;
 
     QJsonParseError parseErr {};
     QJsonDocument const doc = QJsonDocument::fromJson(raw, &parseErr);
@@ -779,6 +630,12 @@ bool CrashLogStore::load()
 
     QJsonObject const root = doc.object();
     QJsonValue const verVal = root.value(QStringLiteral("version"));
+    if (verVal.toDouble() > kSchemaVersion) {
+        m_writeProtectedForNewerVersion = true;
+        m_entries.clear();
+        emit entriesChanged();
+        return false;
+    }
     if (!verVal.isDouble() || std::floor(verVal.toDouble(-1.0)) != verVal.toDouble(-1.0)
         || verVal.toInt(-1) != kSchemaVersion) {
         return recoverCorrupt();
@@ -949,6 +806,8 @@ bool CrashLogStore::copyAllToClipboard() const
 
 bool CrashLogStore::clear()
 {
+    if (m_writeProtectedForNewerVersion)
+        return false;
     m_entries.clear();
     bool ok = true;
     if (m_persistenceEnabled) {
@@ -966,6 +825,7 @@ void CrashLogStore::resetForTesting()
     writer().resetLastWriteStatus();
     m_entries.clear();
     m_lastLoadRecoveredCorrupt = false;
+    m_writeProtectedForNewerVersion = false;
     m_nextSequence = 1;
     m_pathOverride.clear();
     m_persistenceEnabled = false;

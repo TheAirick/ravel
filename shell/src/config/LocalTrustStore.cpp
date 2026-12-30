@@ -19,61 +19,11 @@ struct Request {
 QMap<QString, Request> requests;
 constexpr qint64 maxStateBytes = 1024 * 1024;
 
-bool commit(QString const& path, QByteArray const& bytes, bool exclusive, bool remove)
-{
-    QFileInfo const info(path);
-    if (path.contains(QChar::Null) || info.fileName().isEmpty() || !makePrivateFolder(info.absolutePath()))
-        return false;
-    int const parent = openDirectoryChain(info.absolutePath(), true);
-    if (parent < 0)
-        return false;
-    int const dir = ::openat(parent, ".", O_DIRECTORY | O_RDONLY | O_CLOEXEC);
-    ::close(parent);
-    if (dir < 0)
-        return false;
-    auto closeDir = qScopeGuard([&] { ::close(dir); });
-    struct stat st {};
-    if (::fstat(dir, &st) || st.st_uid != ::geteuid())
-        return false;
-    if (!exclusive && info.dir().dirName() == "ravel" && ::fchmod(dir, 0700))
-        return false;
-    auto name = QFile::encodeName(info.fileName());
-    if (::fstatat(dir, name.constData(), &st, AT_SYMLINK_NOFOLLOW) == 0) {
-        if (exclusive || !S_ISREG(st.st_mode) || st.st_uid != ::geteuid())
-            return false;
-    } else if (errno != ENOENT) {
-        return false;
-    }
-    if (remove)
-        return ::unlinkat(dir, name.constData(), 0) == 0 || errno == ENOENT;
-    auto temp = QByteArray(".pending-") + QUuid::createUuid().toByteArray(QUuid::Id128);
-    int fd = ::openat(dir, temp.constData(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-    if (fd < 0)
-        return false;
-    auto cleanup = qScopeGuard([&] { ::unlinkat(dir, temp.constData(), 0); });
-    bool ok = ::fchmod(fd, 0600) == 0 && ::write(fd, bytes.constData(), bytes.size()) == bytes.size() && ::fsync(fd) == 0;
-    if (::close(fd) != 0 || !ok)
-        return false;
-    int const rc = exclusive ? ::linkat(dir, temp.constData(), dir, name.constData(), 0)
-                             : ::renameat(dir, temp.constData(), dir, name.constData());
-    return rc == 0 && ::fsync(dir) == 0;
-}
-
 bool save(QJsonObject const& root)
 {
     auto const bytes = QJsonDocument(root).toJson(QJsonDocument::Compact);
     return bytes.size() <= maxStateBytes && SafeStateFile::write(LocalTrustStore::path(), bytes);
 }
-}
-
-bool SafeStateFile::write(QString const& path, QByteArray const& bytes, bool exclusive)
-{
-    return commit(path, bytes, exclusive, false);
-}
-
-bool SafeStateFile::remove(QString const& path)
-{
-    return commit(path, {}, false, true);
 }
 
 QString LocalTrustStore::path()

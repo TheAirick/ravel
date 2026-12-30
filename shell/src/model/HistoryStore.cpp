@@ -1,3 +1,4 @@
+#include "model/SafeStateFile.h"
 #include "model/HistoryStore.h"
 #include "model/StatePath.h"
 
@@ -130,7 +131,8 @@ QString HistoryStore::sanitizeUrlForHistory(QString const& rawUrl)
         return {};
     if (url.host(QUrl::EncodeUnicode).trimmed().isEmpty())
         return {};
-    return url.toString(QUrl::RemoveUserInfo | QUrl::RemoveFragment);
+    QString const clean = url.toString(QUrl::RemoveUserInfo | QUrl::RemoveFragment);
+    return clean.size() <= 4096 ? clean : QString();
 }
 
 bool HistoryStore::isRecordableUrl(QString const& rawUrl)
@@ -279,9 +281,9 @@ void HistoryStore::recordVisit(
 
     qint64 const stamp = nowMs > 0 ? nowMs : QDateTime::currentMSecsSinceEpoch();
     QString const host = displayHostForUrl(normalizedUrl);
-    QString cleanTitle = title.trimmed();
+    QString cleanTitle = title.left(512).trimmed();
     if (cleanTitle.isEmpty())
-        cleanTitle = host;
+        cleanTitle = host.left(512);
 
     if (!faviconSource.trimmed().isEmpty())
         storeHostFavicon(host, faviconSource);
@@ -293,10 +295,10 @@ void HistoryStore::recordVisit(
         bool const rapidReload = (stamp >= entry.visitedAtMs)
             && ((stamp - entry.visitedAtMs) <= kReloadDedupWindowMs);
         if (!rapidReload)
-            entry.visitCount = std::max(1, entry.visitCount) + 1;
+            entry.visitCount = std::clamp(entry.visitCount, 1, 999'999'999) + 1;
         entry.visitedAtMs = std::max(entry.visitedAtMs, stamp);
         // The name it had stays until the page gives one.
-        if (entry.title.isEmpty() || namesPage(title.trimmed(), url, normalizedUrl))
+        if (entry.title.isEmpty() || namesPage(title.left(512).trimmed(), url, normalizedUrl))
             entry.title = cleanTitle;
         entry.faviconSource = resolvedFavicon;
         if (!workspaceId.trimmed().isEmpty())
@@ -314,6 +316,7 @@ void HistoryStore::recordVisit(
     HistoryEntry next;
     next.stableId = stableIdForUrl(normalizedUrl);
     next.url = normalizedUrl;
+    next.host = host;
     next.title = cleanTitle;
     next.faviconSource = resolvedFavicon;
     next.workspaceId = workspaceId.trimmed();
@@ -345,7 +348,7 @@ void HistoryStore::updateMetadataForUrl(QString const& url, QString const& title
         if (storeHostFavicon(host, faviconSource)) {
             QString const resolved = m_hostFavicons.value(host);
             for (HistoryEntry& e : m_entries) {
-                if (displayHostForUrl(e.url) == host && e.faviconSource != resolved)
+                if (e.host == host && e.faviconSource != resolved)
                     e.faviconSource = resolved;
             }
             changed = true;
@@ -353,7 +356,7 @@ void HistoryStore::updateMetadataForUrl(QString const& url, QString const& title
     }
 
     HistoryEntry& entry = m_entries[idx];
-    QString const cleanTitle = title.trimmed();
+    QString const cleanTitle = title.left(512).trimmed();
     if (entry.title != cleanTitle && namesPage(cleanTitle, url, normalizedUrl)) {
         entry.title = cleanTitle;
         changed = true;
@@ -412,7 +415,7 @@ QVariantList HistoryStore::suggestions(QString const& typed, int limit) const
     for (int i = 0; i < m_entries.size(); ++i) {
         HistoryEntry const& entry = m_entries.at(i);
         int const score = std::max({ matcher.scoreText(entry.title), matcher.scoreAddress(entry.url),
-            matcher.scoreText(displayHostForUrl(entry.url)) * 80 / 100 });
+            matcher.scoreText(entry.host) * 80 / 100 });
         if (score > 0)
             matches.append(HistorySearchMatch { .entryIndex = i, .entry = entry, .score = score });
     }
@@ -429,7 +432,7 @@ QVariantList HistoryStore::rowsFor(QVector<HistorySearchMatch> const& matches) c
     QVariantList out;
     out.reserve(matches.size());
     for (HistorySearchMatch const& m : matches) {
-        QString const host = displayHostForUrl(m.entry.url);
+        QString const host = m.entry.host;
         QString const fav = m.entry.faviconSource.isEmpty() ? m_hostFavicons.value(host) : m.entry.faviconSource;
         out.append(QVariantMap {
             { QStringLiteral("index"), m.entryIndex },
@@ -525,15 +528,15 @@ void HistoryStore::loadFromJsonObject(QJsonObject const& root)
         if (!legacyFav.isEmpty() && !m_hostFavicons.contains(host))
             storeHostFavicon(host, legacyFav);
 
-        qint64 const visitedAt = static_cast<qint64>(obj.value(QStringLiteral("visitedAtMs")).toDouble(0));
-        int const visitCount = std::max(1, obj.value(QStringLiteral("visitCount")).toInt(1));
+        qint64 const visitedAt = safeJsonTimestampMs(obj.value(QStringLiteral("visitedAtMs")));
+        int const visitCount = static_cast<int>(std::clamp(obj.value(QStringLiteral("visitCount")).toDouble(1), 1.0, 1'000'000'000.0));
 
         // Deduplicate entries whose URLs collapse after credential/fragment stripping.
         if (auto seenIt = seenUrlIndex.constFind(url); seenIt != seenUrlIndex.constEnd()) {
             HistoryEntry& prev = loaded[seenIt.value()];
-            prev.visitCount += visitCount;
+            prev.visitCount = std::min(1'000'000'000, prev.visitCount + visitCount);
             prev.visitedAtMs = std::max(prev.visitedAtMs, visitedAt);
-            if (QString const other = obj.value(QStringLiteral("title")).toString().trimmed();
+            if (QString const other = obj.value(QStringLiteral("title")).toString().left(512).trimmed();
                 !other.isEmpty() && isErrorPageTitle(prev.title, url) && !isErrorPageTitle(other, url))
                 prev.title = other;
             continue;
@@ -542,9 +545,10 @@ void HistoryStore::loadFromJsonObject(QJsonObject const& root)
         HistoryEntry e;
         e.stableId = stableIdForUrl(url);
         e.url = url;
-        e.title = obj.value(QStringLiteral("title")).toString().trimmed();
+        e.host = host;
+        e.title = obj.value(QStringLiteral("title")).toString().left(512).trimmed();
         if (e.title.isEmpty())
-            e.title = host;
+            e.title = host.left(512);
         e.faviconSource = m_hostFavicons.value(host);
         e.workspaceId = obj.value(QStringLiteral("workspaceId")).toString();
         e.visitedAtMs = visitedAt;
@@ -561,15 +565,15 @@ void HistoryStore::loadFromJsonObject(QJsonObject const& root)
     QSet<QString> reachedHosts;
     for (HistoryEntry const& e : std::as_const(loaded)) {
         if (!isErrorPageTitle(e.title, e.url))
-            reachedHosts.insert(displayHostForUrl(e.url));
+            reachedHosts.insert(e.host);
     }
     loaded.removeIf([&](HistoryEntry const& e) {
         return e.visitCount == 1 && e.faviconSource.isEmpty() && isErrorPageTitle(e.title, e.url)
-            && !reachedHosts.contains(displayHostForUrl(e.url));
+            && !reachedHosts.contains(e.host);
     });
     for (HistoryEntry& e : loaded) {
         if (isErrorPageTitle(e.title, e.url))
-            e.title = displayHostForUrl(e.url);
+            e.title = e.host.left(512);
     }
 
     m_entries = std::move(loaded);
@@ -596,9 +600,7 @@ bool HistoryStore::load()
     if (res.status == SessionStore::LoadStatus::Ok) {
         loadFromJsonObject(res.root);
         if (!m_entries.isEmpty() && !QFileInfo::exists(SessionStore::lastGoodBackupPath(path))) {
-            QFile rawFile(path);
-            if (rawFile.open(QIODevice::ReadOnly))
-                SessionStore::saveBackupBytesToFile(SessionStore::lastGoodBackupPath(path), rawFile.readAll());
+            SessionStore::saveBackupBytesToFile(SessionStore::lastGoodBackupPath(path), res.rawBytes);
         }
         return true;
     }
@@ -625,15 +627,11 @@ bool HistoryStore::load()
     QString const backupPath = SessionStore::lastGoodBackupPath(path);
     SessionStore::LoadResult const cand = SessionStore::inspectJsonFile(backupPath, kSchemaVersion);
     if (cand.status == SessionStore::LoadStatus::Ok) {
-        QFile candFile(backupPath);
-        if (candFile.open(QIODevice::ReadOnly)) {
-            QByteArray const candBytes = candFile.readAll();
-            m_restoredFromBackup = true;
-            loadFromJsonObject(cand.root);
-            SessionStore::saveBytesToFile(path, candBytes, nullptr, SessionStore::DirSync::No);
-            std::cerr << "; restored from backup " << backupPath.toStdString() << "\n";
-            return true;
-        }
+        m_restoredFromBackup = true;
+        loadFromJsonObject(cand.root);
+        SessionStore::saveBytesToFile(path, cand.rawBytes, nullptr, SessionStore::DirSync::No);
+        std::cerr << "; restored from backup " << backupPath.toStdString() << "\n";
+        return true;
     }
 
     m_loadFailedNoBackup = true;

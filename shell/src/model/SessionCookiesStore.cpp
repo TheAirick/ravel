@@ -1,3 +1,4 @@
+#include "model/SafeStateFile.h"
 #include "model/SessionCookiesStore.h"
 
 #include "engine/RavelWebViewItem.h"
@@ -73,6 +74,8 @@ HTTP::Cookie::SameSite same_site_from_qstring(QString const& value)
         return HTTP::Cookie::SameSite::Lax;
     return HTTP::Cookie::SameSite::Default;
 }
+
+constexpr qsizetype kMaxCookies = 10'000;
 
 qint64 effective_now_ms(qint64 nowMs)
 {
@@ -210,8 +213,10 @@ QVector<SessionCookieRecord> SessionCookiesStore::captureFromJar(WebView::Cookie
     qint64 const now = effective_now_ms(nowMs);
     QVector<SessionCookieRecord> records;
     auto const allCookies = jar.get_all_cookies();
-    records.reserve(static_cast<qsizetype>(allCookies.size()));
+    records.reserve(std::min<qsizetype>(allCookies.size(), kMaxCookies));
     for (auto const& cookie : allCookies) {
+        if (records.size() >= kMaxCookies)
+            break;
         if (cookie.persistent && capture == Capture::SessionOnly)
             continue;
         if (cookie.name.is_empty() || cookie.domain.is_empty())
@@ -260,13 +265,16 @@ QByteArray SessionCookiesStore::encodeSnapshot(QVector<SessionCookieRecord> cons
 {
     QJsonArray arr;
     for (SessionCookieRecord const& rec : cookies) {
+        if (arr.size() >= kMaxCookies)
+            break;
         QJsonObject obj;
         obj.insert(QStringLiteral("name"), rec.name);
         obj.insert(QStringLiteral("value"), rec.value);
         obj.insert(QStringLiteral("sameSite"), rec.sameSite);
         obj.insert(QStringLiteral("creationTimeMs"), static_cast<double>(rec.creationTimeMs));
         obj.insert(QStringLiteral("lastAccessTimeMs"), static_cast<double>(rec.lastAccessTimeMs));
-        obj.insert(QStringLiteral("expiryTimeMs"), static_cast<double>(rec.expiryTimeMs));
+        qint64 const expiry = rec.persistent ? rec.expiryTimeMs : std::min<qint64>(rec.expiryTimeMs, 4102444800000LL);
+        obj.insert(QStringLiteral("expiryTimeMs"), static_cast<double>(expiry));
         obj.insert(QStringLiteral("domain"), rec.domain);
         obj.insert(QStringLiteral("path"), rec.path);
         obj.insert(QStringLiteral("secure"), rec.secure);
@@ -321,6 +329,8 @@ bool SessionCookiesStore::decodeSnapshot(
     }
 
     QJsonArray const arr = arrVal.toArray();
+    if (arr.size() > kMaxCookies)
+        return false;
     outCookies.reserve(arr.size());
     for (QJsonValue const& v : arr) {
         if (!v.isObject())
@@ -336,14 +346,18 @@ bool SessionCookiesStore::decodeSnapshot(
         if (rec.path.isEmpty())
             rec.path = QStringLiteral("/");
         rec.sameSite = obj.value(QStringLiteral("sameSite")).toString(QStringLiteral("default"));
-        rec.creationTimeMs = static_cast<qint64>(obj.value(QStringLiteral("creationTimeMs")).toDouble(0.0));
-        rec.lastAccessTimeMs = static_cast<qint64>(obj.value(QStringLiteral("lastAccessTimeMs")).toDouble(0.0));
-        rec.expiryTimeMs = static_cast<qint64>(obj.value(QStringLiteral("expiryTimeMs")).toDouble(0.0));
+        rec.creationTimeMs = safeJsonTimestampMs(obj.value(QStringLiteral("creationTimeMs")));
+        rec.lastAccessTimeMs = safeJsonTimestampMs(obj.value(QStringLiteral("lastAccessTimeMs")));
+        // Older snapshots use Ladybird's year-3000 marker for a session
+        // cookie. Keep it session-only and within the supported date range.
+        auto const expiry = obj.value(QStringLiteral("expiryTimeMs"));
+        rec.persistent = obj.value(QStringLiteral("persistent")).toBool(false);
+        rec.expiryTimeMs = !rec.persistent && expiry.toDouble() == 32503680000000.0
+            ? 4102444800000LL : safeJsonTimestampMs(expiry);
         rec.secure = obj.value(QStringLiteral("secure")).toBool(false);
         rec.httpOnly = obj.value(QStringLiteral("httpOnly")).toBool(false);
         rec.hostOnly = obj.value(QStringLiteral("hostOnly")).toBool(false);
         rec.partitionKey = obj.value(QStringLiteral("partitionKey")).toString();
-        rec.persistent = obj.value(QStringLiteral("persistent")).toBool(false);
         outCookies.append(std::move(rec));
     }
     return true;
@@ -355,6 +369,11 @@ bool SessionCookiesStore::saveSnapshotBytes(
     QString* errorOut,
     SessionStore::DirSync dirSync)
 {
+    if (SessionStore::inspectJsonFile(path, kSchemaVersion).status == SessionStore::LoadStatus::NewerVersion) {
+        if (errorOut)
+            *errorOut = QStringLiteral("Cannot replace a newer cookie snapshot.");
+        return false;
+    }
     return SessionStore::saveBytesToFile(path, bytes, errorOut, dirSync);
 }
 
@@ -362,9 +381,12 @@ bool SessionCookiesStore::removeSnapshot(QString const& path)
 {
     if (path.trimmed().isEmpty())
         return false;
-    if (!QFileInfo::exists(path))
+    auto const status = SessionStore::inspectJsonFile(path, kSchemaVersion).status;
+    if (status == SessionStore::LoadStatus::Missing)
         return true;
-    return QFile::remove(path);
+    if (status == SessionStore::LoadStatus::NewerVersion)
+        return false;
+    return SafeStateFile::remove(path);
 }
 
 int SessionCookiesStore::restoreIntoJar(
@@ -428,11 +450,9 @@ int SessionCookiesStore::restoreFileIntoJar(WebView::CookieJar& jar, QString con
 {
     if (path.trimmed().isEmpty())
         return 0;
-    QFile file(path);
-    if (!file.exists() || !file.open(QIODevice::ReadOnly))
-        return 0;
+    auto const file = SafeStateFile::read(path, SafeStateFile::largeLimit);
     QVector<SessionCookieRecord> records;
-    if (!decodeSnapshot(file.readAll(), records))
+    if (file.status != ReadFileStatus::Ok || !decodeSnapshot(file.rawBytes, records))
         return 0;
     // This file only ever holds session-only cookies.
     for (SessionCookieRecord& rec : records)
@@ -451,6 +471,8 @@ void SessionCookiesStore::setPersistenceEnabled(bool enabled)
 void SessionCookiesStore::setSnapshotPath(QString const& path)
 {
     m_snapshotPath = path.trimmed();
+    m_writeProtectedForNewerVersion = SessionStore::inspectJsonFile(m_snapshotPath, kSchemaVersion).status
+        == SessionStore::LoadStatus::NewerVersion;
     updateRefreshTimer();
 }
 
@@ -604,7 +626,7 @@ void SessionCookiesStore::disconnectAll()
 
 void SessionCookiesStore::scheduleSave()
 {
-    if (!m_persistenceEnabled || m_shutdown || m_snapshotPath.isEmpty())
+    if (!m_persistenceEnabled || m_shutdown || m_writeProtectedForNewerVersion || m_snapshotPath.isEmpty())
         return;
     if (!m_debounceTimer.isActive())
         m_debounceTimer.start();
@@ -613,7 +635,7 @@ void SessionCookiesStore::scheduleSave()
 bool SessionCookiesStore::saveNow()
 {
     m_debounceTimer.stop();
-    if (!m_persistenceEnabled || m_shutdown || m_snapshotPath.isEmpty())
+    if (!m_persistenceEnabled || m_shutdown || m_writeProtectedForNewerVersion || m_snapshotPath.isEmpty())
         return false;
     auto* jar = resolveJar();
     if (!jar)
@@ -629,7 +651,7 @@ bool SessionCookiesStore::saveNow()
 void SessionCookiesStore::saveInBackground()
 {
     m_debounceTimer.stop();
-    if (!m_persistenceEnabled || m_shutdown || m_snapshotPath.isEmpty())
+    if (!m_persistenceEnabled || m_shutdown || m_writeProtectedForNewerVersion || m_snapshotPath.isEmpty())
         return;
     auto* jar = resolveJar();
     if (!jar)
@@ -648,8 +670,7 @@ bool SessionCookiesStore::writeLocked(
 {
     if (seq < m_lastCommittedSeq)
         return true;
-    bool const needDirSync = (dirSync == SessionStore::DirSync::Yes && !m_lastDirSynced);
-    if (skipIfSame && !needDirSync && m_hasCommittedRecords && path == m_lastPath
+    if (skipIfSame && m_hasCommittedRecords && path == m_lastPath
         && QFileInfo::exists(path) && sameSnapshotContent(records, m_lastCommittedRecords)) {
         m_lastCommittedSeq = seq;
         m_skippedWriteCount.fetch_add(1, std::memory_order_relaxed);
@@ -663,7 +684,6 @@ bool SessionCookiesStore::writeLocked(
         m_lastPath = path;
         m_lastCommittedRecords = records;
         m_hasCommittedRecords = true;
-        m_lastDirSynced = (dirSync == SessionStore::DirSync::Yes);
         m_writeCount.fetch_add(1, std::memory_order_relaxed);
     } else if (!err.isEmpty()) {
         // Never log cookie names or values — only the filesystem error string.

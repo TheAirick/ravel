@@ -95,6 +95,7 @@ private:
     bool m_again { false };
     bool m_unfinished { false }; // begun, and closed halfway
     bool m_justFinished { false };
+    bool m_writeProtectedForNewerVersion { false };
     bool m_persistenceEnabled { true };
     int m_step { 0 };
     QVariantList m_seen;

@@ -3190,7 +3190,7 @@ void test_media_controller_mpris_and_pip_geometry()
         writer.setPersistenceEnabled(true);
         writer.recordGeometry(640, 380, 520, 292, true);
         check(writer.saveNow() && QFile::exists(geomPath),
-            "RAV-30: PipGeometryStore saves pip-geometry.json atomically via QSaveFile");
+            "RAV-30: PipGeometryStore saves pip-geometry.json atomically with private permissions");
 
         QFileInfo const fileInfo(geomPath);
         QFile::Permissions const filePerms = fileInfo.permissions();
@@ -3888,7 +3888,7 @@ void test_split_sleeping_pane_collapse_and_site_prefs()
         writer.setPersistenceEnabled(true);
         writer.setYoutubeTheater(true);
         check(writer.saveNow() && QFile::exists(prefsPath),
-            "RAV-5: SitePrefsStore saves site-prefs.json atomically via QSaveFile");
+            "RAV-5: SitePrefsStore saves site-prefs.json atomically with private permissions");
 
         QFileInfo const fileInfo(prefsPath);
         QFile::Permissions const fPerms = fileInfo.permissions();
@@ -7956,8 +7956,7 @@ void test_rav55_session_saves_off_gui_thread()
         Q_UNUSED(a);
     }
 
-    // 1b. Only the session fsyncs its directory. History, site preferences and the geometry
-    //     stores save through saveJsonToFile on the GUI thread and get no second fsync.
+    // Every committed state file syncs the containing directory, including backups.
     {
         QString const dsPath = tempDir.filePath(QStringLiteral("dirsync/session.json"));
         QString const otherPath = tempDir.filePath(QStringLiteral("dirsync/history.json"));
@@ -7968,15 +7967,15 @@ void test_rav55_session_saves_off_gui_thread()
         QJsonObject other;
         other.insert(QStringLiteral("version"), 1);
         bool const otherOk = SessionStore::saveJsonToFile(otherPath, other);
-        check(otherOk && SessionStore::directorySyncCountForTesting() == before
+        check(otherOk && SessionStore::directorySyncCountForTesting() == before + 1
                 && !read_file_bytes(otherPath).contains("\n  "),
-            "RAV-55: saveJsonToFile (history, site prefs, geometry) writes compact JSON without a directory fsync");
+            "RAV-55: saveJsonToFile (history, site prefs, geometry) writes compact JSON with a directory fsync");
         mgr.saveSessionInBackground();
         mgr.waitForSessionWrites(10000);
         int const afterBackground = SessionStore::directorySyncCountForTesting();
         mgr.createTab(QStringLiteral("https://dirsync-quit.example/"), false);
         bool const quitOk = mgr.saveSessionNow();
-        check(afterBackground == before + 1 && quitOk && SessionStore::directorySyncCountForTesting() == before + 2,
+        check(afterBackground == before + 4 && quitOk && SessionStore::directorySyncCountForTesting() == afterBackground + 2,
             "RAV-55: background session saves and saveSessionNow fsync the state directory");
     }
 

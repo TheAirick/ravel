@@ -56,6 +56,7 @@ signals:
 
 private:
     QString m_pathOverride;
+    bool m_writeProtectedForNewerVersion { false };
     bool m_persistenceEnabled { false };
     int m_width { kDefaultWidth };
     int m_height { kDefaultHeight };

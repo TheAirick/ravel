@@ -1,3 +1,4 @@
+#include "model/SafeStateFile.h"
 #include "model/PeekGeometryStore.h"
 #include "model/StatePath.h"
 
@@ -90,9 +91,11 @@ bool PeekGeometryStore::load()
     if (!m_persistenceEnabled && m_pathOverride.isEmpty())
         return false;
 
-    QJsonObject root;
-    if (!SessionStore::loadJsonFromFile(geometryPath(), root))
+    auto const result = SessionStore::inspectJsonFile(geometryPath(), kSchemaVersion, SafeStateFile::smallLimit);
+    m_writeProtectedForNewerVersion = result.status == SessionStore::LoadStatus::NewerVersion;
+    if (result.status != SessionStore::LoadStatus::Ok)
         return false;
+    auto const& root = result.root;
 
     int const nextW = clampWidth(root.value(QStringLiteral("width")).toInt(kDefaultWidth));
     int const nextH = clampHeight(root.value(QStringLiteral("height")).toInt(kDefaultHeight));
@@ -108,6 +111,8 @@ bool PeekGeometryStore::load()
 
 bool PeekGeometryStore::saveNow()
 {
+    if (m_writeProtectedForNewerVersion)
+        return false;
     m_saveTimer.stop();
     if (!m_persistenceEnabled && m_pathOverride.isEmpty())
         return false;

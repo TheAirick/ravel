@@ -2002,7 +2002,7 @@ add_executable(ravel-update-watcher-tests
 _ravel_configure_config_test(ravel-update-watcher-tests)
 add_test(NAME ravel-update-watcher-tests COMMAND ravel-update-watcher-tests)
 
-add_executable(ravel-build-info-tests tests/test_build_info.cpp src/config/BuildInfo.h src/config/BuildInfo.cpp
+add_executable(ravel-build-info-tests tests/test_build_info.cpp src/config/SafeFileRead.cpp src/config/BuildInfo.h src/config/BuildInfo.cpp
     ${_ravel_crash_sources})
 set_target_properties(ravel-build-info-tests PROPERTIES AUTOMOC ON)
 target_include_directories(ravel-build-info-tests PRIVATE src src/config "${_ravel_build_stamp_dir}")
@@ -2115,6 +2115,7 @@ add_test(NAME ravel-settings-search-tests COMMAND ravel-settings-search-tests)
 # RAV-144 / RAV-148: renderer crash diagnostics, local crash log store, URL redaction, and PID isolation.
 add_executable(ravel-crash-diagnostics-tests
     tests/test_crash_diagnostics.cpp
+    src/config/SafeFileRead.cpp
     ${_ravel_crash_sources}
 )
 set_target_properties(ravel-crash-diagnostics-tests PROPERTIES AUTOMOC ON)

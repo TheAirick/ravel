@@ -9,7 +9,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QSaveFile>
+#include "model/SafeStateFile.h"
 #include <QUrl>
 
 #include <cerrno>
@@ -307,24 +307,12 @@ void RavelConfig::flushPendingWrites()
     }
 
     QString diskText;
-    QFileDevice::Permissions existingPerms = QFileDevice::ReadOwner | QFileDevice::WriteOwner;
     bool const creatingNewFile = (probe.status == TargetProbeStatus::WritableCreate);
 
     if (creatingNewFile) {
-        QFileInfo const fi(probe.targetPath);
-        QString const dirPath = fi.absolutePath();
-        bool const dirExistedBefore = QDir(dirPath).exists();
-        if (!dirExistedBefore) {
-            if (!makePrivateFolder(dirPath)) {
-                setSaveState(QStringLiteral("error"), QStringLiteral("Unable to create config directory."), false);
-                return;
-            }
-            ::chmod(QFile::encodeName(dirPath).constData(), 0700);
-        }
         diskText = ConfigTomlEditor::defaultFileHeader();
     } else {
-        existingPerms = QFile::permissions(probe.targetPath);
-        ReadFileResult const fresh = readRegularFileUtf8(probe.targetPath, kMaxConfigFileBytes);
+        ReadFileResult const fresh = readRegularFileUtf8(probe.targetPath, kMaxConfigFileBytes, { .noFollow = true });
         if (fresh.status == ReadFileStatus::NotRegularFile || fresh.status == ReadFileStatus::TooLarge) {
             setSaveState(QStringLiteral("blocked"), fresh.error, false);
             return;
@@ -360,28 +348,9 @@ void RavelConfig::flushPendingWrites()
     }
 
     QByteArray const newBytes = newText.toUtf8();
-    QSaveFile saveFile(probe.targetPath);
-    saveFile.setDirectWriteFallback(false);
-    if (!saveFile.open(QIODevice::WriteOnly)) {
-        setSaveState(QStringLiteral("error"), saveFile.errorString(), false);
+    if (!SafeStateFile::write(probe.targetPath, newBytes, creatingNewFile)) {
+        setSaveState(QStringLiteral("error"), QStringLiteral("Unable to save the settings file."), false);
         return;
-    }
-    if (saveFile.write(newBytes) != newBytes.size()) {
-        saveFile.cancelWriting();
-        setSaveState(QStringLiteral("error"), saveFile.errorString(), false);
-        return;
-    }
-    saveFile.setPermissions(
-        creatingNewFile ? (QFileDevice::ReadOwner | QFileDevice::WriteOwner) : existingPerms);
-    if (!saveFile.commit()) {
-        setSaveState(QStringLiteral("error"), saveFile.errorString(), false);
-        return;
-    }
-
-    if (creatingNewFile) {
-        ::chmod(QFile::encodeName(probe.targetPath).constData(), 0600);
-    } else {
-        QFile::setPermissions(probe.targetPath, existingPerms);
     }
 
     m_appliedDigests[m_configPath] = sha256_bytes(newBytes);
@@ -399,24 +368,9 @@ bool RavelConfig::openConfigFile()
     if (!QFileInfo::exists(m_configPath)) {
         if (!m_persistenceEnabled)
             return false;
-        QString const dirPath = QFileInfo(m_configPath).absolutePath();
-        bool const dirExisted = QDir(dirPath).exists();
-        if (!dirExisted) {
-            if (!makePrivateFolder(dirPath))
-                return false;
-            ::chmod(QFile::encodeName(dirPath).constData(), 0700);
-        }
         QByteArray const headerBytes = ConfigTomlEditor::defaultFileHeader().toUtf8();
-        QSaveFile sf(m_configPath);
-        sf.setDirectWriteFallback(false);
-        if (!sf.open(QIODevice::WriteOnly) || sf.write(headerBytes) != headerBytes.size()) {
-            sf.cancelWriting();
+        if (!SafeStateFile::write(m_configPath, headerBytes, true))
             return false;
-        }
-        sf.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-        if (!sf.commit())
-            return false;
-        ::chmod(QFile::encodeName(m_configPath).constData(), 0600);
         m_appliedDigests[m_configPath] = sha256_bytes(headerBytes);
         updateFileWatchers();
     }

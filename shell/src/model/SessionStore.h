@@ -16,7 +16,7 @@ namespace Ravel {
 
 // Atomic XDG session persistence helper (~/.local/state/ravel/session.json).
 // Never touches disk unless explicitly invoked by the caller; all writes use
-// QSaveFile (temp file + fsync + atomic rename) inside a 0700 state directory so a crash
+// SafeStateFile (temp file + fsync + atomic rename) inside a 0700 state directory so a crash
 // or SIGTERM can never leave a partially written or corrupted session file: the previous
 // good file stays in place until the new one is complete.
 class SessionStore {
@@ -35,6 +35,7 @@ public:
     struct LoadResult {
         LoadStatus status { LoadStatus::Missing };
         QJsonObject root;
+        QByteArray rawBytes;
         int schemaVersion { -1 };
         QString error;
     };
@@ -45,21 +46,20 @@ public:
     // RAV-55: compact JSON (the reader accepts compact and indented files alike).
     static QByteArray encodeSession(QJsonObject const& root);
 
-    // Whether to fsync the directory after the rename, so the new name itself survives a power
-    // cut. Only the session (SessionWriter: background saves and saveSessionNow at quit) asks for
-    // it; history, site preferences and the geometry stores save on the GUI thread and don't.
+    // Kept for source compatibility. All writes now sync the directory.
     enum class DirSync { No, Yes };
 
     static bool saveJsonToFile(QString const& filePath, QJsonObject const& root, QString* errorOut = nullptr);
     // Writes already-encoded bytes with the same atomic replace as saveJsonToFile. Safe on any
-    // thread (it touches no Qt objects but its own QSaveFile).
+    // thread.
     static bool saveBytesToFile(QString const& filePath, QByteArray const& payload, QString* errorOut = nullptr,
         DirSync dirSync = DirSync::No);
-    // Atomic 0600 backup write without directory fsync or test mid-write hooks.
+    // Atomic 0600 backup write without test mid-write hooks.
     static bool saveBackupBytesToFile(QString const& backupPath, QByteArray const& payload, QString* errorOut = nullptr);
     // How many directory fsyncs saveBytesToFile has done in this process (for tests).
     static int directorySyncCountForTesting();
-    static LoadResult inspectJsonFile(QString const& filePath, int expectedVersion = kSchemaVersion);
+    static LoadResult inspectJsonFile(QString const& filePath, int expectedVersion = kSchemaVersion,
+        qint64 maxBytes = 16 * 1024 * 1024);
     static bool loadJsonFromFile(QString const& filePath, QJsonObject& outRoot, QString* errorOut = nullptr);
 
     static QDate currentBackupDate();

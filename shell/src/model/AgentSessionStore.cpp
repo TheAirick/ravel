@@ -1,3 +1,4 @@
+#include "model/SafeStateFile.h"
 #include <QScopeGuard>
 #include "model/AgentSessionStore.h"
 
@@ -65,8 +66,7 @@ bool lockSession(QFile& lock, QString const& path)
 
 QByteArray readAll(QString const& path)
 {
-    QFile file(path);
-    return openSessionFile(file) && file.size() <= AgentSessionFile::kMaxFileBytes * 2 ? file.read(AgentSessionFile::kMaxFileBytes * 2 + 1) : QByteArray();
+    return SafeStateFile::read(path, AgentSessionFile::kMaxFileBytes * 2, true).rawBytes;
 }
 
 }
@@ -863,15 +863,14 @@ AgentSessionStore::LoadResult AgentSessionStore::load()
     QStringList cantOpen; // damaged, or the key is gone from an open keyring
     for (QString const& path : candidates) {
         bool const isCurrent = path == m_filePath;
-        QFile file(path);
-        if (!openSessionFile(file)) {
+        auto const file = SafeStateFile::read(path, AgentSessionFile::kMaxFileBytes * 2, true);
+        if (file.status != ReadFileStatus::Ok && file.status != ReadFileStatus::TooLarge) {
             if (!isCurrent)
                 continue;
             result.status = LoadStatus::FileError;
             return result;
         }
-        QByteArray const sealed = file.size() <= AgentSessionFile::kMaxFileBytes * 2 ? file.read(AgentSessionFile::kMaxFileBytes * 2 + 1) : QByteArray();
-        file.close();
+        auto const& sealed = file.rawBytes;
 
         auto const keyId = AgentSessionFile::keyIdOf(sealed);
         if (!keyId.has_value()) {

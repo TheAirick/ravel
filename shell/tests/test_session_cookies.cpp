@@ -337,6 +337,18 @@ int main(int argc, char* argv[])
         store.setSnapshotPath(snapPath);
         store.setJarProviderForTesting([&jar]() { return jar.ptr(); });
 
+        auto const futurePath = tempDir.filePath(QStringLiteral("future/session-cookies.json"));
+        QByteArray const future = QByteArrayLiteral("{\"version\":99,\"cookies\":[]}");
+        expect(SessionStore::saveBytesToFile(futurePath, future), QStringLiteral("future cookie fixture"));
+        expect(!SessionCookiesStore::removeSnapshot(futurePath), QStringLiteral("startup cleanup preserves newer cookies"));
+        expect(!SessionCookiesStore::saveSnapshotBytes(futurePath, QByteArrayLiteral("{}")),
+            QStringLiteral("direct saves preserve newer cookies"));
+        store.setSnapshotPath(futurePath);
+        store.saveInBackground();
+        expect(!store.saveNow() && store.waitForIdle() && SessionStore::inspectJsonFile(futurePath).rawBytes == future,
+            QStringLiteral("newer cookie snapshot survives both save paths"));
+        store.setSnapshotPath(snapPath);
+
         int const dirSyncBefore = SessionStore::directorySyncCountForTesting();
         expect(store.saveNow(), QStringLiteral("N1: initial saveNow succeeds"));
         expect(store.writeCountForTesting() == 1, QStringLiteral("N1: initial saveNow performs 1 write"));
@@ -366,7 +378,7 @@ int main(int argc, char* argv[])
         expect(SessionStore::directorySyncCountForTesting() == dirSyncBefore + 1,
             QStringLiteral("N1: skipped saveNow performs no extra directory fsync"));
 
-        // Mutate cookie value -> background save MUST write, and MUST use DirSync::No.
+        // Mutate cookie value -> background save must write and sync the containing directory.
         jar->update_cookie(make_cookie(
             "wide", "0", "youtube.com", "/", /*persistent=*/false,
             nowMs - 5000, nowMs + 9000, sessionExpiryMs,
@@ -376,8 +388,8 @@ int main(int argc, char* argv[])
         expect(store.waitForIdle(), QStringLiteral("N1: mutated background save finishes"));
         expect(store.writeCountForTesting() == 2,
             QStringLiteral("N1: background save writes when cookie value changed"));
-        expect(SessionStore::directorySyncCountForTesting() == dirSyncBefore + 1,
-            QStringLiteral("N1: background save uses DirSync::No"));
+        expect(SessionStore::directorySyncCountForTesting() == dirSyncBefore + 2,
+            QStringLiteral("N1: background save syncs the directory"));
 
         auto verifyJar = WebView::CookieJar::create(WebView::IsPrivate::No);
         expect(SessionCookiesStore::restoreFileIntoJar(*verifyJar, snapPath, nowMs) == 1,
@@ -387,10 +399,10 @@ int main(int argc, char* argv[])
                 && verifyJar->get_cookie(*ytUrl, HTTP::Cookie::Source::Http, {}, HTTP::Cookie::SameSiteContext::same_site()) == "wide=0"sv,
             QStringLiteral("N1: disk snapshot reflects updated value wide=0"));
 
-        // Clean quit saveNow after a DirSync::No background write ensures durability.
+        // A successful background write is already durable at quit.
         expect(store.saveNow(), QStringLiteral("N1: final saveNow after background write succeeds"));
         expect(SessionStore::directorySyncCountForTesting() == dirSyncBefore + 2,
-            QStringLiteral("N1: saveNow after DirSync::No background write restores DirSync::Yes durability"));
+            QStringLiteral("N1: saveNow skips an already durable background snapshot"));
 
         store.shutdown();
     }
@@ -487,7 +499,7 @@ int main(int argc, char* argv[])
         store.shutdown();
     }
 
-    // 7. RAV-81 N3: QSaveFile tightens temp file to 0600 BEFORE commit() even under permissive umask
+    // 7. RAV-81 N3: temp file is 0600 before publication even under permissive umask
     {
         mode_t const prevMask = ::umask(0022);
         QString const dirPath = tempDir.filePath(QStringLiteral("n3"));
@@ -497,9 +509,7 @@ int main(int argc, char* argv[])
         SessionStore::setMidWriteHookForTesting([&]() {
             QString const canonicalDir = QFileInfo(dirPath).canonicalFilePath();
             QString const prefix = (canonicalDir.isEmpty() ? dirPath : canonicalDir) + QLatin1Char('/');
-            // Inspect open fds first so Linux O_TMPFILE inodes (which have no directory entry until
-            // linkat() in QSaveFile::commit() and appear as "(deleted)" symlinks in /proc/self/fd)
-            // are checked directly before commit().
+            // Inspect the open file before it replaces the snapshot.
             if (DIR* procDir = ::opendir("/proc/self/fd")) {
                 while (dirent* ent = ::readdir(procDir)) {
                     if (ent->d_name[0] == '.')
@@ -544,7 +554,7 @@ int main(int argc, char* argv[])
 
         expect(saved, QStringLiteral("N3: saveSnapshotBytes succeeds under permissive umask 0022"));
         expect(sawTempFile && tempFileWas0600,
-            QStringLiteral("N3: QSaveFile temp file is already 0600 before commit()"));
+            QStringLiteral("N3: temp file is already 0600 before publication"));
         struct stat finalSt {};
         expect(::stat(QFile::encodeName(targetPath).constData(), &finalSt) == 0
                 && (finalSt.st_mode & 0777) == 0600,

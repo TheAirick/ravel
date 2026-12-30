@@ -1,3 +1,4 @@
+#include "model/SafeStateFile.h"
 #include "media/PipGeometryStore.h"
 
 #include "model/SessionStore.h"
@@ -82,20 +83,11 @@ bool PipGeometryStore::load()
     if (path.trimmed().isEmpty())
         return false;
 
-    QFile file(path);
-    if (!file.exists() || !file.open(QIODevice::ReadOnly))
+    auto const file = SafeStateFile::read(path, SafeStateFile::smallLimit);
+    if (file.status != ReadFileStatus::Ok)
         return false;
-
-    QByteArray const bytes = file.readAll();
-    if (bytes.trimmed().isEmpty())
-        return false;
-
-    QJsonParseError parseError {};
-    QJsonDocument const doc = QJsonDocument::fromJson(bytes, &parseError);
-    if (parseError.error != QJsonParseError::NoError || !doc.isObject())
-        return false;
-
-    QJsonObject const root = doc.object();
+    QJsonObject const root = QJsonDocument::fromJson(file.rawBytes).object();
+    m_writeProtectedForNewerVersion = root.value(QStringLiteral("version")).toDouble() > kSchemaVersion;
     int const version = root.value(QStringLiteral("version")).toInt(-1);
     if (version != 1 && version != kSchemaVersion)
         return false;
@@ -131,6 +123,8 @@ bool PipGeometryStore::load()
 
 bool PipGeometryStore::saveNow()
 {
+    if (m_writeProtectedForNewerVersion)
+        return false;
     m_saveTimer.stop();
     if (!m_persistenceEnabled && m_pathOverride.isEmpty())
         return false;
