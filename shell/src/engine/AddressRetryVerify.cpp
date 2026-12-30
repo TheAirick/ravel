@@ -1,5 +1,6 @@
 #include "engine/AddressRetryVerify.h"
 
+#include "automation/AuthReadPolicy.h"
 #include "config/RavelConfig.h"
 #include "engine/EngineSettings.h"
 #include "engine/FailedHostLookups.h"
@@ -760,8 +761,7 @@ void runAddressRetryVerify(QQmlApplicationEngine& engine, AddressRetryFixtureSer
         return failed;
     };
     auto thenTryAgain = [&](char const* name, std::function<void(QString const& site)> const& go, std::function<RavelWebViewItem*()> const& view) {
-        // A new-tab link to another site would open in Mini Ravel.
-        QString const site = QLatin1String(name) == QLatin1String("link-new-tab") ? QStringLiteral("login.") + good : host(name);
+        QString const site = host(name);
         bool const failed = remembersFailure(site);
         quint64 const freshBefore = freshLookups();
         go(site);
@@ -780,7 +780,12 @@ void runAddressRetryVerify(QQmlApplicationEngine& engine, AddressRetryFixtureSer
         };
     };
     thenTryAgain("link", followLink("link"), active);
+    // Choose a normal tab explicitly. With new-tab links routed to Mini Ravel,
+    // a failed navigation can occupy its window through the following case.
+    bool const newTabInMini = config->peekNewTabLinks();
+    config->setPeekNewTabLinks(false);
     thenTryAgain("link-new-tab", followLink("newtab"), active);
+    config->setPeekNewTabLinks(newTabInMini);
     thenTryAgain("link-pop-up", followLink("popup"), active);
     config->setPeekTabLinks(QStringLiteral("peek"));
     thenTryAgain("link-mini-ravel", followLink("link"), peekView);
@@ -866,11 +871,31 @@ void runAddressRetryVerify(QQmlApplicationEngine& engine, AddressRetryFixtureSer
             active()->sendSyntheticClickForTesting(5, 5, Qt::LeftButton, Qt::NoModifier);
             Harness::pumpMs(100);
         };
+        // Exercise an authorized HTTPS navigation. Otherwise policy rejects
+        // this synthetic name before the engine reaches its cached DNS error.
+        // Only the policy lookup is simulated, just as in VerifyAgentBridge.
+        QString const agentSpace = tabs->createWorkspace(QStringLiteral("DNS fixture"));
+        QString const agentHost = host("agent-tab");
+        config->setSpaceAutomationTrust(agentSpace, QStringLiteral("read-only"));
+        config->setSpaceAutomationAllowAuth(agentSpace, true);
+        config->addSpaceAutomationDomain(agentSpace, agentHost);
+        config->setAutomationEnabled(true);
+        AuthReadPolicy::setHostResolverForTesting([agentHost](QString const& name) {
+            std::vector<AuthReadPolicy::ResolvedAddress> addresses;
+            if (name == agentHost) {
+                AuthReadPolicy::ResolvedAddress address;
+                address.v4 = 0x5db8d822u;
+                addresses.push_back(address);
+            }
+            return addresses;
+        });
         agent("agent-tab", [&](QString const& site) {
-            int const tab = tabs->createAgentTab(tabs->activeWorkspaceId(), server.url(site));
+            int const tab = tabs->createAgentTab(agentSpace, server.url(site).replace(QStringLiteral("http://"), QStringLiteral("https://")));
             Harness::pumpUntil([&] { return tabs->webViewForTab(tab) != nullptr; }, 3000);
             return tabs->webViewForTab(tab);
         });
+        config->setAutomationEnabled(false);
+        AuthReadPolicy::setHostResolverForTesting({});
         agent("agent-address", [&](QString const& site) { active()->loadUrlFromAgent(server.url(site)); return active(); });
         agent("agent-address-in-persons-tab", [&](QString const& site) { active()->loadUrl(server.url(site)); return active(); });
         agent("agent-try-again", [&](QString const&) {
