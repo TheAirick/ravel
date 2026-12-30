@@ -404,17 +404,13 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
     });
 
     connectProp(&RavelWebViewItem::activateRequested, [this, tabId]() {
-        // RAV-42 §1.4 G5: A page's window.focus() must NEVER pull the user across Spaces
-        // or steal focus from an agent-driven / agent-opened tab.
+        // Only a real press emits this signal. A visible agent pane can be selected
+        // by its user, but background tabs and detached windows cannot take focus.
         auto const* tab = tabById(tabId);
-        // A click in Mini Ravel must not pull the page back into the main window.
-        if (!tab || isTabInMiniRavel(tabId))
+        if (!tab || isTabInMiniRavel(tabId) || !tab->webView || !tab->webView->isVisible()
+            || tab->webView->pipHosted() || (!tab->isEssential && tab->workspaceId != m_currentWorkspaceId)
+            || (m_activeTabId != tabId && !isTabInActiveSplit(tabId)))
             return;
-        if ((!tab->isEssential && tab->workspaceId != m_currentWorkspaceId)
-            || tab->agentOpened
-            || tab->agentActive) {
-            return;
-        }
         activateTab(tabId);
     });
 

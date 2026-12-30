@@ -3,6 +3,8 @@
 #include "RavelPageView.h"
 #include "StringUtils.h"
 #include "config/ExternalProtocolHandler.h"
+#include "model/TabManager.h"
+#include "model/UrlDisplayParts.h"
 
 #include <LibURL/Origin.h>
 #include <LibURL/URL.h>
@@ -14,6 +16,7 @@
 #include <QMimeDatabase>
 #include <QMimeType>
 #include <QQuickWindow>
+#include <QRegularExpression>
 #include <QTimer>
 
 #include <algorithm>
@@ -22,6 +25,63 @@
 namespace Ravel {
 
 // Questions a page asks: paste confirmation, select drop-downs, and choosing files.
+
+void RavelWebViewItem::clearPageDialog()
+{
+    if (!m_pageDialog.isEmpty()) {
+        m_pageDialog.clear();
+        emit pageDialogChanged();
+    }
+}
+
+void RavelWebViewItem::requestPageDialog(QString const& kind, QString const& origin, QString const& message, QString const& value)
+{
+    bool const show = m_pageDialogCount < 2 && isEligibleForegroundPromptSurface();
+    m_pageDialog = { { "kind", kind }, { "origin", strip_url_display_controls(origin) },
+        { "message", strip_url_display_controls(message.left(1024)) }, { "value", value.left(1024) } };
+    if (!show)
+        return answerPageDialog(false, {});
+    ++m_pageDialogCount;
+    emit pageDialogChanged();
+}
+
+void RavelWebViewItem::answerPageDialog(bool accept, QString const& value)
+{
+    if (m_pageDialog.isEmpty())
+        return;
+    auto const kind = m_pageDialog.value("kind").toString();
+    clearPageDialog();
+    if (!m_pageView)
+        return;
+    accept = accept && isEligibleForegroundPromptSurface();
+    Optional<Utf16String> response;
+    if (accept)
+        response = utf16_string_from_qstring(value.left(1024));
+    if (kind == "alert")
+        m_pageView->alert_closed();
+    else if (kind == "confirm")
+        m_pageView->confirm_closed(accept);
+    else if (kind == "prompt")
+        m_pageView->prompt_closed(response);
+    else
+        m_pageView->date_picker_closed(move(response));
+}
+
+void RavelWebViewItem::cancelPageInteractions()
+{
+    m_middleClick.invalidate();
+    m_primarySelectionGesture.invalidate();
+    answerPageDialog(false, {});
+    closeActiveFileDialog();
+    cancelPendingPasteConfirmation(true);
+    cancelPendingExternalAppPrompt(true);
+    if (selectDropdownOpen())
+        dismissSelectDropdown();
+    if (m_htmlFullscreen)
+        exitHtmlFullscreen();
+    resetHiddenCursor();
+    setHoveredUrl({});
+}
 
 void RavelWebViewItem::answerPasteConfirmation(bool allow)
 {
@@ -32,7 +92,7 @@ void RavelWebViewItem::answerPasteConfirmation(bool allow)
         emit pasteConfirmationChanged();
     }
     if (callback)
-        callback(allow);
+        callback(allow && isVisible() && !m_pipHosted && !m_crashed);
 }
 
 void RavelWebViewItem::cancelPendingPasteConfirmation(bool answerDeny)
@@ -78,7 +138,7 @@ void RavelWebViewItem::handleExternalUrlConfirmationRequestForTesting(
 
 bool RavelWebViewItem::isEligibleForegroundPromptSurface() const
 {
-    if (!isVisible() || m_crashed)
+    if (!isVisible() || m_crashed || m_pipHosted || m_agentLive || recentAutomationInput())
         return false;
     // FIX-04 (L4-51): Require an attached, visible, non-minimized window that IS the actual
     // foreground focusWindow() (QWindow::isActive() is true for BOTH a main window and its
@@ -89,6 +149,9 @@ bool RavelWebViewItem::isEligibleForegroundPromptSurface() const
     if (QGuiApplication::focusWindow() != win)
         return false;
     if (QObject const* tm = ExternalProtocolHandler::instance()->tabManager()) {
+        auto const* tabs = qobject_cast<TabManager const*>(tm);
+        if (tabs && tabs->isTabAgentDriven(m_tabId))
+            return false;
         QString const activeWs = tm->property("activeWorkspaceId").toString().trimmed();
         QString const myWs = m_workspaceId.trimmed();
         bool const isMiniRavelWindow = win->property("peekWindow").toBool()
@@ -420,10 +483,13 @@ QStringList RavelWebViewItem::buildFilePickerNameFilters(Web::HTML::FileFilter c
                 }
             },
             [&](Web::HTML::FileFilter::Extension const& ext) {
-                QString cleaned = qstring_from_ak_string(ext.value.to_utf8()).trimmed();
-                while (cleaned.startsWith(QLatin1Char('.')))
+                if (ext.value.length_in_code_units() > 17)
+                    return;
+                QString cleaned = qstring_from_ak_string(ext.value.to_utf8());
+                if (cleaned.startsWith(QLatin1Char('.')))
                     cleaned.remove(0, 1);
-                if (!cleaned.isEmpty() && !cleaned.contains(QLatin1Char('*')) && !cleaned.contains(QLatin1Char(' '))) {
+                static QRegularExpression const validExtension(QStringLiteral("\\A[A-Za-z0-9_+-]{1,16}\\z"));
+                if (validExtension.match(cleaned).hasMatch()) {
                     QString const glob = QStringLiteral("*.%1").arg(cleaned);
                     appendGlobs({ glob });
                     individualFilters.append(QStringLiteral("%1 Files (%2)").arg(cleaned.toUpper(), glob));

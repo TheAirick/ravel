@@ -378,6 +378,8 @@ void RavelWebViewItem::mousePressEvent(QMouseEvent* event)
     if (event->button() != Qt::NoButton) {
         disarmAgentFilePicker(0, AgentFilePickerDisarmReason::UserInput);
         m_userInteractedSinceLoadStart = true;
+        if (event->button() == Qt::MiddleButton && !recentAutomationInput())
+            m_middleClick.start();
         emit pointerPressed();
         emit userInteracted();
         emit activateRequested();
@@ -518,6 +520,8 @@ void RavelWebViewItem::mouseReleaseEvent(QMouseEvent* event)
 
 void RavelWebViewItem::mouseDoubleClickEvent(QMouseEvent* event)
 {
+    if (event->button() == Qt::LeftButton && !recentAutomationInput())
+        m_primarySelectionGesture.start();
     // Qt Quick already delivers mousePressEvent before mouseDoubleClickEvent,
     // so forwarding here would send a duplicate MouseDown (turning double-click into triple-click).
     event->accept();
@@ -525,6 +529,8 @@ void RavelWebViewItem::mouseDoubleClickEvent(QMouseEvent* event)
 
 void RavelWebViewItem::mouseMoveEvent(QMouseEvent* event)
 {
+    if (event->buttons().testFlag(Qt::LeftButton) && !recentAutomationInput())
+        m_primarySelectionGesture.start();
     m_mouseButtonsPressed = event->buttons();
     if (m_mouseButtonsPressed == Qt::NoButton && keepMouseGrab())
         setKeepMouseGrab(false);
@@ -900,6 +906,10 @@ void RavelWebViewItem::notePopupKeyPress(QKeyEvent const& event)
 
 void RavelWebViewItem::keyPressEvent(QKeyEvent* event)
 {
+    if (!recentAutomationInput() && (event->matches(QKeySequence::SelectAll)
+            || (event->modifiers().testFlag(Qt::ShiftModifier)
+                && event->key() >= Qt::Key_Home && event->key() <= Qt::Key_PageDown)))
+        m_primarySelectionGesture.start();
     noteOtherPageInput();
     if (!event->isAutoRepeat())
         disarmAgentFilePicker(0, AgentFilePickerDisarmReason::UserInput);

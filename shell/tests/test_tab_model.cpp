@@ -15766,6 +15766,9 @@ struct PageMetadataTest {
         QObject::connect(&view, &RavelWebViewItem::faviconSourceChanged, [&] { ++icons; });
         auto small = MUST(Gfx::Bitmap::create(Gfx::BitmapFormat::BGRA8888, { 128, 128 }));
         auto big = MUST(Gfx::Bitmap::create(Gfx::BitmapFormat::BGRA8888, { 129, 1 }));
+        view.findInPage(QString(1000, QChar('z')), false);
+        check(view.findQuery().size() == 512, "RAV-521 direct find queries are bounded");
+        view.endFindInPage();
         view.queueFavicon(*big);
         check(!view.m_faviconTimer.isActive(), "RAV-506 rejects oversized favicon before encoding");
         for (int i = 0; i < 100; ++i) {
@@ -15773,7 +15776,7 @@ struct PageMetadataTest {
             view.queuePageTitle(utf16_string_from_qstring(QStringLiteral("\n\u061c\u202e\u2066Title%1\u007f").arg(i)), {});
             view.queueFavicon(*small);
         }
-        check(!titles && !urls && !icons && view.m_titleTimer.interval() == 150
+        check(!titles && !urls && !icons && view.m_titleTimer.interval() == 250
                 && view.m_urlTimer.interval() == 150 && view.m_faviconTimer.interval() == 250,
             "RAV-506 a burst queues three trailing updates");
         QEventLoop loop;

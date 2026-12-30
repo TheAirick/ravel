@@ -17,6 +17,8 @@
 
 #include <QBuffer>
 #include <QByteArray>
+#include <QClipboard>
+#include <QMimeData>
 #include <QPointer>
 #include <QQuickWindow>
 #include <QScreen>
@@ -135,6 +137,10 @@ void RavelWebViewItem::setPipHosted(bool hosted)
     if (m_pipHosted == hosted)
         return;
     m_pipHosted = hosted;
+    if (hosted) {
+        cancelPageInteractions();
+        cancelPendingBeforeUnload(true);
+    }
     emit pipHostedChanged();
     syncHangProbeTimer();
     if (m_pageView) {
@@ -272,6 +278,34 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
     , m_qtDmaBufLeaseTracker(std::make_shared<QtDmaBufLeaseTracker>())
     , m_renderState(std::make_shared<RenderSideState>())
 {
+    RavelWebApplication::consumeMiddleClick = [] {
+        auto* view = qobject_cast<RavelWebViewItem*>(QGuiApplication::focusObject());
+        if (!view || !view->isEligibleForegroundPromptSurface() || !view->m_middleClick.isValid()
+            || view->m_middleClick.elapsed() > 250)
+            return false;
+        view->m_middleClick.invalidate();
+        return true;
+    };
+    RavelWebApplication::publishSelection = [](QString const& expected) {
+        auto* view = qobject_cast<RavelWebViewItem*>(QGuiApplication::focusObject());
+        if (!view || !view->isEligibleForegroundPromptSurface()
+            || !view->m_primarySelectionGesture.isValid() || view->m_primarySelectionGesture.elapsed() > 250)
+            return;
+        // The SDK callback has no sender. Only publish a selection confirmed by the focused page.
+        auto const generation = view->m_navigationGeneration;
+        view->requestSelectedText([owner = QPointer(view), generation, expected](QString selected) {
+            if (!owner || owner.data() != QGuiApplication::focusObject() || generation != owner->m_navigationGeneration
+                || !owner->isEligibleForegroundPromptSurface() || selected.isEmpty() || selected != expected
+                || !owner->m_primarySelectionGesture.isValid() || owner->m_primarySelectionGesture.elapsed() > 250)
+                return;
+            owner->m_primarySelectionGesture.invalidate();
+            auto* data = new QMimeData;
+            data->setText(selected);
+            if (owner->m_privateSession)
+                data->setData("x-kde-passwordManagerHint", "secret");
+            QGuiApplication::clipboard()->setMimeData(data, QClipboard::Selection);
+        });
+    };
     RavelWebViewRegistry::instance()->m_views.append(this);
     DownloadGuard::instance()->registerView(this);
     m_renderState->owner = this;
@@ -284,8 +318,10 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
 
     for (auto* timer : { &m_titleTimer, &m_urlTimer, &m_faviconTimer }) {
         timer->setSingleShot(true);
-        timer->setInterval(timer == &m_faviconTimer ? 250 : 150);
+        timer->setInterval(timer == &m_urlTimer ? 150 : 250);
     }
+    connect(this, &RavelWebViewItem::crashStateChanged, this, &RavelWebViewItem::captureChanged);
+    m_titleTimer.setTimerType(Qt::PreciseTimer);
     connect(&m_titleTimer, &QTimer::timeout, this, &RavelWebViewItem::flushPageTitle);
     connect(&m_urlTimer, &QTimer::timeout, this, &RavelWebViewItem::flushPageUrl);
     connect(&m_faviconTimer, &QTimer::timeout, this, &RavelWebViewItem::flushFavicon);
@@ -321,7 +357,8 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
     m_autofillFocusProbeTimer.setSingleShot(true);
     m_autofillFocusProbeTimer.setInterval(65);
     QObject::connect(&m_autofillFocusProbeTimer, &QTimer::timeout, this, [this]() {
-        if (!m_pageView || !isVisible()) {
+        if (!m_pageView || !isVisible() || m_pipHosted || !m_pendingLateAutofillProbeTimer.isValid()
+            || m_pendingLateAutofillProbeTimer.elapsed() > 250) {
             clearPendingLateAutofillProbe();
             return;
         }
@@ -342,7 +379,6 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
             m_pendingLateAutofillProbe = true;
             m_pendingLateAutofillProbeGen = m_inlineAutofillGeneration;
             m_pendingLateAutofillProbeNavGen = m_navigationGeneration;
-            m_pendingLateAutofillProbeTimer.restart();
             emit inlineAutofillDismissRequested();
             return;
         }
@@ -401,6 +437,11 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
     QObject::connect(this, &QQuickItem::visibleChanged, this, [this]() {
         bool const nowVisible = isVisible();
         if (!nowVisible) {
+            m_middleClick.invalidate();
+            m_primarySelectionGesture.invalidate();
+            answerPageDialog(false, {});
+            closeActiveFileDialog();
+            cancelPendingPasteConfirmation(true);
             discardPendingDmaBufFrame();
             clearPendingLateAutofillProbe();
             cancelPendingVimProbe(/*replayKeys=*/false);

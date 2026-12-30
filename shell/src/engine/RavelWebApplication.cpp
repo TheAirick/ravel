@@ -600,9 +600,12 @@ Utf16String RavelWebApplication::clipboard_text(ClipboardType type) const
     auto const* clipboard = QGuiApplication::clipboard();
     if (!clipboard)
         return {};
-    auto const mode = (type == ClipboardType::Selection && clipboard->supportsSelection())
-        ? QClipboard::Selection
-        : QClipboard::Clipboard;
+    if (type == ClipboardType::Selection) {
+        if (!clipboard->supportsSelection() || !consumeMiddleClick || !consumeMiddleClick())
+            return {};
+        return utf16_string_from_qstring(clipboard->text(QClipboard::Selection));
+    }
+    constexpr auto mode = QClipboard::Clipboard;
     return utf16_string_from_qstring(clipboard->text(mode));
 }
 
@@ -613,9 +616,13 @@ void RavelWebApplication::set_clipboard_text(String text, ClipboardType type)
     auto* clipboard = QGuiApplication::clipboard();
     if (!clipboard)
         return;
-    auto const mode = (type == ClipboardType::Selection && clipboard->supportsSelection())
-        ? QClipboard::Selection
-        : QClipboard::Clipboard;
+    if (type == ClipboardType::Selection) {
+        if (!clipboard->supportsSelection() || !publishSelection || text.bytes_as_string_view().length() > 256 * 1024)
+            return;
+        publishSelection(qstring_from_ak_string(text));
+        return;
+    }
+    constexpr auto mode = QClipboard::Clipboard;
     auto* mime = new QMimeData;
     mime->setText(qstring_from_ak_string(text));
     if (m_active_view && m_active_view->is_private() == WebView::IsPrivate::Yes)

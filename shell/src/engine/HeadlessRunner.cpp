@@ -19,6 +19,8 @@
 #include <LibMain/Main.h>
 #include <LibRequests/NetworkError.h>
 #include <LibWebView/HeadlessWebView.h>
+#include <LibWebCommon/HTML/SelectedFile.h>
+#include <LibWebCommon/HTML/SelectItem.h>
 
 #include <csignal>
 #include <iostream>
@@ -381,6 +383,14 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
     {
         auto view = WebView::HeadlessWebView::create(theme_or_error.release_value(), { 1280, 720 });
         // Anonymous headless runs are filtered by the daemon's per-run proxy.
+        auto* page = view.ptr();
+        view->on_request_alert = [page](auto const&, auto const&) { page->alert_closed(); };
+        view->on_request_confirm = [page](auto const&, auto const&) { page->confirm_closed(false); };
+        view->on_request_prompt = [page](auto const&, auto const&, auto const&) { page->prompt_closed({}); };
+        view->on_request_date_picker = [page](auto const&, auto const&, auto const&, auto const&) { page->date_picker_closed({}); };
+        view->on_request_file_picker = [page](auto const&, auto) { page->file_picker_closed({}); };
+        view->on_request_select_dropdown = [page](auto, auto, auto const&) { page->select_dropdown_closed({}); };
+        view->on_request_passkey_choice = [](auto, auto const&, auto const&, auto onChoice) { onChoice({}); };
         view->on_allow_network_request = [](URL::URL const&, ByteString const&, Function<void(bool)> decide) { decide(true); };
         auto const target_url = *parsed_url;
         bool const target_is_blank = target_url.equals(URL::about_blank(), URL::ExcludeFragment::Yes);

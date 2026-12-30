@@ -36,6 +36,7 @@
 #include <QCoreApplication>
 #include <QFile>
 #include <QFileDialog>
+#include <QInputMethod>
 #include <QMimeDatabase>
 #include <QMimeType>
 #include <QPainter>
@@ -93,6 +94,14 @@ void clearAllPageViewCallbacks(RavelPageView& view)
     view.on_request_select_dropdown = nullptr;
     view.on_update_select_dropdown = nullptr;
     view.on_close_select_dropdown = nullptr;
+    view.on_withdraw_file_picker = nullptr;
+    view.on_withdraw_dialog = nullptr;
+    view.on_withdraw_date_picker = nullptr;
+    view.on_request_alert = nullptr;
+    view.on_request_confirm = nullptr;
+    view.on_request_prompt = nullptr;
+    view.on_request_date_picker = nullptr;
+    view.on_request_passkey_choice = nullptr;
     view.on_request_file_picker = nullptr;
     view.on_finish_handling_mouse_event = nullptr;
 }
@@ -133,6 +142,7 @@ struct PageHandover {
     qreal loadProgress { 0.0 };
     bool isMuted { false };
     bool isAudible { false };
+    int pageDialogCount { 0 };
     bool filesSelected { false };
     bool userInteractedSinceLoadStart { false };
     bool committedDocument { false };
@@ -155,7 +165,7 @@ QString select_row_text(Utf16String const& value)
 {
     auto view = value.utf16_view();
     bool const cut = view.length_in_code_units() > static_cast<size_t>(kSelectRowTextLimit);
-    QString text = qstring_from_utf16_view(cut ? view.substring_view(0, static_cast<size_t>(kSelectRowTextLimit)) : view);
+    QString text = qstring_from_utf16_view(cut ? view.substring_view(0, static_cast<size_t>(kSelectRowTextLimit - 1)) : view);
     if (cut && !text.isEmpty() && text.back().isHighSurrogate())
         text.chop(1);
     for (QChar& ch : text) {
@@ -240,6 +250,8 @@ void RavelWebViewItem::setPrivateSession(bool isPrivate)
         return;
     cancelPendingExternalAppPrompt(true);
     m_privateSession = isPrivate;
+    if (hasActiveFocus())
+        QGuiApplication::inputMethod()->update(Qt::ImHints | Qt::ImEnabled);
     emit privateSessionChanged();
     if (m_pageView)
         recreatePageView();
@@ -332,6 +344,7 @@ bool RavelWebViewItem::handPageOver(RavelWebViewItem& from, std::function<void()
     state.loadProgress = from.m_loadProgress;
     state.isMuted = from.m_isMuted;
     state.isAudible = from.m_isAudible;
+    state.pageDialogCount = from.m_pageDialogCount;
     state.filesSelected = from.m_filesSelected;
     state.userInteractedSinceLoadStart = from.m_userInteractedSinceLoadStart;
     state.committedDocument = from.m_pageView->has_committed_document;
@@ -411,7 +424,8 @@ void RavelWebViewItem::queuePageTitle(Utf16String const& title, QString const& a
 {
     m_queuedTitle = boundedPageTitle(title);
     m_queuedTitleIsAddress = !address.isEmpty() && m_queuedTitle == address;
-    m_titleTimer.start();
+    if (!m_titleTimer.isActive())
+        m_titleTimer.start();
 }
 
 void RavelWebViewItem::flushPageTitle()
@@ -473,6 +487,41 @@ bool RavelWebViewItem::applyUrlChange(QString const& serialized)
     updateConnectionSecure();
     emit urlChanged();
     return true;
+}
+
+QVariant RavelWebViewItem::inputMethodQuery(Qt::InputMethodQuery query) const
+{
+    if (query == Qt::ImHints && (m_privateSession || (m_pageView && m_pageView->input_method_state().is_sensitive)))
+        return QVariant::fromValue(Qt::ImhHiddenText | Qt::ImhSensitiveData | Qt::ImhNoPredictiveText | Qt::ImhNoAutoUppercase);
+    if (query == Qt::ImEnabled)
+        return m_pageView && m_pageView->input_method_state().is_enabled;
+    return QQuickItem::inputMethodQuery(query);
+}
+
+bool RavelWebViewItem::sharingDisplay() const
+{
+    return m_pageView && !m_crashed && m_pageView->tab_indicator_visible(WebView::TabIndicator::SharingDisplay);
+}
+
+bool RavelWebViewItem::usingCamera() const
+{
+    return m_pageView && !m_crashed && m_pageView->tab_indicator_visible(WebView::TabIndicator::UsingCamera);
+}
+
+bool RavelWebViewItem::usingMicrophone() const
+{
+    return m_pageView && !m_crashed && m_pageView->tab_indicator_visible(WebView::TabIndicator::UsingMicrophone);
+}
+
+bool RavelWebViewItem::usingLocation() const
+{
+    return m_pageView && !m_crashed && m_pageView->tab_indicator_visible(WebView::TabIndicator::UsingLocation);
+}
+
+void RavelWebViewItem::stopScreenSharing()
+{
+    if (m_pageView)
+        m_pageView->stop_sharing_display();
 }
 
 void RavelWebViewItem::ensurePageView()
@@ -645,9 +694,8 @@ void RavelWebViewItem::ensurePageView()
         return {};
     };
 
-    m_pageView->on_activate_tab = [this]() {
-        emit activateRequested();
-    };
+    // Only a press delivered to the item may activate a pane. Ignore window.focus().
+    m_pageView->on_activate_tab = [] { };
 
     m_pageView->on_close = [this]() {
         m_closeBeforeUnloadInFlight = false;
@@ -706,22 +754,19 @@ void RavelWebViewItem::ensurePageView()
         if (maybeInterceptUncommittedNavigationForPeek(PeekInterceptSource::ViewLoadStart))
             return;
         flushPageMetadata();
+        cancelPageInteractions();
+        m_pageDialogCount = 0;
+        if (m_crashed || m_unresponsive)
+            clearCrashAndHangState();
         // A new document: files chosen on the previous one are gone (or were just submitted).
         m_filesSelected = false;
         disarmAgentFilePicker(0, AgentFilePickerDisarmReason::Navigated);
-        // An open select list belongs to the page being left. Answer it (the engine sends the
-        // answer to the page that asked, or drops it if that page is gone) rather than leave the
-        // old page's options over the new one; no press is being delivered, so none is swallowed.
-        if (selectDropdownOpen()) {
-            dismissSelectDropdown();
-            m_selectDropdownJustDismissed = false;
-        }
+        m_selectDropdownJustDismissed = false;
         m_autofillFocusProbeTimer.stop();
         clearPendingLateAutofillProbe();
         m_autoAcceptAgentNavigationBeforeUnload = false;
         m_agentNavBeforeUnloadTimer.stop();
         cancelPendingBeforeUnload(false);
-        cancelPendingExternalAppPrompt(true);
         if (m_editableFieldFocused) {
             m_editableFieldFocused = false;
             emit editableFieldFocusedChanged();
@@ -855,6 +900,9 @@ void RavelWebViewItem::ensurePageView()
     };
 
     m_pageView->on_favicon_change = [this](Optional<Gfx::Bitmap const&> bitmap, Optional<URL::URL const&>) {
+        if (bitmap.has_value() && (bitmap->height() <= 0 || bitmap->width() <= 0
+                || bitmap->pitch() > (4 * 1024 * 1024ULL) / static_cast<u64>(bitmap->height())))
+            return;
         queueFavicon(bitmap);
     };
 
@@ -873,7 +921,8 @@ void RavelWebViewItem::ensurePageView()
 
     m_pageView->on_link_hover = [this](URL::URL const& hovered) {
         auto const text = hovered.serialize();
-        setHoveredUrl(text.bytes_as_string_view().length() <= 8192 ? qstring_from_ak_string(text) : QString());
+        setHoveredUrl(text.bytes_as_string_view().length() <= 8192
+                ? clean_hover_url(qstring_from_ak_string(text)) : QString());
     };
 
     m_pageView->on_link_unhover = [this]() {
@@ -901,8 +950,10 @@ void RavelWebViewItem::ensurePageView()
     };
 
     m_pageView->on_tab_indicator_change = [this](WebView::TabIndicator indicator, bool visible) {
-        if (indicator != WebView::TabIndicator::PlayingAudio)
+        if (indicator != WebView::TabIndicator::PlayingAudio) {
+            emit captureChanged();
             return;
+        }
         if (m_isAudible == visible)
             return;
         m_isAudible = visible;
@@ -913,7 +964,7 @@ void RavelWebViewItem::ensurePageView()
     m_pageView->on_fullscreen_window = [safeThis]() {
         if (!safeThis || !safeThis->m_pageView)
             return;
-        if (!safeThis->isVisible()) {
+        if (!safeThis->isVisible() || safeThis->m_pipHosted) {
             if (safeThis->m_pageView->has_traversable())
                 safeThis->m_pageView->deny_fullscreen_window();
             return;
@@ -1133,8 +1184,8 @@ void RavelWebViewItem::ensurePageView()
             return;
         int nextCount = safeThis->m_findMatchCount;
         if (total_match_count.has_value())
-            nextCount = static_cast<int>(*total_match_count);
-        int const nextIndex = nextCount > 0 ? static_cast<int>(current_match_index) : -1;
+            nextCount = static_cast<int>(std::min<size_t>(*total_match_count, 1'000'000));
+        int const nextIndex = nextCount > 0 ? static_cast<int>(std::min<size_t>(current_match_index, 1'000'000)) : -1;
         if (safeThis->m_findMatchCount != nextCount || safeThis->m_findMatchIndex != nextIndex) {
             safeThis->m_findMatchCount = nextCount;
             safeThis->m_findMatchIndex = nextIndex;
@@ -1143,7 +1194,7 @@ void RavelWebViewItem::ensurePageView()
     };
 
     m_pageView->on_request_paste_confirmation = [safeThis](Function<void(bool)> on_answer) {
-        if (!safeThis || !safeThis->m_pageView) {
+        if (!safeThis || !safeThis->m_pageView || !safeThis->isVisible() || safeThis->m_pipHosted) {
             if (on_answer)
                 on_answer(false);
             return;
@@ -1167,7 +1218,7 @@ void RavelWebViewItem::ensurePageView()
                                                            URL::Origin const& initiator_origin,
                                                            WebView::ExternalURLHandler const& handler,
                                                            Function<void(bool)> on_complete) {
-        if (!safeThis || !safeThis->m_pageView) {
+        if (!safeThis || !safeThis->m_pageView || safeThis->m_pipHosted) {
             if (on_complete)
                 on_complete(false);
             return;
@@ -1179,6 +1230,11 @@ void RavelWebViewItem::ensurePageView()
         if (!safeThis || !safeThis->m_pageView) {
             if (on_complete)
                 on_complete(true);
+            return;
+        }
+        if (safeThis->m_pipHosted) {
+            if (on_complete)
+                on_complete(false);
             return;
         }
         if (!safeThis->m_closeBeforeUnloadInFlight) {
@@ -1206,6 +1262,7 @@ void RavelWebViewItem::ensurePageView()
     m_pageView->on_input_method_state_change = [safeThis]() {
         if (!safeThis || !safeThis->m_pageView)
             return;
+        QGuiApplication::inputMethod()->update(Qt::ImHints | Qt::ImEnabled);
         bool const editableNow = safeThis->m_pageView->input_method_state().is_enabled;
         bool const becameEditable = !safeThis->m_editableFieldFocused && editableNow;
         if (safeThis->m_editableFieldFocused != editableNow) {
@@ -1213,7 +1270,7 @@ void RavelWebViewItem::ensurePageView()
             emit safeThis->editableFieldFocusedChanged();
         }
         if (becameEditable && safeThis->m_pendingLateAutofillProbe) {
-            constexpr qint64 kLateAutofillProbeWindowMs = 1500;
+            constexpr qint64 kLateAutofillProbeWindowMs = 250;
             bool const withinWindow = safeThis->m_pendingLateAutofillProbeTimer.isValid()
                 && safeThis->m_pendingLateAutofillProbeTimer.elapsed() <= kLateAutofillProbeWindowMs;
             bool const sameGeneration = safeThis->m_pendingLateAutofillProbeGen == safeThis->m_inlineAutofillGeneration
@@ -1222,7 +1279,7 @@ void RavelWebViewItem::ensurePageView()
             auto* cfg = RavelConfig::instance();
             if (withinWindow
                 && sameGeneration
-                && safeThis->isVisible()
+                && safeThis->isVisible() && !safeThis->m_pipHosted
                 && safeThis->hasActiveFocus()
                 && cfg
                 && cfg->credentialsEnabled()
@@ -1237,16 +1294,31 @@ void RavelWebViewItem::ensurePageView()
     // A <select> drawn as a drop-down box (and an <input list>'s suggestions) asks the browser to
     // show its options. The page keeps that select open, and refuses every other select of the tab,
     // until select_dropdown_closed() answers, so a request must always get an answer.
-    auto selectDropdownRequest = [](WebView::ViewImplementation const& view, Gfx::IntRect select_rect, float item_font_size, Vector<Web::HTML::SelectItem> const& items) {
+    auto selectDropdownRequest = [safeThis](WebView::ViewImplementation const& view, Gfx::IntRect select_rect, float item_font_size, Vector<Web::HTML::SelectItem> const& items) {
         // The rect is in the page's device pixels, relative to this item (iframe and scroll offsets
         // already applied by the engine); QML wants item coordinates.
         double const dpr = view.device_pixel_ratio() > 0.0 ? view.device_pixel_ratio() : 1.0;
         QVariantMap request;
-        request.insert(QStringLiteral("x"), select_rect.x() / dpr);
-        request.insert(QStringLiteral("y"), select_rect.y() / dpr);
-        request.insert(QStringLiteral("width"), select_rect.width() / dpr);
-        request.insert(QStringLiteral("height"), select_rect.height() / dpr);
-        request.insert(QStringLiteral("fontSize"), static_cast<double>(item_font_size));
+        if (!safeThis->isVisible() || safeThis->m_pipHosted || items.size() > 2000 || !std::isfinite(item_font_size))
+            return request;
+        size_t rows = items.size();
+        for (auto const& item : items) {
+            if (item.has<Web::HTML::SelectItemOptionGroup>()) {
+                auto const count = item.get<Web::HTML::SelectItemOptionGroup>().items.size();
+                if (count > 2000 - rows)
+                    return request;
+                rows += count;
+            }
+        }
+        auto const anchor = QRectF(select_rect.x() / dpr, select_rect.y() / dpr,
+            select_rect.width() / dpr, select_rect.height() / dpr).intersected(safeThis->boundingRect());
+        if (anchor.isEmpty())
+            return request;
+        request.insert(QStringLiteral("x"), anchor.x());
+        request.insert(QStringLiteral("y"), anchor.y());
+        request.insert(QStringLiteral("width"), anchor.width());
+        request.insert(QStringLiteral("height"), anchor.height());
+        request.insert(QStringLiteral("fontSize"), std::clamp(item_font_size, 8.f, 48.f));
         request.insert(QStringLiteral("items"), selectDropdownItemsToVariant(items));
         bool const isDataList = !items.is_empty() && items.first().has<Web::HTML::DataListSuggestion>();
         request.insert(QStringLiteral("kind"), isDataList ? QStringLiteral("datalist") : QStringLiteral("select"));
@@ -1255,14 +1327,26 @@ void RavelWebViewItem::ensurePageView()
     m_pageView->on_request_select_dropdown = [safeThis, selectDropdownRequest](Gfx::IntRect select_rect, float item_font_size, Vector<Web::HTML::SelectItem> items) {
         if (!safeThis || !safeThis->m_pageView)
             return;
-        safeThis->showSelectDropdown(++safeThis->m_lastSelectDropdownRequestId, selectDropdownRequest(*safeThis->m_pageView, select_rect, item_font_size, items));
+        auto request = selectDropdownRequest(*safeThis->m_pageView, select_rect, item_font_size, items);
+        if (request.isEmpty()) {
+            safeThis->clearSelectDropdown();
+            safeThis->m_pageView->select_dropdown_closed({});
+            return;
+        }
+        safeThis->showSelectDropdown(++safeThis->m_lastSelectDropdownRequestId, std::move(request));
     };
 
     // Script changed the options while the box is open. A box that was already answered stays closed.
     m_pageView->on_update_select_dropdown = [safeThis, selectDropdownRequest](Gfx::IntRect select_rect, float item_font_size, Vector<Web::HTML::SelectItem> items) {
         if (!safeThis || !safeThis->m_pageView || !safeThis->m_selectDropdownRequestId.has_value())
             return;
-        safeThis->showSelectDropdown(*safeThis->m_selectDropdownRequestId, selectDropdownRequest(*safeThis->m_pageView, select_rect, item_font_size, items));
+        auto request = selectDropdownRequest(*safeThis->m_pageView, select_rect, item_font_size, items);
+        if (request.isEmpty()) {
+            safeThis->clearSelectDropdown();
+            safeThis->m_pageView->select_dropdown_closed({});
+            return;
+        }
+        safeThis->showSelectDropdown(*safeThis->m_selectDropdownRequestId, std::move(request));
     };
 
     // The page closed the box itself (the select went away, the page navigated, script blurred it).
@@ -1272,10 +1356,33 @@ void RavelWebViewItem::ensurePageView()
         safeThis->clearSelectDropdown();
     };
 
+    auto dialogText = [](Utf16String const& value) {
+        return qstring_from_utf16_view(value.utf16_view().substring_view(0, std::min<size_t>(1024, value.length_in_code_units())));
+    };
+    m_pageView->on_request_alert = [this, dialogText](auto const& origin, auto const& message) {
+        requestPageDialog("alert", qstring_from_ak_string(origin.serialize()), dialogText(message));
+    };
+    m_pageView->on_request_confirm = [this, dialogText](auto const& origin, auto const& message) {
+        requestPageDialog("confirm", qstring_from_ak_string(origin.serialize()), dialogText(message));
+    };
+    m_pageView->on_request_prompt = [this, dialogText](auto const& origin, auto const& message, auto const& initial) {
+        requestPageDialog("prompt", qstring_from_ak_string(origin.serialize()), dialogText(message), dialogText(initial));
+    };
+    m_pageView->on_request_date_picker = [this, dialogText](auto const& type, auto const& value, auto const&, auto const&) {
+        requestPageDialog("date", canonical_origin_key(m_url), tr("Enter a %1").arg(dialogText(type)), dialogText(value));
+    };
+    m_pageView->on_withdraw_dialog = [this] { clearPageDialog(); };
+    m_pageView->on_withdraw_date_picker = [this] { clearPageDialog(); };
+    m_pageView->on_request_passkey_choice = [](auto, auto const&, auto const&, auto onChoice) { onChoice({}); };
+    m_pageView->on_withdraw_file_picker = [this] { closeActiveFileDialog(); };
     m_pageView->on_request_file_picker = [safeThis](Web::HTML::FileFilter const& accepted_file_types, Web::HTML::AllowMultipleFiles allow_multiple) {
         if (!safeThis || !safeThis->m_pageView)
             return;
 
+        if (safeThis->m_pipHosted) {
+            safeThis->m_pageView->file_picker_closed({});
+            return;
+        }
         auto deliverPaths = [safeThis, allow_multiple](QStringList const& rawPaths) {
             if (!safeThis || !safeThis->m_pageView)
                 return;
@@ -1411,7 +1518,7 @@ void RavelWebViewItem::ensurePageView()
             })())JS");
             auto permission = [safeThis, token = armed.token, origin = armed.origin, generation = armed.expectedNavGen, age = armed.age](QString& pendingHost, bool) {
                 return safeThis && safeThis->m_pageView && token + 1 == safeThis->m_nextAgentFilePickerToken
-                    && generation == safeThis->m_navigationGeneration && age.elapsed() <= 500
+                    && !safeThis->m_pipHosted && generation == safeThis->m_navigationGeneration && age.elapsed() <= 500
                     && origin == normalizedOriginKey(safeThis->m_url) && safeThis->m_agentNetworkPolicy
                     && safeThis->m_agentNetworkPolicy(safeThis->m_url, AgentRequest::Upload, pendingHost);
             };
@@ -1488,7 +1595,7 @@ void RavelWebViewItem::ensurePageView()
             return;
         }
 
-        if (!qobject_cast<QApplication*>(QCoreApplication::instance())) {
+        if (!safeThis->isEligibleForegroundPromptSurface() || !qobject_cast<QApplication*>(QCoreApplication::instance())) {
             safeThis->m_pageView->file_picker_closed({});
             return;
         }
@@ -1505,9 +1612,11 @@ void RavelWebViewItem::ensurePageView()
                 ? QFileDialog::ExistingFiles
                 : QFileDialog::ExistingFile);
         dialog->setNameFilters(filters);
-        dialog->setWindowTitle(allow_multiple == Web::HTML::AllowMultipleFiles::Yes
-                ? QStringLiteral("Select Files")
-                : QStringLiteral("Select File"));
+        // This SDK supplies no frame origin for file pickers. Attribute the containing page.
+        QString const origin = canonical_origin_key(safeThis->m_url);
+        dialog->setWindowTitle((allow_multiple == Web::HTML::AllowMultipleFiles::Yes
+                ? tr("Select files for %1") : tr("Select a file for %1"))
+                .arg(origin.isEmpty() ? tr("this page") : origin));
 
         // Attach to the host QQuickWindow so Wayland/Hyprland portals parent the dialog to Ravel.
         if (QQuickWindow* hostWin = safeThis->window()) {
@@ -1524,9 +1633,10 @@ void RavelWebViewItem::ensurePageView()
             if (*completed)
                 return;
             *completed = true;
-            if (safeThis)
-                safeThis->m_activeFileDialog = nullptr;
-            deliverPaths(selectedPaths);
+            if (!safeThis)
+                return;
+            safeThis->m_activeFileDialog = nullptr;
+            deliverPaths(safeThis->isVisible() && !safeThis->m_pipHosted ? selectedPaths : QStringList {});
         });
 
         QObject::connect(dialog, &QDialog::rejected, dialog, [safeThis, completed]() {
@@ -1581,6 +1691,7 @@ void RavelWebViewItem::ensurePageView()
         m_faviconUrl = state.faviconUrl;
         m_themeColor = state.themeColor;
         m_isAudible = state.isAudible;
+        m_pageDialogCount = state.pageDialogCount;
         m_blockedResourceCount = state.blockedResourceCount;
         m_blockedSiteCount = state.blockedSiteCount;
         m_blockedSitesCapped = state.blockedSitesCapped;
@@ -1589,6 +1700,7 @@ void RavelWebViewItem::ensurePageView()
         emit faviconSourceChanged();
         emit themeColorChanged();
         emit isAudibleChanged();
+        emit captureChanged();
         emit isMutedChanged();
         emit zoomLevelChanged();
         emit contentBlockingChanged();

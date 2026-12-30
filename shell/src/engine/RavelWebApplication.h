@@ -41,6 +41,9 @@ public:
     static QColor resolve_selection_accent(QColor const& preferredAccent);
     static ErrorOr<Core::AnonymousBuffer> load_default_system_theme();
     static ErrorOr<Core::AnonymousBuffer> load_system_theme(bool dark, QColor const& accentColor = QColor());
+    // Installed only by the interactive shell. Headless applications have no selection gestures.
+    inline static bool (*consumeMiddleClick)() = nullptr;
+    inline static void (*publishSelection)(QString const&) = nullptr;
     static Web::Clipboard::SystemClipboardItem read_qt_clipboard_item();
     static void write_qt_clipboard_item(Web::Clipboard::SystemClipboardItem const& item, bool isPrivate = false);
     void clearBrowsingData(std::function<void(bool)> const& finished);

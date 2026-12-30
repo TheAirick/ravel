@@ -123,6 +123,11 @@ class RavelWebViewItem : public QQuickItem {
     Q_PROPERTY(qreal cornerRadius READ cornerRadius WRITE setCornerRadius NOTIFY cornerRadiusChanged)
     Q_PROPERTY(QString faviconSource READ faviconSource NOTIFY faviconSourceChanged)
     Q_PROPERTY(QColor themeColor READ themeColor NOTIFY themeColorChanged)
+    Q_PROPERTY(bool sharingDisplay READ sharingDisplay NOTIFY captureChanged)
+    Q_PROPERTY(bool usingCamera READ usingCamera NOTIFY captureChanged)
+    Q_PROPERTY(bool usingMicrophone READ usingMicrophone NOTIFY captureChanged)
+    Q_PROPERTY(bool usingLocation READ usingLocation NOTIFY captureChanged)
+    Q_PROPERTY(QVariantMap pageDialog READ pageDialog NOTIFY pageDialogChanged)
     Q_PROPERTY(bool isAudible READ isAudible NOTIFY isAudibleChanged)
     Q_PROPERTY(bool isMuted READ isMuted WRITE setMuted NOTIFY isMutedChanged)
     Q_PROPERTY(bool htmlFullscreen READ htmlFullscreen NOTIFY htmlFullscreenChanged)
@@ -219,6 +224,14 @@ public:
     static bool isSameSiteForFavicon(QString const& urlA, QString const& urlB);
     void setFaviconSourceForTesting(QString const& faviconSource, QString const& forUrl = {});
     QColor themeColor() const { return m_themeColor; }
+    bool sharingDisplay() const;
+    bool usingCamera() const;
+    bool usingMicrophone() const;
+    bool usingLocation() const;
+    Q_INVOKABLE void stopScreenSharing();
+    QVariantMap pageDialog() const { return m_pageDialog; }
+    Q_INVOKABLE void answerPageDialog(bool accept, QString const& value);
+    QVariant inputMethodQuery(Qt::InputMethodQuery query) const override;
     bool isAudible() const { return m_isAudible; }
     bool isMuted() const { return m_isMuted; }
     Q_INVOKABLE void setMuted(bool muted);
@@ -667,6 +680,8 @@ signals:
     void cornerRadiusChanged();
     void faviconSourceChanged();
     void themeColorChanged();
+    void captureChanged();
+    void pageDialogChanged();
     void isAudibleChanged();
     void isMutedChanged();
     void htmlFullscreenChanged();
@@ -744,6 +759,13 @@ protected:
 
 private:
     friend class RavelPageView;
+    QElapsedTimer m_primarySelectionGesture;
+    QElapsedTimer m_middleClick;
+    QVariantMap m_pageDialog;
+    int m_pageDialogCount { 0 };
+    void clearPageDialog();
+    void cancelPageInteractions();
+    void requestPageDialog(QString const& kind, QString const& origin, QString const& message, QString const& value = {});
     friend class RavelWebViewRootNode;
     friend struct DmaBufPresentationTest;
 

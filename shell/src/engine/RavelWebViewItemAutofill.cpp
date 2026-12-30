@@ -641,6 +641,8 @@ void RavelWebViewItem::scheduleAutofillFocusProbe()
         return;
     if (m_privateSession || !CredentialMatcher::isOriginEligible(m_url))
         return;
+    // Include the initial focus debounce in the gesture window.
+    m_pendingLateAutofillProbeTimer.start();
     m_autofillFocusProbeTimer.start();
 }
 

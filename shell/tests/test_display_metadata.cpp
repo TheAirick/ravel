@@ -2,6 +2,10 @@
 // Runs fully sandboxed in a throwaway HOME/XDG dir under QT_QPA_PLATFORM=offscreen.
 
 #include "engine/DisplayMetadata.h"
+#include "engine/WaylandGpu.h"
+#include "engine/StringUtils.h"
+#include "model/UrlDisplayParts.h"
+#include <LibWebCommon/HTML/SelectItem.h>
 #include "engine/RavelWebApplication.h"
 #include "engine/RavelWebViewItem.h"
 
@@ -300,6 +304,25 @@ void test_webview_screen_metadata_lifecycle()
         "tab starts visible at 164.9 Hz before going to sleep/hidden");
 
     hiddenView->setVisible(false);
+    if (auto const* page = hiddenView->pageViewPtr()) {
+        bool denied = false;
+        page->on_request_paste_confirmation([&](bool allow) { denied = !allow; });
+        check(denied && !hiddenView->pasteConfirmationPending(), "hidden page paste is refused immediately");
+        page->on_request_select_dropdown({ 5, 5, 100, 20 }, 12.f, {});
+        check(!hiddenView->selectDropdownOpen(), "hidden page cannot open a select menu");
+        int activations = 0;
+        QObject guard;
+        QObject::connect(hiddenView, &Ravel::RavelWebViewItem::activateRequested, &guard, [&] { ++activations; });
+        page->on_activate_tab();
+        check(activations == 0, "a renderer cannot activate a tab");
+        int changes = 0;
+        QObject::connect(hiddenView, &Ravel::RavelWebViewItem::titleChanged, &guard, [&] { ++changes; });
+        auto const title = Ravel::utf16_string_from_qstring(QStringLiteral("ok\u202e\u061c\u0080") + QString(65536, 'a'));
+        for (int i = 0; i < 50; ++i)
+            page->on_title_change(title);
+        check(changes == 0 && wait_until([&] { return changes == 1; }) && hiddenView->title().size() <= 512
+                && hiddenView->title().startsWith(QStringLiteral("oka")), "title floods are bounded and coalesced");
+    }
     int const syncsWhileHidden = hiddenView->displayMetadataSyncCountForTesting();
 
     reg.set_simulated_screen_for_window(&mainWin, screenB);
@@ -344,6 +367,19 @@ void test_webview_screen_metadata_lifecycle()
         "unloaded/deferred tab does not wake or spawn WebContent on screen/rate changes");
 
     deferredView->shutdown();
+    if (auto const* page = hiddenView->pageViewPtr()) {
+        Vector<Web::HTML::SelectItem> items;
+        for (int i = 0; i < 2001; ++i)
+            items.append(Web::HTML::SelectItemSeparator {});
+        page->on_request_select_dropdown({ 5, 5, 100, 20 }, 12.f, move(items));
+        check(!hiddenView->selectDropdownOpen(), "overlong select menus are refused");
+        hiddenView->setPipHosted(true);
+        bool denied = false;
+        page->on_request_paste_confirmation([&](bool allow) { denied = !allow; });
+        page->on_fullscreen_window();
+        check(denied && !hiddenView->htmlFullscreen(), "picture in picture refuses paste and fullscreen");
+        hiddenView->setPipHosted(false);
+    }
     hiddenView->shutdown();
     peekView->shutdown();
     mainView->shutdown();
@@ -387,6 +423,22 @@ int main(int argc, char* argv[])
     QGuiApplication::setApplicationName(QStringLiteral("RavelDisplayMetadataTests"));
 
     test_sanitization_and_registry();
+    check(Ravel::clean_hover_url(QStringLiteral("https://user:secret@example.test/\u202ehi\u061c\u0080"))
+            == QStringLiteral("https://example.test/hi"), "hover strips credentials and direction controls");
+    check(Ravel::valid_dma_buf_plane(10, 10, 0x34325241, 40, 1, 401)
+            && !Ravel::valid_dma_buf_plane(10, 10, 0x34325241, 40, 1, 400)
+            && !Ravel::valid_dma_buf_plane(16385, 10, 0x34325241, 40, 1, 401)
+            && !Ravel::valid_dma_buf_plane(10, 10, 0, 40, 1, 401)
+            && !Ravel::valid_dma_buf_plane(10, 10, 0x34325241, 0, 0, 0),
+        "dma-buf layout checks format, dimensions, pitch and final byte");
+    {
+        Ravel::RavelWebViewItem privateView;
+        privateView.setPrivateSession(true);
+        auto const hints = privateView.inputMethodQuery(Qt::ImHints).value<Qt::InputMethodHints>();
+        check(hints.testFlag(Qt::ImhHiddenText) && hints.testFlag(Qt::ImhSensitiveData)
+                && hints.testFlag(Qt::ImhNoPredictiveText) && hints.testFlag(Qt::ImhNoAutoUppercase),
+            "a private view requests sensitive input even before loading");
+    }
 
     auto libexecOrError = Ravel::RavelWebApplication::resolve_ladybird_libexec_dir();
     if (libexecOrError.is_error()) {

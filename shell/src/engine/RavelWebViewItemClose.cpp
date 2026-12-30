@@ -167,6 +167,9 @@ void RavelWebViewItem::teardownPageViewState()
         m_navigationListenerId = 0;
     }
     m_blockingAboutWebUi = false;
+    answerPageDialog(false, {});
+    m_middleClick.invalidate();
+    m_primarySelectionGesture.invalidate();
     clearAllPageViewCallbacks(*m_pageView);
     cancelPendingPasteConfirmation(false);
     cancelPendingExternalAppPrompt(false);
@@ -257,6 +260,7 @@ void RavelWebViewItem::unloadPageViewInternal(OwnPtr<RavelPageView>* handover)
         } else {
             m_pageView.clear();
         }
+        emit captureChanged();
         emit pageViewUnloaded();
     } else if (m_htmlFullscreen) {
         m_htmlFullscreen = false;

@@ -47,6 +47,14 @@ inline QString strip_url_display_controls(QString const& raw)
     return out;
 }
 
+inline QString clean_hover_url(QString const& raw)
+{
+    if (raw.size() > 8192)
+        return {};
+    QUrl const parsed(strip_url_display_controls(raw));
+    return strip_url_display_controls(parsed.toString(QUrl::RemoveUserInfo | QUrl::FullyEncoded));
+}
+
 inline QString internal_page_for_url(QString const& url)
 {
     QString const trimmed = strip_ascii_tab_or_newline(url.trimmed()).trimmed();

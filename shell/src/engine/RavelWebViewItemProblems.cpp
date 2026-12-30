@@ -26,6 +26,8 @@ void RavelWebViewItem::handleWebContentCrashed(QString const& crashReasonName)
     // external-app delivery or staged promotion for the dead renderer is invalidated before
     // any permission lookup or automatic approval.
     ++m_navigationGeneration;
+    cancelPageInteractions();
+    m_titleTimer.stop();
     releaseSettledLinkNavigationsSoon();
     clearPopupGestures();
     m_pageClicks.clear();
@@ -50,7 +52,6 @@ void RavelWebViewItem::handleWebContentCrashed(QString const& crashReasonName)
     disarmAgentFilePicker(0, AgentFilePickerDisarmReason::Crashed);
     cancelPendingJsEvaluations();
     cancelPendingBeforeUnload(false);
-    cancelPendingExternalAppPrompt(true);
     m_autofillFocusProbeTimer.stop();
     clearPendingLateAutofillProbe();
     if (m_editableFieldFocused) {

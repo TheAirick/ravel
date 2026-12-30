@@ -30,7 +30,9 @@ void RavelWebViewItem::findInPage(QString const& query, bool caseSensitive)
         endFindInPage();
         return;
     }
-    m_findQuery = query;
+    m_findQuery = query.left(512);
+    if (m_findQuery.back().isHighSurrogate())
+        m_findQuery.chop(1);
     m_findMatchIndex = -1;
     m_findMatchCount = 0;
     emit findInPageChanged();
@@ -39,7 +41,7 @@ void RavelWebViewItem::findInPage(QString const& query, bool caseSensitive)
     auto const sensitivity = caseSensitive
         ? CaseSensitivity::CaseSensitive
         : CaseSensitivity::CaseInsensitive;
-    m_pageView->find_in_page(utf16_string_from_qstring(query), sensitivity);
+    m_pageView->find_in_page(utf16_string_from_qstring(m_findQuery), sensitivity);
 }
 
 void RavelWebViewItem::findNext()
