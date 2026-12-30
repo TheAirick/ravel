@@ -43,7 +43,6 @@ Popup {
     property bool _applyingPrefill: false
     property bool openedPeekThisRun: false
     property var _resultMap: ({})
-    property int _resultMapRev: 0
 
     readonly property bool isOpen: activeOpen
     readonly property alias glassBackground: paletteGlassBg
@@ -118,13 +117,14 @@ Popup {
             nextKeys.push(key)
             nextMap[key] = list[i]
         }
-        palettePopup._resultMap = nextMap
-        palettePopup._resultMapRev += 1
-
         palettePopup._syncingModel = true
         try {
-            if (resetAll) {
+            // Remove outgoing rows before publishing the replacement map. Its
+            // property change already updates every delegate that survives.
+            if (resetAll)
                 resultsModel.clear()
+            palettePopup._resultMap = nextMap
+            if (resetAll) {
                 for (var r = 0; r < nextKeys.length; ++r)
                     resultsModel.append({ itemKey: nextKeys[r] })
                 return
@@ -564,8 +564,11 @@ Popup {
     function forgetSearch() {
         query = ""
         searchInput.text = ""
-        results = []
-        _syncResultsModel([], true)
+        searchInput._lastSafeText = ""
+        if (results.length || resultsModel.count) {
+            _syncResultsModel([], true)
+            results = []
+        }
     }
 
     Connections {
@@ -1206,9 +1209,7 @@ Popup {
                         required property string itemKey
                         objectName: "commandPaletteRow_" + index
                         width: resultsList.width
-                        modelData: palettePopup._resultMapRev >= 0
-                            ? (palettePopup._resultMap[itemKey] || ({}))
-                            : ({})
+                        modelData: palettePopup._resultMap[itemKey] || ({})
                         isSelected: index === palettePopup.selectedIndex
                         externalHighlight: true
                         activeScope: palettePopup.activeScope
