@@ -874,12 +874,15 @@ void animationCase(Gate& g)
 }
 
 // What a tab's page gets when it loads, a page that started in Mini Ravel gets when it becomes a tab:
-// one visit in History (never in a Sandboxed Space) and its site's Boost. Nothing happens twice.
+// one visit in History and its approved Boost. Sandboxed pages get neither.
 void recordsCase(Gate& g)
 {
     QTemporaryDir boosts;
     QFile script(boosts.filePath(QStringLiteral("127.0.0.1.js")));
-    if (!script.open(QIODevice::WriteOnly) || script.write("window.__boosts=(window.__boosts||0)+1;") <= 0) {
+    // The Boost runs in an isolated world. Count its DOM changes and reject a leaked global.
+    QByteArray const source = "window.__boosts = 1; document.body.dataset.boosts = "
+                              "String(Number(document.body.dataset.boosts || 0) + 1);";
+    if (!script.open(QIODevice::WriteOnly) || script.write(source) != source.size()) {
         g.check(false, QStringLiteral("33.boost-written"));
         return;
     }
@@ -887,6 +890,8 @@ void recordsCase(Gate& g)
     RavelConfig::instance()->setBoostsAllowJs(true);
     auto* boostsManager = BoostsManager::instance();
     boostsManager->setBoostsDirForTesting(boosts.path(), /*watchDir=*/false);
+    g.check(boostsManager->confirmScripts({ QStringLiteral("127.0.0.1") }, boostsManager->scriptRevision()),
+        QStringLiteral("33.fixture-script-approved"));
     auto* history = HistoryStore::instance();
     VisitLog const log;
     struct Seen {
@@ -898,7 +903,7 @@ void recordsCase(Gate& g)
     auto seen = [&](RavelWebViewItem* view, QString const& id, QString const& kind = QStringLiteral("page")) {
         QString const url = HistoryStore::sanitizeUrlForHistory(g.server.url(id, kind));
         Seen out { log.visits(url),
-            Gate::js(view, QStringLiteral("String(window.__boosts||0)")).remove(QLatin1Char('"')).toInt(), {}, {} };
+            Gate::js(view, QStringLiteral("String(window.__boosts ? -1 : (document.body.dataset.boosts || 0))")).remove(QLatin1Char('"')).toInt(), {}, {} };
         for (HistoryEntry const& entry : history->entries()) {
             if (entry.url == url) {
                 out.title = entry.title;
@@ -968,7 +973,7 @@ void recordsCase(Gate& g)
         int const moved = born(id, kind, sandbox, loaded);
         auto* view = g.tabs->webViewForTab(moved);
         Seen const none = seen(view, id, kind);
-        g.check(view && view->isPageViewPrivate() && none.visits == 0 && none.title.isEmpty() && none.boosts == 1 && g.server.loads(id) == 1,
+        g.check(view && view->isPageViewPrivate() && none.visits == 0 && none.title.isEmpty() && none.boosts == 0 && g.server.loads(id) == 1,
             loaded ? QStringLiteral("41.sandboxed-page-moves-without-history") : QStringLiteral("42.sandboxed-page-moved-while-loading-stays-out-of-history"),
             say(none));
     }
@@ -994,7 +999,9 @@ void undoCase(Gate& g)
     bool const loaded = g.ready(g.miniView(), QStringLiteral("un1"));
     Gate::pumpMs(200);
     bool const hosted = g.miniView() && g.miniView()->isPageViewPrivate() && g.tabs->miniRavelTabId() == tab;
-    bool const undone = g.tabs->undoLastWorkspaceMove();
+    bool const keptPrivate = !g.tabs->undoLastWorkspaceMove()
+        && g.tabs->miniRavelTabId() == tab && g.miniView() && g.miniView()->isPageViewPrivate();
+    bool const undone = keptPrivate && g.tabs->undoLastWorkspaceMove(/*confirmBoundary=*/true);
     Gate::waitUntil([&]() { return !g.mini->isVisible(); }, 2500);
     bool const closed = !g.mini->isVisible() && g.tabs->miniRavelTabId() < 0;
     Gate::pumpMs(150);
