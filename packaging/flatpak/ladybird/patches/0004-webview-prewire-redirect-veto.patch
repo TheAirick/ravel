@@ -9,7 +9,7 @@ diff --git a/Libraries/LibWebView/ViewImplementation.h b/Libraries/LibWebView/Vi
 @@ -822,4 +822,5 @@
      Function<void(bool is_covered)> on_page_cover_change;
      Function<void()> on_before_browser_initiated_navigation;
-+    Function<bool(URL::URL const&, ByteString const&)> on_allow_network_request;
++    Function<void(URL::URL const&, ByteString const&, Function<void(bool)>)> on_allow_network_request;
      Function<void(URL::URL const&, URL::Origin const&, ExternalURLHandler const&, Function<void(bool)>)> on_request_external_url_confirmation;
      Function<void()> on_request_accept_dialog;
 diff --git a/Libraries/LibWebView/ExtensionTabs.h b/Libraries/LibWebView/ExtensionTabs.h
@@ -46,22 +46,44 @@ diff --git a/Libraries/LibWebView/ExtensionTabs.cpp b/Libraries/LibWebView/Exten
 diff --git a/Libraries/LibWebView/Application.cpp b/Libraries/LibWebView/Application.cpp
 --- a/Libraries/LibWebView/Application.cpp
 +++ b/Libraries/LibWebView/Application.cpp
-@@ -3820,4 +3820,15 @@
+@@ -3820,9 +3820,30 @@
      control_client.on_web_request_will_start = [request_server_id](int client_id, Optional<u64> page_id, u64 web_request_id, u64 web_request_chain_id, URL::URL const& url, ByteString const& method, ByteString const& resource_type, Optional<URL::URL> const& document_url, Optional<u64> document_namespace_id, Optional<u64> document_local_id, Optional<Vector<ByteString>> request_body_form_data, Optional<ByteBuffer> request_body_bytes, u64 request_body_size, Optional<ByteString> request_body_error, Requests::RequestControlClient::DecideWebRequest decide) {
-         auto session = the().session_for_request_server_client(client_id);
-+        // Bind the decision to the actual page, including views invisible to extensions.
-+        if (auto id = ExtensionTabs::view_id_of_request(client_id, page_id); id.has_value()) {
-+            auto view = ViewImplementation::find_view_by_id(*id);
-+            if (!view.has_value() || (view->on_allow_network_request && !view->on_allow_network_request(url, resource_type))) {
+-        auto session = the().session_for_request_server_client(client_id);
+-        auto tab_id = ExtensionTabs::tab_of_request(client_id, page_id);
+-        auto frame = ExtensionWebRequests::frame_of_request(client_id, page_id, document_namespace_id, document_local_id);
+-        Optional<ExtensionWebRequestBody> request_body;
+-        if (request_body_form_data.has_value() || request_body_bytes.has_value() || request_body_error.has_value())
+-            request_body = ExtensionWebRequestBody { .form_data = move(request_body_form_data), .bytes = move(request_body_bytes), .size = request_body_size, .error = move(request_body_error) };
+-        ExtensionWebRequests::will_start_request(session, client_id, { request_server_id, web_request_id }, web_request_chain_id, { .id = 0, .url = url, .method = method, .resource_type = resource_type, .document_url = ExtensionWebRequests::document_url_of_request(client_id, page_id, document_namespace_id, document_local_id, document_url), .document_origin = move(frame.document_origin), .parent_document_url = move(frame.parent_document_url), .request_headers = {}, .status_code = {}, .response_headers = {}, .from_cache = false, .tab_id = tab_id, .redirect_url = {}, .error = {}, .frame_id = frame.frame_id, .parent_frame_id = frame.parent_frame_id, .is_of_background_page = ExtensionWebRequests::is_request_of_background_page(client_id, page_id), .child_id_of_requester = ExtensionWebRequests::child_id_of_client(client_id), .request_body = move(request_body) }, move(decide));
++        auto view_id = ExtensionTabs::view_id_of_request(client_id, page_id);
++        // Keep request data by value while the embedder checks the destination.
++        // An abandoned IPC reply is treated as cancellation by RequestServer.
++        auto finish = [=, decide = move(decide), request_body_form_data = move(request_body_form_data), request_body_bytes = move(request_body_bytes), request_body_error = move(request_body_error), answered = false](bool allowed) mutable {
++            if (answered)
++                return;
++            answered = true;
++            if (!allowed || (view_id.has_value() && (!ViewImplementation::find_view_by_id(*view_id).has_value() || ExtensionTabs::view_id_of_request(client_id, page_id) != view_id))) {
 +                Requests::WebRequestDecision denied {};
 +                denied.cancel = true;
 +                return decide(move(denied));
 +            }
-+        }
-+        if (resource_type.is_empty())
-+            return decide(Requests::WebRequestDecision {});
-         auto tab_id = ExtensionTabs::tab_of_request(client_id, page_id);
-         auto frame = ExtensionWebRequests::frame_of_request(client_id, page_id, document_namespace_id, document_local_id);
++            if (resource_type.is_empty())
++                return decide(Requests::WebRequestDecision {});
++            auto session = the().session_for_request_server_client(client_id);
++            auto tab_id = ExtensionTabs::tab_of_request(client_id, page_id);
++            auto frame = ExtensionWebRequests::frame_of_request(client_id, page_id, document_namespace_id, document_local_id);
++            Optional<ExtensionWebRequestBody> request_body;
++            if (request_body_form_data.has_value() || request_body_bytes.has_value() || request_body_error.has_value())
++                request_body = ExtensionWebRequestBody { .form_data = move(request_body_form_data), .bytes = move(request_body_bytes), .size = request_body_size, .error = move(request_body_error) };
++            ExtensionWebRequests::will_start_request(session, client_id, { request_server_id, web_request_id }, web_request_chain_id, { .id = 0, .url = url, .method = method, .resource_type = resource_type, .document_url = ExtensionWebRequests::document_url_of_request(client_id, page_id, document_namespace_id, document_local_id, document_url), .document_origin = move(frame.document_origin), .parent_document_url = move(frame.parent_document_url), .request_headers = {}, .status_code = {}, .response_headers = {}, .from_cache = false, .tab_id = tab_id, .redirect_url = {}, .error = {}, .frame_id = frame.frame_id, .parent_frame_id = frame.parent_frame_id, .is_of_background_page = ExtensionWebRequests::is_request_of_background_page(client_id, page_id), .child_id_of_requester = ExtensionWebRequests::child_id_of_client(client_id), .request_body = move(request_body) }, move(decide));
++        };
++        if (!view_id.has_value())
++            return finish(true); // Browser requests without a page.
++        auto view = ViewImplementation::find_view_by_id(*view_id);
++        if (!view.has_value() || !view->on_allow_network_request)
++            return finish(false);
++        view->on_allow_network_request(url, resource_type, move(finish));
+     };
 diff --git a/Services/RequestServer/Rust/src/server.rs b/Services/RequestServer/Rust/src/server.rs
 --- a/Services/RequestServer/Rust/src/server.rs
 +++ b/Services/RequestServer/Rust/src/server.rs
