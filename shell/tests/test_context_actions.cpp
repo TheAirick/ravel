@@ -238,6 +238,15 @@ void testScopeDomainAndInternalPageFiltering()
 
 void testUrlValidationAndJsonSizeCap()
 {
+    QString const loopback = QStringLiteral("http://127.0.0.1:8080/");
+    QString normalized;
+    expect(!ContextActionParser::isSafeHttpUrl(loopback, normalized) && normalized.isEmpty(),
+        QStringLiteral("rejects loopback by default"));
+    ContextActionParser::allowLoopbackForTesting = true;
+    expect(ContextActionParser::isSafeHttpUrl(loopback, normalized),
+        QStringLiteral("allows the local test server when explicitly enabled"));
+    ContextActionParser::allowLoopbackForTesting = false;
+
     ContextActionPayload evil;
     evil.url = QStringLiteral("https://example.com/page");
     evil.linkUrl = QStringLiteral("file:///etc/passwd");

@@ -63,7 +63,9 @@ public:
 
     static bool isValidScope(QString const& scope);
     static bool isBlockedInternalPageUrl(QString const& rawUrl);
+#if RAVEL_BUILD_TESTS
     static inline bool allowLoopbackForTesting = false;
+#endif
     static bool isSafeHttpUrl(QString const& rawUrl, QString& outNormalized);
     static QString sanitizeSingleLineText(QString const& raw, int maxChars = 512);
     static QString sanitizeMultilineText(QString const& raw, int maxChars = 200000);

@@ -562,8 +562,10 @@ bool ContextActionParser::isSafeHttpUrl(QString const& rawUrl, QString& outNorma
         return false;
     if (!FallbackLauncher::isLaunchableHttpUrl(rawUrl, outNormalized))
         return false;
+#if RAVEL_BUILD_TESTS
     if (allowLoopbackForTesting && QUrl(outNormalized).host() == "127.0.0.1")
         return true;
+#endif
     QString normalized, host, error;
     if (PublicWebUrl::checkPublicWebUrl(outNormalized, normalized, host, error) != PublicWebCheck::Ok) {
         outNormalized.clear();

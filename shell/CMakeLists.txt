@@ -718,7 +718,10 @@ set(RAVEL_CONFIG_SOURCES
 # production. Recompile only the entry point and per-build hook users.
 set(_ravel_timing_sources src/main.cpp src/palette/PaletteServer.cpp)
 set(_ravel_media_wake_sources src/lifecycle/DiscardSnapshot.cpp src/lifecycle/SmartResumeVerify.cpp)
-set(_ravel_variant_sources ${_ravel_timing_sources} src/lifecycle/DiscardSnapshot.cpp src/palette/LauncherHookup.cpp)
+set(_ravel_variant_sources ${_ravel_timing_sources}
+    src/actions/ContextActionParser.cpp
+    src/lifecycle/DiscardSnapshot.cpp
+    src/palette/LauncherHookup.cpp)
 
 option(RAVEL_EXPORT_SHELL_OBJECTS "Archive production objects for a separate test build" OFF)
 if(RAVEL_SHELL_ARCHIVE)
@@ -1865,7 +1868,7 @@ target_link_libraries(ravel-actions-tests PRIVATE
 )
 _ravel_test_wayland(ravel-actions-tests CONFIG)
 # RAV-58: testEverySpawnPathUsesHostEnvironment scans shell/src and shell/qml.
-target_compile_definitions(ravel-actions-tests PRIVATE ${_ravel_shell_source_def})
+target_compile_definitions(ravel-actions-tests PRIVATE ${_ravel_shell_source_def} RAVEL_BUILD_TESTS=1)
 # RAV-58: HostEnvironment::openUrl's portal step is tested against a stub portal on a private bus.
 _ravel_test_dbus(ravel-actions-tests PRIVATE_BUS)
 add_test(NAME ravel-actions-tests COMMAND ravel-actions-tests)
