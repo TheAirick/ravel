@@ -227,6 +227,15 @@ struct Welcome {
             write(configPath(), settings);
         config->loadFromPaths(configPath(), ctx.verifySandboxThemePath, false);
         config->setPersistenceEnabled(true);
+        // These fixtures represent settings the person has already reviewed.
+        // A policy written straight to disk starts disabled until that review.
+        if (settings.contains("[automation]")) {
+            for (auto const& request : config->localReviews()) {
+                auto const review = request.toMap();
+                if (review.value("group").toString() == "automation")
+                    config->approveLocalChange(review.value("token").toString());
+            }
+        }
         onboarding->setJustFinished(false);
         onboarding->setPathsForTesting(statePath(), configPath(), root + QStringLiteral("/no-session.json"));
         QFile::remove(hookupLog);
@@ -764,7 +773,7 @@ void Welcome::mending()
     tabs->deleteWorkspace(quiet);
 
     // The launcher someone had stays when another can't be connected.
-    fresh("[palette]\nprovider = \"fuzzel\"\n");
+    fresh("[palette]\nenabled = true\nprovider = \"fuzzel\"\n");
     qputenv("RAVEL_TEST_HOOKUP_FAILS", "0");
     ok = config->paletteProvider() == QStringLiteral("fuzzel") && openAt(3) && click("welcomeBox_walker") && click("welcomeNext") && until([&] { return !text("welcomeProblem").isEmpty(); });
     check(ok && chosen("welcomeBox_fuzzel") && onDisk()->paletteProvider() == QStringLiteral("fuzzel"), QStringLiteral("launcher.a-failure-keeps-your-earlier-one"), text("welcomeProblem"));

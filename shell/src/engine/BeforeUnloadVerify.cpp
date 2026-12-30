@@ -4,10 +4,16 @@
 #include "config/RavelConfig.h"
 #include "config/UpdateWatcher.h"
 #include "engine/RavelWebViewItem.h"
+#include "engine/StringUtils.h"
 #include "engine/VerifyHttp.h"
 #include "engine/VerifySupport.h"
 #include "lifecycle/TabLifecycleManager.h"
 #include "model/TabManager.h"
+
+#include <LibWebCommon/StorageAPI/StorageKey.h>
+#include <LibWebView/Application.h>
+#include <LibWebView/BrowsingSession.h>
+#include <LibWebView/StorageJar.h>
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -84,6 +90,8 @@ QByteArray cleanPageHtml(QByteArray const& tag)
                "</head><body><h1>Clean Page</h1><script>window.__probe='clean-")
         + tag
         + QByteArrayLiteral("';window.__sent=false;")
+        + QByteArrayLiteral("window.addEventListener('pagehide',()=>localStorage.setItem('closed-")
+        + tag + QByteArrayLiteral("','yes'));")
         + pagehideBeaconScript(tag)
         + QByteArrayLiteral("</script></body></html>");
 }
@@ -400,6 +408,21 @@ void runBeforeUnloadVerify(
     QString const base = server.baseUrl();
     QString const shotDir = qEnvironmentVariable("RAVEL_BEFORE_UNLOAD_SHOT_DIR").trimmed();
 
+    // A detached clean view has lost network access. Check that the actual pagehide
+    // handler ran in the renderer and that the server did not get the beacon.
+    auto detachedPageHid = [&](QString const& tag) {
+        auto url = URL::Parser::basic_parse(ak_string_from_qstring(base));
+        if (!url.has_value())
+            return false;
+        auto key = Web::StorageAPI::obtain_a_storage_key_for_non_storage_purposes(url->origin()).to_string();
+        auto item = utf16_string_from_qstring(QStringLiteral("closed-") + tag);
+        return VerifyHarness::pumpUntil([&] {
+            auto value = WebView::Application::default_session().storage_jar->get_item(
+                Web::StorageAPI::StorageEndpointType::LocalStorage, key, item);
+            return value.has_value() && qstring_from_utf16_view(*value) == QStringLiteral("yes");
+        }, 5000) && !server.hasBeacon(tag);
+    };
+
     auto bar = [&]() { return findVisibleItem(window->contentItem(), QStringLiteral("beforeUnloadBar")); };
 
     auto waitForTabProbe = [&](int tabId, QString const& probe, int timeoutMs = 15000) -> bool {
@@ -484,7 +507,7 @@ void runBeforeUnloadVerify(
     h.step(QStringLiteral("6.leave-closes-and-fires-pagehide"), stayClosed && stayBeacon && !bar(),
         QStringLiteral("closed=%1 beacon=%2").arg(stayClosed).arg(stayBeacon));
 
-    // 3. Clean page closes synchronously without prompting and still fires pagehide beacon.
+    // 3. Clean page closes synchronously without prompting and still fires pagehide.
     int const cleanTab = openAndActivate(base + QStringLiteral("/clean?id=clean"), QStringLiteral("clean-clean"), false);
     bool sawCleanPrompt = false;
     QMetaObject::Connection cleanConn = QObject::connect(tabs, &TabManager::beforeUnloadPromptShown, tabs, [&](int tid) {
@@ -493,10 +516,10 @@ void runBeforeUnloadVerify(
     });
     bool const cleanReq = cleanTab >= 0 && tabs->requestCloseTab(cleanTab);
     bool const cleanRemovedSync = cleanReq && (tabs->tabById(cleanTab) == nullptr);
-    bool const cleanBeacon = VerifyHarness::pumpUntil([&]() { return server.hasBeacon(QStringLiteral("clean")); }, 5000);
+    bool const cleanPageHid = detachedPageHid(QStringLiteral("clean"));
     QObject::disconnect(cleanConn);
-    h.step(QStringLiteral("7.clean-page-no-prompt-fires-pagehide"), cleanRemovedSync && cleanBeacon && !sawCleanPrompt,
-        QStringLiteral("sync=%1 beacon=%2").arg(cleanRemovedSync).arg(cleanBeacon));
+    h.step(QStringLiteral("7.clean-page-no-prompt-fires-pagehide"), cleanRemovedSync && cleanPageHid && !sawCleanPrompt,
+        QStringLiteral("sync=%1 pagehide=%2").arg(cleanRemovedSync).arg(cleanPageHid));
 
     // 3b. Hung clean page (no beforeunload handler) must STILL close instantaneously!
     // Serve on an isolated loopback origin (127.0.0.2) so its spinning renderer cannot wedge
@@ -1348,7 +1371,7 @@ void runBeforeUnloadVerify(
         // 11m. Peek clean page closes synchronously and fires pagehide; hung dirty page times out cleanly.
         {
             bool cleanClosedSync = false;
-            bool cleanBeacon = false;
+            bool cleanPageHid = false;
             bool hangLoaded = false;
             bool hangActivated = false;
             bool hangNeedsChk = false;
@@ -1361,7 +1384,7 @@ void runBeforeUnloadVerify(
                 if (cleanLoaded) {
                     QMetaObject::invokeMethod(peekWin, "dismissPeek");
                     cleanClosedSync = !peekWin->isVisible() && !peekWin->property("peekActive").toBool();
-                    cleanBeacon = VerifyHarness::pumpUntil([&]() { return server.hasBeacon(QStringLiteral("pkclean")); }, 5000);
+                    cleanPageHid = detachedPageHid(QStringLiteral("pkclean"));
                 }
                 QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
                 VerifyHarness::pumpMs(80);
@@ -1397,9 +1420,9 @@ void runBeforeUnloadVerify(
                 peekWin->setVisible(false);
             }
             h.step(QStringLiteral("11m.peek-clean-and-hung-close"),
-                cleanClosedSync && cleanBeacon && hungTimedOut,
-                QStringLiteral("cleanSync=%1 cleanBeacon=%2 hLoad=%3 hAct=%4 hChk=%5 hungClosed=%6 hungMs=%7")
-                    .arg(cleanClosedSync).arg(cleanBeacon).arg(hangLoaded).arg(hangActivated).arg(hangNeedsChk)
+                cleanClosedSync && cleanPageHid && hungTimedOut,
+                QStringLiteral("cleanSync=%1 cleanPageHid=%2 hLoad=%3 hAct=%4 hChk=%5 hungClosed=%6 hungMs=%7")
+                    .arg(cleanClosedSync).arg(cleanPageHid).arg(hangLoaded).arg(hangActivated).arg(hangNeedsChk)
                     .arg(hungTimedOut).arg(hungMs));
         }
 

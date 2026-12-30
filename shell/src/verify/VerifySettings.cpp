@@ -3642,7 +3642,7 @@ bool runVerifySettings(VerifyContext& ctx)
                                         check(!asking() && kept(), "pointer: Cancel keeps the logins");
                                         show(access);
                                         edit(access, "automation_enabled", "pointer, Access to Off", [&]() { clickItemAt(button(access, QStringLiteral("Off"))); });
-                                        check(trust() == QStringLiteral("off") && !result(logins)->property("hasEditor").toBool(), "pointer: Access is Off");
+                                        check(trust() == QStringLiteral("off") && result(logins)->property("hasEditor").toBool(), "pointer: Logins remain editable with Access off");
                                         edit(access, "automation_enabled", "pointer, Access to Read-only", [&]() { clickItemAt(button(access, QStringLiteral("Read-only"))); });
                                         check(trust() == QStringLiteral("read-only") && result(logins)->property("hasEditor").toBool(), "pointer: Access is back");
 

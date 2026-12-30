@@ -868,17 +868,22 @@ void runMediaWakeChecks(Harness& h, QObject* root, TabManager* tabs, TabLifecycl
                               yesNo(mpris->canPlay()), yesNo(tabs->isTabUnloaded(priv)));
     }
     h.step(QStringLiteral("18o.sandboxed-media-never-reaches-mpris"), privUnloaded && mprisBlind, mprisDetail);
-    // Private playback leaves the Shared player when the person changes Space. Target the
-    // parked tab explicitly, without making its title or controls public.
+    // Private pages never capture a resume snapshot. A stale Play command must
+    // not reopen the page. Waking the tab itself starts a fresh, paused player.
     media->playTab(priv);
-    WakeRead const psr = waitUntilPlaying(tabs, priv, 15000, media->lastPlaySeqForTesting(priv));
-    RavelWebViewItem* pviewAfter = tabs->webViewForTab(priv);
+    bool const noResume = tabs->isTabUnloaded(priv) && tabs->tabResumeMediaSeconds(priv) < 0.0;
+    bool const woke = tabs->wakeTabInBackground(priv);
+    auto* pviewAfter = waitForPage(tabs, priv, QStringLiteral("/resume-wake"), 15000);
     bool const ownView = pviewAfter && pviewAfter->privateSession() && tabs->isTabInSandboxedSpace(priv)
         && tabs->tabById(priv) && tabs->tabById(priv)->workspaceId == sandboxed;
+    bool const fresh = ownView && Harness::pumpUntil([&] {
+        auto const state = Harness::evalJson(pviewAfter, kWakeStateJs, 800);
+        return state.value("rs").toInt(-1) >= 1 && state.value("paused").toBool(false) && state.value("t").toDouble(-1) == 0.0;
+    }, 15000);
     h.step(QStringLiteral("18n.sandboxed-wakes-in-its-own-private-session"),
-        privReady && privParked && privUnloaded && psr.playing && std::abs(psr.t - 61.0) <= 1.0 && ownView && inPersonal(),
-        QStringLiteral("ready=%1 parked=%2 unloaded=%3 ownPrivateView=%4 %5")
-            .arg(yesNo(privReady), yesNo(privParked), yesNo(privUnloaded), yesNo(ownView), wakeDetail(media, tabs, priv, psr)));
+        privReady && privParked && privUnloaded && noResume && woke && fresh && inPersonal(),
+        QStringLiteral("ready=%1 parked=%2 unloaded=%3 ownPrivateView=%4 noResume=%5 woke=%6 fresh=%7")
+            .arg(yesNo(privReady), yesNo(privParked), yesNo(privUnloaded), yesNo(ownView), yesNo(noResume), yesNo(woke), yesNo(fresh)));
     media->pauseTab(priv);
     tabs->closeTab(priv);
     tabs->deleteWorkspace(sandboxed);
