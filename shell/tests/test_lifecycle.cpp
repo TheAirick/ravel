@@ -996,11 +996,14 @@ void testUpstreamBlockersKeepTabsLoaded()
     expect(fx.mgr.lastDiscardBlockers(editing) == DiscardBlocker::UserEdits,
         QStringLiteral("the blocker that kept the tab loaded is remembered"));
 
-    // Blocked tabs still freeze (they just don't unload), and repeated sweeps keep them loaded.
+    // A pending prompt needs an awake page to receive the answer. Other
+    // discard blockers can still freeze across repeated sweeps.
     fx.mgr.runLifecycleSweepNow(fx.now);
     fx.now += 15'000;
     fx.mgr.runLifecycleSweepNow(fx.now);
-    for (int tid : { editing, prompting, recentAudio }) {
+    expect(fx.tabs.tabLifecycleState(prompting) == QStringLiteral("awake") && !fx.mgr.canFreezeTab(prompting),
+        QStringLiteral("a pending permission prompt keeps its page awake across sweeps"));
+    for (int tid : { editing, recentAudio }) {
         expect(fx.tabs.tabLifecycleState(tid) == QStringLiteral("frozen"),
             QStringLiteral("blocked tab %1 stays frozen across sweeps").arg(tid));
     }
@@ -1008,6 +1011,8 @@ void testUpstreamBlockersKeepTabsLoaded()
     // Memory pressure respects the same blockers.
     expect(fx.mgr.selectPsiDiscardCandidate() < 0,
         QStringLiteral("PSI finds no candidate when every hidden tab has a blocker"));
+    blockers.remove(prompting);
+    expect(fx.mgr.canFreezeTab(prompting), QStringLiteral("answering the prompt lets the page freeze again"));
 
     // A manual "Unload tab" always works.
     fx.mgr.discardTabNow(editing);

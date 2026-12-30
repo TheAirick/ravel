@@ -2710,9 +2710,13 @@ pid_t CgroupFreezer::spawnPlaceholder(void** stackOut)
     }
     auto* child = new (stack) Placeholder { ::getpid(), -1, ends[0], ends[1], 0, static_cast<int>(::sysconf(_SC_OPEN_MAX)) };
     auto* top = static_cast<char*>(stack) + kPlaceholderStackBytes;
-    pid_t pid = ::clone(placeholderMain, top, CLONE_VM | CLONE_PIDFD | SIGCHLD, child, &child->pidfd);
+    // Keep one launch path for the placeholder, including on kernels without CLONE_PIDFD.
+    auto spawn = [&](int extraFlags) {
+        return ::clone(placeholderMain, top, CLONE_VM | SIGCHLD | extraFlags, child, &child->pidfd);
+    };
+    pid_t pid = spawn(CLONE_PIDFD);
     if (pid < 0 && (errno == EINVAL || errno == ENOSYS)) {
-        pid = ::clone(placeholderMain, top, CLONE_VM | SIGCHLD, child);
+        pid = spawn(0);
         if (pid > 1)
             child->pidfd = openPidfd(pid);
     }
