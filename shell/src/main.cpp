@@ -1641,7 +1641,7 @@ int main(int argc, char* argv[])
     int exitCode = 0;
     {
         QQmlApplicationEngine engine;
-        engine.setNetworkAccessManagerFactory(new Ravel::ShellNetworkBlockFactory());
+        engine.setNetworkAccessManagerFactory(new Ravel::ShellNetworkBlockFactory(&engine));
 #ifdef RAVEL_TEST_QML_SELECTOR
         engine.setExtraFileSelectors({ QStringLiteral("raveltests") });
 #endif

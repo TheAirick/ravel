@@ -58,10 +58,9 @@ bool request(QNetworkAccessManager& network, QUrl const& url, bool allowed)
 
 void exerciseQml(QTcpServer& server, bool blocked)
 {
-    Ravel::ShellNetworkBlockFactory factory;
     QQmlApplicationEngine engine;
     if (blocked)
-        engine.setNetworkAccessManagerFactory(&factory);
+        engine.setNetworkAccessManagerFactory(new Ravel::ShellNetworkBlockFactory(&engine));
     engine.setOutputWarningsToStandardError(false);
     int unexpected = 0;
     QObject::connect(&engine, &QQmlEngine::warnings, &engine, [&](QList<QQmlError> const& errors) {
@@ -135,6 +134,7 @@ int main(int argc, char** argv)
     QTemporaryDir profile;
     if (!profile.isValid())
         return 1;
+    qputenv("QT_QPA_PLATFORM", "offscreen");
     qputenv("XDG_CONFIG_HOME", profile.path().toUtf8());
     QGuiApplication app(argc, argv);
     if (argc == 3 && QByteArray(argv[1]) == "--installed") {
@@ -170,6 +170,26 @@ int main(int argc, char** argv)
     check(request(*network, QUrl(QStringLiteral("qrc:/icons/ravel-64.png")), true), "qrc assets");
     check(request(*network, QUrl::fromLocalFile(icon), true), "local chrome icon");
     check(request(*network, QUrl::fromLocalFile(link), false), "symlink escape denied");
+    {
+        QQmlApplicationEngine engine;
+        engine.setNetworkAccessManagerFactory(new Ravel::ShellNetworkBlockFactory(&engine));
+        engine.setOutputWarningsToStandardError(false);
+        QQmlComponent image(&engine);
+        image.setData("import QtQuick\nImage { cache: false; property bool ready: status === Image.Ready; property bool denied: status === Image.Error }",
+            QUrl(QStringLiteral("qrc:/FileTest.qml")));
+        std::unique_ptr<QObject> item(image.create());
+        if (!item)
+            return 1;
+        item->setProperty("source", QUrl::fromLocalFile(icon));
+        settle(100);
+        check(item->property("ready").toBool(), "QML Image reads a local chrome PNG");
+        item->setProperty("source", QUrl::fromLocalFile(link));
+        settle(100);
+        check(item->property("denied").toBool(), "QML Image rejects local symlink escape");
+        item->setProperty("source", QUrl(QStringLiteral("data:image/svg+xml;base64,PHN2Zy8+")));
+        settle(100);
+        check(item->property("denied").toBool(), "QML Image rejects inline SVG");
+    }
     check(request(*network, QUrl::fromLocalFile(chrome + QStringLiteral("/../chrome-other.png")), false),
         "traversal denied");
     QFile png(icon);

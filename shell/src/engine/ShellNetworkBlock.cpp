@@ -6,6 +6,7 @@
 #include <QFileInfo>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
+#include <QQmlEngine>
 #include <QStandardPaths>
 
 namespace Ravel {
@@ -86,6 +87,24 @@ public:
     }
 };
 
+}
+
+ShellNetworkBlockFactory::ShellNetworkBlockFactory(QQmlEngine* engine)
+    : QObject(engine)
+{
+    if (engine)
+        engine->addUrlInterceptor(this);
+}
+
+QUrl ShellNetworkBlockFactory::intercept(QUrl const& url, DataType type)
+{
+    // Qt Quick reads local images directly, bypassing createRequest(). Leave
+    // module imports alone and apply the same policy to resolved asset URLs.
+    if (type == UrlString && url.isLocalFile()) {
+        auto const path = url.authority().isEmpty() ? allowedFile(url) : QString();
+        return path.isEmpty() ? QUrl(QStringLiteral("denied:/asset")) : QUrl::fromLocalFile(path);
+    }
+    return url;
 }
 
 QNetworkAccessManager* ShellNetworkBlockFactory::create(QObject* parent)
