@@ -1,3 +1,4 @@
+#include <QTemporaryDir>
 #include "lifecycle/SleepUiVerify.h"
 
 #include "config/RavelConfig.h"
@@ -129,7 +130,12 @@ void runSleepUiVerify(QQmlApplicationEngine& engine)
 
     Shooter shooter;
     shooter.window = window;
-    shooter.dir = qEnvironmentVariable("RAVEL_SLEEP_UI_SHOT_DIR", QStringLiteral("/tmp/ravel-verify-sleep-ui"));
+    QTemporaryDir shots;
+    shooter.dir = qEnvironmentVariable("RAVEL_SLEEP_UI_SHOT_DIR", shots.path());
+    if (shooter.dir.isEmpty()) {
+        QCoreApplication::exit(1);
+        return;
+    }
     QDir().mkpath(shooter.dir);
 
     // ---- 0. Nothing is sampled while no card and no Performance page is on screen ----

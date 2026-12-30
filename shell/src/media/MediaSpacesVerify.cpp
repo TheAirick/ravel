@@ -1,3 +1,4 @@
+#include <QTemporaryDir>
 #include "media/MediaSpacesVerify.h"
 
 #include "config/RavelConfig.h"
@@ -225,7 +226,12 @@ void runMediaSpacesVerify(QQmlApplicationEngine& engine)
 
     Shooter shooter;
     shooter.window = window;
-    shooter.dir = qEnvironmentVariable("RAVEL_MEDIA_SPACES_SHOT_DIR", QStringLiteral("/tmp/ravel-verify-media-spaces"));
+    QTemporaryDir shots;
+    shooter.dir = qEnvironmentVariable("RAVEL_MEDIA_SPACES_SHOT_DIR", shots.path());
+    if (shooter.dir.isEmpty()) {
+        QCoreApplication::exit(1);
+        return;
+    }
     QDir().mkpath(shooter.dir);
 
     QQuickItem* const content = window->contentItem();
@@ -1178,9 +1184,9 @@ void runMediaSpacesVerify(QQmlApplicationEngine& engine)
         {
             bool matrixOk = true;
             QString matrixDetail;
-            for (QString const left : { QStringLiteral("hide"), QStringLiteral("show") }) {
-                for (QString const pe : { QStringLiteral("stay"), QStringLiteral("follow") }) {
-                    for (QString const kp : { QStringLiteral("dismissed"), QStringLiteral("1h"), QStringLiteral("1d"), QStringLiteral("off") }) {
+            for (QString const& left : { QStringLiteral("hide"), QStringLiteral("show") }) {
+                for (QString const& pe : { QStringLiteral("stay"), QStringLiteral("follow") }) {
+                    for (QString const& kp : { QStringLiteral("dismissed"), QStringLiteral("1h"), QStringLiteral("1d"), QStringLiteral("off") }) {
                         // Play -> pause -> switch tab (Erik's hide_when_watching=false).
                         media->clearMediaStateForTesting();
                         config->setMediaHideWhenWatching(false);

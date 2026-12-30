@@ -979,7 +979,7 @@ bool runVerifySettings(VerifyContext& ctx)
                         std::min(darkWinImg.width(), std::max(1, static_cast<int>(std::round(settingsPage->width())))),
                         std::min(darkWinImg.height(), std::max(1, static_cast<int>(std::round(settingsPage->height())))));
                     QImage const darkPageImg = darkWinImg.copy(cropRect);
-                    bool const savedDark = darkPageImg.save(QStringLiteral("/tmp/ravel-verify-settings-dark.png"));
+                    bool const savedDark = darkPageImg.save(verifyConfigSandboxDir->filePath(QStringLiteral("ravel-verify-settings-dark.png")));
 
                     auto* cardSurfDark = findQuickItem(settingsPage, QStringLiteral("settingsCardSurface"));
                     auto* titleItemDark = findQuickItem(settingsPage, QStringLiteral("settingsHeaderTitle"));
@@ -992,7 +992,7 @@ bool runVerifySettings(VerifyContext& ctx)
                     pumpMs(120);
                     QImage const lightWinImg = rootWindow->grabWindow();
                     QImage const lightPageImg = lightWinImg.copy(cropRect);
-                    bool const savedLight = lightPageImg.save(QStringLiteral("/tmp/ravel-verify-settings-light.png"));
+                    bool const savedLight = lightPageImg.save(verifyConfigSandboxDir->filePath(QStringLiteral("ravel-verify-settings-light.png")));
 
                     QColor const lightCardColor = cardSurfDark ? cardSurfDark->property("color").value<QColor>() : QColor();
                     QColor const lightTitleColor = titleItemDark ? titleItemDark->property("color").value<QColor>() : QColor();
@@ -1044,7 +1044,7 @@ bool runVerifySettings(VerifyContext& ctx)
                     bool const degraded3 = glowCtrl && glowCtrl->property("degradedToDropdown").toBool();
 
                     QImage const splitImg = rootWindow->grabWindow();
-                    bool const savedSplit = splitImg.save(QStringLiteral("/tmp/ravel-verify-settings-split.png"));
+                    bool const savedSplit = splitImg.save(verifyConfigSandboxDir->filePath(QStringLiteral("ravel-verify-settings-split.png")));
 
                     bool const step4Ok = (mode2 == QStringLiteral("narrow"))
                         && (mode3 == QStringLiteral("narrow"))
@@ -1156,7 +1156,7 @@ bool runVerifySettings(VerifyContext& ctx)
                     auto* peekSettingsPage = peekWin->findChild<QQuickItem*>(QStringLiteral("peekSettingsPage"));
                     int const wcAfterPeek = countWebContentChildren();
                     QImage const peekImg = peekWin->grabWindow();
-                    bool const savedPeek = peekImg.save(QStringLiteral("/tmp/ravel-verify-settings-peek.png"));
+                    bool const savedPeek = peekImg.save(verifyConfigSandboxDir->filePath(QStringLiteral("ravel-verify-settings-peek.png")));
 
                     bool const peekStateOk = peekSettingsLoader && peekSettingsLoader->property("active").toBool()
                         && peekWebLoader && !peekWebLoader->property("active").toBool()
@@ -1959,13 +1959,13 @@ bool runVerifySettings(VerifyContext& ctx)
                             std::max(0, static_cast<int>(std::round(cardPos.y()))),
                             std::min(fullDark.width(), std::max(1, static_cast<int>(std::round(appIconCard->width())))),
                             std::min(fullDark.height(), std::max(1, static_cast<int>(std::round(appIconCard->height())))));
-                        fullDark.copy(cardRect).save(QStringLiteral("/tmp/ravel-verify-settings-app-icon.png"));
+                        fullDark.copy(cardRect).save(verifyConfigSandboxDir->filePath(QStringLiteral("ravel-verify-settings-app-icon.png")));
 
                         config->setThemeMode(QStringLiteral("light"));
                         config->flushPendingWrites();
                         pumpMs(80);
                         QImage const fullLight = rootWindow->grabWindow();
-                        fullLight.copy(cardRect).save(QStringLiteral("/tmp/ravel-verify-settings-app-icon-light.png"));
+                        fullLight.copy(cardRect).save(verifyConfigSandboxDir->filePath(QStringLiteral("ravel-verify-settings-app-icon-light.png")));
                     }
 
                     auto imagesMatchAt5Samples = [](QImage const& aRaw, QImage const& bRaw) -> bool {
