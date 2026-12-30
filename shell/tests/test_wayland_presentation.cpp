@@ -6726,7 +6726,11 @@ void test_hover_overlay_and_qml_policy()
                                             check(!miniPlayer->isVisible() && !pipWin->isVisible(),
                                                 "RAV-30: MiniMediaPlayer and PipWindow stay hidden when no media is active");
 
+                                            QImage cover(64, 64, QImage::Format_RGB32);
+                                            cover.fill(Qt::blue);
+                                            auto const artwork = encodePngDataUrl(cover);
                                             mediaCtrl->setMediaStateForTesting(vidTab, {
+                                                { QStringLiteral("artworkUrl"), artwork },
                                                 { QStringLiteral("title"), QStringLiteral("Hunting Down Michael Myers") },
                                                 { QStringLiteral("artist"), QStringLiteral("SMii7Yplus") },
                                                 { QStringLiteral("isPlaying"), true },
@@ -6771,8 +6775,8 @@ void test_hover_overlay_and_qml_policy()
                                                     && compactTimeLbl->property("text").toString() == QStringLiteral("-29:27")
                                                     && miniPlayer->findChild<QQuickItem*>(QStringLiteral("miniPlayerCompactPlayPause")) == nullptr
                                                     && primaryArtImg != nullptr
-                                                    && primaryArtImg->property("source").toString() == QStringLiteral("https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg"),
-                                                "RAV-30 Polish: compact MiniMediaPlayer shows YouTube video thumbnail, single-line title, tabular -29:27, and zero decoy buttons");
+                                                    && primaryArtImg->property("source").toString() == artwork,
+                                                "RAV-30 Polish: compact MiniMediaPlayer shows the inline video thumbnail, single-line title, tabular -29:27, and zero decoy buttons");
 
                                             // Hover-expand expands cleanly to 124px with 2-line header, scrub bar, transport, AND bottom volume slider!
                                             QMetaObject::invokeMethod(miniPlayer, "setExpandedForTesting", Q_ARG(QVariant, true));
@@ -14418,10 +14422,12 @@ void test_hover_overlay_and_qml_policy()
                 check(Ravel::FaviconPalette::decodeFaviconDataUrl(linearLikeWidePng).size() == QSize(64, 32),
                     "RAV-46: FaviconPalette preserves full 64x32 wide icon dimensions without cropping");
 
+                // History stores the browser's PNG rendering, never the original SVG.
+                auto const offsetPng = encodePngDataUrl(QImage::fromData(svgBytes, "SVG"));
                 // Populate HistoryStore with all 4 test icons.
                 historyStore->clearForTesting();
                 qint64 const baseTs = 1700000100000LL;
-                historyStore->recordVisit(QStringLiteral("https://offset-svg.example/"), QStringLiteral("Offset SVG 32x16"), offsetViewBoxSvg, QStringLiteral("default"), baseTs + 1000);
+                historyStore->recordVisit(QStringLiteral("https://offset-svg.example/"), QStringLiteral("Offset SVG 32x16"), offsetPng, QStringLiteral("default"), baseTs + 1000);
                 historyStore->recordVisit(QStringLiteral("https://tall.example/"), QStringLiteral("Tall PNG 32x64"), tallNarrowPng, QStringLiteral("default"), baseTs + 2000);
                 historyStore->recordVisit(QStringLiteral("https://linear-wide.example/"), QStringLiteral("Linear Wide 64x32"), linearLikeWidePng, QStringLiteral("default"), baseTs + 3000);
                 historyStore->recordVisit(QStringLiteral("https://normal.example/"), QStringLiteral("Normal Square 32x32"), normalRedSquare, QStringLiteral("default"), baseTs + 4000);
@@ -14647,7 +14653,7 @@ Window {
                             for (QString const& s : srcs) {
                                 auto* eImg = findImageBySource(essRow, s);
                                 auto* pImg = findImageBySource(paletteCol, s);
-                                auto* hImg = findImageBySource(histContent, s);
+                                auto* hImg = findImageBySource(histContent, s == offsetViewBoxSvg ? offsetPng : s);
                                 if (!eImg || eImg->property("status").toInt() != 1
                                     || !pImg || pImg->property("status").toInt() != 1
                                     || !hImg || hImg->property("status").toInt() != 1) {
@@ -14717,8 +14723,8 @@ Window {
                             "RAV-46: HistoryPopover keeps wide 64x32 icon aspect-fitted (not stretched)", 14.0, 15.5, 6.5, 8.5);
                         checkImageGeometry(findImageBySource(histContent, tallNarrowPng),
                             "RAV-46: HistoryPopover keeps tall 32x64 icon aspect-fitted (not stretched)", 6.5, 8.5, 14.0, 15.5);
-                        checkImageGeometry(findImageBySource(histContent, offsetViewBoxSvg),
-                            "RAV-46: HistoryPopover keeps offset-viewBox 32x16 SVG aspect-fitted", 14.0, 15.5, 6.5, 8.5);
+                        checkImageGeometry(findImageBySource(histContent, offsetPng),
+                            "RAV-46: HistoryPopover keeps the rasterized offset-viewBox icon aspect-fitted", 14.0, 15.5, 6.5, 8.5);
 
                         // Pixel checks: inside the 15x15 slot for the wide 64x32 icon, painted pixels
                         // must occupy a centered band (spanHeight <= 10, minY >= 2, maxY <= 12).
