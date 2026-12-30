@@ -296,13 +296,18 @@ bash -c "${!#}" """)
         for name in ("ravel", "raveld", "ravel-shell", "runic-lean-browser"):
             (links / name).symlink_to(delivery / "launch")
         self.fake("nix-store", "exit 0")
-        self.fake("sha256sum", "echo 'a784ff42785c3b9f6487835e6e7ef5e9356582633c9ed56bca3ff12ba19bfd96  -'")
         check = delivery / "ravel-local.sh"
         check.write_text('#!/usr/bin/env bash\n[[ "$2" != "$REJECT" ]]\n')
         check.chmod(0o755)
         self.write("scripts/run-offscreen.sh", "#!/usr/bin/env bash\nexit 0\n").chmod(0o755)
         helper = "scripts/lib/cloud-install-local.sh"
         shutil.copy(ROOT / helper, self.repo / helper)
+        # The unreviewed helper must fail even when its own checks would pass.
+        r = subprocess.run(["bash", self.repo / helper, new, "c" * 40], env=dict(self.env, REJECT=""),
+                           capture_output=True, timeout=5)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual((os.readlink(active), os.readlink(target)), (old, old))
+        self.fake("sha256sum", "echo '56604bc188f3dd3975389ee5604639dd2678c6052af299d8115740d85157e561  -'")
         for reject, expected in [(new, old), ("", new)]:
             r = subprocess.run(["bash", self.repo / helper, new, "c" * 40], env=dict(self.env, REJECT=reject),
                                capture_output=True, timeout=5)

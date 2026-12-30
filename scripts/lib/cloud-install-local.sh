@@ -16,7 +16,7 @@ root=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)
 # A different machine or a fresh install needs its own setup.
 exec 8>"$delivery/install.lock"
 flock -n 8 || exit 75
-[[ $(sha256sum < "$check") == 'a784ff42785c3b9f6487835e6e7ef5e9356582633c9ed56bca3ff12ba19bfd96  -' ]]
+[[ $(sha256sum < "$check") == '56604bc188f3dd3975389ee5604639dd2678c6052af299d8115740d85157e561  -' ]]
 old=$(readlink "$target")
 [[ $(readlink "$active") == "$old" ]]
 for name in ravel raveld ravel-shell runic-lean-browser; do
