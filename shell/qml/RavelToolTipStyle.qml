@@ -115,7 +115,7 @@ QtObject {
                 font.weight: Theme.fontWeightMedium
                 font.hintingPreference: Font.PreferNoHinting
                 wrapMode: Text.Wrap
-                maximumLineCount: 3
+                maximumLineCount: contentRow.toolTip && contentRow.toolTip.showFullText === true ? undefined : 3
                 elide: Text.ElideRight
                 Layout.preferredWidth: labelText.text.length > 0
                     ? Math.min(Math.ceil(Math.max(labelMetrics.width, labelMetrics.advanceWidth)) + 2, 320)

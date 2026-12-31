@@ -1581,6 +1581,24 @@ bool runVerifySettings(VerifyContext& ctx)
                             && defaultPublicWebRow && defaultPublicWebToggle;
                     }, 800);
 
+                    // Check the displayed explanation, since a clipped label can still have the full source text.
+                    auto showsEssentialsRule = [&](QQuickItem* row, QString const& space) {
+                        if (!row)
+                            return false;
+                        auto* button = findQuickItem(row, QStringLiteral("settingsInfoButton_space_logins_") + space);
+                        if (!button || !QMetaObject::invokeMethod(button, "openPinned"))
+                            return false;
+                        bool const readable = pumpUntil([&] {
+                            auto* popup = button->findChild<QObject*>("infoTipPopup");
+                            auto* content = popup ? popup->property("contentItem").value<QQuickItem*>() : nullptr;
+                            auto* label = content ? findQuickItem(content, QStringLiteral("ravelToolTipLabel")) : nullptr;
+                            return label && label->isVisible() && label->width() > 0 && label->property("lineCount").toInt() > 0
+                                && !label->property("truncated").toBool()
+                                && label->property("text").toString().contains(QStringLiteral("Agents can only use Essentials you share."));
+                        }, 800);
+                        QMetaObject::invokeMethod(button, "closeTip");
+                        return readable;
+                    };
                     auto* limited = findQuickItem(settingsPage, QStringLiteral("settingsControl_space_shared_only_default"));
                     bool const toggledOn = limited && QMetaObject::invokeMethod(limited, "activate", Q_ARG(QVariant, true))
                         && config->spaceSharedOnly("default") && limited->property("currentValue").toBool();
@@ -1601,6 +1619,7 @@ bool runVerifySettings(VerifyContext& ctx)
                     if (defaultCard && defaultTrustSeg && defaultLoginsRow && defaultLoginsSeg && defaultDomainsRow && defaultDomains) {
                         QMetaObject::invokeMethod(defaultTrustSeg, "activate", Q_ARG(QVariant, QStringLiteral("read-only")));
                         pumpMs(40);
+                        reportStep(QStringLiteral("13a.personal-essentials-tip"), showsEssentialsRule(defaultLoginsRow, "default"));
                         // Changing Access MUST NOT silently escalate allow_agent_auth or falsely show "Share saved logins"
                         // RAV-49: Off is selectable explicitly, Allowed websites hides unless Share saved logins is picked.
                         QString const offSub = defaultLoginsRow->property("subtitle").toString();
@@ -1679,6 +1698,7 @@ bool runVerifySettings(VerifyContext& ctx)
                         auto* autoLoginsRow = findQuickItem(settingsPage, QStringLiteral("settingsRow_space_logins_automation"));
                         auto* autoLoginsSeg = findQuickItem(settingsPage, QStringLiteral("settingsControl_space_logins_automation"));
                         auto* autoDomainsRow = findQuickItem(settingsPage, QStringLiteral("settingsRow_space_domains_automation"));
+                        reportStep(QStringLiteral("13a.automation-essentials-tip"), showsEssentialsRule(autoLoginsRow, "automation"));
                         bool const shownOn = config->automationSpaceEnabled() && autoCardOn != nullptr;
                         auto* autoSignOutRow = findQuickItem(settingsPage, QStringLiteral("settingsRow_space_sign_out_automation"));
                         auto* autoSignOutBanner = findQuickItem(settingsPage, QStringLiteral("settingsBanner_space_sign_out_automation"));

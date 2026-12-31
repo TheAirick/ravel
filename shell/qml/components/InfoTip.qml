@@ -149,6 +149,8 @@ Rectangle {
     RavelToolTip {
         id: infoTooltip
         objectName: "infoTipPopup"
+        // An explanation can be the only place a permission boundary is described.
+        readonly property bool showFullText: true
         text: root.text
         timeout: 0
         onAboutToHide: {
