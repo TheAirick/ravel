@@ -7575,6 +7575,27 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     auto listed = [&] {
                         return sendAutomationJson({ { "type", "tabs" }, { "space", space } }).value("tabs").toArray();
                     };
+                    auto const folders = [&] {
+                        return sendAutomationJson({ { "type", "list_folders" }, { "space", space } }).value("folders").toArray();
+                    };
+                    auto const folderOpenDenied = [&](QString const& id) {
+                        auto const before = tabMgr->tabs().size();
+                        return !sendAutomationJson({ { "type", "open_folder_tab" }, { "url", agentAppUrl },
+                            { "folder_id", id } }).value("ok").toBool() && before == tabMgr->tabs().size();
+                    };
+                    auto const unshared = tabMgr->createGroup("Never list", true);
+                    int const excluded = tabMgr->createTabInWorkspace(space, agentAppUrl, false);
+                    tabMgr->setTabGroup(excluded, folder);
+                    auto const visible = folders();
+                    auto const row = visible.at(0).toObject();
+                    auto const folderId = row.value("folder_id").toString();
+                    auto const stagedFolder = agentBridgeService.deliveryGuard({ { "folders", visible } });
+                    reportStep("26.shared-folder-filter", visible.size() == 1 && row.value("tab_count") == 1
+                        && row.value("access") == "read-only" && !row.value("agent_created").toBool(true)
+                        && folderId.size() == 32 && listed().at(0).toObject().value("folder_id") == folderId
+                        && stagedFolder && stagedFolder() && folderOpenDenied(folderId) && folderOpenDenied(unshared)
+                        && !sendAutomationJson({ { "type", "create_folder" }, { "space", space }, { "name", "Hidden" } }).value("ok").toBool(), {});
+                    tabMgr->closeTab(excluded);
                     auto const entries = listed();
                     int const handle = entries.at(0).toObject().value("tab_id").toInt(-1);
                     auto read = [&](int id) {
@@ -7689,6 +7710,8 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         [stopped](auto const& result) { *stopped = result; });
                     bool const waiting = agentBridgeService.pendingOpCount() > 0;
                     bool const paused = manage("pause") && listed().isEmpty() && !agentBridgeService.pendingOpCount();
+                    reportStep("26.folder-paused", paused && folders().isEmpty() && folderOpenDenied(folderId)
+                        && stagedFolder && !stagedFolder(), {});
                     reportStep("26.pause-in-flight", elevated && waiting && paused && manage("resume")
                             && stopped->value("message") == "This tab is unavailable." && indistinguishableFromMissing(current),
                         QStringLiteral("elevated=%1 waiting=%2 paused=%3").arg(elevated).arg(waiting).arg(paused));
@@ -7726,8 +7749,11 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             && lateClick->value("message") == "This tab is unavailable." && !lateClick->contains("title")
                             && !agentBridgeService.pendingOpCount(), {});
                     int const expiring = currentHandle();
+                    auto const expiringFolder = folders().at(0).toObject().value("folder_id").toString();
                     auto lateExpiry = pendingClick(expiring);
                     bool const expired = agentBridgeService.pendingOpCount() > 0 && AutomationGrantVerify::expire(*tabMgr, target);
+                    reportStep("26.folder-expired", expired && expiringFolder.size() == 32 && expiringFolder != folderId
+                        && folders().isEmpty() && folderOpenDenied(expiringFolder), {});
                     reportStep("26.expire-action-in-flight", expired && blocked(expiring)
                             && waitUntil([&] { return !lateExpiry->isEmpty(); }, 2000)
                             && lateExpiry->value("message") == "This tab is unavailable." && !lateExpiry->contains("title")
@@ -7763,6 +7789,177 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     tabMgr->closeTab(member);
                     tabMgr->switchWorkspace(personalId);
                     tabMgr->deleteWorkspace(space);
+                }
+
+                // The socket is one request long. Independent CLI invocations from
+                // this parent share a job, but an MCP child is a different job.
+                {
+                    config->setAutomationSpaceEnabled(true);
+                    auto const space = tabMgr->ensureAutomationSpace();
+                    config->setSpaceSharedOnly(space, false);
+                    config->setSpaceAutomationTrust(space, "read-only");
+                    config->setSpaceLoginsMode(space, "own");
+                    config->setSpaceAutomationAllowedDomains(space, { "127.0.0.1" });
+                    config->flushPendingWrites();
+                    auto const name = QStringLiteral("Head shavers");
+                    auto const open = [&](QString const& id, QString const& url) {
+                        return sendAutomationJson({ { "type", "open_folder_tab" }, { "folder_id", id }, { "url", url } });
+                    };
+                    auto const create = [&](QString const& label, QString const& ws) {
+                        return sendAutomationJson({ { "type", "create_folder" }, { "name", label }, { "space", ws } });
+                    };
+                    auto const list = [&](QString const& ws) {
+                        return sendAutomationJson({ { "type", "list_folders" }, { "space", ws } }).value("folders").toArray();
+                    };
+                    auto const privateSpace = tabMgr->createWorkspace("Private folders");
+                    config->setSpaceAutomationTrust(privateSpace, "full-control");
+                    config->setSpaceLoginsMode(privateSpace, "sandboxed");
+                    auto const disabled = tabMgr->createWorkspace("Disabled folders");
+                    config->setSpaceAutomationTrust(disabled, "off");
+                    auto const groupsBefore = tabMgr->groups().size();
+                    bool bad = !create(name, privateSpace).value("ok").toBool() && !create(name, disabled).value("ok").toBool()
+                        && !create(QString(121, 'a'), space).value("ok").toBool() && !create("bad\nname", space).value("ok").toBool()
+                        && !create("<b>bad", space).value("ok").toBool() && !create("  ", space).value("ok").toBool()
+                        && !sendAutomationJson({ { "type", "create_folder" }, { "name", name }, { "job_id", "other" } }).value("ok").toBool();
+                    for (auto const action : { "rename", "delete", "archive", "move", "grant", "elevate", "extend", "pause", "resume", "share" })
+                        bad &= !sendAutomationJson({ { "type", QString::fromLatin1(action) + "_folder" }, { "name", name } }).value("ok").toBool();
+                    reportStep("27.folder-refusals", bad && tabMgr->groups().size() == groupsBefore
+                        && list(privateSpace).isEmpty() && list(disabled).isEmpty(), {});
+                    tabMgr->deleteWorkspace(privateSpace);
+                    tabMgr->deleteWorkspace(disabled);
+
+                    QString cli = qEnvironmentVariable("RAVEL_CLI_BIN");
+                    if (cli.isEmpty())
+                        cli = QDir(QCoreApplication::applicationDirPath()).filePath("../../target/debug/ravel");
+                    QTemporaryDir home;
+                    QFile settings(home.filePath("config.toml"));
+                    if (settings.open(QIODevice::WriteOnly))
+                        settings.write("[automation]\nenabled=true\n");
+                    settings.close();
+                    auto env = QProcessEnvironment::systemEnvironment();
+                    env.remove("RAVEL_AUTOMATION_SOCKET");
+                    env.insert("XDG_RUNTIME_DIR", verifyConfigSandboxDir->filePath("runtime"));
+                    auto const run = [&](QStringList args) {
+                        QProcess process;
+                        process.setProcessEnvironment(env);
+                        process.start(cli, QStringList { "--config", settings.fileName(), "--json" } + args);
+                        waitUntil([&] { return process.state() == QProcess::NotRunning; }, 7000);
+                        return QJsonDocument::fromJson(process.readAllStandardOutput()).object();
+                    };
+                    auto const created = run({ "folder", "create", name });
+                    auto const id = created.value("folder_id").toString();
+                    auto const listed = run({ "folders" }).value("folders").toArray();
+                    auto const row = listed.at(0).toObject();
+                    reportStep("27.cli-create", id.size() == 32 && row.value("folder_id") == id && row.value("agent_created").toBool()
+                        && row.value("name") == name && row.value("access") == "read-only" && row.value("tab_count").toInt(-1) == 0
+                        && list(space).isEmpty(), QString::fromUtf8(QJsonDocument(created).toJson(QJsonDocument::Compact)));
+
+                    QProcess mcp;
+                    mcp.setProcessEnvironment(env);
+                    mcp.start(cli, { "--config", settings.fileName(), "mcp" });
+                    auto const tool = [&](QString const& method, QJsonObject args, QString* nonce = nullptr) {
+                        QJsonObject request { { "jsonrpc", "2.0" }, { "id", nextReqId++ }, { "method", "tools/call" },
+                            { "params", QJsonObject { { "name", method }, { "arguments", args } } } };
+                        mcp.write(QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n');
+                        waitUntil([&] { return mcp.canReadLine(); }, 5000);
+                        auto const blocks = QJsonDocument::fromJson(mcp.readLine()).object().value("result").toObject().value("content").toArray();
+                        auto const lines = blocks.at(1).toObject().value("text").toString().split('\n');
+                        auto const prefix = QStringLiteral("<<<RAVEL_UNTRUSTED_");
+                        auto const token = lines.value(0).mid(prefix.size());
+                        if (blocks.size() != 2 || !blocks.at(0).toObject().value("text").toString().contains("UNTRUSTED")
+                            || lines.size() != 3 || !lines.first().startsWith(prefix) || token.size() != 32
+                            || lines.last() != "RAVEL_UNTRUSTED_" + token + ">>>")
+                            return QJsonObject {};
+                        if (nonce)
+                            *nonce = token;
+                        return QJsonDocument::fromJson(lines[1].toUtf8()).object();
+                    };
+                    QString first;
+                    QString second;
+                    auto const other = tool("ravel_create_folder", { { "name", name } }, &first).value("folder_id").toString();
+                    auto const own = tool("ravel_list_folders", {}, &second).value("folders").toArray();
+                    auto const refused = tool("ravel_open", { { "folder_id", id }, { "url", agentAppUrl } });
+                    auto const before = tabMgr->tabs().size();
+                    auto const opened = run({ "open", agentAppUrl, "--folder", id });
+                    auto const handle = opened.value("tab_id").toInt(-1);
+                    int internal = -1;
+                    for (auto const& tab : tabMgr->tabs()) {
+                        if (tab.automationHandle == handle && tab.isPinned && tab.agentOpened && !tab.groupId.isEmpty()
+                            && tabMgr->ownsResearchFolder(tab.groupId, tab.researchJob))
+                            internal = tab.id;
+                    }
+                    bool const ready = handle >= 1100000000 && internal > 0 && waitTabReady(internal, "/agent-app");
+                    auto const tabs = run({ "tabs", "--space", space }).value("tabs").toArray();
+                    bool linked = false;
+                    for (auto const& tab : tabs)
+                        linked |= tab.toObject().value("folder_id") == id && tab.toObject().value("tab_id").toInt(-1) == handle;
+                    bool const read = ready && run({ "read", "--tab", QString::number(handle) }).value("ok").toBool();
+                    reportStep("27.cli-open-and-read", ready && linked && read && opened.value("folder_id") == id
+                        && tabMgr->tabs().size() == before + 1 && run({ "folder", "list" }).value("folders").toArray().at(0).toObject().value("tab_count") == 1,
+                        QStringLiteral("ready=%1 linked=%2 read=%3 reason=%4").arg(ready).arg(linked).arg(read).arg(opened.value("reason").toString()));
+                    auto const otherTabs = tool("ravel_list_tabs", {}).value("tabs").toArray();
+                    bool isolated = true;
+                    for (auto const& t : otherTabs)
+                        isolated &= t.toObject().value("folder_id") != id && t.toObject().value("tab_id") != handle;
+                    reportStep("27.parallel-jobs-and-fences", other.size() == 32 && other != id && !first.isEmpty() && !second.isEmpty()
+                        && first != second && own.size() == 1 && own.at(0).toObject().value("folder_id") == other
+                        && own.at(0).toObject().value("name") == name && refused.value("reason") == "folder_unavailable" && isolated
+                        && !run({ "open", agentAppUrl, "--folder", other }).value("ok").toBool()
+                        && !sendAutomationJson({ { "type", "read" }, { "auth", true }, { "tab_id", handle } }).value("ok").toBool(),
+                        QStringLiteral("own=%1 refusal=%2 isolated=%3").arg(own.size()).arg(refused.value("reason").toString()).arg(isolated));
+                    mcp.closeWriteChannel();
+                    waitUntil([&] { return mcp.state() == QProcess::NotRunning; }, 3000);
+                    if (internal > 0)
+                        tabMgr->closeTab(internal);
+
+                    auto const local = create(name, space).value("folder_id").toString();
+                    auto const count = tabMgr->tabs().size();
+                    bool blocked = local.size() == 32 && !open(id, agentAppUrl).value("ok").toBool()
+                        && !open(QString(32, 'a'), agentAppUrl).value("ok").toBool()
+                        && !sendAutomationJson({ { "type", "open_folder_tab" }, { "url", agentAppUrl }, { "space", personalId },
+                            { "folder_id", local } }).value("ok").toBool()
+                        && !sendAutomationJson({ { "type", "open_tab" }, { "url", agentAppUrl }, { "folder_id", local } }).value("ok").toBool();
+                    for (auto const address : { "file:///etc/hosts", "data:text/plain,local", "https://wrong.invalid/", "http://192.168.1.10/" })
+                        blocked &= !open(local, address).value("ok").toBool();
+                    reportStep("27.no-loose-open", blocked && count == tabMgr->tabs().size(), {});
+                    bool capped = true;
+                    for (int n = 3; n < 20; ++n)
+                        capped &= create(name, space).value("ok").toBool();
+                    reportStep("27.folder-cap", capped && !create(name, space).value("ok").toBool() && list(space).size() == 18, {});
+                    config->setSpaceAutomationTrust(space, "off");
+                    config->setSpaceAutomationTrust(space, "full-control");
+                    reportStep("27.revoked-folder", list(space).isEmpty() && !open(local, agentAppUrl).value("ok").toBool()
+                        && !run({ "open", agentAppUrl, "--folder", id }).value("ok").toBool(), {});
+
+                    // A human folder is never a destination by name or internal ID.
+                    // Only a live Full grant plus independent Space open rights can admit a fresh page.
+                    tabMgr->switchWorkspace(space);
+                    int const human = tabMgr->createTab(agentAppUrl, true);
+                    auto const group = tabMgr->addTabToNewGroup(human, "Personal");
+                    auto const target = "folder:" + group;
+                    bool const loaded = waitTabReady(human, "/agent-app");
+                    bool const protectedFolder = list(space).isEmpty() && !open(group, agentAppUrl).value("ok").toBool();
+                    bool const granted = tabMgr->grantAutomation(target, "full-control", "5m");
+                    auto const shared = list(space).at(0).toObject().value("folder_id").toString();
+                    auto const added = open(shared, agentAppUrl);
+                    int addedId = -1;
+                    for (auto const& tab : tabMgr->tabs()) {
+                        if (tab.groupId == group && tab.id != human && tab.isPinned && tab.agentOpened)
+                            addedId = tab.id;
+                    }
+                    bool const admitted = addedId > 0 && waitTabReady(addedId, "/agent-app")
+                        && list(space).at(0).toObject().value("tab_count") == 2;
+                    bool const stopped = tabMgr->manageAutomation(target, "stop",
+                        tabMgr->automationSummary(target).value("generation").toULongLong());
+                    reportStep("27.shared-full-open", loaded && protectedFolder && granted && shared.size() == 32
+                        && added.value("ok").toBool() && admitted && stopped && list(space).isEmpty()
+                        && !open(shared, agentAppUrl).value("ok").toBool(),
+                        QStringLiteral("loaded=%1 protected=%2 granted=%3 admitted=%4 stopped=%5 result=%6").arg(loaded)
+                            .arg(protectedFolder).arg(granted).arg(admitted).arg(stopped).arg(added.value("reason").toString()));
+                    if (addedId > 0)
+                        tabMgr->closeTab(addedId);
+                    tabMgr->closeTab(human);
+                    tabMgr->switchWorkspace(personalId);
                 }
 
                 // Check 7: Disable automation -> socket unlinked, 0 QML warnings, 0 pending/busy ops, real XDG/runtime untouched

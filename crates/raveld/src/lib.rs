@@ -807,6 +807,7 @@ mod tests {
                 version: PROTOCOL_VERSION + 99,
                 id: 5,
                 command: Command::Ping,
+                parent_job: false,
             },
         );
         assert!(matches!(

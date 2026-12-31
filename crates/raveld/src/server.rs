@@ -376,11 +376,45 @@ fn local_space_policy(cfg: &RavelConfig, name: &str) -> Option<EffectiveSpaceAut
     .then_some(policy)
 }
 
-thread_local! { static CLIENT: std::cell::RefCell<Option<UnixStream>> = const { std::cell::RefCell::new(None) }; }
+thread_local! { static CLIENT: std::cell::RefCell<Option<(UnixStream, bool)>> = const { std::cell::RefCell::new(None) }; }
+
+// One JSON whitespace byte carries a duplicate of the accepted connection.
+// The browser reads SO_PEERCRED on it and closes it without reading client data.
+// A missing or truncated descriptor on this marker must fail closed.
+fn send_client_proof(browser: &UnixStream, client: &UnixStream) -> io::Result<()> {
+    let mut byte = b'\t';
+    let mut iov = libc::iovec {
+        iov_base: std::ptr::from_mut(&mut byte).cast(),
+        iov_len: 1,
+    };
+    // SAFETY: the aligned buffer has room for the header and one descriptor.
+    // Both streams, iov and control remain live throughout sendmsg.
+    unsafe {
+        let mut control = [0_usize; 4];
+        let mut msg: libc::msghdr = std::mem::zeroed();
+        msg.msg_iov = &mut iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = control.as_mut_ptr().cast();
+        let size = std::mem::size_of::<libc::c_int>() as u32;
+        msg.msg_controllen = libc::CMSG_SPACE(size) as usize;
+        assert!(msg.msg_controllen <= std::mem::size_of_val(&control));
+        let header = libc::CMSG_FIRSTHDR(&msg);
+        (*header).cmsg_level = libc::SOL_SOCKET;
+        (*header).cmsg_type = libc::SCM_RIGHTS;
+        (*header).cmsg_len = libc::CMSG_LEN(size) as usize;
+        libc::CMSG_DATA(header)
+            .cast::<libc::c_int>()
+            .write_unaligned(client.as_raw_fd());
+        if libc::sendmsg(browser.as_raw_fd(), &msg, libc::MSG_NOSIGNAL) != 1 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
 
 pub(crate) fn client_gone() -> bool {
     CLIENT.with_borrow(|stream| {
-        stream.as_ref().is_some_and(|s| {
+        stream.as_ref().is_some_and(|(s, _)| {
             let mut fd = libc::pollfd {
                 fd: s.as_raw_fd(),
                 events: libc::POLLRDHUP,
@@ -604,7 +638,9 @@ impl DaemonState {
             }
 
             Command::Snapshot(ref r) => (r.space.clone(), ReadOnly),
-            Command::Tabs(ref r) => (r.space.clone(), ReadOnly),
+            Command::CreateFolder(ref r) => (r.space.clone(), FullOutsideAutomation),
+            Command::OpenFolderTab(ref r) => (r.space.clone(), FullOutsideAutomation),
+            Command::ListFolders(ref r) | Command::Tabs(ref r) => (r.space.clone(), ReadOnly),
             Command::Screenshot(ref r) => (r.space.clone(), ReadOnly),
             Command::Console(ref r) => (r.space.clone(), ReadOnly),
             Command::Crashes(_) => (None, ReadOnly),
@@ -970,7 +1006,32 @@ impl DaemonState {
         ravel_ipc::paths::verify_peer_euid(&stream)?;
         stream.set_read_timeout(Some(timeout))?;
         stream.set_write_timeout(Some(timeout))?;
-        write_ndjson_frame(&mut BufWriter::new(&stream), req, MAX_FRAME_BYTES)?;
+        // Preserve the kernel-authenticated caller across the daemon hop.
+        // No client-supplied PID, name or folder ID can stand in for a job.
+        let mut forwarded = req.clone();
+        if matches!(
+            req.command,
+            Command::CreateFolder(_)
+                | Command::OpenFolderTab(_)
+                | Command::ListFolders(_)
+                | Command::Tabs(_)
+                | Command::Read(_)
+                | Command::Snapshot(_)
+                | Command::Click(_)
+                | Command::Fill(_)
+                | Command::Type(_)
+                | Command::Key(_)
+                | Command::Wait(_)
+        ) {
+            CLIENT.with_borrow(|client| -> io::Result<()> {
+                if let Some((peer, parent_job)) = client {
+                    send_client_proof(&stream, peer)?;
+                    forwarded.parent_job = *parent_job;
+                }
+                Ok(())
+            })?;
+        }
+        write_ndjson_frame(&mut BufWriter::new(&stream), &forwarded, MAX_FRAME_BYTES)?;
         // Drop the downstream connection as soon as the caller disappears, even
         // while the shell is still evaluating a long wait or read.
         let until = std::time::Instant::now() + timeout;
@@ -1260,13 +1321,31 @@ impl DaemonState {
             );
         }
 
-        // Only OpenTab defaults to Automation. Keep the original Space on
-        // disabled and invalid-URL replies, and on the forwarded command.
-        let effective_space = if matches!(command, Command::OpenTab(_)) {
+        match &command {
+            Command::CreateFolder(r) if !ravel_ipc::valid_folder_name(&r.name) => {
+                return denied("invalid_request", "Invalid folder name.".into(), None, None)
+            }
+            Command::OpenFolderTab(r) if !ravel_ipc::valid_folder_id(&r.folder_id) => {
+                return denied(
+                    "folder_unavailable",
+                    "This folder is unavailable.".into(),
+                    None,
+                    None,
+                )
+            }
+            _ => {}
+        }
+        // An explicit folder determines its own Space in the live browser.
+        // Keep the original Space on denials and the forwarded command.
+        let effective_space = if matches!(command, Command::OpenTab(_) | Command::CreateFolder(_)) {
             Some(named_space(space.as_deref()).unwrap_or("automation"))
         } else {
             space.as_deref()
         };
+        let folder_write = matches!(
+            command,
+            Command::OpenFolderTab(_) | Command::CreateFolder(_)
+        );
         let url_info = match &mut command {
             Command::Key(r) if !is_allowed_automation_key(r.key.trim()) => {
                 return denied(
@@ -1277,6 +1356,7 @@ impl DaemonState {
                 );
             }
             Command::OpenTab(ravel_ipc::OpenTabRequest { url, .. })
+            | Command::OpenFolderTab(ravel_ipc::OpenFolderTabRequest { url, .. })
             | Command::Navigate(ravel_ipc::NavigateRequest { url, .. }) => {
                 let (norm, host) = match validate_live_tab_url(url) {
                     Ok(pair) => pair,
@@ -1303,6 +1383,14 @@ impl DaemonState {
 
         if let Some(space_name) = named_space(effective_space) {
             if let Some(eff) = local_space_policy(cfg, space_name) {
+                if eff.shared_only && folder_write {
+                    return denied(
+                        "folder_unavailable",
+                        "This folder is unavailable.".into(),
+                        None,
+                        None,
+                    );
+                }
                 let require_full_control = match access {
                     LiveAccess::ReadOnly => false,
                     LiveAccess::FullControl => true,
@@ -2179,7 +2267,7 @@ fn handle_client(stream: UnixStream, id: u64, state: &DaemonState, slots: &Clien
                         slots.leave_busy();
                         return;
                     };
-                    CLIENT.with(|slot| slot.replace(Some(connection)));
+                    CLIENT.with(|slot| slot.replace(Some((connection, req.parent_job))));
                     let reply = state.handle_request(req);
                     CLIENT.with(|slot| slot.take());
                     reply

@@ -17,6 +17,8 @@
 #include <iostream>
 #include <memory>
 #include <sys/socket.h>
+#include <sys/syscall.h>
+#include <QFileInfo>
 
 namespace Ravel {
 
@@ -35,6 +37,7 @@ struct AutomationServer::PendingClient : UnixSocket::Client {
     }
 
     quint64 clientId { 0 };
+    int peerPid { -1 };
     qint64 reqId { 0 };
     QSocketNotifier* writeNotifier { nullptr };
     QByteArray writeBuffer;
@@ -45,6 +48,69 @@ struct AutomationServer::PendingClient : UnixSocket::Client {
 };
 
 namespace {
+
+// raveld prefixes a forwarded request with one tab carrying the accepted
+// client socket. Read credentials only, never bytes from that connection.
+int callerPid(int fd)
+{
+    ucred peer {};
+    socklen_t len = sizeof(peer);
+    if (::getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &len) || len != sizeof(peer) || peer.uid != ::geteuid())
+        return -1;
+    return peer.pid;
+}
+
+int forwardedPid(int fd)
+{
+    char marker {};
+    iovec byte { &marker, 1 };
+    alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int))] {};
+    msghdr message {};
+    message.msg_iov = &byte;
+    message.msg_iovlen = 1;
+    message.msg_control = control;
+    message.msg_controllen = sizeof(control);
+    if (::recvmsg(fd, &message, MSG_CMSG_CLOEXEC | MSG_DONTWAIT) != 1)
+        return -1;
+    int pid = -1;
+    for (auto* h = CMSG_FIRSTHDR(&message); h; h = CMSG_NXTHDR(&message, h)) {
+        if (h->cmsg_level != SOL_SOCKET || h->cmsg_type != SCM_RIGHTS)
+            continue;
+        for (size_t i = 0; CMSG_LEN((i + 1) * sizeof(int)) <= h->cmsg_len; ++i) {
+            int received;
+            std::memcpy(&received, CMSG_DATA(h) + i * sizeof(int), sizeof(int));
+            sockaddr_un address {};
+            socklen_t length = sizeof(address);
+            if (h->cmsg_len == CMSG_LEN(sizeof(int)) && !(message.msg_flags & MSG_CTRUNC)
+                && !::getsockname(received, reinterpret_cast<sockaddr*>(&address), &length)
+                && address.sun_family == AF_UNIX && length <= sizeof(address)
+                && QByteArray(address.sun_path, strnlen(address.sun_path, sizeof(address.sun_path)))
+                    == QFile::encodeName(QFileInfo(AutomationServer::defaultSocketPath()).dir().filePath("socket")))
+                pid = callerPid(received);
+            ::close(received);
+        }
+    }
+    return pid;
+}
+
+int parentOf(int pid)
+{
+    QFile stat(QStringLiteral("/proc/%1/stat").arg(pid));
+    if (!stat.open(QIODevice::ReadOnly))
+        return -1;
+    auto const line = stat.readAll();
+    // comm can contain spaces and parentheses. State and PPID follow the last ')'.
+    auto const end = line.lastIndexOf(')');
+    return end > 0 ? line.mid(end + 4).split(' ').value(0).toInt() : -1;
+}
+
+class ProcessJob final : public QObject {
+public:
+    explicit ProcessJob(int descriptor, QObject* parent)
+        : QObject(parent), fd(descriptor) { }
+    ~ProcessJob() override { ::close(fd); }
+    int const fd;
+};
 
 QByteArray encodeOkEnvelope(qint64 id, QJsonObject const& payload)
 {
@@ -60,6 +126,47 @@ QByteArray encodeOkEnvelope(qint64 id, QJsonObject const& payload)
     return UnixSocket::encodeOkEnvelope(id, errPayload);
 }
 
+}
+
+bool automationJobAlive(QObject const* job)
+{
+    auto const* process = dynamic_cast<ProcessJob const*>(job);
+    if (!process)
+        return false;
+    pollfd descriptor { process->fd, POLLIN, 0 };
+    return ::poll(&descriptor, 1, 0) == 0;
+}
+
+QObject* AutomationServer::jobForPeer(int pid, bool parent, bool create)
+{
+    if (pid <= 1)
+        return nullptr;
+    int const owner = parent ? parentOf(pid) : pid;
+    if (owner <= 1 || QFileInfo(QStringLiteral("/proc/%1").arg(owner)).ownerId() != ::geteuid())
+        return nullptr;
+    // Keep CLI sibling calls separate from the parent's own MCP session.
+    int const key = parent ? -owner : owner;
+    if (auto* existing = m_jobs.value(key))
+        return automationJobAlive(existing) ? existing : nullptr;
+    if (!create || m_jobs.size() >= 64)
+        return nullptr;
+    int const fd = static_cast<int>(::syscall(SYS_pidfd_open, owner, 0));
+    if (fd < 0)
+        return nullptr;
+    auto* job = new ProcessJob(fd, this);
+    if (!automationJobAlive(job) || (parent && parentOf(pid) != owner)) {
+        delete job;
+        return nullptr;
+    }
+    job->setObjectName(parent ? "Ravel CLI" : "Ravel client");
+    m_jobs.insert(key, job);
+    auto* watch = new QSocketNotifier(fd, QSocketNotifier::Read, job);
+    connect(watch, &QSocketNotifier::activated, job, [this, key, watch, job] {
+        watch->setEnabled(false);
+        m_jobs.remove(key);
+        job->deleteLater();
+    });
+    return job;
 }
 
 AutomationServer::AutomationServer(QObject* parent)
@@ -188,6 +295,7 @@ void AutomationServer::stop()
         destroyClient(c);
     }
 
+    qDeleteAll(std::exchange(m_jobs, {}));
     m_listener->stop();
     m_stopping = false;
 }
@@ -222,6 +330,18 @@ void AutomationServer::handleClientReadable(PendingClient* client)
         return;
     }
 
+    if (client->peerPid < 0) {
+        char first {};
+        if (::recv(client->fd, &first, 1, MSG_PEEK | MSG_DONTWAIT) != 1) {
+            destroyClient(client);
+            return;
+        }
+        client->peerPid = first == '\t' ? forwardedPid(client->fd) : callerPid(client->fd);
+        if (client->peerPid <= 0) {
+            destroyClient(client);
+            return;
+        }
+    }
     QScopedValueRollback clientScope(automationClient, QPointer<QObject>(client->timeoutTimer));
     switch (UnixSocket::readRequest(*client, kMaxPayloadBytes)) {
     case UnixSocket::ReadResult::Pending:
@@ -331,6 +451,15 @@ void AutomationServer::dispatchRequestLine(PendingClient* client, QByteArray con
         return;
     }
 
+    auto const verb = cmdType.toLower();
+    bool const folderCommand = verb == "list_folders" || verb == "create_folder" || verb == "open_folder_tab";
+    if ((cmdObj.contains("folder_id") && verb != "open_folder_tab")
+        || (obj.contains("parent_job") && !obj.value("parent_job").isBool())) {
+        writeResponseAndDestroy(client, encodeErrorEnvelope(reqId, "invalid_request", "Unsupported folder request."));
+        return;
+    }
+    QScopedValueRollback jobScope(automationJob, QPointer<QObject>(jobForPeer(client->peerPid,
+        obj.value("parent_job").toBool(), folderCommand)));
     if (cmdType == QStringLiteral("open_visible")) {
         QString const space = cmdObj.value(QStringLiteral("space")).toString();
         QString const url = cmdObj.value(QStringLiteral("url")).toString();
@@ -394,7 +523,7 @@ void AutomationServer::dispatchRequestLine(PendingClient* client, QByteArray con
         return;
     }
 
-    if (m_agentBridgeService && isAgentBridgeCmd(cmdType)) {
+    if (m_agentBridgeService && (folderCommand || isAgentBridgeCmd(cmdType))) {
         client->inFlight = true;
         client->reqId = reqId;
         if (client->timeoutTimer) {

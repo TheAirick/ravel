@@ -9,6 +9,7 @@
 #include <QJsonDocument>
 #include <QScopedValueRollback>
 #include <QRandomGenerator>
+#include <QUuid>
 #include <ctime>
 
 namespace Ravel {
@@ -122,7 +123,7 @@ QString TabManager::createResearchFolder(QString const& space, QString const& na
     group.workspaceId = space;
     group.isPinned = true;
     group.name = name.trimmed();
-    m_researchOwners.insert(group.id, { job, label, space, cfg->spaceEffectiveLoginsMode(space) });
+    m_researchOwners.insert(group.id, { QUuid::createUuid().toString(QUuid::Id128), job, label, space, cfg->spaceEffectiveLoginsMode(space) });
     m_groups.append(group);
     connect(job, &QObject::destroyed, this, [this, id = group.id] {
         if (m_researchOwners.contains(id))
@@ -147,7 +148,71 @@ bool TabManager::ownsResearchFolder(QString const& groupId, QObject const* job) 
         && (isAutomationWorkspace(space) ? cfg->automationSpaceEnabled() : cfg->spaceAutomationTrust(space) == "full-control");
 }
 
-TabManager::AutomationAccess TabManager::effectiveTabAutomationPolicy(int id, QObject const* job) const
+QString TabManager::automationFolderHandle(QString const& id, QObject const* job, QString* level) const
+{
+    if (m_automationSessionFinished || m_changingAuthority || id.isEmpty())
+        return {};
+    auto const owner = m_researchOwners.constFind(id);
+    if (owner != m_researchOwners.cend()) {
+        if (!ownsResearchFolder(id, job))
+            return {};
+        if (level)
+            *level = effectiveConfig()->spaceAutomationTrust(owner->space);
+        return owner->folderHandle;
+    }
+    auto const target = "folder:" + id;
+    auto const grant = m_grants.constFind(target);
+    if (grant == m_grants.cend() || grant->paused || !currentGrant(target, *grant))
+        return {};
+    if (level)
+        *level = grant->level;
+    return grant->folderHandle;
+}
+
+int TabManager::createAgentFolderTab(QString const& id, QString const& handle, QObject* job, QString const& url)
+{
+    if (!job || handle.isEmpty() || url.isEmpty() || isInternalUrl(url))
+        return -1;
+    CreateTabOptions opts;
+    opts.url = url;
+    opts.activate = false;
+    opts.skipStartPage = true;
+    opts.isMuted = true;
+    opts.agentOpened = true;
+    opts.isPinned = true;
+    opts.workspaceId = groupWorkspaceId(id);
+    opts.groupId = id;
+    opts.folderJob = job;
+    opts.folderHandle = handle;
+    return createTabInternal(opts);
+}
+
+// Called only for a fresh background tab, before the first observable row.
+bool TabManager::admitNewFolderTab(TabEntry& tab, CreateTabOptions const& opts)
+{
+    QString level;
+    if (!opts.folderJob || automationFolderHandle(tab.groupId, opts.folderJob, &level) != opts.folderHandle
+        || effectiveConfig()->spaceSharedOnly(tab.workspaceId))
+        return false;
+    auto const origin = admittedOrigin(tab, tab.workspaceId);
+    if (origin.isEmpty())
+        return false;
+    if (ownsResearchFolder(tab.groupId, opts.folderJob)) {
+        tab.researchJob = opts.folderJob;
+        tab.automationUserOnly = false;
+    } else {
+        auto grant = m_grants.find(automationTarget(tab));
+        if (level != "full-control" || grant == m_grants.end() || grant->space != tab.workspaceId)
+            return false;
+        grant->freshFolderPages.insert(tab.id);
+        grant->origins.insert(tab.id, origin);
+        grant->stacks.insert(tab.id, {});
+    }
+    issueAutomationHandle(tab);
+    return true;
+}
+
+TabManager::AutomationAccess TabManager::effectiveTabAutomationPolicy(int id, QObject const* job, bool initialNetwork) const
 {
     auto* cfg = effectiveConfig();
     auto const* tab = tabById(id);
@@ -164,7 +229,7 @@ TabManager::AutomationAccess TabManager::effectiveTabAutomationPolicy(int id, QO
         return AutomationAccess::Denied;
 
     if (m_researchOwners.contains(tab->groupId)) {
-        if (!ownsResearchFolder(tab->groupId, job) || tab->automationUserOnly || !tab->agentOpened
+        if (tab->researchJob != job || !ownsResearchFolder(tab->groupId, job) || tab->automationUserOnly || !tab->agentOpened
             || tab->agentPaused || tab->agentTakenOver || admittedOrigin(*tab, space).isEmpty())
             return AutomationAccess::Denied;
         return AutomationAccess::Space;
@@ -179,9 +244,12 @@ TabManager::AutomationAccess TabManager::effectiveTabAutomationPolicy(int id, QO
         || !it->origins.contains(id) || it->origins.value(id) != admittedOrigin(*tab, space)
         || it->stacks.value(id) != tab->stackId)
         return AutomationAccess::Denied;
+    if (initialNetwork && tab->agentOpened && !it->freshFolderPages.contains(id))
+        return AutomationAccess::Denied;
     if (tab->webView && tab->webView->hasLivePageView()
         && (AuthReadPolicy::originFromUrl(tab->webView->url()) != it->origins.value(id)
-            || AuthReadPolicy::originFromUrl(tab->webView->committedUrl()) != it->origins.value(id)))
+            || (!(initialNetwork && tab->agentOpened && tab->webView->committedUrl().isEmpty())
+                && AuthReadPolicy::originFromUrl(tab->webView->committedUrl()) != it->origins.value(id))))
         return AutomationAccess::Denied;
     if (tab->isEssential && m_currentWorkspaceId != space) {
         if (jarFor(m_currentWorkspaceId, false) != SessionJar::Shared
@@ -203,6 +271,17 @@ void TabManager::publishSharingChange()
     emit automationSharingChanged();
 }
 
+void TabManager::issueAutomationHandle(TabEntry& tab)
+{
+    tab.automationGeneration = ++m_nextAuthorityGeneration;
+    // The session reader caps internal IDs at one billion. Never expose
+    // that counter, or reuse a handle from an earlier admission.
+    do {
+        tab.automationHandle = QRandomGenerator::system()->bounded(1100000000, 2100000000);
+    } while (m_issuedAutomationHandles.contains(tab.automationHandle));
+    m_issuedAutomationHandles.insert(tab.automationHandle);
+}
+
 void TabManager::invalidateAutomation(QSet<int> const& ids)
 {
     // Retire the entire batch before the first synchronous cancellation callback.
@@ -210,13 +289,8 @@ void TabManager::invalidateAutomation(QSet<int> const& ids)
     for (int id : ids) {
         if (auto* tab = mutableTabById(id)) {
             tab->automationUserOnly = true;
-            tab->automationGeneration = ++m_nextAuthorityGeneration;
-            // The session reader caps internal IDs at one billion. Never expose
-            // that counter, or reuse a handle from an earlier admission.
-            do {
-                tab->automationHandle = QRandomGenerator::system()->bounded(1100000000, 2100000000);
-            } while (m_issuedAutomationHandles.contains(tab->automationHandle));
-            m_issuedAutomationHandles.insert(tab->automationHandle);
+            tab->researchJob.clear();
+            issueAutomationHandle(*tab);
         }
     }
     for (int id : ids)
@@ -280,17 +354,18 @@ void TabManager::withdrawAutomation(int id, bool userOnly)
 
 void TabManager::withdrawAutomationMembers(QVector<int> const& members, bool userOnly)
 {
-    if (!userOnly && m_grants.isEmpty())
+    if (!userOnly && m_grants.isEmpty() && m_researchOwners.isEmpty())
         return;
     QScopedValueRollback guard(m_changingAuthority, true);
     QSet<int> affected;
     for (int id : members) {
         auto const* tab = tabById(id);
-        if (userOnly && tab && !tab->automationUserOnly)
+        if (tab && (tab->researchJob || (userOnly && !tab->automationUserOnly)))
             affected.insert(id);
         for (auto it = m_grants.begin(); it != m_grants.end(); ++it) {
             if (!it->origins.remove(id))
                 continue;
+            it->freshFolderPages.remove(id);
             it->stacks.remove(id);
             it->generation = ++m_nextAuthorityGeneration;
             if (it.key().startsWith("essential:"))
@@ -353,6 +428,7 @@ bool TabManager::grantAutomation(QString const& target, QString const& level, QS
         return false;
     auto* cfg = effectiveConfig();
     AutomationGrant grant;
+    grant.folderHandle = QUuid::createUuid().toString(QUuid::Id128);
     grant.space = space;
     grant.profile = profileKeyForWorkspace(space);
     grant.level = level;
@@ -429,6 +505,7 @@ bool TabManager::manageAutomation(QString const& target, QString const& action, 
         return false;
     }
     it->generation = ++m_nextAuthorityGeneration;
+    it->folderHandle = QUuid::createUuid().toString(QUuid::Id128);
     if (action == "pause")
         invalidateAutomation(QSet<int>(it->origins.keyBegin(), it->origins.keyEnd()));
     publishSharingChange();
@@ -611,6 +688,7 @@ void TabManager::restoreAutomationShares(QByteArray const& bytes, QByteArray con
         auto const item = value.toObject();
         auto const target = item.value("target").toString();
         AutomationGrant grant;
+        grant.folderHandle = QUuid::createUuid().toString(QUuid::Id128);
         grant.space = item.value("space").toString();
         grant.profile = item.value("profile").toString();
         grant.level = item.value("level").toString();

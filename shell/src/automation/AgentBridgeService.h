@@ -124,6 +124,7 @@ private:
     };
     struct CommandBudget {
         QPointer<QObject> client;
+        QPointer<QObject> job;
         bool hasClient { false };
         QElapsedTimer started;
         QDeadlineTimer respondBy; // answer before the client gives up
@@ -236,6 +237,10 @@ private:
     void revalidatePendingOps();
     void cancelOpsForTab(int tabId, QString const& reason, QString const& message, bool takenOver);
 
+    void handleFolders(QJsonObject const&, bool create, CompletionCallback);
+    // Keep the session budget even after a job exits and leaves its Pinned folders behind.
+    QHash<QString, int> m_createdFolders;
+    int m_folderTotal { 0 };
     void handleTabs(QJsonObject const& cmdObj, CompletionCallback callback);
     void handleOpenTab(QJsonObject const& cmdObj, CompletionCallback callback);
     void handleNavigate(QJsonObject const& cmdObj, CompletionCallback callback);

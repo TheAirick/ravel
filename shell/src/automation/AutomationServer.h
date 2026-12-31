@@ -2,6 +2,7 @@
 
 #include <QByteArray>
 #include <QJsonObject>
+#include <QHash>
 #include <QMetaObject>
 #include <QObject>
 #include <QPointer>
@@ -16,6 +17,9 @@ namespace Ravel {
 
 // Scoped to dispatch on the GUI thread. A client owns its timer until disconnect.
 inline thread_local QPointer<QObject> automationClient;
+// The authenticated process spans individual one-request sockets.
+inline thread_local QPointer<QObject> automationJob;
+bool automationJobAlive(QObject const* job);
 
 namespace UnixSocket {
 class Listener;
@@ -124,6 +128,8 @@ private:
 
     void syncListeningToConfig();
     void handleNewConnection();
+    QObject* jobForPeer(int pid, bool parent, bool create);
+    QHash<int, QObject*> m_jobs;
     void handleClientReadable(PendingClient* client);
     void flushClientWrite(PendingClient* client);
     void dispatchRequestLine(PendingClient* client, QByteArray const& line);

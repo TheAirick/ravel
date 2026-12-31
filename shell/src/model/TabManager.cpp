@@ -968,6 +968,8 @@ int TabManager::createTabInternal(CreateTabOptions const& opts)
         emitRowDataChanged(prevActiveRow, { IsActiveRole, LifecycleStateRole });
     }
 
+    if (!opts.folderHandle.isEmpty() && !admitNewFolderTab(entry, opts))
+        return -1;
     if (opts.askedByPerson)
         RavelWebViewItem::expectLoadAskedByPerson(entry.id);
     row = std::clamp<int>(row, 0, m_tabs.size());
