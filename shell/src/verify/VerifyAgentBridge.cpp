@@ -7892,7 +7892,9 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                                     firstFolder = tabMgr->automationFolderHandle(tab.groupId, tab.researchJob);
                             }
                         });
-                    auto const opened = run({ "open", agentAppUrl, "--folder", id });
+                    // Reading the login fixture requests human attention and
+                    // pauses the page. Check ordinary reads on a plain page first.
+                    auto const opened = run({ "open", baseUrl + "/agent-split", "--folder", id });
                     QObject::disconnect(watch);
                     auto const handle = opened.value("tab_id").toInt(-1);
                     int internal = -1;
@@ -7901,7 +7903,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             && tabMgr->ownsResearchFolder(tab.groupId, tab.researchJob))
                             internal = tab.id;
                     }
-                    bool const ready = handle >= 1100000000 && internal > 0 && waitTabReady(internal, "/agent-app");
+                    bool const ready = handle >= 1100000000 && internal > 0 && waitTabReady(internal, "/agent-split");
                     auto const tabs = run({ "tabs", "--space", space }).value("tabs").toArray();
                     bool linked = false;
                     for (auto const& tab : tabs)
@@ -7931,6 +7933,13 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         && !run({ "navigate", "--tab", QString::number(handle), "https://wrong.invalid/" }).value("ok").toBool()
                         && !sendAutomationJson({ { "type", "navigate" }, { "tab_id", handle }, { "url", agentAppUrl } }).value("ok").toBool(),
                         QStringLiteral("reached=%1 reason=%2").arg(reached).arg(moved.value("reason").toString()));
+                    bool const loginRead = reached && run({ "read", "--tab", QString::number(handle) }).value("ok").toBool();
+                    bool const paused = loginRead && waitUntil([&] { return tabMgr->isTabAgentPaused(internal); }, 2000);
+                    auto const filtered = run({ "folders" }).value("folders").toArray().at(0).toObject();
+                    reportStep("27.login-pauses-research", paused && filtered.value("folder_id") == id
+                        && filtered.value("tab_count").toInt(-1) == 0
+                        && !run({ "navigate", "--tab", QString::number(handle), agentAppUrl }).value("ok").toBool(),
+                        QStringLiteral("read=%1 paused=%2 count=%3").arg(loginRead).arg(paused).arg(filtered.value("tab_count").toInt(-1)));
                     auto const starts = verifyPeekHttpServer.redirectStarts.load();
                     auto const trap = tool("ravel_open", { { "folder_id", other }, { "url", baseUrl + "/prewire-redirect" } });
                     bool const requested = trap.value("ok").toBool()
