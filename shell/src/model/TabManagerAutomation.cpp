@@ -246,11 +246,15 @@ TabManager::AutomationAccess TabManager::effectiveTabAutomationPolicy(int id, QO
         return AutomationAccess::Denied;
     if (initialNetwork && tab->agentOpened && !it->freshFolderPages.contains(id))
         return AutomationAccess::Denied;
-    if (tab->webView && tab->webView->hasLivePageView()
-        && (AuthReadPolicy::originFromUrl(tab->webView->url()) != it->origins.value(id)
-            || (!(initialNetwork && tab->agentOpened && tab->webView->committedUrl().isEmpty())
-                && AuthReadPolicy::originFromUrl(tab->webView->committedUrl()) != it->origins.value(id))))
-        return AutomationAccess::Denied;
+    if (tab->webView && tab->webView->hasLivePageView()) {
+        // A new traversable starts at about:blank. Only an admitted fresh
+        // page's network check can precede its first same-origin commit.
+        auto const committed = tab->webView->committedUrl();
+        bool const starting = initialNetwork && tab->agentOpened && (committed.isEmpty() || committed == "about:blank");
+        if (AuthReadPolicy::originFromUrl(tab->webView->url()) != it->origins.value(id)
+            || (!starting && AuthReadPolicy::originFromUrl(committed) != it->origins.value(id)))
+            return AutomationAccess::Denied;
+    }
     if (tab->isEssential && m_currentWorkspaceId != space) {
         if (jarFor(m_currentWorkspaceId, false) != SessionJar::Shared
             || !sharingBlock(m_currentWorkspaceId, it->level).isEmpty()

@@ -7879,8 +7879,21 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     auto const other = tool("ravel_create_folder", { { "name", name } }, &first).value("folder_id").toString();
                     auto const own = tool("ravel_list_folders", {}, &second).value("folders").toArray();
                     auto const refused = tool("ravel_open", { { "folder_id", id }, { "url", agentAppUrl } });
-                    auto const before = tabMgr->tabs().size();
+                    int inserted = 0;
+                    QString firstFolder;
+                    auto const watch = QObject::connect(tabMgr, &QAbstractItemModel::rowsInserted, tabMgr,
+                        [&](QModelIndex const&, int firstRow, int lastRow) {
+                            for (int i = firstRow; i <= lastRow; ++i) {
+                                auto const& tab = tabMgr->tabs().at(i);
+                                if (!tab.agentOpened)
+                                    continue;
+                                ++inserted;
+                                if (tab.isPinned)
+                                    firstFolder = tabMgr->automationFolderHandle(tab.groupId, tab.researchJob);
+                            }
+                        });
                     auto const opened = run({ "open", agentAppUrl, "--folder", id });
+                    QObject::disconnect(watch);
                     auto const handle = opened.value("tab_id").toInt(-1);
                     int internal = -1;
                     for (auto const& tab : tabMgr->tabs()) {
@@ -7894,9 +7907,13 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     for (auto const& tab : tabs)
                         linked |= tab.toObject().value("folder_id") == id && tab.toObject().value("tab_id").toInt(-1) == handle;
                     bool const read = ready && run({ "read", "--tab", QString::number(handle) }).value("ok").toBool();
+                    auto const after = run({ "folder", "list" });
+                    auto const updated = after.value("folders").toArray().at(0).toObject();
                     reportStep("27.cli-open-and-read", ready && linked && read && opened.value("folder_id") == id
-                        && tabMgr->tabs().size() == before + 1 && run({ "folder", "list" }).value("folders").toArray().at(0).toObject().value("tab_count") == 1,
-                        QStringLiteral("ready=%1 linked=%2 read=%3 reason=%4").arg(ready).arg(linked).arg(read).arg(opened.value("reason").toString()));
+                        && inserted == 1 && firstFolder == id && updated.value("folder_id") == id && updated.value("tab_count").toInt(-1) == 1,
+                        QStringLiteral("ready=%1 linked=%2 read=%3 inserted=%4 pinned=%5 returned=%6 listed=%7 count=%8 reason=%9")
+                            .arg(ready).arg(linked).arg(read).arg(inserted).arg(firstFolder == id).arg(opened.value("folder_id") == id)
+                            .arg(updated.value("folder_id") == id).arg(updated.value("tab_count").toInt(-1)).arg(after.value("reason").toString()));
                     auto const otherTabs = tool("ravel_list_tabs", {}).value("tabs").toArray();
                     bool isolated = true;
                     for (auto const& t : otherTabs)
@@ -7947,15 +7964,17 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         if (tab.groupId == group && tab.id != human && tab.isPinned && tab.agentOpened)
                             addedId = tab.id;
                     }
-                    bool const admitted = addedId > 0 && waitTabReady(addedId, "/agent-app")
-                        && list(space).at(0).toObject().value("tab_count") == 2;
+                    bool const readyShared = addedId > 0 && waitTabReady(addedId, "/agent-app");
+                    int const members = list(space).at(0).toObject().value("tab_count").toInt(-1);
+                    bool const admitted = readyShared && members == 2;
                     bool const stopped = tabMgr->manageAutomation(target, "stop",
                         tabMgr->automationSummary(target).value("generation").toULongLong());
                     reportStep("27.shared-full-open", loaded && protectedFolder && granted && shared.size() == 32
                         && added.value("ok").toBool() && admitted && stopped && list(space).isEmpty()
                         && !open(shared, agentAppUrl).value("ok").toBool(),
-                        QStringLiteral("loaded=%1 protected=%2 granted=%3 admitted=%4 stopped=%5 result=%6").arg(loaded)
-                            .arg(protectedFolder).arg(granted).arg(admitted).arg(stopped).arg(added.value("reason").toString()));
+                        QStringLiteral("loaded=%1 protected=%2 granted=%3 created=%4 ready=%5 count=%6 stopped=%7 ok=%8 result=%9").arg(loaded)
+                            .arg(protectedFolder).arg(granted).arg(addedId > 0).arg(readyShared).arg(members).arg(stopped)
+                            .arg(added.value("ok").toBool()).arg(added.value("reason").toString()));
                     if (addedId > 0)
                         tabMgr->closeTab(addedId);
                     tabMgr->closeTab(human);
