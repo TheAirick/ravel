@@ -307,7 +307,7 @@ bash -c "${!#}" """)
                            capture_output=True, timeout=5)
         self.assertEqual(r.returncode, 1, r.stderr)
         self.assertEqual((os.readlink(active), os.readlink(target)), (old, old))
-        self.fake("sha256sum", "echo '56604bc188f3dd3975389ee5604639dd2678c6052af299d8115740d85157e561  -'")
+        self.fake("sha256sum", "echo '67e921784eb19919d779fee54c0d9f8c270d44f40807f75acf0ea50b9b1e1d2b  -'")
         for reject, expected in [(new, old), ("", new)]:
             r = subprocess.run(["bash", self.repo / helper, new, "c" * 40], env=dict(self.env, REJECT=reject),
                                capture_output=True, timeout=5)
