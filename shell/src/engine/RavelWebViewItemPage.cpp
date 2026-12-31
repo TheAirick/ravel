@@ -703,12 +703,45 @@ void RavelWebViewItem::ensurePageView()
             return decide(true);
         // Ladybird supplies the webRequest resource type, without the method or
         // credentials mode. Never infer an asset from timing or a URL suffix.
-        auto kind = type == "main_frame"sv ? AgentRequest::MainFrame : AgentRequest::Network;
-        if (m_pageView && m_pageView->has_committed_document && !m_pendingNavigationUnverified && !m_hasTlsOrLoadError
-            && (type == "stylesheet"sv || type == "script"sv || type == "image"sv || type == "font"sv
-                || type == "sub_frame"sv || type == "xmlhttprequest"sv))
-            kind = AgentRequest::Subresource;
-        decideNetworkRequest(binding.get(), [policy = m_agentNetworkPolicy, target = qstring_from_ak_string(url.serialize()), kind](QString& pendingHost, bool retry) {
+        bool const asset = type == "stylesheet"sv || type == "script"sv || type == "image"sv || type == "font"sv
+            || type == "sub_frame"sv || type == "xmlhttprequest"sv;
+        auto const target = qstring_from_ak_string(url.serialize());
+        auto policy = m_agentNetworkPolicy;
+        bool const committed = m_pageView && m_pageView->has_committed_document && !m_pendingNavigationUnverified && !m_hasTlsOrLoadError;
+        QString unused;
+        if (asset && !committed && policy(target, AgentRequest::AwaitCommit, unused)) {
+            // The parser can request a stylesheet before the UI receives the
+            // commit. Hold only those requests, never a navigation. Abandoning
+            // the view, a different navigation or a timeout cancels the reply.
+            auto* deadline = new QTimer(binding.get());
+            deadline->setSingleShot(true);
+            auto pending = std::make_shared<Function<void(bool)>>(std::move(decide));
+            connect(deadline, &QObject::destroyed, [pending] {
+                if (*pending)
+                    (*pending)(false);
+            });
+            connect(deadline, &QTimer::timeout, deadline, &QObject::deleteLater);
+            connect(this, &RavelWebViewItem::navigationStarted, deadline, [deadline] {
+                deadline->stop();
+                deadline->deleteLater();
+            });
+            connect(this, &RavelWebViewItem::navigationCommitted, deadline, [this, deadline, pending, policy, target] {
+                if (!deadline->isActive())
+                    return;
+                deadline->stop();
+                deadline->deleteLater();
+                if (m_pendingNavigationUnverified || m_hasTlsOrLoadError)
+                    return;
+                decideNetworkRequest(deadline->parent(), [policy, target](QString& pendingHost, bool) {
+                    return policy(target, AgentRequest::SubresourceRetry, pendingHost);
+                }, std::move(*pending));
+            });
+            deadline->start(15000);
+            return;
+        }
+        auto const kind = type == "main_frame"sv ? AgentRequest::MainFrame
+            : asset && committed ? AgentRequest::Subresource : AgentRequest::Network;
+        decideNetworkRequest(binding.get(), [policy, target, kind](QString& pendingHost, bool retry) {
             auto const retryKind = kind == AgentRequest::Subresource ? AgentRequest::SubresourceRetry : AgentRequest::NetworkRetry;
             return policy(target, retry ? retryKind : kind, pendingHost);
         }, std::move(decide));

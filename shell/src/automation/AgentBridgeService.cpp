@@ -1711,7 +1711,7 @@ void AgentBridgeService::syncConsoleCaptureForTab(int tabId)
     // The view copies this policy per request. A DNS reply must still belong
     // to the same share and document, even after a revoke and fresh grant.
     view->setAgentNetworkPolicy([self = QPointer(this), bound = QPointer(view), tabId, space = tab->workspaceId,
-                                   admission = quint64 {}, navigation = quint64 {}](QString url, Request kind, QString& pendingHost) mutable {
+                                   admission = quint64 {}, document = quint64 {}](QString url, Request kind, QString& pendingHost) mutable {
         auto* tabs = self ? self->m_tabManager.data() : nullptr;
         auto const* t = tabs ? tabs->tabById(tabId) : nullptr;
         if (!t || !bound || t->webView != bound || t->workspaceId != space)
@@ -1722,12 +1722,18 @@ void AgentBridgeService::syncConsoleCaptureForTab(int tabId)
             return false;
         bool const network = kind == Request::Network || kind == Request::MainFrame || kind == Request::Subresource;
         bool const retry = kind == Request::NetworkRetry || kind == Request::SubresourceRetry;
-        if (retry && (admission != t->automationGeneration || navigation != bound->navigationGeneration()))
+        if (retry && (admission != t->automationGeneration || document != t->automationDocument))
             return false;
-        if (network) {
+        if (network || kind == Request::AwaitCommit) {
             admission = t->automationGeneration;
-            navigation = bound->navigationGeneration();
+            document = t->automationDocument;
         }
+        // This query only asks whether to hold an early resource. It never
+        // approves a request. The actual decision follows navigationCommitted.
+        if (kind == Request::AwaitCommit)
+            return !t->agentTakenOver && (t->automationLoad || t->agentActive || t->agentBusy)
+                && !tabs->sharedAutomationOrigin(tabId, admission).isEmpty()
+                && AuthReadPolicy::originFromUrl(t->url) != AuthReadPolicy::originFromUrl(url);
         if (t->agentTakenOver)
             return !t->automationLoad && network;
         if (!t->automationLoad && !t->agentActive && !t->agentOpened && !t->agentBusy && kind != Request::Screenshot)
@@ -1757,9 +1763,9 @@ void AgentBridgeService::syncConsoleCaptureForTab(int tabId)
                 }
                 // A refused redirect can finish at the original URL without
                 // an engine error. A script can navigate even after commit.
-                if (t->automationLoad) {
+                if (t->automationLoad || kind == Request::MainFrame) {
                     for (auto const& op : self->m_pendingOps) {
-                        if (op->tabId == tabId && op->isWakeOp && op->admission == t->automationLoad
+                        if (op->tabId == tabId && op->isWakeOp && op->admission == t->automationGeneration
                             && (!op->committed || kind == Request::MainFrame))
                             op->redirectDenied = true;
                     }
