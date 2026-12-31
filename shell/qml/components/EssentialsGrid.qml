@@ -9,6 +9,8 @@ Item {
     id: gridRoot
 
     property var tabManager: null
+    property var sharing: null
+    signal sharingHover(Item row, bool over)
     property string tabFilter: ""
     property string openStackId: ""
     property bool pointerOverPopover: false
@@ -245,6 +247,8 @@ Item {
                     var sub = []
                     for (var i = 0; i < dests.length; ++i) {
                         var d = dests[i]
+                        if (d.workspaceId === "automation" && !gridRoot.sharing)
+                            continue
                         var blocked = String(d.blockedReason || "").length > 0
                         sub.push({
                             id: "move-space:" + d.workspaceId,
@@ -257,7 +261,8 @@ Item {
                                 : (d.needsConfirm ? (d.isSandboxed ? qsTr("Sandboxed") : qsTr("Shared")) : "")
                         })
                     }
-                    items.push({ id: "move-space", label: qsTr("Move to Space"), submenu: sub })
+                    if (sub.length > 0)
+                        items.push({ id: "move-space", label: qsTr("Move to Space"), submenu: sub })
                 }
             }
             items.push({ separator: true })
@@ -270,6 +275,12 @@ Item {
             items.push(allRow)
             items.push({ separator: true })
             items.push({ id: "close-tab", label: qsTr("Close tab"), destructive: true })
+        }
+        if (sharing) {
+            const sharedRows = []
+            sharing.addRows(sharedRows, tileContextMenu, "essential:" + slotTabId, slotStackId)
+            const at = items.findIndex(m => m.id === (slotIsStack ? "unstack-all" : "remove-essential"))
+            items.splice(at + 1, 0, ...sharedRows)
         }
         tileContextMenu.targetTabId = slotTabId
         tileContextMenu.targetStackId = slotStackId
@@ -335,6 +346,8 @@ Item {
 
         delegate: EssentialTile {
             id: tileDelegate
+            sharing: gridRoot.sharing
+            onDetailHover: over => gridRoot.sharingHover(tileDelegate, over)
             objectName: "essentialTile_" + index
 
             required property int index
@@ -457,6 +470,8 @@ Item {
 
         onMenuItemTriggered: function(actionId) {
             if (!gridRoot.tabManager)
+                return
+            if (gridRoot.sharing && gridRoot.sharing.handle(actionId, tileContextMenu, targetAnchorTile))
                 return
             if (SleepMenu.handle(actionId, gridRoot.tabManager, TabLifecycleManager))
                 return

@@ -1581,6 +1581,13 @@ bool runVerifySettings(VerifyContext& ctx)
                             && defaultPublicWebRow && defaultPublicWebToggle;
                     }, 800);
 
+                    auto* limited = findQuickItem(settingsPage, QStringLiteral("settingsControl_space_shared_only_default"));
+                    bool const toggledOn = limited && QMetaObject::invokeMethod(limited, "activate", Q_ARG(QVariant, true))
+                        && config->spaceSharedOnly("default") && limited->property("currentValue").toBool();
+                    bool const toggledOff = limited && QMetaObject::invokeMethod(limited, "activate", Q_ARG(QVariant, false))
+                        && !config->spaceSharedOnly("default") && !limited->property("currentValue").toBool();
+                    reportStep(QStringLiteral("13a.only-what-I-share"), toggledOn && toggledOff, QString());
+
                     bool const urlIsAuto = tabMgr->activeUrl() == QStringLiteral("ravel://settings/automation");
                     bool const headerOk = perSpaceTitle
                         && perSpaceTitle->property("text").toString() == QStringLiteral("Per-Space Controls")
@@ -3803,6 +3810,12 @@ bool runVerifySettings(VerifyContext& ctx)
                                         "focus and place survive a new Space");
                                     tabMgr->deleteWorkspace(extra);
                                     pumpMs(160);
+                                    // Include the new per-Space sharing result and the expanded login
+                                    // question. Leave room below the scrolled row while the results
+                                    // still extend beyond the viewport at the top.
+                                    if (flick)
+                                        rootWindow->resize(1600, rootWindow->height() + 1140 - qRound(flick->height()));
+                                    pumpMs(600);
                                     editsStay();
                                     reportStep(QStringLiteral("19a.changing-results"), problems.isEmpty(), problems.join(QStringLiteral("; ")));
 

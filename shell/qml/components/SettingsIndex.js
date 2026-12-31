@@ -520,6 +520,7 @@ var templates = [
     { prefix: "action_", page: "shortcuts", card: "Right-Click Actions", key: "actions.disabled", kind: "toggle" },
     { prefix: "customAction_", page: "shortcuts", card: "Right-Click Actions", key: "actions.disabled", kind: "toggle" },
     { prefix: "space_trust_", page: "automation", card: "Spaces", key: "automation.spaces.<id>.trust", kind: "segmented", title: "Access" },
+    { prefix: "space_shared_only_", page: "automation", card: "Spaces", key: "automation.spaces.<id>.shared_only", kind: "toggle", title: "Only what I share" },
     { prefix: "space_public_web_", page: "automation", card: "Spaces", key: "automation.spaces.<id>.web", kind: "toggle", title: "Let agents browse public websites" },
     { prefix: "space_logins_", page: "automation", card: "Spaces", key: "automation.spaces.<id>.allow_agent_auth", kind: "segmented", title: "Logins" },
     { prefix: "space_sign_out_", page: "automation", card: "Spaces", key: "", kind: "action", title: "Sign out agents" },
@@ -622,6 +623,10 @@ function expandTemplates(ctx) {
         var sname = String(spaces[i].name || sid)
         out.push({ id: "space_trust_" + sid, page: "automation", card: sname, title: "Access for " + sname,
                    desc: "", keywords: ["automation", "agent", "read-only", "full control"], key: "automation.spaces." + sid + ".trust", kind: "segmented" })
+        if (spaces[i].canShare)
+            out.push({ id: "space_shared_only_" + sid, page: "automation", card: sname, title: "Only what I share in " + sname,
+                       desc: "Limit agents to shared folders and Essentials.", keywords: ["automation", "agent", "sharing", "pinned"],
+                       key: "automation.spaces." + sid + ".shared_only", kind: "toggle" })
         out.push({ id: "space_public_web_" + sid, page: "automation", card: sname, title: "Let agents browse public websites in " + sname,
                    desc: "", keywords: ["automation", "internet"], key: "automation.spaces." + sid + ".web", kind: "toggle" })
         out.push({ id: "space_logins_" + sid, page: "automation", card: sname, title: "Logins for " + sname,
@@ -986,6 +991,8 @@ function labelFor(value, pairs) {
 function valueText(entry, cfg, launcher) {
     if (!entry || !cfg)
         return ""
+    if (String(entry.id || "").indexOf("space_shared_only_") === 0 && cfg.spaceSharedOnly)
+        return onOff(cfg.spaceSharedOnly(String(entry.id).slice("space_shared_only_".length)))
     if (String(entry.id || "").indexOf("space_logins_") === 0) {
         var sid = String(entry.id).slice(13)
         var mode = ""

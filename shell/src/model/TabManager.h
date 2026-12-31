@@ -741,6 +741,10 @@ public:
     Q_INVOKABLE bool grantAutomation(QString const& target, QString const& level, QString const& duration);
     Q_INVOKABLE bool manageAutomation(QString const& target, QString const& action, quint64 generation);
     Q_INVOKABLE bool moveTabIntoSharedFolder(int tabId, QString const& groupId, quint64 generation);
+    // UI-only snapshots for consent and before-unload revalidation. Never an access decision.
+    Q_INVOKABLE QVariantList sharingSelection(QString const& target, int dropTab = -1) const;
+    Q_INVOKABLE bool requestArchiveResearchFolder(QString const& groupId);
+    Q_SIGNAL void commentThreadRequested(QString threadId, int tabId);
     using CommentSummary = std::function<QVariantMap(QString const&, QString const&, QString const&, int)>;
     void setCommentSummaryProvider(CommentSummary provider);
     enum class AutomationAccess { Denied, Space, Read, Control };

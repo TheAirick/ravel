@@ -11,6 +11,7 @@ Item {
     id: sidebarList
 
     property var tabManager: null
+    property var sharing: null
     property string workspaceId: ""
     property bool organizerMode: false
     property bool modelPaused: false
@@ -487,6 +488,9 @@ Item {
         var out = []
         for (var i = 0; i < dests.length; ++i) {
             var d = dests[i]
+            if (d.workspaceId === "automation" && (!RavelConfig.automationEnabled
+                    || sidebarList.tabManager.sessionJarForWorkspace(sidebarList.workspaceId || sidebarList.tabManager.activeWorkspaceId) === "sandbox"))
+                continue
             var blocked = String(d.blockedReason || "").length > 0
             out.push({
                 id: prefix + d.workspaceId,
@@ -843,6 +847,7 @@ Item {
                 var kind = String(listModel.data(mi, SidebarListModel.KindRole) || "")
                 var isStack = Boolean(listModel.data(mi, SidebarListModel.IsStackRole))
                 eligibleTabRow = (kind === "tab" && !isStack)
+                    || (kind === "group" && itemRef && (itemRef.detailKey || !isNowHovered))
             } else if (!isNowHovered && itemRef && itemRef.tabId !== undefined && !Boolean(itemRef.isStack)) {
                 eligibleTabRow = true
             }
@@ -1651,7 +1656,7 @@ Item {
         items.push({ separator: true })
         if (!sidebarList.organizerMode && !isStackedRow && !isInternalRow)
             items.push(SleepMenu.parentRow("tab", tabId, TabLifecycleManager.tabSleepInfo(tabId)))
-        if (!sidebarList.organizerMode && RavelConfig.automationEnabled && !isStackedRow && !isInternalRow && isAgentTakenOverRow)
+        if (!sidebarList.organizerMode && sidebarList.sharing && !isStackedRow && !isInternalRow && isAgentTakenOverRow)
             items.push({ id: "allow-agent-again", label: qsTr("Allow assistant on this tab again") })
         if (!isStackedRow && isLoadedRow && !isInternalRow) {
             if (TabLifecycleManager.tabShowsFormResult(tabId)) {
@@ -1782,6 +1787,8 @@ Item {
         })
         items.push({ id: "pin-group", label: isPinned ? qsTr("Unpin folder") : qsTr("Pin folder") })
         items.push(SleepMenu.parentRow("group", groupId, TabLifecycleManager.groupSleepInfo(groupId)))
+        if (isPinned && sharing)
+            sharing.addRows(items, groupContextMenu, "folder:" + groupId, "")
         var grpMoveSub = buildMoveSpaceSubmenu("group", groupId, "move-group-space:")
         if (grpMoveSub.length > 0)
             items.push({ id: "move-space", label: qsTr("Move folder to Space"), submenu: grpMoveSub })
@@ -2219,6 +2226,8 @@ Item {
             // Parented directly to listView.contentItem so it scrolls 1:1 with the rows with zero drift!
             Rectangle {
                 id: folderHoverHalo
+                readonly property color dropAccent: sidebarList.dragModel && sidebarList.dragModel.shareHint
+                    ? Theme.sharingViolet : sidebarList.effectiveAccent
                 objectName: "folderHoverHalo"
                 parent: listView.contentItem
                 z: -12
@@ -2237,11 +2246,11 @@ Item {
                 height: bounds.valid ? Math.max(Theme.rowH, bounds.bottom - bounds.top) : Theme.rowH
                 radius: 10
                 color: isDragTarget
-                    ? Theme.withA(sidebarList.dropBlocked ? Theme.ink : sidebarList.effectiveAccent, Theme.dark ? 0.11 : 0.09)
+                    ? Theme.withA(sidebarList.dropBlocked ? Theme.ink : folderHoverHalo.dropAccent, Theme.dark ? 0.11 : 0.09)
                     : (Theme.dark ? Qt.rgba(1, 1, 1, 0.05) : Qt.rgba(0, 0, 0, 0.045))
                 border.width: isDragTarget ? 1.5 : 1
                 border.color: isDragTarget
-                    ? (sidebarList.dropBlocked ? Theme.inkA(0.25) : Theme.withA(sidebarList.effectiveAccent, 0.80))
+                    ? (sidebarList.dropBlocked ? Theme.inkA(0.25) : Theme.withA(folderHoverHalo.dropAccent, 0.80))
                     : (Theme.dark ? Qt.rgba(1, 1, 1, 0.085) : Qt.rgba(0, 0, 0, 0.08))
                 opacity: bounds.valid ? 1.0 : 0.0
                 visible: opacity > 0.001
@@ -2450,6 +2459,7 @@ Item {
                 DelegateChoice {
                     roleValue: "tab"
                     TabRow {
+                        sharing: sidebarList.sharing
                         id: tabDelegate
                         filterMatch: sidebarList.tabFilter.length > 0
                         required property int index
@@ -2634,6 +2644,7 @@ Item {
                     roleValue: "group"
                     TabGroupSection {
                         id: groupDelegate
+                        sharing: sidebarList.sharing
                         objectName: "tabGroupRow_" + groupId
                         required property int index
                         required rowKey
@@ -2732,6 +2743,7 @@ Item {
                 DelegateChoice {
                     roleValue: "tileGrid"
                     FolderTileGrid {
+                        sharing: sidebarList.sharing
                         id: tileGridDelegate
                         objectName: "folderTileGrid_" + groupId
                         required property int index
@@ -3117,7 +3129,10 @@ Item {
             } else if (actionId.startsWith("move:")) {
                 sidebarList.tabManager.setTabGroup(targetTabId, actionId.slice(5))
             } else if (actionId === "remove-from-group") {
+                const shared = sidebarList.sharing && sidebarList.sharing.tab(targetTabId).shared
                 sidebarList.tabManager.setTabGroup(targetTabId, "")
+                if (shared && sidebarList.sharing && !sidebarList.sharing.tab(targetTabId).shared)
+                    sidebarList.sharing.departed()
             } else if (actionId === "add-start-page") {
                 sidebarList.tabManager.addTabToStartPage(targetTabId)
             } else if (actionId === "remove-start-page") {
@@ -3193,6 +3208,8 @@ Item {
             if (!sidebarList.tabManager || targetGroupId.length === 0)
                 return
             if (SleepMenu.handle(actionId, sidebarList.tabManager, TabLifecycleManager))
+                return
+            if (sidebarList.sharing && sidebarList.sharing.handle(actionId, groupContextMenu, targetAnchor))
                 return
             if (actionId === "rename") {
                 sidebarList.renamingGroupId = targetGroupId

@@ -9,6 +9,7 @@ Item {
     id: grid
 
     property var tabManager: null
+    property var sharing: null
     property string workspaceId: ""
     property string rowKey: ""
     property string groupId: ""
@@ -386,6 +387,7 @@ Item {
 
         delegate: FolderTile {
             id: tileDelegate
+            sharing: grid.sharing
             objectName: "folderTile_" + tabId
             travelHiddenTabId: grid.travelHiddenTabId
             travelReveal: grid.travelReveal

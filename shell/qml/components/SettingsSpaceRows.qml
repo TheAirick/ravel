@@ -10,6 +10,8 @@ Item {
     function componentFor(id) {
         if (id === "space_trust_" + workspaceId)
             return trust
+        if (id === "space_shared_only_" + workspaceId)
+            return RavelConfig.automationEnabled && !isAutomation && currentLogins !== "sandboxed" ? sharedOnly : null
         if (id === "space_public_web_" + workspaceId)
             return publicWeb
         if (id === "space_logins_" + workspaceId)
@@ -160,6 +162,27 @@ Item {
             onActivated: function(v) {
                 RavelConfig.setSpaceAutomationTrust(spaceCard.workspaceId, String(v))
             }
+        }
+    }
+
+    readonly property Component sharedOnly: SettingsRow {
+        objectName: "settingsRow_space_shared_only_" + spaceCard.workspaceId
+        id: parentRow
+        readonly property bool limited: {
+            RavelConfig.automationRevision
+            return RavelConfig.spaceSharedOnly(spaceCard.workspaceId)
+        }
+        title: qsTr("Only what I share")
+        subtitle: qsTr("Limit agents to the pinned folders and individual Essentials you share.")
+        stacked: spaceCard.host.stacked
+        clickableRow: true
+        rowEnabled: spaceCard.spaceInteractive
+        onRowClicked: RavelConfig.setSpaceSharedOnly(spaceCard.workspaceId, !limited)
+
+        SettingsToggle {
+            objectName: "settingsControl_space_shared_only_" + spaceCard.workspaceId
+            currentValue: parentRow.limited
+            onActivated: v => RavelConfig.setSpaceSharedOnly(spaceCard.workspaceId, Boolean(v))
         }
     }
 

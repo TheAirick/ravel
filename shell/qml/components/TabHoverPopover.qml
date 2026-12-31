@@ -18,6 +18,103 @@ GlassPopup {
     property var pointerTracker: null
     property bool suppressed: false
 
+    property var sharing: null
+    readonly property var actionsViewport: shareLoader.item
+    property string detailKey: ""
+    signal archiveRequested(string key)
+    readonly property bool details: detailKey.length > 0
+    readonly property var info: !sharing ? null : details ? sharing.summary(detailKey)
+        : tabId >= 0 ? sharing.tab(tabId) : null
+    readonly property bool waiting: !!(info && info.waitingTabId >= 0 && !info.paused)
+    readonly property bool reply: !!(info && sharing && sharing.hasReply(info))
+    readonly property bool showStrip: !!(info && (waiting || reply || info.shared || info.excluded || info.agentCreated && details))
+    readonly property real stripHeight: shareLoader.active ? shareLoader.implicitHeight + Theme.hoverCardPad : 0
+    readonly property string actionIdentity: info ? JSON.stringify([detailKey, tabId, info.target,
+        info.generation, info.waitingTabId, info.comments && info.comments.threadId]) : ""
+    onShowStripChanged: if (!showStrip && details && visible) Qt.callLater(checkTarget)
+    function checkTarget() {
+        if (visible && details && (!targetRowItem || !showStrip || !targetRowItem.visible
+                || (targetRowItem.detailKey !== undefined && targetRowItem.detailKey !== detailKey)))
+            dismiss(true)
+    }
+    function enterDetails() {
+        if (shareLoader.item)
+            shareLoader.item.focusFirst()
+    }
+    function reveal(thread) {
+        const fresh = details ? sharing.summary(detailKey) : sharing.tab(tabId)
+        const id = thread ? Number(fresh.comments && fresh.comments.tabId) : fresh.waitingTabId
+        if (!(id >= 0) || (thread && !fresh.comments.threadId))
+            return
+        dismiss(true)
+        if (fresh.target && fresh.target.startsWith("folder:"))
+            tabManager.setGroupExpanded(fresh.target.slice(7), true)
+        if (tabManager.activateTab(id) && thread)
+            tabManager.commentThreadRequested(String(fresh.comments.threadId), id)
+    }
+
+    component ShareText: Text {
+        width: parent.width
+        color: Theme.textSecondary
+        font.family: Theme.fontFamily
+        font.pixelSize: Theme.fontSmall + 1
+        font.hintingPreference: Font.PreferNoHinting
+        textFormat: Text.PlainText
+        elide: Text.ElideRight
+    }
+
+    component ShareAction: T.AbstractButton {
+        id: action
+        required property var card
+        property string pressedFor: ""
+        signal chosen()
+        height: Theme.glassRowH
+        implicitWidth: label.implicitWidth + Theme.glassPad * 3
+        width: Math.min(parent.width, implicitWidth)
+        focusPolicy: Qt.StrongFocus
+        hoverEnabled: true
+        Accessible.name: text
+        onActiveFocusChanged: {
+            if (!activeFocus) return
+            // In a short window bring a keyboard-selected action into view.
+            const viewport = card.actionsViewport
+            if (!viewport) return
+            const top = mapToItem(viewport.contentItem, 0, 0).y
+            if (top < viewport.contentY)
+                viewport.contentY = top
+            else if (top + height > viewport.contentY + viewport.height)
+                viewport.contentY = top + height - viewport.height
+        }
+        onPressed: pressedFor = card.actionIdentity + text
+        onCanceled: pressedFor = ""
+        onClicked: {
+            if (card.visible && card.sharing && pressedFor === card.actionIdentity + text)
+                chosen()
+            pressedFor = ""
+        }
+        Keys.onReturnPressed: event => { if (!event.isAutoRepeat) click() }
+        Keys.onEnterPressed: event => { if (!event.isAutoRepeat) click() }
+        contentItem: Text {
+            id: label
+            text: action.text
+            textFormat: Text.PlainText
+            color: action.palette.buttonText
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSmall
+            font.weight: Theme.fontWeightMedium
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+        }
+        palette.buttonText: Theme.textPrimary
+        background: Rectangle {
+            radius: Theme.hoverTileRadius
+            color: action.down ? Theme.fillPressed : action.hovered ? Theme.fillButtonHover : Theme.fillHover
+            border.color: action.activeFocus ? Theme.focusRing : Theme.stroke
+        }
+        HoverHandler { cursorShape: Qt.PointingHandCursor }
+    }
+
     // Observability for tests (§7.1 steps 14–19)
     property int openCount: 0
     readonly property real titleCenterOffset: Theme.hoverCardPad + 9
@@ -103,9 +200,12 @@ GlassPopup {
     z: 111
     closePolicy: Popup.NoAutoClose
 
-    width: Theme.tabHoverCardW
+    property real roomWidth: Theme.tabHoverCardW
+    width: Math.min(roomWidth, Theme.tabHoverCardW)
     readonly property int zoomFooterExtraH: hoverCard.showZoomReadout ? (Theme.hoverMeterH + 4) : 0
-    height: Theme.hoverCardPad * 2 + 18 + 2 + 15 + 8 + Theme.hoverTileH + Theme.hoverMeterGap + Theme.hoverMeterH + hoverCard.zoomFooterExtraH + hoverCard.splitLineExtraH
+    height: Math.min(canvasItem ? Math.max(0, canvasItem.height - Theme.popoutGap * 2) : baseHeight + stripHeight,
+        (details ? Theme.hoverCardPad : baseHeight) + stripHeight)
+    readonly property real baseHeight: Theme.hoverCardPad * 2 + 18 + 2 + 15 + 8 + Theme.hoverTileH + Theme.hoverMeterGap + Theme.hoverMeterH + hoverCard.zoomFooterExtraH + hoverCard.splitLineExtraH
     onHeightChanged: if (hoverCard.visible) hoverCard.updatePlacement()
     transformOrigin: hoverCard.side === "right" ? Item.Right : Item.Left
 
@@ -154,15 +254,16 @@ GlassPopup {
         if (!rowItem)
             return
         const splitBefore = hoverCard.visible && hoverCard.isSplitCard ? hoverCard.splitInfo : null
-        const other = hoverCard.tabId !== Number(rowItem.tabId)
+        const other = hoverCard.tabId !== Number(rowItem.tabId) || !!rowItem.detailKey
         if (other) {
             miniButton.pressedTab = -1
             if (miniButton.activeFocus)
                 miniButton.focus = false
         }
         hoverCard.targetRowItem = rowItem
+        hoverCard.detailKey = rowItem.detailKey || ""
         hoverCard.askingToClose = false
-        hoverCard.tabId = rowItem.tabId !== undefined ? Number(rowItem.tabId) : -1
+        hoverCard.tabId = !hoverCard.details && rowItem.tabId !== undefined ? Number(rowItem.tabId) : -1
         hoverCard.tabTitle = rowItem.title !== undefined ? String(rowItem.title || "") : ""
         hoverCard.tabUrl = rowItem.url !== undefined ? String(rowItem.url || "") : ""
         hoverCard.tabFaviconSource = rowItem.faviconSource !== undefined ? String(rowItem.faviconSource || "") : ""
@@ -199,7 +300,7 @@ GlassPopup {
     // The line under a split's card sits low, so on the way to it the pointer crosses the other half or
     // the rows below. The card holds while the pointer keeps heading for it.
     function headingForCard(px: real, py: real): bool {
-        if (!hoverCard.isSplitCard || hoverCard._aimX < 0)
+        if ((!hoverCard.isSplitCard && !hoverCard.showStrip) || hoverCard._aimX < 0)
             return false
         const right = hoverCard.side === "right"
         const edgeX = right ? hoverCard.x + hoverCard.width : hoverCard.x
@@ -212,7 +313,7 @@ GlassPopup {
 
     function noteAim(px: real, py: real): void {
         const half = hoverCard.targetRowItem
-        if (!hoverCard.isSplitCard || !half)
+        if ((!hoverCard.isSplitCard && !hoverCard.showStrip) || !half)
             return
         const at = half.mapFromItem(null, px, py)
         if (at.x >= 0 && at.y >= 0 && at.x < half.width && at.y < half.height) {
@@ -316,6 +417,10 @@ GlassPopup {
                 ? hoverCard.sidebarItem.mapToItem(targetParent, 0, 0).x
                 : hoverCard.sidebarItem.mapToItem(targetParent, hoverCard.sidebarItem.width, 0).x
         }
+        const inside = hoverCard.side === "right"
+            ? Math.min(canvasRect.x + canvasRect.width, sidebarEdgeX) - canvasRect.x
+            : canvasRect.x + canvasRect.width - Math.max(canvasRect.x, sidebarEdgeX)
+        hoverCard.roomWidth = Math.max(0, Math.floor(inside - 2 * Theme.popoutGap))
         const rowCenterY = rowItem.mapToItem(targetParent, 0, rowItem.height / 2).y
         return PopoutGeometry.tabHoverRect(
             canvasRect,
@@ -337,6 +442,7 @@ GlassPopup {
     }
 
     function openForRow(rowItem: var): void {
+        if (rowItem && rowItem.detailKey !== undefined && !rowItem.detailKey) return
         if (!rowItem || hoverCard.suppressed)
             return
         const targetParent = hoverCard.resolveOverlayParent(rowItem)
@@ -372,7 +478,9 @@ GlassPopup {
     function hoverRow(rowItem: var): void {
         if (hoverCard.suppressed || !rowItem)
             return
-        if (rowItem.isStack !== undefined && Boolean(rowItem.isStack))
+        if (rowItem.detailKey !== undefined && !rowItem.detailKey)
+            return
+        if (!rowItem.detailKey && rowItem.isStack !== undefined && Boolean(rowItem.isStack))
             return
 
         if (hoverCard.visible && hoverCard.stateName !== "idle") {
@@ -553,6 +661,8 @@ GlassPopup {
     }
 
     function dismiss(immediate: bool): void {
+        if (shareLoader.activeFocus && targetRowItem && targetRowItem.visible)
+            targetRowItem.forceActiveFocus(Qt.BacktabFocusReason)
         openTimer.stop()
         retargetTimer.stop()
         graceTimer.stop()
@@ -601,9 +711,19 @@ GlassPopup {
             hoverCard.dismiss(true)
     }
 
+    Connections {
+        target: hoverCard.visible && hoverCard.details ? hoverCard.targetRowItem : null
+        ignoreUnknownSignals: true
+        function onDetailKeyChanged() { Qt.callLater(hoverCard.checkTarget) }
+        function onVisibleChanged() { Qt.callLater(hoverCard.checkTarget) }
+        function onYChanged() { hoverCard.updatePlacement() }
+    }
+    onTargetRowItemChanged: if (!targetRowItem && visible && details) Qt.callLater(checkTarget)
+
     onSideChanged: hoverCard.dismiss(true)
 
     function forgetTab(): void {
+        detailKey = ""
         tabId = -1
         tabTitle = ""
         tabUrl = ""
@@ -707,7 +827,7 @@ GlassPopup {
         onTriggered: {
             const r = hoverCard._pendingRetarget
             hoverCard._pendingRetarget = null
-            if (hoverCard.isSplitCard && (hoverCard._pointerInsideCard || cardHover.hovered))
+            if ((hoverCard.details || hoverCard.isSplitCard) && (hoverCard._pointerInsideCard || cardHover.hovered))
                 return
             if (r && r.isHovered && hoverCard.visible && !hoverCard.suppressed) {
                 graceTimer.stop()
@@ -725,7 +845,7 @@ GlassPopup {
         interval: Motion.tabHoverGraceDelay
         repeat: false
         onTriggered: {
-            if (hoverCard.stateName === "grace" && !hoverCard._pointerInsideCard && !cardHover.hovered)
+            if (hoverCard.stateName === "grace" && !shareLoader.activeFocus && !hoverCard._pointerInsideCard && !cardHover.hovered)
                 hoverCard.dismiss(false)
         }
     }
@@ -735,7 +855,7 @@ GlassPopup {
         interval: Motion.tabHoverBridgeMaxDelay
         repeat: false
         onTriggered: {
-            if (hoverCard.stateName === "grace" && !hoverCard._pointerInsideCard && !cardHover.hovered)
+            if (hoverCard.stateName === "grace" && !shareLoader.activeFocus && !hoverCard._pointerInsideCard && !cardHover.hovered)
                 hoverCard.dismiss(false)
         }
     }
@@ -761,6 +881,8 @@ GlassPopup {
         target: ((hoverCard.visible || hoverCard.stateName === "arming") && hoverCard.pointerTracker) ? hoverCard.pointerTracker : null
         ignoreUnknownSignals: true
         function onKeyPressed(key, modifiers) {
+            if (shareLoader.activeFocus && key !== Qt.Key_Escape)
+                return
             // Only an explicit Tab over the card moves focus away from the page.
             if (hoverCard.visible && key === Qt.Key_Tab && !modifiers && miniButton.enabled
                     && cardHover.hovered && !miniButton.activeFocus) {
@@ -888,9 +1010,209 @@ GlassPopup {
             acceptedButtons: Qt.AllButtons
         }
 
+        Loader {
+            id: shareLoader
+            objectName: "sharingStrip"
+            active: hoverCard.showStrip
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.margins: Theme.hoverCardPad
+            y: hoverCard.details ? Theme.hoverCardPad : hoverCard.baseHeight - Theme.hoverCardPad
+            height: Math.max(0, parent.height - y - Theme.hoverCardPad)
+            sourceComponent: Flickable {
+                id: scroll
+                implicitHeight: column.implicitHeight
+                contentHeight: column.implicitHeight
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                readonly property var dataMap: hoverCard.info || ({})
+                readonly property bool full: hoverCard.details
+                readonly property bool showReply: hoverCard.reply && (full || !hoverCard.waiting)
+                function focusFirst() {
+                    const first = [jump, thread, manage, extend, pause, stop, archive].find(b => b.visible)
+                    if (first) first.forceActiveFocus(Qt.TabFocusReason)
+                }
+                Keys.onEscapePressed: hoverCard.dismiss(true)
+                Column {
+                    id: column
+                    width: scroll.width
+                    spacing: Theme.glassPad
+                    Row {
+                        visible: scroll.full
+                        width: parent.width
+                        spacing: Theme.hoverCardPad
+                        WonderIcon {
+                            name: hoverCard.detailKey.startsWith("folder:") ? "folder" : "layout-grid"
+                            opticalSize: Theme.favicon
+                            color: Theme.sharingViolet
+                        }
+                        ShareText {
+                            objectName: "sharingTitle"
+                            width: Math.max(0, parent.width - Theme.favicon - Theme.hoverCardPad)
+                            text: scroll.dataMap.name || qsTr("Untitled tab")
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontBody
+                            font.weight: Theme.fontWeightSemiBold
+                        }
+                    }
+                    ShareText {
+                        objectName: "sharingTime"
+                        visible: !!scroll.dataMap.shared && (scroll.full || !hoverCard.waiting && !scroll.showReply)
+                        text: hoverCard.sharing ? hoverCard.sharing.status(scroll.dataMap) : ""
+                        color: scroll.dataMap.remainingMs >= 0 && scroll.dataMap.remainingMs < 60000
+                            ? Theme.agentAttention : Theme.textSecondary
+                        wrapMode: Text.Wrap
+                    }
+                    ShareText {
+                        visible: scroll.full && !!scroll.dataMap.shared
+                        wrapMode: Text.Wrap
+                        text: !visible || !hoverCard.sharing ? "" : hoverCard.sharing.count(scroll.dataMap)
+                            + " · " + (scroll.dataMap.logins === "shared" ? qsTr("Personal logins") : qsTr("Separate logins"))
+                    }
+                    ShareText {
+                        visible: !scroll.full && !!scroll.dataMap.excluded && !scroll.showReply
+                        text: qsTr("Only you can see this tab.")
+                    }
+                    ShareText {
+                        visible: scroll.full && !!scroll.dataMap.agentCreated
+                        text: qsTr("Started by %1").arg(scroll.dataMap.creator || "")
+                    }
+                    ShareText {
+                        visible: scroll.full && !!scroll.dataMap.working && !hoverCard.waiting
+                        text: qsTr("Agent working")
+                        color: Theme.sharingViolet
+                    }
+                    Rectangle {
+                        visible: hoverCard.waiting
+                        width: parent.width
+                        height: request.implicitHeight + Theme.glassPad * 2
+                        radius: Theme.hoverTileRadius
+                        color: Theme.withA(Theme.agentAttention, 0.10)
+                        Column {
+                            id: request
+                            x: Theme.glassPad
+                            y: x
+                            width: parent.width - 2 * x
+                            spacing: Theme.glassPad
+                            ShareText {
+                                text: qsTr("Needs you")
+                                color: Theme.agentAttention
+                                font.weight: Theme.fontWeightSemiBold
+                            }
+                            ShareText {
+                                objectName: "sharingAttention"
+                                text: scroll.dataMap.attention === "login" ? qsTr("Sign in to continue.")
+                                    : scroll.dataMap.attention === "switch" ? qsTr("Open this tab to continue.")
+                                    : scroll.dataMap.attention === "attention" ? qsTr("Check this tab to continue.")
+                                    : String(scroll.dataMap.attention || "").slice(0, 160)
+                                wrapMode: Text.Wrap
+                                maximumLineCount: 2
+                            }
+                            ShareAction {
+                                id: jump
+                                objectName: "sharingJump"
+                                card: hoverCard
+                                text: qsTr("Jump to tab")
+                                onChosen: hoverCard.reveal(false)
+                            }
+                        }
+                    }
+                    Column {
+                        visible: scroll.showReply
+                        width: parent.width
+                        spacing: Theme.glassPad
+                        readonly property var comment: scroll.dataMap.comments || ({})
+                        ShareText {
+                            objectName: "sharingReply"
+                            text: String(parent.comment.preview || "").slice(0, 240)
+                            maximumLineCount: 1
+                        }
+                        Flow {
+                            width: parent.width
+                            spacing: Theme.glassPad
+                            Row {
+                                height: Theme.glassRowH
+                                spacing: Theme.glassPad
+                                WonderIcon {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    name: "message-square"
+                                    opticalSize: Theme.favicon
+                                    color: Theme.agentAttention
+                                }
+                                ShareText {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: Math.min(implicitWidth, scroll.width - Theme.favicon - Theme.glassPad)
+                                    text: scroll.dataMap.comments && scroll.dataMap.comments.count > 1
+                                        ? qsTr("%1 replies").arg(scroll.dataMap.comments.count) : qsTr("1 reply")
+                                }
+                            }
+                            ShareAction {
+                                id: thread
+                                card: hoverCard
+                                text: qsTr("Open thread")
+                                onChosen: hoverCard.reveal(true)
+                            }
+                        }
+                    }
+                    ShareAction {
+                        id: manage
+                        card: hoverCard
+                        visible: !scroll.full && !!scroll.dataMap.shared && !hoverCard.waiting && !scroll.showReply
+                        text: qsTr("Manage")
+                        onChosen: hoverCard.detailKey = scroll.dataMap.target
+                    }
+                    Flow {
+                        id: controls
+                        readonly property real extra: Math.floor(Math.max(0, width - pause.implicitWidth
+                            - stop.implicitWidth - spacing - (extend.visible ? extend.implicitWidth + spacing : 0))
+                            / (extend.visible ? 3 : 2))
+                        visible: scroll.full && !!scroll.dataMap.shared
+                        width: parent.width
+                        spacing: Theme.glassPad
+                        ShareAction {
+                            id: extend
+                            width: Math.min(parent.width, implicitWidth + controls.extra)
+                            card: hoverCard
+                            objectName: "sharingExtend"
+                            visible: scroll.dataMap.remainingMs > 0
+                            text: qsTr("+15m")
+                            onChosen: hoverCard.sharing.manage(scroll.dataMap, "extend")
+                        }
+                        ShareAction {
+                            id: pause
+                            width: Math.min(parent.width, implicitWidth + controls.extra)
+                            card: hoverCard
+                            objectName: "sharingPause"
+                            text: scroll.dataMap.paused ? qsTr("Resume") : qsTr("Pause")
+                            onChosen: hoverCard.sharing.manage(scroll.dataMap, scroll.dataMap.paused ? "resume" : "pause")
+                        }
+                        ShareAction {
+                            id: stop
+                            width: Math.min(parent.width, implicitWidth + controls.extra)
+                            card: hoverCard
+                            objectName: "sharingStop"
+                            text: qsTr("Stop sharing")
+                            palette.buttonText: Theme.danger
+                            onChosen: hoverCard.sharing.manage(scroll.dataMap, "stop")
+                        }
+                    }
+                    ShareAction {
+                        id: archive
+                        card: hoverCard
+                        objectName: "sharingArchive"
+                        visible: scroll.full && !!scroll.dataMap.agentCreated
+                        width: parent.width
+                        text: qsTr("Done & archive")
+                        onChosen: hoverCard.archiveRequested(hoverCard.detailKey)
+                    }
+                }
+            }
+        }
+
         // ---- Header: favicon + fading bold title + muted domain + status pills (§4.1) ----
         Item {
             id: headerArea
+            visible: !hoverCard.details
             anchors.top: parent.top
             anchors.topMargin: Theme.hoverCardPad
             anchors.left: parent.left
@@ -987,7 +1309,7 @@ GlassPopup {
                     const view = tabs.webViewForTab(id)
                     return !!view && view.hasLivePage()
                 }
-                visible: hoverCard.visible && canMove()
+                visible: hoverCard.visible && !hoverCard.details && canMove()
                 enabled: visible && hoverCard.stateName === "open" && !hoverCard.suppressed
                 onPressed: pressedTab = hoverCard.tabId
                 onCanceled: pressedTab = -1
@@ -1116,13 +1438,13 @@ GlassPopup {
         // ---- 3 quick-action tiles: Pin · Essential · Split (§4.5) ----
         Row {
             id: tilesRow
-            visible: !hoverCard.isSplitCard
+            visible: !hoverCard.isSplitCard && !hoverCard.details
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
             anchors.leftMargin: Theme.hoverCardPad
             anchors.rightMargin: Theme.hoverCardPad
-            anchors.bottomMargin: Theme.hoverCardPad + Theme.hoverMeterH + Theme.hoverMeterGap + hoverCard.zoomFooterExtraH + hoverCard.splitLineExtraH
+            anchors.bottomMargin: hoverCard.stripHeight + Theme.hoverCardPad + Theme.hoverMeterH + Theme.hoverMeterGap + hoverCard.zoomFooterExtraH + hoverCard.splitLineExtraH
             height: Theme.hoverTileH
             spacing: 6
 
@@ -1274,7 +1596,7 @@ GlassPopup {
             anchors.bottom: parent.bottom
             anchors.leftMargin: Math.max(0, Theme.hoverCardPad - 4)
             anchors.rightMargin: Math.max(0, Theme.hoverCardPad - 4)
-            anchors.bottomMargin: 4
+            anchors.bottomMargin: 4 + hoverCard.stripHeight
             info: hoverCard.splitInfo
             mirrored: hoverCard.side === "right"
             onMoveRequested: function(side) { hoverCard.tabManager.moveSplitPane(hoverCard.tabId, side) }
@@ -1290,13 +1612,14 @@ GlassPopup {
         // ---- RAV-48 §2.5 memory meter: glyph · number · state ............ what happens next ----
         Item {
             id: meterRow
+            visible: !hoverCard.details
             objectName: "tabHoverMeter"
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
             anchors.leftMargin: Theme.hoverCardPad
             anchors.rightMargin: Theme.hoverCardPad
-            anchors.bottomMargin: Theme.hoverCardPad + hoverCard.zoomFooterExtraH + hoverCard.splitLineExtraH
+            anchors.bottomMargin: hoverCard.stripHeight + Theme.hoverCardPad + hoverCard.zoomFooterExtraH + hoverCard.splitLineExtraH
             height: Theme.hoverMeterH
 
             // What is on screen; swapped mid cross-fade so the old text fades out first.
@@ -1463,7 +1786,7 @@ GlassPopup {
             anchors.bottom: parent.bottom
             anchors.leftMargin: Theme.hoverCardPad
             anchors.rightMargin: Theme.hoverCardPad
-            anchors.bottomMargin: Theme.hoverCardPad + hoverCard.splitLineExtraH
+            anchors.bottomMargin: hoverCard.stripHeight + Theme.hoverCardPad + hoverCard.splitLineExtraH
             height: Theme.hoverMeterH
 
             WonderIcon {

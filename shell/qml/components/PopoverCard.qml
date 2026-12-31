@@ -355,6 +355,12 @@ GlassPopup {
         _submenuHoveredRowItem = null
         if (inSubmenu) {
             _submenuKeyboardRowIndex = nextIdx
+            const row = submenuRepeater.itemAt(nextIdx)
+            const view = submenuPopup.contentItem
+            if (row && row.y < view.contentY)
+                view.contentY = row.y
+            else if (row && row.y + row.height > view.contentY + view.height)
+                view.contentY = row.y + row.height - view.height
         } else {
             _keyboardRowIndex = nextIdx
             if (card.contentItem === menuScroll) {
@@ -499,6 +505,8 @@ GlassPopup {
             return Theme.glassRowH
         if (m.separator)
             return 9
+        if (m.wrap)
+            return Theme.glassRowH * 2
         if (m.header || m.caption)
             return 22
         if (m.swatches || m.chips)
@@ -876,6 +884,22 @@ GlassPopup {
         }
     }
 
+    // Keep keyboard focus and the original anchor while a choice changes
+    // the rows of the open flyout (including the named Essential picker).
+    function replaceSubmenu(id, rows) {
+        if (activeSubmenuId !== id || !_submenuOpenRowItem)
+            return
+        const entry = menuItems.find(m => m.id === id)
+        if (!entry)
+            return
+        entry.submenu = rows
+        const previous = _submenuKeyboardRowIndex
+        openSubmenuForRow(entry, _submenuOpenRowItem.anchorRow)
+        if (_keyboardActive)
+            _submenuKeyboardRowIndex = previous >= 0 && previous < rows.length && rows[previous].id
+                ? previous : _firstEnabledActionIndexInModel(rows)
+    }
+
     function openSubmenuForRow(rowData, rowItem) {
         if (!rowData || !rowData.submenu || rowData.submenu.length === 0 || !rowItem)
             return
@@ -889,6 +913,7 @@ GlassPopup {
         submenuPopup.parent = card.background
         submenuPopup.closedBySelection = false
         submenuPopup.submenuItems = rowData.submenu
+        submenuPopup.contentItem.contentY = 0
         card.activeSubmenuId = rowData.id ? String(rowData.id) : ""
 
         var subItemsH = 0
@@ -1285,6 +1310,8 @@ GlassPopup {
             _openIntent = false
             var bySelection = closedBySelection
             closedBySelection = false
+            if (card.activeSubmenuId === "sharing")
+                submenuItems = []
             card.activeSubmenuId = ""
             card._submenuOpenRowItem = null
             card._submenuHoveredRowItem = null
@@ -1350,7 +1377,11 @@ GlassPopup {
             }
         }
 
-        contentItem: Item {
+        contentItem: Flickable {
+            contentWidth: width
+            clip: contentHeight > height
+            contentHeight: submenuColumn.implicitHeight
+            boundsBehavior: Flickable.StopAtBounds
             implicitWidth: submenuColumn.implicitWidth
             implicitHeight: submenuColumn.implicitHeight
             transform: Translate { x: submenuPopup.slideOffsetX }

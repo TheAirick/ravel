@@ -11,6 +11,16 @@ Item {
     property string slotId: ""
     property bool isStack: false
     property string stackId: ""
+    property var sharing: null
+    readonly property var shareInfo: sharing ? sharing.essential(tabId, stackId) : null
+    readonly property string detailKey: sharing && shareInfo && (shareInfo.shared || sharing.hasReply(shareInfo))
+        ? shareInfo.target : ""
+    readonly property string tileLineKey: "essentials"
+    signal detailHover(bool over)
+    Accessible.role: Accessible.Button
+    Accessible.name: title
+    Accessible.description: sharing && shareInfo ? sharing.description(shareInfo) : ""
+
     property string stackName: "Stack"
     property int tabId: -1
     property string title: ""
@@ -132,6 +142,10 @@ Item {
     }
 
     onIsHoveredChanged: {
+        if (detailKey) {
+            tile.detailHover(isHovered)
+            return
+        }
         if (!tile.isStack || RavelConfig.stackPopoverTrigger !== "hover")
             return
         if (isHovered) {
@@ -155,7 +169,13 @@ Item {
     }
 
     Keys.onPressed: function(event) {
-        if (tile.isStack && (event.key === Qt.Key_Space || event.key === Qt.Key_Down)) {
+        if (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier)) {
+            contextMenuRequested(width / 2, height, tile)
+            event.accepted = true
+        } else if (event.key === Qt.Key_Right && detailKey) {
+            sharing.show(tile, true)
+            event.accepted = true
+        } else if (tile.isStack && (event.key === Qt.Key_Space || event.key === Qt.Key_Down)) {
             tile.openStackRequested(tile.stackId, tile)
             event.accepted = true
         } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
@@ -325,6 +345,28 @@ Item {
         favicons: tile.favicons
         memberCount: tile.memberCount
         divider: false
+    }
+
+    Loader {
+        active: tile.detailKey.length > 0
+        anchors.top: parent.top
+        anchors.right: parent.right
+        width: Theme.favicon
+        height: width
+        sourceComponent: MouseArea {
+            cursorShape: Qt.PointingHandCursor
+            onClicked: if (tile.sharing && tile.detailKey) tile.sharing.show(tile, false)
+            Rectangle {
+                objectName: "sharingEssentialDot"
+                anchors.centerIn: parent
+                width: Theme.sharingDot
+                height: width
+                radius: width / 2
+                color: tile.sharing && tile.shareInfo && tile.sharing.attention(tile.shareInfo)
+                    ? Theme.agentAttention : Theme.sharingViolet
+                opacity: tile.shareInfo && tile.shareInfo.paused ? 0.5 : 1
+            }
+        }
     }
 
     // S1 Stack Badge: 11x9 folder-outline glyph anchored 6px right / 5px bottom, 20x20 hit zone (§3.2)

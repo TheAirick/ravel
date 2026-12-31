@@ -68,7 +68,10 @@ Item {
         anchors.leftMargin: 10
         anchors.right: parent.right
         anchors.rightMargin: 10
-        text: row.isHeader ? String(row.modelData.header) : (row.isCaption ? String(row.modelData.caption) : "")
+        wrapMode: row.modelData && row.modelData.wrap ? Text.Wrap : Text.NoWrap
+        maximumLineCount: row.modelData && row.modelData.wrap ? 4 : 1
+        text: row.modelData && row.modelData.liveTime ? row.modelData.liveTime.menuTime
+            : row.isHeader ? String(row.modelData.header) : (row.isCaption ? String(row.modelData.caption) : "")
         textFormat: Text.PlainText
         color: Theme.textTertiary
         elide: Text.ElideRight

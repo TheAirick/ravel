@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
 import Ravel.Shell
 
@@ -54,7 +55,7 @@ Item {
         || archiveDrawer.open
         || sidebarTray.hasOpenOverlay
         || bottomStrip.hasOpenOverlay
-        || boundaryConfirm.visible
+        || boundaryConfirm.visible || consent.visible
     readonly property bool hasOpenOverlay: hasInteractiveOverlay
         || tabHoverCard.visible
         || dragState.active
@@ -76,7 +77,7 @@ Item {
         || archiveDrawer.open
         || bottomStrip.hasOpenOverlay
         || sidebarTray.hasOpenOverlay
-        || boundaryConfirm.visible
+        || boundaryConfirm.visible || consent.visible
         || externalOverlayOpen
         || canvasMenuOpen
         || !windowActive
@@ -197,7 +198,9 @@ Item {
         bottomStrip.openCreateWorkspacePopoverAt(anchor)
     }
 
-    function moveReasonText(code) {
+    function moveReasonText(code, kind) {
+        if (code === "assistant-active" && kind === "group")
+            return qsTr("Pause agents before moving this folder.")
         if (code === "assistant-active")
             return qsTr("Pause the assistant on this tab before moving it.")
         if (code === "invalid-destination")
@@ -215,7 +218,7 @@ Item {
         if (organizerColumn)
             organizerColumn.pending = null
         if (!pre.ok) {
-            var reason = moveReasonText(String(pre.code || ""))
+            var reason = moveReasonText(String(pre.code || ""), kind)
             if (reason.length > 0)
                 sidebar.toastRequested(reason, false)
             return false
@@ -285,12 +288,13 @@ Item {
             if (nextWs === sidebar._lastWorkspaceId)
                 return
             sidebar._lastWorkspaceId = nextWs
+            shareUi.clear()
             stackPopover.close()
             siteControls.close()
             tabHoverCard.dismiss(true)
         }
         function onStructureChanged() {
-            if (tabHoverCard.visible && tabHoverCard.tabId >= 0 && !sidebarList.hasRowForTab(tabHoverCard.tabId))
+            if (tabHoverCard.visible && !tabHoverCard.detailKey && tabHoverCard.tabId >= 0 && !sidebarList.hasRowForTab(tabHoverCard.tabId))
                 tabHoverCard.dismiss(true)
         }
     }
@@ -362,11 +366,33 @@ Item {
         property int gridSlotIndex: -1
         // RAV-309: over the pages: WebCanvasFrame.aimTabDrop's answer. "" when the pointer isn't there.
         property string pageDrop: ""
+        property string sourceFolder: ""
+        property bool wasShared: false
+        readonly property var shareDestination: sidebar.sharingUi && active && sourceKind === "row"
+            && !isGroup && !isStack && !isSplit && targetListKey === "main" && dwellKind === "folder"
+            && dwellTargetGroupId && dwellTargetGroupId !== sourceFolder
+                ? shareUi.summary("folder:" + dwellTargetGroupId) : null
+        readonly property string shareHint: shareDestination && shareDestination.shared && !shareDestination.paused
+            ? qsTr("Drop to share · %1").arg(shareUi.access(shareDestination.level)) : ""
+        readonly property string destinationKey: shareHint && shareDestination && sidebar.windowActive
+            && !sidebar.externalOverlayOpen && !sidebar.canvasMenuOpen
+            ? JSON.stringify([shareDestination.target, shareDestination.generation, shareDestination.name,
+                RavelConfig.automationRevision, sidebar.width, sidebar.height]) : ""
+        property string shownSelection: ""
+        property bool stable: false
+        onDestinationKeyChanged: {
+            stable = false
+            if (destinationKey) {
+                shownSelection = JSON.stringify(sidebar.tabManager.sharingSelection(shareDestination.target, tabId))
+                shareExposure.restart()
+            } else
+                shownSelection = ""
+        }
         // Letting go here makes this.
-        readonly property string dropLabel: pageDrop === "split" || (dwellReady && dwellKind === "splitTab")
+        readonly property string dropLabel: shareHint || (pageDrop === "split" || (dwellReady && dwellKind === "splitTab")
             ? splitLabel(sidebar.tabManager && tabId >= 0 ? (pageDrop === "split" ? sidebar.canvasItem.tabDropChanges
                 : sidebar.tabManager.splitChanges(dwellTargetTabId, tabId)) : "")
-            : (dwellReady && (dwellKind === "essentialStack" || dwellKind === "pinnedStack") ? qsTr("Stack") : "")
+            : (dwellReady && (dwellKind === "essentialStack" || dwellKind === "pinnedStack") ? qsTr("Stack") : ""))
 
         function splitLabel(changes) {
             return changes === "unpins" ? qsTr("Split, unpins this tab")
@@ -395,6 +421,10 @@ Item {
         }
 
         function reset() {
+            if (wasShared && sidebar.sharingUi && !shareUi.tab(tabId).shared)
+                shareUi.departed()
+            wasShared = false
+            sourceFolder = ""
             active = false
             sourceKind = ""
             sourceListKey = "main"
@@ -551,6 +581,11 @@ Item {
         dragState.fromTile = Boolean(fromTile)
         dragState.title = title
         dragState.faviconSource = fav
+        if (sidebar.sharingUi && sourceKind === "row" && !isStack) {
+            const info = shareUi.tab(tabId)
+            dragState.sourceFolder = sidebarList.rowInfoFromListModel(tabId, false, "").groupId || ""
+            dragState.wasShared = Boolean(info.shared)
+        }
         dragState.sourceWorkspaceId = sourceKind === "popoverUnstack" && sidebar.tabManager
             ? sidebar.tabManager.workspaceIdForTab(tabId) : _resolveSourceWorkspace(listKey, sourceKind, "")
         updateDragPosition(gx, gy)
@@ -1071,6 +1106,21 @@ Item {
         return opts
     }
 
+    Timer {
+        id: shareExposure
+        interval: Motion.consentDwell
+        onTriggered: dragState.stable = !!dragState.destinationKey && sidebar.windowActive
+    }
+
+    function shareDrop(id, info) {
+        if (!sidebar.sharingUi || !info.shared || info.paused)
+            return false
+        const ok = sidebar.tabManager.moveTabIntoSharedFolder(id, info.target.slice(7), info.generation)
+        sidebar.toastRequested(ok ? qsTr("Shared with agents · %1").arg(shareUi.status(shareUi.summary(info.target)))
+            : qsTr("Couldn’t share this tab. Check the website and sharing time."), ok)
+        return ok
+    }
+
     function finishDrag(gx, gy) {
         if (!dragState.active)
             return
@@ -1087,6 +1137,31 @@ Item {
             if (sidebar.tabManager)
                 sidebar.noteDropDeparture()
             dragState.reset()
+            return
+        }
+
+        // A release at another position cannot silently use the old preview.
+        // Only a plain, same-Space, browser-owned row can reach this path.
+        if (dragState.destinationKey) {
+            const key = dragState.destinationKey
+            const stable = dragState.stable
+            const shown = dragState.shownSelection
+            const id = dragState.tabId
+            updateDragPosition(gx, gy)
+            const info = dragState.shareDestination
+            const anchor = dragState.dragFolderAnchorTabId
+            const after = dragState.dragFolderInsertAfter
+            const matched = info && sidebar.windowActive && !sidebar.externalOverlayOpen && dragState.destinationKey === key
+                && shown === JSON.stringify(sidebar.tabManager.sharingSelection(info.target, id))
+            dragState.reset()
+            if (!matched)
+                return
+            if (!stable || info.level === "full-control") {
+                consent.review(info.target, "drop", id)
+                return
+            }
+            if (shareDrop(id, info) && anchor >= 0 && shareUi.tab(anchor).target === info.target)
+                sidebar.tabManager.reorderTabRelative(id, anchor, after)
             return
         }
 
@@ -1466,6 +1541,8 @@ Item {
 
         EssentialsGrid {
             id: essentialsGrid
+            sharing: sidebar.sharingUi
+            onSharingHover: (row, over) => over ? tabHoverCard.hoverRow(row) : tabHoverCard.leaveRow(row)
             visible: sidebar.tabManager && !sidebar.tabManager.privateContext
             objectName: "essentialsGrid"
             tabFilter: sidebar.organizerColumn ? sidebar.organizerColumn.filterText : ""
@@ -1542,6 +1619,7 @@ Item {
 
                 SidebarList {
                     id: sidebarList
+                    sharing: sidebar.sharingUi
                     objectName: "sidebarList"
                     anchors.fill: parent
                     tabManager: sidebar.tabManager
@@ -1717,9 +1795,516 @@ Item {
         }
     }
 
+    // All sidebar surfaces share the same model. No per-row timers, permission
+    // caches or inboxes. The model's revision also ticks for finite deadlines.
+    readonly property var sharingUi: RavelConfig.automationEnabled && tabManager
+        && tabManager.sessionJarForWorkspace(tabManager.activeWorkspaceId) !== "sandbox"
+        && !organizerColumn ? shareUi : null
+    onSharingUiChanged: {
+        if (!sharingUi && shareUi && consent && boundaryConfirm) {
+            shareUi.clear()
+            if (tabHoverCard && tabHoverCard.details)
+                tabHoverCard.dismiss(true)
+        }
+    }
+
+    QtObject {
+        id: shareUi
+        objectName: "sidebarSharing"
+        readonly property var manager: sidebar.tabManager
+        property int refresh: 0
+        property var menu: null
+        property string choice: ""
+        property double menuGeneration: 0
+        property string level: "read-only"
+        property string duration: "5m"
+        property string stack: ""
+        readonly property var durations: ["5m", "1h", "1d", "indefinite"]
+        readonly property var labels: [qsTr("5 minutes"), qsTr("1 hour"), qsTr("1 day"), qsTr("Until I turn it off")]
+        readonly property var current: choice ? summary(choice) : ({})
+        readonly property string menuTime: status(current)
+        readonly property string warning: notice(current, current.shared ? current.level : level)
+
+        function summary(target) {
+            if (!sidebar.sharingUi || !target)
+                return {}
+            refresh
+            manager.sharingRevision
+            RavelConfig.automationRevision
+            return manager.automationSummary(target)
+        }
+        function tab(id) {
+            if (!sidebar.sharingUi || id < 0)
+                return {}
+            refresh
+            manager.sharingRevision
+            return manager.tabAutomationSummary(id)
+        }
+        function essential(tabId, stackId) {
+            if (!sidebar.sharingUi)
+                return {}
+            if (!stackId)
+                return summary("essential:" + tabId)
+            let reply = {}
+            refresh
+            manager.sharingRevision
+            for (const member of manager.stackMembers(stackId)) {
+                const info = summary("essential:" + member.tabId)
+                if (info.shared)
+                    return info
+                if (!reply.target && hasReply(info))
+                    reply = info
+            }
+            return reply
+        }
+        function hasReply(info) {
+            return Boolean(info && info.comments && info.comments.preview)
+        }
+        function attention(info) {
+            return Boolean(info.waitingTabId >= 0 && !info.paused
+                || info.comments && (info.comments.unread || info.comments.unreadCount > 0))
+        }
+        function description(info) {
+            const parts = []
+            if (info.shared)
+                parts.push(qsTr("Shared with agents"), status(info))
+            if (info.waitingTabId >= 0 && !info.paused)
+                parts.push(qsTr("Needs you"))
+            else if (info.working)
+                parts.push(qsTr("Agent working"))
+            if (info.comments && (info.comments.unread || info.comments.unreadCount > 0))
+                parts.push(qsTr("New reply"))
+            return parts.join(" · ")
+        }
+        function access(value) {
+            return value === "full-control" ? qsTr("Full control") : qsTr("Read-only")
+        }
+        function status(info) {
+            if (!info.shared)
+                return ""
+            const ms = info.remainingMs
+            const time = ms < 0 ? qsTr("Until turned off")
+                : ms < 60000 ? qsTr("%1s left").arg(Math.ceil(ms / 1000))
+                : qsTr("%1m left").arg(Math.ceil(ms / 60000))
+            return (info.paused ? qsTr("Paused") : access(info.level)) + " · " + time
+        }
+        function notice(info, value) {
+            if (!info.target)
+                return ""
+            if (info.blocked && !info.shared)
+                return info.blocked
+            if (info.logins !== "shared")
+                return qsTr("Automation uses separate logins.")
+            return value === "full-control"
+                ? qsTr("Uses your personal logins. Agents can click and type as you on allowed websites.")
+                : qsTr("Uses your personal logins. Agents can read signed-in pages on allowed websites.")
+        }
+        function count(info) {
+            if (String(info.target).startsWith("essential:"))
+                return info.shared ? qsTr("This Essential only") : qsTr("Only this Essential is shared.")
+            return (info.eligible === 1 ? qsTr("1 eligible tab") : qsTr("%1 eligible tabs").arg(info.eligible))
+                + (info.excluded ? qsTr(" · %1 excluded").arg(info.excluded) : "")
+        }
+        function clear() {
+            if (menu && menu.menuItems.some(row => row.id === "sharing" || row.id === "share-move")) {
+                menu.closeFromHost(true)
+                menu.menuItems = []
+            }
+            menu = null
+            choice = ""
+            stack = ""
+            if (consent.visible)
+                consent.close()
+            if (boundaryConfirm.pendingWorkspaceId === "automation")
+                boundaryConfirm.cancelMove()
+        }
+        function show(row, focus) {
+            if (!sidebar.sharingUi || sidebar.tabHoverSuppressed)
+                return
+            tabHoverCard.openForRow(row)
+            if (focus)
+                tabHoverCard.enterDetails()
+        }
+        function departed() { sidebar.toastRequested(qsTr("Access ended. Pending actions canceled."), true) }
+        function manage(info, action) {
+            if (!sidebar.sharingUi || !info.shared)
+                return
+            const ok = manager.manageAutomation(info.target, action, info.generation)
+            refresh++
+            if (!ok) {
+                sidebar.toastRequested(qsTr("Sharing changed. Check the details and try again."), false)
+                return
+            }
+            sidebar.toastRequested(action === "stop" ? qsTr("Sharing stopped. Pending actions canceled.")
+                : action === "extend" ? qsTr("Added 15 minutes")
+                : action === "pause" ? (info.remainingMs < 0 ? qsTr("Access paused.")
+                    : qsTr("Access paused. The timer keeps running.")) : qsTr("Sharing resumed."), true)
+        }
+        function addRows(items, host, target, stackId) {
+            if (!sidebar.sharingUi)
+                return
+            const info = stackId ? essential(-1, stackId) : summary(target)
+            if (!stackId && !info.target)
+                return
+            menu = host
+            stack = stackId || ""
+            level = "read-only"
+            duration = "5m"
+            choice = stackId && !info.shared ? "" : info.target || ""
+            menuGeneration = info.generation || 0
+            const folder = target.startsWith("folder:")
+            if (!info.agentCreated)
+                items.push({ id: "sharing", icon: "sparkle",
+                    label: info.shared ? qsTr("Manage sharing") : qsTr("Share with agents"), submenu: rows() })
+            if (folder && RavelConfig.automationSpaceEffectiveEnabled && info.spaceId !== "automation")
+                items.push({ id: "share-move", label: qsTr("Move to Automation"), icon: "arrow-right" })
+        }
+        function rows() {
+            if (!choice && stack) {
+                const members = [{header: qsTr("Choose a tab to share")}]
+                for (const m of manager.stackMembers(stack)) {
+                    if (summary("essential:" + m.tabId).target)
+                        members.push({id: "share-member:" + m.tabId, keepOpen: true,
+                            label: m.title || RavelConfig.displayHostForUrl(m.url) || qsTr("Untitled tab")})
+                }
+                return members
+            }
+            const info = current
+            const result = [{header: info.name || qsTr("Untitled tab")}]
+            if (info.shared) {
+                result.push({caption: menuTime, liveTime: shareUi}, {caption: count(info)})
+                if (info.remainingMs > 0)
+                    result.push({id: "share-extend", label: qsTr("+15m")})
+                result.push({id: info.paused ? "share-resume" : "share-pause",
+                    label: info.paused ? qsTr("Resume") : qsTr("Pause")},
+                    {id: "share-stop", label: qsTr("Stop sharing"), destructive: true})
+            } else {
+                result.push({header: qsTr("Access")},
+                    {id: "share-read-only", label: access("read-only"), checked: level === "read-only", keepOpen: true},
+                    {id: "share-full-control", label: access("full-control"), enabled: !info.fullControlBlocked,
+                        checked: level === "full-control", keepOpen: true})
+                if (info.fullControlBlocked && !info.blocked)
+                    result.push({caption: info.fullControlBlocked})
+                result.push({header: qsTr("How long")})
+                for (let i = 0; i < durations.length; i++)
+                    result.push({id: "share-" + durations[i], label: labels[i], checked: duration === durations[i], keepOpen: true})
+            }
+            result.push({caption: warning || qsTr("Unavailable"), wrap: true})
+            if (!info.shared)
+                result.push({id: "share-confirm", label: choice.startsWith("folder:") ? qsTr("Share folder") : qsTr("Share Essential"),
+                    enabled: Boolean(info.eligible && !info.blocked && (level !== "full-control" || !info.fullControlBlocked))})
+            return result
+        }
+        function handle(action, host, anchor) {
+            if (!action.startsWith("share-"))
+                return false
+            if (menu !== host || !sidebar.sharingUi)
+                return true
+            if (choice && (!current.target || current.generation !== menuGeneration)) {
+                clear()
+                return true
+            }
+            const key = action.slice(6)
+            if (key === "move") {
+                if (choice.startsWith("folder:") && RavelConfig.automationSpaceEffectiveEnabled)
+                    sidebar.requestMove("group", choice.slice(7), manager.ensureAutomationSpace(), anchor,
+                        { _folderTitle: current.name })
+            } else if (key === "confirm") {
+                if (!current.shared && current.eligible && !current.blocked)
+                    consent.review(choice, "share")
+            } else if (["stop", "pause", "resume", "extend"].includes(key)) {
+                manage(current, key)
+            } else {
+                if (key.startsWith("member:")) {
+                    if (!stack || !manager.stackMembers(stack).some(m => String(m.tabId) === key.slice(7)))
+                        return true
+                    choice = "essential:" + key.slice(7)
+                } else if (durations.includes(key))
+                    duration = key
+                else if (key === "read-only" || key === "full-control")
+                    level = key
+                host.replaceSubmenu("sharing", rows())
+            }
+            return true
+        }
+    }
+
+    Connections {
+        target: sidebar.sharingUi ? sidebar.tabManager : null
+        function onSpaceAttentionChanged() { shareUi.refresh++ }
+        function onTabAgentActiveChanged() { shareUi.refresh++ }
+        function onTabAgentPausedChanged() { shareUi.refresh++ }
+        function onStructureChanged() {
+            shareUi.refresh++
+            if (shareUi.menu && shareUi.menu.isOpen && shareUi.choice && !shareUi.current.target)
+                shareUi.clear()
+        }
+        function onAutomationSharingChanged() {
+            const host = shareUi.menu
+            if (host && host.isOpen && shareUi.choice && shareUi.summary(shareUi.choice).generation !== shareUi.menuGeneration)
+                shareUi.clear()
+        }
+    }
+
+    // A non-focusing popup can cover a focused dialog. Check the overlay at
+    // the text and both actions, including at the moment of activation.
+    function uncovered(dialog) {
+        const item = dialog.contentItem
+        const overlay = dialog.parent
+        if (!item || !item.parent || !overlay || !item.visible)
+            return false
+        for (const x of [0.1, 0.5, 0.9]) {
+            for (const y of [0.1, 0.5, 0.9]) {
+                const point = item.mapToItem(overlay, item.width * x, item.height * y)
+                if (overlay.childAt(point.x, point.y) !== item.parent)
+                    return false
+            }
+        }
+        return true
+    }
+
+    // A modal, in-window sheet keeps the affirmative action out of text fields
+    // and ordinary menu activation. The displayed selection must still match.
+    GlassPopup {
+        id: consent
+        objectName: "sharingConsent"
+        property string targetKey: ""
+        property string operation: ""
+        property string snapshot: ""
+        property string heading: ""
+        property string body: ""
+        property int dropId: -1
+        property bool ready: false
+        readonly property bool exposed: opened && activeFocus && sidebar.windowActive && sidebar.sharingUi !== null
+            && !sidebar.externalOverlayOpen && !sidebar.canvasMenuOpen && !sidebar.dragActive
+        modal: true
+        wantsFocus: true
+        dim: false
+        useGlassTransitions: false
+        parent: Overlay.overlay
+        width: Math.min(Theme.tabHoverCardW + Theme.rowH * 3, parent ? parent.width - Theme.hoverCardPad * 2 : Theme.tabHoverCardW)
+        height: Math.min(sheet.implicitHeight + padding * 2, parent ? parent.height : sheet.implicitHeight)
+        padding: Theme.hoverCardPad * 2
+        x: parent ? (parent.width - width) / 2 : 0
+        y: parent ? (parent.height - height) / 2 : 0
+        z: zPanel
+        closePolicy: Popup.CloseOnEscape
+        function identity() {
+            if (!sidebar.sharingUi || !targetKey)
+                return ""
+            const info = shareUi.summary(targetKey)
+            return JSON.stringify([sidebar.tabManager.activeWorkspaceId, RavelConfig.automationRevision,
+                info.target, info.spaceId, info.name, info.generation, info.agentCreated, info.creator,
+                info.logins, info.blocked, info.fullControlBlocked, info.eligible, info.excluded,
+                shareUi.level, shareUi.duration, sidebar.tabManager.sharingSelection(targetKey, dropId)])
+        }
+        function review(key, mode, tab = -1) {
+            if (visible || !sidebar.sharingUi)
+                return
+            const info = shareUi.summary(key)
+            if (!info.target || (mode === "archive" && !info.agentCreated))
+                return
+            operation = mode
+            targetKey = key
+            dropId = tab
+            const name = info.name || qsTr("Untitled tab")
+            heading = mode === "archive" ? qsTr("Archive %1?").arg(name)
+                : mode === "drop" ? qsTr("Share this tab in %1?").arg(name) : qsTr("Share %1?").arg(name)
+            body = mode === "archive" ? qsTr("Sharing will stop and these tabs will close. Find them in Archived Tabs.")
+                + (info.logins !== "shared" ? " " + qsTr("These archived tabs last until you quit Ravel.") : "")
+                : (mode === "drop" ? shareUi.status(info)
+                    : shareUi.access(shareUi.level) + " · " + shareUi.labels[shareUi.durations.indexOf(shareUi.duration)]
+                    + "\n" + shareUi.count(info) + (key.startsWith("folder:")
+                        ? "\n" + qsTr("Agents can access tabs you add later, too. Subfolders stay private.") : ""))
+                    + "\n\n" + shareUi.notice(info, mode === "drop" ? info.level : shareUi.level)
+            snapshot = identity()
+            resolveBackdropFrom(sidebar)
+            open()
+            cancel.forceActiveFocus()
+            restart()
+        }
+        function restart() {
+            if (!dwell) return
+            ready = false
+            dwell.stop()
+            if (exposed && snapshot)
+                dwell.restart()
+        }
+        function valid() {
+            return exposed && snapshot && snapshot === identity() && sidebar.uncovered(consent)
+                && sheet.contentHeight <= sheet.height + 0.5
+        }
+        function accept() {
+            if (!ready || !valid())
+                return
+            const key = targetKey
+            const id = dropId
+            const mode = operation
+            const info = shareUi.summary(key)
+            snapshot = ""
+            close()
+            if (mode === "drop") {
+                sidebar.shareDrop(id, info)
+            } else if (mode === "archive") {
+                if (!sidebar.tabManager.requestArchiveResearchFolder(key.slice(7)))
+                    sidebar.toastRequested(qsTr("Couldn’t archive this folder. Check its tabs and try again."), false)
+            } else if (mode === "share") {
+                const ok = sidebar.tabManager.grantAutomation(key, shareUi.level, shareUi.duration)
+                sidebar.toastRequested(ok ? qsTr("Shared with agents") : qsTr("Couldn’t share. Check access and allowed websites."), ok)
+            }
+        }
+        onExposedChanged: restart()
+        onXChanged: restart()
+        onYChanged: restart()
+        onWidthChanged: restart()
+        onHeightChanged: restart()
+        onClosed: {
+            snapshot = ""
+            heading = ""
+            body = ""
+            targetKey = ""
+            operation = ""
+            ready = false
+        }
+        FrameAnimation {
+            running: consent.exposed
+            onTriggered: if (!sidebar.uncovered(consent)) consent.restart()
+        }
+        Timer {
+            id: dwell
+            interval: Motion.consentDwell
+            onTriggered: {
+                if (consent.valid())
+                    consent.ready = true
+                else
+                    consent.close()
+            }
+        }
+        Connections {
+            target: consent.visible ? consent._hostWindow : null
+            function onXChanged() { consent.restart() }
+            function onYChanged() { consent.restart() }
+            function onActiveFocusItemChanged() { consent.restart() }
+        }
+        Connections {
+            target: consent.visible ? sidebar.tabManager : null
+            function check() { if (consent.snapshot && consent.snapshot !== consent.identity()) consent.close() }
+            function onStructureChanged() { check() }
+            function onAutomationSharingChanged() { check() }
+            function onDataChanged() { check() }
+        }
+        contentItem: Flickable {
+            id: sheet
+            implicitHeight: words.implicitHeight
+            contentHeight: words.implicitHeight
+            clip: true
+            Column {
+                id: words
+                width: sheet.width
+                spacing: Theme.hoverCardPad
+                Text {
+                    width: parent.width
+                    text: consent.heading
+                    textFormat: Text.PlainText
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontBody
+                    font.weight: Theme.fontWeightSemiBold
+                    color: Theme.textPrimary
+                    maximumLineCount: 2
+                    elide: Text.ElideRight
+                    wrapMode: Text.Wrap
+                }
+                Text {
+                    width: parent.width
+                    text: consent.body
+                    textFormat: Text.PlainText
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSmall + 1
+                    color: Theme.textSecondary
+                    wrapMode: Text.Wrap
+                }
+                Flow {
+                    width: parent.width
+                    spacing: Theme.glassPad
+                    ConsentButton {
+                        dialog: consent
+                        id: cancel
+                        objectName: "sharingCancel"
+                        label: qsTr("Cancel")
+                        onClicked: consent.close()
+                    }
+                    ConsentButton {
+                        dialog: consent
+                        objectName: "sharingAccept"
+                        affirmative: true
+                        label: consent.operation === "archive" ? qsTr("Done & archive") : qsTr("Share with agents")
+                        onClicked: consent.accept()
+                    }
+                }
+            }
+        }
+        component ConsentButton: Rectangle {
+            id: button
+            required property var dialog
+            required property string label
+            property bool affirmative: false
+            property int heldKey: 0
+            property bool heldClick: false
+            signal clicked()
+            activeFocusOnTab: true
+            width: Math.min(parent.width, caption.implicitWidth + Theme.hoverCardPad * 2)
+            height: Theme.rowH
+            radius: Theme.radiusButton
+            color: affirmative ? Theme.withA(Theme.sharingViolet, 0.18) : Theme.fillHover
+            border.color: activeFocus ? Theme.focusRing : Theme.stroke
+            opacity: affirmative && !dialog.ready ? 0.55 : 1
+            Accessible.role: Accessible.Button
+            Accessible.name: label
+            Accessible.ignored: !dialog.visible
+            Accessible.onPressAction: if (!affirmative || dialog.ready) clicked()
+            Text {
+                id: caption
+                anchors.centerIn: parent
+                text: button.label
+                textFormat: Text.PlainText
+                color: Theme.textPrimary
+                font.family: Theme.fontFamily
+                font.weight: Theme.fontWeightMedium
+                font.pixelSize: Theme.fontSmall + 1
+            }
+            onActiveFocusChanged: heldKey = 0
+            Connections {
+                target: button.dialog
+                function onReadyChanged() { button.heldClick = false; button.heldKey = 0 }
+            }
+            Keys.onPressed: event => {
+                if ([Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space].includes(event.key)) {
+                    event.accepted = true
+                    if (!event.isAutoRepeat && (!affirmative || dialog.ready))
+                        heldKey = event.key
+                }
+            }
+            Keys.onReleased: event => {
+                if (event.key === heldKey && !event.isAutoRepeat) {
+                    heldKey = 0
+                    event.accepted = true
+                    clicked()
+                }
+            }
+            MouseArea {
+                anchors.fill: parent
+                onPressed: button.heldClick = !button.affirmative || dialog.ready
+                onCanceled: button.heldClick = false
+                onClicked: if (button.heldClick) button.clicked()
+            }
+        }
+    }
+
     // Session-jar boundary confirmation card (RAV-47 §3.4)
     SpaceMoveConfirmCard {
         id: boundaryConfirm
+        ownerSidebar: sidebar
+        onFeedback: (message, ok) => sidebar.toastRequested(message, ok)
         objectName: "spaceMoveConfirmCard"
         tabManager: sidebar.tabManager
     }
@@ -1743,6 +2328,8 @@ Item {
     // RAV-40 Part C: Sidebar tab hover quick-action pop-out card
     TabHoverPopover {
         id: tabHoverCard
+        sharing: sidebar.sharingUi
+        onArchiveRequested: key => consent.review(key, "archive")
         objectName: "tabHoverPopover"
         tabManager: sidebar.tabManager
         canvasItem: sidebar.canvasItem

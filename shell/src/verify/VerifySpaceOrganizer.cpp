@@ -8,6 +8,7 @@
 #include "verify/VerifyGates.h"
 #include "verify/VerifyHelpers.h"
 
+#include <QAccessible>
 #include <QApplication>
 #include <QColor>
 #include <QCoreApplication>
@@ -1148,6 +1149,272 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                 QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
                 bool const rmCloseInstant = !chromeHost->property("organizerOpen").toBool()
                     && rootWindow->findChild<QQuickItem*>(QStringLiteral("spaceOrganizerBoard")) == nullptr;
+
+                // RAV-547. Drive the same in-window menus, delayed confirmation,
+                // hover buttons and release path as the sidebar. Nothing from
+                // a page or an assistant can invoke a grant.
+                {
+                    config->setMotionMode("off");
+                    config->setTabHoverCards(true);
+                    config->setAutomationEnabled(true);
+                    config->setAutomationSpaceEnabled(true);
+                    QString const space = tabMgr->createWorkspace("Sharing checks", {}, QColor());
+                    tabMgr->switchWorkspace(space);
+                    config->setSpaceAutomationTrust(space, "full-control");
+                    config->setSpaceAutomationAllowAuth(space, true);
+                    config->setSpaceAutomationAllowedDomains(space, { "127.0.0.1" });
+                    config->setSpaceSharedOnly(space, true);
+                    QString const url = baseUrl + "/echo-cookie?sharing=";
+                    auto const folder = tabMgr->createGroup("Desk setup", true);
+                    auto const target = "folder:" + folder;
+                    int const first = tabMgr->createTabInGroup(folder, url + "first", false);
+                    int const other = tabMgr->createTab(url + "other", false);
+                    int const excluded = tabMgr->createTabInGroup(folder, "ravel://settings", false);
+                    tabMgr->setGroupExpanded(folder, true);
+                    waitMs(150);
+                    auto* hover = sidebar->findChild<QObject*>("tabHoverPopover");
+                    auto* consent = sidebar->findChild<QObject*>("sharingConsent");
+                    auto* grid = sidebar->findChild<QQuickItem*>("essentialsGrid");
+                    auto* groupMenu = sidebarList->findChild<QObject*>("groupContextMenu");
+                    auto summary = [&] { return tabMgr->automationSummary(target); };
+                    auto capture = [&](QString const& name) {
+                        auto const dir = qEnvironmentVariable("RAVEL_SPACE_REORDER_SHOT_DIR");
+                        if (!dir.isEmpty() && QDir().mkpath(dir))
+                            quickWin->grabWindow().save(dir + "/sharing-" + name + ".png");
+                    };
+                    auto visual = [&](QString const& name) { return findVisualItem(quickWin->contentItem(), name); };
+                    auto itemFor = [&](QObject* obj, char const* method, QVariant const& key) -> QQuickItem* {
+                        QVariant result;
+                        if (obj)
+                            QMetaObject::invokeMethod(obj, method, Q_RETURN_ARG(QVariant, result), Q_ARG(QVariant, key));
+                        return qobject_cast<QQuickItem*>(result.value<QObject*>());
+                    };
+                    auto header = [&] { return itemFor(sidebarList, "rowItemForGroup", folder); };
+                    auto show = [&](QQuickItem* row) {
+                        if (hover && row)
+                            QMetaObject::invokeMethod(hover, "openForRow", Q_ARG(QVariant, QVariant::fromValue(row)));
+                        waitMs(60);
+                        return hover && hover->property("visible").toBool();
+                    };
+                    auto dismiss = [&] {
+                        if (hover)
+                            QMetaObject::invokeMethod(hover, "dismiss", Q_ARG(bool, true));
+                        waitMs(40);
+                    };
+                    auto rightClick = [&](QQuickItem* row) {
+                        if (!row)
+                            return;
+                        auto const point = row->mapToScene(row->boundingRect().center());
+                        sendSceneMouse(QEvent::MouseButtonPress, point, Qt::RightButton, Qt::RightButton);
+                        sendSceneMouse(QEvent::MouseButtonRelease, point, Qt::RightButton, Qt::NoButton);
+                        waitMs(60);
+                    };
+                    auto label = [&](QString const& name) {
+                        auto* item = visual(name);
+                        return item && item->isVisible() ? item->property("text").toString() : QString();
+                    };
+                    auto pressed = [&](QString const& name) {
+                        auto* item = visual(name);
+                        bool const available = item && item->isVisible() && item->isEnabled();
+                        clickItem(item);
+                        return available;
+                    };
+                    auto inside = [&] {
+                        if (!hover || !webCanvas || !hover->property("visible").toBool())
+                            return false;
+                        QRectF const rect(hover->property("x").toReal(), hover->property("y").toReal(),
+                            hover->property("width").toReal(), hover->property("height").toReal());
+                        return webCanvas->mapRectToScene(webCanvas->boundingRect()).contains(rect)
+                            && !sidebar->mapRectToScene(sidebar->boundingRect()).intersects(rect);
+                    };
+                    rightClick(header());
+                    bool const openedMenu = pressed("menuRow_sharing");
+                    bool const asked = pressed("submenuRow_share-confirm");
+                    bool const guarded = consent && consent->property("visible").toBool()
+                        && !consent->property("ready").toBool() && visual("sharingCancel") && visual("sharingCancel")->hasActiveFocus()
+                        && consent->property("body").toString().contains("personal logins");
+                    pressed("sharingAccept");
+                    bool const early = !summary().value("shared").toBool();
+                    waitMs(560);
+                    bool const ready = consent && consent->property("ready").toBool();
+                    capture("consent");
+                    pressed("sharingAccept");
+                    bool const granted = summary().value("shared").toBool();
+                    reportStep("sharing.consent", openedMenu && asked && guarded && early && ready && granted
+                            && summary().value("level") == "read-only" && summary().value("remainingMs").toInt() <= 300000,
+                        QString("menu=%1 ask=%2 guarded=%3 early=%4 ready=%5 shared=%6 block=%7")
+                            .arg(openedMenu).arg(asked).arg(guarded).arg(early).arg(ready).arg(granted).arg(summary().value("blocked").toString()));
+                    if (consent && consent->property("visible").toBool())
+                        QMetaObject::invokeMethod(consent, "close");
+                    if (groupMenu && groupMenu->property("visible").toBool())
+                        QMetaObject::invokeMethod(groupMenu, "close");
+                    if (!granted)
+                        tabMgr->grantAutomation(target, "read-only", "5m");
+
+                    auto* row = itemFor(sidebarList, "rowItemForTab", first);
+                    auto* dot = visual("tabAgentDot_" + QString::number(first));
+                    bool const quiet = row && dot && dot->isVisible() && header() && !header()->property("glowing").toBool()
+                        && !findVisualItem(header(), "sharingPause") && !findVisualItem(row, "sharingTime");
+                    bool const strip = show(row) && !label("sharingTime").isEmpty() && label("sharingReply").isEmpty();
+                    tabMgr->setCommentSummaryProvider([=](QString const&, QString const& ws, QString const& group, int id) {
+                        return ws == space && group == folder && (id < 0 || id == first)
+                            ? QVariantMap { { "preview", "<b>Review</b>" }, { "count", 2 }, { "unread", true },
+                                { "threadId", "one" }, { "tabId", first } } : QVariantMap {};
+                    });
+                    waitMs(40);
+                    bool const preview = label("sharingReply") == "<b>Review</b>"
+                        && visual("sharingReply")->property("textFormat").toInt() == Qt::PlainText;
+                    capture("tab");
+                    dismiss();
+                    tabMgr->setGroupViewMode(folder, "grid");
+                    waitMs(100);
+                    auto* admittedDot = visual("folderTileAgentDot_" + QString::number(first));
+                    auto* ignoredDot = visual("folderTileAgentDot_" + QString::number(excluded));
+                    bool const dots = admittedDot && admittedDot->isVisible() && ignoredDot && !ignoredDot->isVisible();
+                    bool const tileReply = show(visual("folderTile_" + QString::number(first))) && label("sharingReply") == "<b>Review</b>";
+                    reportStep("sharing.mixed-folder-grid", dots && tileReply && summary().value("excluded").toInt() == 1,
+                        QString("dots=%1 reply=%2 excluded=%3").arg(dots).arg(tileReply).arg(summary().value("excluded").toInt()));
+                    dismiss();
+                    tabMgr->setGroupViewMode(folder, "list");
+                    tabMgr->setGroupExpanded(folder, false);
+                    waitMs(60);
+                    bool const folded = header() && header()->property("alert").toBool() && show(header())
+                        && label("sharingReply") == "<b>Review</b>" && inside();
+                    capture("folder");
+                    tabMgr->setCommentSummaryProvider({});
+                    waitMs(60);
+                    reportStep("sharing.quiet-tab-and-collapsed-comments", quiet && strip && preview && folded && label("sharingReply").isEmpty(),
+                        QString("quiet=%1 strip=%2 preview=%3 folded=%4").arg(quiet).arg(strip).arg(preview).arg(folded));
+                    show(header());
+                    auto const originalSize = quickWin->size();
+                    int const originalMinimum = quickWin->minimumWidth();
+                    quickWin->setMinimumWidth(500);
+                    quickWin->resize(500, 580);
+                    waitMs(100);
+                    bool const narrow = inside() && label("sharingTitle") == "Desk setup" && label("sharingTime").contains("5m");
+                    capture("narrow");
+                    quickWin->setMinimumWidth(originalMinimum);
+                    quickWin->resize(originalSize);
+                    waitMs(80);
+                    show(header());
+                    qreal const previousScale = sidebar->scale();
+                    sidebar->setScale(0.875);
+                    show(header());
+                    bool const fractional = inside() && !quickWin->grabWindow().isNull();
+                    sidebar->setScale(previousScale);
+                    show(header());
+                    bool const extended = pressed("sharingExtend") && summary().value("remainingMs").toInt() > 1100000;
+                    bool const paused = pressed("sharingPause") && summary().value("paused").toBool()
+                        && label("sharingTime").startsWith("Paused");
+                    bool const resumed = pressed("sharingPause") && !summary().value("paused").toBool();
+                    reportStep("sharing.card-fit-and-actions", narrow && fractional && extended && paused && resumed,
+                        QString("fit=%1 extend=%2 pause=%3 resume=%4 fractional=%5").arg(narrow).arg(extended).arg(paused).arg(resumed).arg(fractional));
+                    dismiss();
+                    auto const dropPoint = header() ? header()->mapToGlobal(header()->boundingRect().center()) : QPointF(-1, -1);
+                    startSidebarDrag(other, "Other", dropPoint);
+                    waitMs(600);
+                    bool const privateUntilRelease = !tabMgr->tabAutomationSummary(other).value("shared").toBool();
+                    QMetaObject::invokeMethod(sidebar, "finishDrag", Q_ARG(QVariant, dropPoint.x()), Q_ARG(QVariant, dropPoint.y()));
+                    waitMs(80);
+                    bool const enrolled = tabMgr->tabAutomationSummary(other).value("shared").toBool();
+                    tabMgr->setTabGroup(other, "");
+                    bool const revoked = !tabMgr->tabAutomationSummary(other).value("shared").toBool();
+                    reportStep("sharing.deliberate-drop-only", privateUntilRelease && enrolled && revoked,
+                        QString("before=%1 enrolled=%2 removed=%3").arg(privateUntilRelease).arg(enrolled).arg(revoked));
+                    // Let the list rebuild after moving the tab back out, before
+                    // resolving the header and the waiting member by their IDs.
+                    waitMs(100);
+                    tabMgr->setWorkspaceLastActiveTab(space, first);
+                    tabMgr->setSpaceAttention(space, "login");
+                    waitMs(60);
+                    int const waiting = summary().value("waitingTabId").toInt();
+                    bool const opened = show(header());
+                    auto const reason = label("sharingAttention");
+                    bool const needsYou = opened && waiting == first && reason == "Sign in to continue.";
+                    capture("waiting");
+                    bool const jumped = pressed("sharingJump") && tabMgr->activeTabId() == first;
+                    tabMgr->clearSpaceAttention(space);
+                    reportStep("sharing.jump-to-waiting-tab", needsYou && jumped,
+                        QString("alert=%1 jumped=%2 open=%3 correctId=%4 reason=%5").arg(needsYou).arg(jumped)
+                            .arg(opened).arg(waiting == first).arg(reason));
+                    dismiss();
+                    tabMgr->setTabAgentBusy(first, true);
+                    auto const blocked = tabMgr->checkMoveToWorkspace("group", folder, autoWs);
+                    rightClick(header());
+                    bool const refused = pressed("menuRow_share-move") && !confirmCard->property("visible").toBool();
+                    tabMgr->setTabAgentBusy(first, false);
+                    rightClick(header());
+                    bool const pending = pressed("menuRow_share-move") && confirmCard->property("visible").toBool();
+                    waitMs(560);
+                    bool const settled = confirmCard->property("settled").toBool();
+                    tabMgr->setTabAgentBusy(first, true);
+                    QMetaObject::invokeMethod(confirmCard, "confirmMove");
+                    tabMgr->setTabAgentBusy(first, false);
+                    reportStep("sharing.busy-before-and-after-confirm", refused && pending && settled && tabMgr->groupWorkspaceId(folder) == space
+                            && blocked.value("message") == "Pause agents before moving this folder.",
+                        QString("refused=%1 pending=%2 settled=%3").arg(refused).arg(pending).arg(settled));
+                    show(header());
+                    bool const stopped = pressed("sharingStop") && !summary().value("shared").toBool();
+                    reportStep("sharing.stop", stopped, {});
+                    dismiss();
+
+                    int const named = tabMgr->createTab(url + "named", false);
+                    int const front = tabMgr->createTab(url + "front", false);
+                    tabMgr->setTabEssential(named, true);
+                    tabMgr->setTabEssential(front, true);
+                    auto const stack = tabMgr->stackTabs(named, front);
+                    tabMgr->activateTab(named);
+                    bool const loaded = waitTabLoadedUrl(named, "sharing=named");
+                    tabMgr->setTabPresentationForTesting(named, "Named member", {});
+                    waitMs(80);
+                    auto tile = [&] { return itemFor(grid, "tileForStack", stack); };
+                    rightClick(tile());
+                    bool const picked = pressed("menuRow_sharing") && pressed("submenuRow_share-member:" + QString::number(named))
+                        && pressed("submenuRow_share-confirm");
+                    waitMs(560);
+                    pressed("sharingAccept");
+                    tabMgr->activateTab(front);
+                    waitMs(120);
+                    auto const namedKey = "essential:" + QString::number(named);
+                    bool const one = tabMgr->automationSummary(namedKey).value("shared").toBool()
+                        && !tabMgr->automationSummary("essential:" + QString::number(front)).value("shared").toBool();
+                    bool const exact = loaded && tabMgr->activeTabId() == front && show(tile()) && hover->property("detailKey") == namedKey && label("sharingTitle") == "Named member";
+                    capture("stack");
+                    reportStep("sharing.stack-named-member", picked && one && exact,
+                        QString("picked=%1 one=%2 exact=%3 title=%4 loaded=%5").arg(picked).arg(one).arg(exact).arg(label("sharingTitle")).arg(loaded));
+                    dismiss();
+                    config->setSpaceSharedOnly(space, false);
+                    QObject job;
+                    auto const research = tabMgr->createResearchFolder(space, "Research", &job, "Rune");
+                    int const saved = tabMgr->createTabInGroup(research, url + "saved", false);
+                    waitMs(100);
+                    int const count = tabMgr->archivedCount();
+                    bool const archive = show(itemFor(sidebarList, "rowItemForGroup", research)) && pressed("sharingArchive");
+                    waitMs(560);
+                    pressed("sharingAccept");
+                    reportStep("sharing.research-archive", archive && !tabMgr->tabById(saved) && !tabMgr->groupById(research)
+                            && tabMgr->archivedCount() == count + 1,
+                        QString("archive=%1 added=%2").arg(archive).arg(tabMgr->archivedCount() - count));
+                    dismiss();
+                    config->setSpaceLoginsMode(space, "sandboxed");
+                    waitMs(120);
+                    auto hidden = [&] {
+                        rightClick(header());
+                        bool const absent = !visual("menuRow_sharing") && !visual("menuRow_share-move")
+                            && !sidebar->property("sharingUi").value<QObject*>() && !visual("sharingPause");
+                        auto* accessible = header() ? QAccessible::queryAccessibleInterface(header()) : nullptr;
+                        bool const clean = accessible && accessible->text(QAccessible::Description).isEmpty();
+                        if (groupMenu)
+                            QMetaObject::invokeMethod(groupMenu, "close");
+                        return absent && clean;
+                    };
+                    bool const sandbox = hidden();
+                    config->setSpaceLoginsMode(space, "shared");
+                    config->setAutomationEnabled(false);
+                    waitMs(100);
+                    bool const off = hidden();
+                    reportStep("sharing.private-and-off", sandbox && off, QString("private=%1 off=%2").arg(sandbox).arg(off));
+                }
 
                 qInstallMessageHandler(prevSoHandler);
                 int const totalWarnings = static_cast<int>(qmlWarnings.size()) + soQtWarnings + soBindingLoops;

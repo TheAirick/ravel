@@ -9,6 +9,16 @@ Item {
     property string rowKey: ""
     property string groupId: ""
     property string title: ""
+    property var sharing: null
+    readonly property var shareInfo: sharing && isPinned && !pooled ? sharing.summary("folder:" + groupId) : null
+    readonly property string detailKey: shareInfo && sharing && (shareInfo.shared || shareInfo.agentCreated
+        || sharing.hasReply(shareInfo) || sharing.attention(shareInfo)) ? shareInfo.target : ""
+    readonly property bool alert: !!(shareInfo && sharing && sharing.attention(shareInfo))
+    readonly property bool glowing: alert || !!(shareInfo && shareInfo.working && !shareInfo.paused)
+    Accessible.role: Accessible.Button
+    Accessible.name: title
+    Accessible.description: sharing && shareInfo ? sharing.description(shareInfo) : ""
+
     property int depth: 0
     property bool isPinned: false
     property bool isExpanded: true
@@ -193,6 +203,14 @@ Item {
     }
 
     Keys.onPressed: function(event) {
+        if (!renaming && event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier)) {
+            contextMenuRequested(groupId, iconX, height, groupRow)
+            event.accepted = true
+        }
+        if (!renaming && event.key === Qt.Key_Right && detailKey) {
+            sharing.show(groupRow, true)
+            event.accepted = true
+        }
         if (event.key === Qt.Key_F2 && !groupRow.renaming) {
             startRename()
             event.accepted = true
@@ -274,7 +292,7 @@ Item {
         radius: Theme.radiusRow + 1
         color: Theme.withA(groupRow.effectiveAccent, Theme.dark ? 0.14 : 0.11)
         border.width: 1.5
-        border.color: Theme.withA(groupRow.effectiveAccent, 0.85)
+        border.color: Theme.withA(groupRow.shareInfo && groupRow.shareInfo.shared ? Theme.sharingViolet : groupRow.effectiveAccent, 0.85)
     }
 
     HoverHandler {
@@ -350,6 +368,11 @@ Item {
             if (mouse.button === Qt.RightButton) {
                 groupRow.contextMenuRequested(groupRow.groupId, mouse.x, mouse.y, groupRow)
             } else if (mouse.button === Qt.LeftButton) {
+                if (groupRow.detailKey && Math.abs(pressX - groupRow.iconX - Theme.favicon / 2) < Theme.favicon
+                        && Math.abs(mouse.x - pressX) < Qt.styleHints.startDragDistance) {
+                    groupRow.sharing.show(groupRow, false)
+                    return
+                }
                 groupRow.toggleRequested(groupRow.groupId)
                 groupRow.focusPageRequested()
             }
@@ -364,6 +387,25 @@ Item {
         }
     }
 
+    Loader {
+        active: groupRow.glowing && !groupRow.pooled && groupRow.visible
+        x: groupRow.iconX - Theme.hoverCardPad / 2
+        anchors.verticalCenter: parent.verticalCenter
+        sourceComponent: Rectangle {
+            width: Theme.favicon + Theme.hoverCardPad
+            height: width
+            radius: width / 2
+            color: groupRow.alert ? Theme.agentAttention : Theme.sharingViolet
+            opacity: 0.16
+            SequentialAnimation on opacity {
+                running: !Motion.reducedMotion && Motion.scale > 0 && groupRow.visible && !groupRow.pooled
+                loops: Animation.Infinite
+                NumberAnimation { from: 0.10; to: 0.26; duration: Motion.sharingBreath; easing.type: Easing.InOutSine }
+                NumberAnimation { from: 0.26; to: 0.10; duration: Motion.sharingBreath; easing.type: Easing.InOutSine }
+            }
+        }
+    }
+
     // 18x18 monochrome Lucide folder with hinged lid animation, centered on the 16px favicon column (RAV-34 §6.1)
     AnimatedFolderIcon {
         id: folderIcon
@@ -372,7 +414,20 @@ Item {
         anchors.verticalCenter: parent.verticalCenter
         opticalSize: 18
         open: groupRow.isExpanded
-        color: groupRow.iconColor
+        color: groupRow.shareInfo && groupRow.shareInfo.shared
+            ? Qt.tint(groupRow.iconColor, Theme.withA(Theme.sharingViolet, groupRow.shareInfo.paused ? 0.5 : 0.86))
+            : groupRow.iconColor
+    }
+
+    Rectangle {
+        objectName: "sharingFolderDot_" + groupRow.groupId
+        visible: groupRow.glowing
+        x: groupRow.iconX + Theme.favicon - width / 2
+        y: folderIcon.y - height / 2
+        width: Theme.sharingDot
+        height: width
+        radius: width / 2
+        color: groupRow.alert ? Theme.agentAttention : Theme.sharingViolet
     }
 
     // Group title (13px / 600, FadeText, §2.6; reserves fixed 27px right lane for view toggle, RAV-43 §3.4)

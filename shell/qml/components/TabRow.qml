@@ -7,6 +7,10 @@ Item {
     id: tabRow
 
     property int tabId: -1
+    activeFocusOnTab: !!shareInfo && !!(shareInfo.shared || shareAlert)
+    Accessible.description: sharing && shareInfo ? sharing.description(shareInfo) : ""
+    Keys.onRightPressed: if (sharing && activeFocusOnTab) sharing.show(tabRow, true)
+
     property string rowKey: ""
     property string title: ""
     property bool filterMatch: false
@@ -21,6 +25,9 @@ Item {
     property bool isLoading: false
     property string lifecycleState: "awake"
     property bool agentActive: false
+    property var sharing: null
+    readonly property var shareInfo: sharing && !pooled && !isStack ? sharing.tab(tabId) : null
+    readonly property bool shareAlert: !!(shareInfo && sharing && sharing.attention(shareInfo))
     property bool agentPaused: false
     property bool leftForUser: false
     property string leftByAgent: ""
@@ -125,7 +132,7 @@ Item {
         && RavelConfig.closeButtonBehavior === "unload-then-close"
     readonly property bool showStackChip: tabRow.isStack && tabRow.stackCount > 1 && !tabRow.rowHovered
     readonly property bool showAudio: !tabRow.isStack && (tabRow.isAudible || tabRow.isMuted)
-    readonly property bool showLeftForYou: RavelConfig.automationEnabled && !tabRow.isStack && tabRow.leftForUser
+    readonly property bool showLeftForYou: sharing !== null && !tabRow.isStack && tabRow.leftForUser
     readonly property string leftForYouLabel: !showLeftForYou ? "" : (tabRow.leftByAgent.length > 0
         ? qsTr("Left for you by %1").arg(tabRow.leftByAgent)
         : qsTr("Left for you by your agent")) + " · " + RavelConfig.displayHostForUrl(tabRow.url)
@@ -701,16 +708,24 @@ Item {
         Rectangle {
             id: agentActiveDot
             objectName: "tabAgentDot_" + tabRow.tabId
-            visible: RavelConfig.automationEnabled && tabRow.agentActive
-            width: 6
-            height: 6
-            radius: 3
+            visible: !!(tabRow.shareInfo && (tabRow.shareAlert || tabRow.shareInfo.shared
+                || (tabRow.agentActive && !tabRow.shareInfo.excluded && !tabRow.shareInfo.paused)))
+            width: Theme.sharingDot
+            height: width
+            radius: width / 2
             anchors.right: parent.right
             anchors.top: parent.top
-            anchors.rightMargin: -2
-            anchors.topMargin: -2
-            color: visible ? Theme.agentTint(Theme.workspaceAccent) : "transparent"
+            anchors.rightMargin: -Theme.glassPad / 2
+            anchors.topMargin: -Theme.glassPad / 2
+            color: tabRow.shareAlert ? Theme.agentAttention : Theme.sharingViolet
             opacity: tabRow.agentPaused ? 0.50 : 0.95
+            Rectangle {
+                visible: parent.visible && !!(tabRow.shareAlert || tabRow.shareInfo && tabRow.shareInfo.working)
+                anchors.fill: parent
+                anchors.margins: -Theme.glassPad / 2
+                radius: width / 2
+                color: Theme.withA(parent.color, 0.18)
+            }
         }
     }
 

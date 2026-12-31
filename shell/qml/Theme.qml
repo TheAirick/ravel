@@ -112,6 +112,8 @@ QtObject {
     readonly property color welcomeButtonText: dark ? "#16181D" : "#FFFFFF"
 
     // ---- RAV-42 background assistant activity tokens ----
+    readonly property color sharingViolet: dark ? "#ADA7FF" : "#6559D8"
+    readonly property int sharingDot: pick(5, 6, 7)
     readonly property color agentAttention: dark ? "#F5B342" : "#C98A12"
     function agentTint(accentColor: color): color {
         return withA(Qt.tint(accentColor, "#3838BDF8"), 0.90)

@@ -476,6 +476,26 @@ bool TabManager::moveTabIntoSharedFolder(int id, QString const& groupId, quint64
     return true;
 }
 
+QVariantList TabManager::sharingSelection(QString const& target, int dropTab) const
+{
+    QVariantList result;
+    auto const space = targetWorkspace(target);
+    if (space.isEmpty() || !effectiveConfig() || !effectiveConfig()->automationEnabled()
+        || jarFor(space, false) == SessionJar::PrivateSandbox || jarFor(m_currentWorkspaceId, false) == SessionJar::PrivateSandbox)
+        return result;
+    for (auto const& tab : m_tabs) {
+        if (tab.id != dropTab && automationTarget(tab) != target)
+            continue;
+        if (tab.isEssential && !tab.stackId.isEmpty()) {
+            if (auto const* stack = stackById(tab.stackId))
+                result.append(QVariant::fromValue(stack->memberTabIds));
+        }
+        result.append(QVariant(QVariantList { tab.id, tab.workspaceId, tab.groupId, tab.stackId, tab.splitGroupId,
+            tab.url, tab.automationGeneration, tab.inMiniRavel, tab.isEssential, !admittedOrigin(tab, space).isEmpty() }));
+    }
+    return result;
+}
+
 void TabManager::setCommentSummaryProvider(CommentSummary provider)
 {
     m_commentSummary = std::move(provider);

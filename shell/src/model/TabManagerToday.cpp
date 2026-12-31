@@ -323,6 +323,79 @@ int TabManager::undoLastArchive()
     return restored;
 }
 
+// Keep the original login boundary. Like Today, separate-login archives live only
+// in this session. Never unpin a folder to run the general auto-archive pass.
+bool TabManager::requestArchiveResearchFolder(QString const& groupId)
+{
+    QString const target = "folder:" + groupId;
+    if (!automationSummary(target).value("agentCreated").toBool() || groupWorkspaceId(groupId) != m_currentWorkspaceId)
+        return false;
+    QVector<int> ids;
+    for (auto const& tab : m_tabs) {
+        if (tab.groupId == groupId)
+            ids.append(tab.id);
+    }
+    if (ids.size() > kMaxArchivedTabs)
+        return false;
+    auto const ready = [this, groupId, ids, space = m_currentWorkspaceId, jar = sessionJarForWorkspace(m_currentWorkspaceId)] {
+        auto const* folder = groupById(groupId);
+        if (!folder || !folder->isPinned || folder->workspaceId != space || sessionJarForWorkspace(space) != jar
+            || m_grants.contains("folder:" + groupId) || !effectiveConfig() || !effectiveConfig()->automationEnabled())
+            return false;
+        for (auto const& group : m_groups) {
+            if (group.parentGroupId == groupId)
+                return false;
+        }
+        QVector<int> members;
+        for (auto const& tab : m_tabs) {
+            if (tab.groupId != groupId)
+                continue;
+            if (tab.workspaceId != space || tab.inMiniRavel || tab.isEssential || !tab.internalPage.isEmpty()
+                || SessionStore::sanitizeSessionUrl(tab.url).isEmpty())
+                return false;
+            members.append(tab.id);
+        }
+        return members == ids;
+    };
+    if (!ready())
+        return false;
+    revokeAutomationTarget(target);
+    if (!ready())
+        return false;
+    auto const selection = sharingSelection(target);
+    return requestBulkClose(ids, [this, target, groupId, ids, ready, selection] {
+        if (!ready() || selection != sharingSelection(target))
+            return;
+        QVector<ArchivedTabEntry> entries;
+        for (int id : ids) {
+            auto const& tab = *tabById(id);
+            ArchivedTabEntry entry;
+            entry.archiveId = QStringLiteral("archive-%1").arg(m_nextArchiveId++);
+            entry.url = SessionStore::sanitizeSessionUrl(tab.url);
+            entry.title = tab.title == tab.url ? entry.url : tab.title;
+            entry.faviconSource = tab.faviconSource;
+            entry.workspaceId = tab.workspaceId;
+            entry.sandboxed = isWorkspaceSandboxed(tab.workspaceId);
+            entry.sessionJar = sessionJarForWorkspace(tab.workspaceId);
+            entry.archivedAtMs = QDateTime::currentMSecsSinceEpoch();
+            entries.append(entry);
+        }
+        auto const previous = m_archivedTabs;
+        QStringList saved;
+        appendArchive(m_archivedTabs, saved, entries);
+        if (!saveSessionNow()) {
+            m_archivedTabs = previous;
+            emit internalPageErrorToast(tr("Couldn’t save the archive. Your tabs are still open and sharing is off."));
+            return;
+        }
+        emit archiveChanged();
+        if (ready() && selection == sharingSelection(target)) {
+            closeGroup(groupId);
+            emit internalPageErrorToast(tr("Saved in Archived Tabs"));
+        }
+    });
+}
+
 int TabManager::restoreArchivedTab(QString const& archiveId)
 {
     int foundIdx = -1;

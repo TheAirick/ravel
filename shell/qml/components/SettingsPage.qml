@@ -335,7 +335,9 @@ Rectangle {
         for (var i = 0; i < spaceList.count; ++i) {
             var o = spaceList.objectAt(i)
             if (o)
-                spaces.push({ id: o.workspaceId, name: o.name })
+                spaces.push({ id: o.workspaceId, name: o.name,
+                    canShare: RavelConfig.automationEnabled && o.workspaceId !== "automation"
+                        && RavelConfig.spaceLoginsMode(o.workspaceId) !== "sandboxed" })
         }
         return {
             boostDomains: BoostsManager.discoveredDomains || [],

@@ -10,6 +10,36 @@ GlassPopup {
     id: confirmCard
 
     property var tabManager: null
+    signal feedback(string message, bool ok)
+    readonly property bool automationMove: isFolder && pendingWorkspaceId === "automation"
+    property Item ownerSidebar: null
+    readonly property bool exposed: automationMove && opened && activeFocus && ownerSidebar !== null
+        && ownerSidebar.windowActive && !ownerSidebar.externalOverlayOpen && !ownerSidebar.canvasMenuOpen
+    property bool settled: false
+    function restartDwell() {
+        settled = false
+        if (exposed)
+            delay.restart()
+    }
+    Timer {
+        id: delay
+        interval: Motion.consentDwell
+        onTriggered: confirmCard.settled = confirmCard.exposed && confirmCard.ownerSidebar.uncovered(confirmCard)
+    }
+    FrameAnimation {
+        running: confirmCard.exposed
+        onTriggered: if (!confirmCard.ownerSidebar.uncovered(confirmCard)) confirmCard.restartDwell()
+    }
+    onExposedChanged: restartDwell()
+    onXChanged: if (automationMove) restartDwell()
+    onYChanged: if (automationMove) restartDwell()
+    onHeightChanged: if (automationMove) restartDwell()
+    Connections {
+        target: confirmCard.exposed ? confirmCard._hostWindow : null
+        function onXChanged() { confirmCard.restartDwell() }
+        function onYChanged() { confirmCard.restartDwell() }
+    }
+
     property string pendingKind: ""
     property string sourceJar: ""
     property string targetJar: ""
@@ -159,6 +189,10 @@ GlassPopup {
             res = tabManager.moveSplitGroupToWorkspace(String(id), wsId, opts)
         else
             res = tabManager.moveTabToWorkspace(Number(id), wsId, opts)
+        if (kind === "group" && res && res.code === "assistant-active")
+            feedback(qsTr("Pause agents before moving this folder."), false)
+        if (kind === "group" && wsId === "automation" && res && res.ok)
+            feedback(qsTr("Moved to Automation · Sharing is off"), true)
         return Boolean(res && res.ok)
     }
 
@@ -189,6 +223,13 @@ GlassPopup {
         }
         delete opts.confirmBoundary
         var pre = tabManager.checkMoveToWorkspace(kind, id, wsId, opts)
+        if (!pre.ok && kind === "group" && pre.code === "assistant-active")
+            feedback(qsTr("Pause agents before moving this folder."), false)
+        if (automationMove && (!RavelConfig.automationSpaceEffectiveEnabled || !exposed || !settled
+                || !ownerSidebar.uncovered(confirmCard))) {
+            cancelMove()
+            return
+        }
         if (!pre.ok || pre.sourceWorkspaceId !== sourceSpace || pre.memberIds.join(",") !== sourceMembers
                 || pre.destName !== destName || Boolean(pre.destOwnLogins) !== destOwnLogins
                 || pre.fromJar !== sourceJar || pre.toJar !== targetJar
@@ -218,6 +259,8 @@ GlassPopup {
             return qsTr("This tab will use your normal logins and appear in Essentials in all shared Spaces.")
         if (pendingKind === "undo")
             return qsTr("Move these tabs back and put their pages away? They will use the logins of their original Space.")
+        if (automationMove && targetJar !== "shared")
+            return qsTr("These tabs will reopen with separate logins. You may need to sign in again. Sharing will stop. Unsaved changes may be lost.")
         if (destOwnLogins)
             return qsTr("%1 has its own logins for assistants. Your personal logins stay behind.").arg(destName)
         if (destSandboxed) {
@@ -252,7 +295,8 @@ GlassPopup {
 
                 Text {
                     Layout.fillWidth: true
-                    text: qsTr("Move to \u201C%1\u201D?").arg(confirmCard.destName)
+                    text: confirmCard.automationMove ? qsTr("Move %1 to Automation?").arg(confirmCard.folderTitle)
+                        : qsTr("Move to \u201C%1\u201D?").arg(confirmCard.destName)
                     textFormat: Text.PlainText
                     color: Theme.textPrimary
                     font.family: Theme.fontFamily
@@ -356,6 +400,11 @@ GlassPopup {
 
                 Rectangle {
                     id: moveBtn
+                    enabled: !confirmCard.automationMove || confirmCard.settled
+                    property int pressedKey: 0
+                    onActiveFocusChanged: pressedKey = 0
+                    onEnabledChanged: pressedKey = 0
+                    opacity: enabled ? 1 : 0.55
                     objectName: "spaceMoveConfirmButton"
                     activeFocusOnTab: true
                     Layout.preferredWidth: moveLabel.implicitWidth + 18
@@ -367,8 +416,20 @@ GlassPopup {
                     border.width: activeFocus ? 1.5 : 1
                     border.color: activeFocus ? Theme.focusRing : Theme.settingsWarningStroke
 
-                    Keys.onReturnPressed: function(event) { if (!event.isAutoRepeat) confirmCard.confirmMove() }
-                    Keys.onEnterPressed: function(event) { if (!event.isAutoRepeat) confirmCard.confirmMove() }
+                    Keys.onPressed: event => {
+                        if ([Qt.Key_Return, Qt.Key_Enter].includes(event.key)) {
+                            event.accepted = true
+                            if (!event.isAutoRepeat)
+                                pressedKey = event.key
+                        }
+                    }
+                    Keys.onReleased: event => {
+                        if (event.key === pressedKey && !event.isAutoRepeat) {
+                            pressedKey = 0
+                            event.accepted = true
+                            confirmCard.confirmMove()
+                        }
+                    }
                     Keys.onEscapePressed: function(event) { if (!event.isAutoRepeat) confirmCard.cancelMove() }
 
                     Text {
