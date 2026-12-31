@@ -1877,7 +1877,7 @@ Item {
             return parts.join(" · ")
         }
         function access(value) {
-            return value === "full-control" ? qsTr("Full control")
+            return value === "full-control" ? qsTr("Control site")
                 : value === "browse_site" ? qsTr("Browse site") : qsTr("Read page")
         }
         function status(info) {
@@ -1943,8 +1943,9 @@ Item {
             }
             sidebar.toastRequested(action === "stop" ? qsTr("Sharing stopped. Pending actions canceled.")
                 : action === "extend" ? qsTr("Added 15 minutes")
+                : action === "resume" ? qsTr("Sharing resumed.")
                 : action === "pause" ? (info.remainingMs < 0 ? qsTr("Access paused.")
-                    : qsTr("Access paused. The timer keeps running.")) : qsTr("Sharing resumed."), true)
+                    : qsTr("Access paused. The timer keeps running.")) : qsTr("Access changed to %1").arg(access(action)), true)
         }
         function addRows(items, host, target, stackId) {
             if (!sidebar.sharingUi)
@@ -1974,25 +1975,30 @@ Item {
             }
             const info = current
             const result = [{header: info.name || qsTr("Untitled tab")}]
+            if (info.shared)
+                result.push({caption: menuTime, liveTime: shareUi})
+            result.push({caption: count(info), wrap: true}, {header: qsTr("Access")})
+            const active = info.shared ? info.level : level
+            const hints = {
+                "read-only": qsTr("Scroll and read open pages — never leaves"),
+                "browse_site": qsTr("Follow links on the same site — no typing or forms"),
+                "full-control": qsTr("Click, type, and fill forms — stays on this site")
+            }
+            for (const value of ["read-only", "browse_site", "full-control"]) {
+                result.push({id: "share-" + value, label: access(value), checked: active === value,
+                    enabled: value !== "full-control" || !info.fullControlBlocked,
+                    keepOpen: !info.shared, checkGroup: "access", subtitle: hints[value]})
+            }
+            if (info.fullControlBlocked && !info.blocked)
+                result.push({caption: info.fullControlBlocked, wrap: true})
             if (info.shared) {
-                result.push({caption: menuTime, liveTime: shareUi}, {caption: count(info)})
+                result.push({separator: true})
                 if (info.remainingMs > 0)
                     result.push({id: "share-extend", label: qsTr("+15m")})
                 result.push({id: info.paused ? "share-resume" : "share-pause",
                     label: info.paused ? qsTr("Resume") : qsTr("Pause")},
                     {id: "share-stop", label: qsTr("Stop sharing"), destructive: true})
             } else {
-                result.push({caption: count(info), wrap: true},
-                    {header: qsTr("Access")},
-                    {id: "share-read-only", label: access("read-only"), checked: level === "read-only",
-                        keepOpen: true, checkGroup: "access", subtitle: qsTr("Scroll and read open pages — never leaves")},
-                    {id: "share-browse_site", label: access("browse_site"), checked: level === "browse_site",
-                        keepOpen: true, checkGroup: "access", subtitle: qsTr("Follow links on the same site — no typing or forms")},
-                    {id: "share-full-control", label: access("full-control"), checked: level === "full-control",
-                        enabled: !info.fullControlBlocked, keepOpen: true, checkGroup: "access",
-                        subtitle: qsTr("Click, type, fill forms, and navigate")})
-                if (info.fullControlBlocked && !info.blocked)
-                    result.push({caption: info.fullControlBlocked, wrap: true})
                 result.push({header: qsTr("How long")},
                     {id: "share-duration", keepOpen: true, chips: durations.map(value => ({
                         id: "share-" + value, label: value === "indefinite" ? qsTr("Forever") : value,
@@ -2020,7 +2026,7 @@ Item {
             if (key === "confirm") {
                 if (!current.shared && !current.blocked)
                     consent.review(choice, "share")
-            } else if (["stop", "pause", "resume", "extend"].includes(key)) {
+            } else if (current.shared && ["stop", "pause", "resume", "extend", "read-only", "browse_site", "full-control"].includes(key)) {
                 manage(current, key)
             } else {
                 if (key.startsWith("member:")) {

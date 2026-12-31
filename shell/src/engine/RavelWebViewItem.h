@@ -617,6 +617,10 @@ public:
         std::function<void(QString const&)> callback = {},
         int timeoutMs = kDefaultJsEvalTimeoutMs);
     void cancelPendingJsEvaluations();
+    // Only the bridge's navigation guard uses this provenance. Discard,
+    // Close and the page's own beforeunload protection stay independent.
+    void noteAgentEditOnCleanPage() { m_agentOnlyEdits = !m_userInteractedSinceLoadStart; }
+    bool hasOnlyAgentEdits() const { return m_agentOnlyEdits && !m_userInteractedSinceLoadStart; }
     quint64 navigationGeneration() const { return m_navigationGeneration; }
     enum class AgentRequest { Network, NetworkRetry, Popup, Upload, Screenshot };
     using AgentNetworkPolicy = std::function<bool(QString const&, AgentRequest, QString& pendingHost)>;
@@ -984,6 +988,7 @@ private:
     bool m_pendingUrlFromAgent { false };
     bool m_pendingStartupReload { false };
     bool m_hasDispatchedInitialNavigation { false };
+    bool m_agentOnlyEdits { false };
     bool m_userInteractedSinceLoadStart { false };
     bool m_startupNavigationHeld { false };
     bool m_loadStartFollowsPersonInput { false };

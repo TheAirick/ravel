@@ -761,6 +761,7 @@ Rectangle {
 
     PopoverCard {
         id: urlContextMenu
+        sidebarMenu: true
         objectName: "urlPillContextMenu"
         onMenuItemTriggered: function(actionId) {
             if (actionId === "open-fallback") {

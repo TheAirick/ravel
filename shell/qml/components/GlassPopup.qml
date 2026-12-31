@@ -48,6 +48,7 @@ Popup {
     property real backdropOffsetY: 0
     property bool _useExplicitBackdropOffset: false
 
+    property bool sidebarMenu: false
     property bool _openIntent: false
     property bool _cancellingExit: false
     property bool wantsFocus: false
@@ -386,6 +387,16 @@ Popup {
     onAboutToShow: {
         if (_cancellingExit)
             return
+        if (sidebarMenu && _hostWindow && _hostWindow.activeSidebarMenu !== undefined) {
+            const previous = _hostWindow.activeSidebarMenu
+            if (previous && previous !== glassPopup && previous.visible) {
+                if (previous.closeFromHost)
+                    previous.closeFromHost(true)
+                else
+                    previous.closeImmediately()
+            }
+            _hostWindow.activeSidebarMenu = glassPopup
+        }
         _openIntent = true
         if (hostPopup && hostPopup._hostedFlyoutStateChanged)
             hostPopup._hostedFlyoutStateChanged(glassPopup)

@@ -792,6 +792,7 @@ void RavelWebViewItem::ensurePageView()
         if (VimHintController::instance()->isActiveForView(this))
             VimHintController::instance()->dismiss();
         ++m_navigationGeneration;
+        m_agentOnlyEdits = false;
         m_userInteractedSinceLoadStart = false;
         m_lastLinkGestureTimer.invalidate();
         clearPopupGestures();

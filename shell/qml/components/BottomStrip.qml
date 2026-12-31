@@ -594,6 +594,7 @@ Item {
     // Upward-opening Downloads GlassPopup backed by real DownloadsManager (RAV-35)
     GlassPopup {
         id: downloadsPopup
+        sidebarMenu: true
         objectName: "downloadsPopover"
         glassSize: "card"
         backdropSourceItem: bottomStrip.effectiveBackdropSource
@@ -943,6 +944,7 @@ Item {
     // Upward-opening Create / Edit Workspace GlassPopup (§2.10 & §4.3)
     GlassPopup {
         id: workspaceEditorPopup
+        sidebarMenu: true
         objectName: "workspaceEditorPopover"
         property string editingWorkspaceId: ""
         property string pendingDeleteId: ""

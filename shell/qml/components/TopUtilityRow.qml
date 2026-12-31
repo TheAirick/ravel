@@ -284,6 +284,7 @@ Item {
 
     PopoverCard {
         id: appMenuPopover
+        sidebarMenu: true
         objectName: "appMenuPopover"
         cardMinWidth: 214
         onMenuItemTriggered: function(actionId) {

@@ -1253,9 +1253,18 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                     reportStep("sharing.submenu-gap", sleepGap > 0 && sleepGap == shareGap && shareGap == moveGap
                             && !visual("menuRow_share-move"),
                         QString("sleep=%1 share=%2 move=%3").arg(sleepGap).arg(shareGap).arg(moveGap));
+                    QMetaObject::invokeMethod(sidebarList, "openTabContextMenu",
+                        Q_ARG(QVariant, other), Q_ARG(QVariant, false), Q_ARG(QVariant, QString()),
+                        Q_ARG(QVariant, 10.0), Q_ARG(QVariant, 10.0), Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(sidebarList))));
+                    bool const onlyTab = tabContextMenu->property("visible").toBool() && groupMenu && !groupMenu->property("visible").toBool()
+                        && flyout && !flyout->property("visible").toBool();
+                    QMetaObject::invokeMethod(sidebarList, "openGroupContextMenu", Q_ARG(QVariant, folder),
+                        Q_ARG(QVariant, 10.0), Q_ARG(QVariant, 10.0), Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(sidebarList))));
+                    bool const onlyFolder = groupMenu && groupMenu->property("visible").toBool() && !tabContextMenu->property("visible").toBool();
+                    reportStep("sharing.exclusive-menus", onlyTab && onlyFolder, QString("tab=%1 folder=%2").arg(onlyTab).arg(onlyFolder));
                     config->setMotionMode("off");
                     if (groupMenu)
-                        QMetaObject::invokeMethod(groupMenu, "close");
+                        QMetaObject::invokeMethod(groupMenu, "closeImmediately");
                     waitMs(120);
                     rightClick(header());
                     bool const openedMenu = pressed("menuRow_sharing");
@@ -1414,10 +1423,23 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                     bool const singleShared = individualInfo.value("shared").toBool()
                         && individualInfo.value("level") == "full-control" && individualInfo.value("remainingMs").toLongLong() > 3500000
                         && config->spaceAutomationMatchingDomain(space, "https://example.com/guide").isEmpty();
-                    bool const cardShown = show(singleRow()) && label("sharingTime").contains("Full control");
+                    bool const cardShown = show(singleRow()) && label("sharingTime").contains("Control site");
                     capture("tab-card");
                     dismiss();
-                    bool const ended = tabMgr->manageAutomation(singleKey, "stop", individualInfo.value("generation").toULongLong());
+                    rightClick(singleRow());
+                    bool const managing = pressed("menuRow_sharing");
+                    waitMs(120);
+                    capture("manage");
+                    auto* controlRow = visual("submenuRow_share-full-control");
+                    auto* checkMark = controlRow ? findVisualItem(controlRow, "submenuCheckMark") : nullptr;
+                    bool const checkedControl = checkMark && checkMark->isVisible();
+                    bool const changed = pressed("submenuRow_share-browse_site");
+                    auto const adjusted = tabMgr->automationSummary(singleKey);
+                    reportStep("sharing.live-level", managing && checkedControl && changed && adjusted.value("shared").toBool()
+                        && adjusted.value("level") == "browse_site" && adjusted.value("remainingMs").toLongLong() > 3500000
+                        && adjusted.value("remainingMs").toLongLong() <= individualInfo.value("remainingMs").toLongLong(),
+                        QString("menu=%1 checked=%2 changed=%3 level=%4").arg(managing).arg(checkedControl).arg(changed).arg(adjusted.value("level").toString()));
+                    bool const ended = tabMgr->manageAutomation(singleKey, "stop", adjusted.value("generation").toULongLong());
                     reportStep("sharing.single-tab", options && chose && singleShared && cardShown && ended,
                         QString("options=%1 chose=%2 shared=%3 card=%4 ended=%5").arg(options).arg(chose).arg(singleShared).arg(cardShown).arg(ended));
                     auto const empty = tabMgr->createGroup("Travel plans", true);

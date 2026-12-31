@@ -34,6 +34,7 @@ Window {
     property bool welcomeWaits: false // a first run: the welcome comes with the main window
 
     readonly property bool isZeroChrome: RavelConfig.chromeMode === "none"
+    property QtObject activeSidebarMenu: null
     readonly property Item popoverBackdropSource: windowContentLayer
     readonly property Item canvasBackdropSource: pageBackdropLayer
     readonly property var chromeHost: chromeHostLoader.item

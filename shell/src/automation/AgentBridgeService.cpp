@@ -210,6 +210,11 @@ bool wouldLoseUnsentWork(RavelWebViewItem const& view)
         || (view.discardBlockers(DiscardReason::Inactivity) & DiscardBlocker::UserEdits) != 0;
 }
 
+bool wouldLoseOwnerInput(RavelWebViewItem const& view)
+{
+    return view.hasOnlyAgentEdits() ? view.needsBeforeUnloadCheck() : wouldLoseUnsentWork(view);
+}
+
 // Why a page is refused as a whole: `result` is what the page script answered.
 QString const& captchaPageMessage(QJsonObject const& result)
 {
@@ -438,6 +443,18 @@ QString sharedCaptchaAndHostCheckJs()
             ? __S.get(target,'formAction') : __S.get(form,'action'));
         return !form || /^https?:/i.test(url);
     }
+    function ravelObstruction(R, hit, href, title) {
+        const result = {ok:false, error:'element_obscured', href, title,
+            message:hit ? 'Another element covers the target. Dismiss it or take a new snapshot.'
+                        : 'The target is outside the visible page. Scroll to it and try again.'};
+        if (hit && !isSensitiveInput(hit) && !ravelIsEmbeddedFrameEl(R,hit) && ravelTextVisibility(hit) === 'visible') {
+            result.obscured_by = {tag:R.lower(R.tag(hit)),
+                role:ravelCleanText(__S.call(hit,'getAttribute','role'),40),
+                id:ravelCleanText(__S.call(hit,'getAttribute','id'),80),
+                text:ravelExtractVisibleText(hit,80)};
+        }
+        return R.jsonStringify(result);
+    }
     function deepElementFromPoint(x,y) {
         let hit = __S.call(document,'elementFromPoint',x,y);
         for (let i = 0; hit && i < 16; ++i) {
@@ -647,7 +664,13 @@ QString elementActionPreamble(bool upload = false)
                    : QStringLiteral("REF_ID && !SELECTOR ? 'There is no ' + REF_ID + ' on the page now. Take a new snapshot and use a ref from it.' : 'Nothing on the page matches that selector. Take a snapshot to see what is there.'"));
 }
 
-QString buildClickScript(QString const& refId, QString const& selector, QString const& expectedHost)
+QJsonObject browseLinkDenied()
+{
+    return AuthReadPolicy::buildDeniedOrErrorJson("denied", "read_only_violation",
+        "Browse site only follows same-site links. Buttons and forms need Control site.");
+}
+
+QString buildClickScript(QString const& refId, QString const& selector, QString const& expectedHost, bool linkOnly)
 {
     return QStringLiteral(R"RAVEL_JS(
 (() => {
@@ -657,6 +680,14 @@ QString buildClickScript(QString const& refId, QString const& selector, QString 
     %4
 
     %5
+    const linkOnly = %6;
+    const destination = linkOnly ? __S.get(el,'href') : '';
+    if (linkOnly && (R.tag(el) !== 'A' || !__S.call(el,'hasAttribute','href')
+        || __S.call(el,'hasAttribute','download') || typeof destination !== 'string'
+        || !/^https?:/i.test(destination) || !/^(link)?$/i.test((__S.call(el,'getAttribute','role') || '').trim())
+        || __S.call(el,'closest','button,input,select,textarea,[role="button"],[contenteditable]'))) {
+        return R.jsonStringify({ok:false,blocked:'link_only'});
+    }
     if (ravelIsBlockedSubmitClick(R, el, captcha)) {
         return R.jsonStringify({ ok: false, blocked: 'captcha_submit', captcha_state: captcha.state, href, title });
     }
@@ -688,7 +719,7 @@ QString buildClickScript(QString const& refId, QString const& selector, QString 
     {
         const topHit = deepElementFromPoint(cx, cy);
         if (!topHit || !__S.call(el,'contains',topHit))
-            return R.jsonStringify({ok:false,error:'element_obscured',href,title});
+            return ravelObstruction(R, topHit, href, title);
         if (topHit) {
             if (ravelIsCaptchaTarget(R, topHit, captcha.widgets)) {
                 return R.jsonStringify({ ok: false, blocked: 'captcha_target', captcha_state: captcha.state, href, title });
@@ -701,6 +732,10 @@ QString buildClickScript(QString const& refId, QString const& selector, QString 
             }
         }
     }
+
+    // Browse site never dispatches events or runs the link's handler.
+    if (linkOnly)
+        return R.jsonStringify({ok:true, destination, captcha_state:captcha.state});
 
     let clickErr = null;
     const submitBlocked = ravelWithSubmitGuard(R, captcha, () => {
@@ -740,7 +775,8 @@ QString buildClickScript(QString const& refId, QString const& selector, QString 
     });
 })()
 )RAVEL_JS")
-        .arg(jsQuote(refId), jsQuote(selector), jsQuote(expectedHost), sharedCaptchaAndHostCheckJs(), elementActionPreamble());
+        .arg(jsQuote(refId), jsQuote(selector), jsQuote(expectedHost), sharedCaptchaAndHostCheckJs(), elementActionPreamble(),
+            linkOnly ? QStringLiteral("true") : QStringLiteral("false"));
 }
 
 QString buildUploadPrepareScript(QString const& refId, QString const& selector, QString const& expectedHost, bool recheck = false)
@@ -814,7 +850,7 @@ QString buildUploadPrepareScript(QString const& refId, QString const& selector, 
     }
     const topHit = deepElementFromPoint(cx, cy);
     if (!topHit || !__S.call(clickTarget,'contains',topHit))
-        return R.jsonStringify({ok:false,error:'element_obscured',href,title});
+        return ravelObstruction(R, topHit, href, title);
     const previous = __S.state.upload;
     if (RECHECK) {
         delete __S.state.upload;
@@ -1326,6 +1362,10 @@ struct AgentBridgeService::PendingOp {
     bool pollInFlight { false };
     bool restoreAgentLiveOnFinish { false };
     bool isWakeOp { false };
+    bool sharedClick { false };
+    bool routedToMiniRavel { false };
+    bool followsNavigation { false };
+    quint64 document { 0 };
     bool committed { false };
     bool redirectDenied { false };
     bool startedPrivate { false };
@@ -1973,6 +2013,7 @@ void AgentBridgeService::registerPendingOp(std::unique_ptr<PendingOp> op)
         auto const* tab = m_tabManager->tabById(tabId);
         auto* view = m_tabManager->webViewForTab(tabId);
         op->admission = tab ? tab->automationGeneration : 0;
+        op->document = tab ? tab->automationDocument : 0;
         op->startedPrivate = (view && view->hasLivePageView())
             ? view->isPageViewPrivate()
             : (tab && m_tabManager->isTabSandboxedSession(*tab));
@@ -2067,8 +2108,16 @@ void AgentBridgeService::finishOpById(quint64 opId, QJsonObject const& result)
         }
     }
     CompletionCallback cb = std::move(owned->callback);
-    if (cb)
-        cb(result);
+    if (!cb)
+        return;
+    if (owned->admission && !owned->isWakeOp && !owned->followsNavigation && m_tabManager) {
+        auto const* tab = m_tabManager->tabById(tabId);
+        if (!tab || tab->automationDocument != owned->document) {
+            cb(unavailableTab());
+            return;
+        }
+    }
+    cb(result);
 }
 
 void AgentBridgeService::cancelOpsForTab(int tabId, QString const& reason, QString const& message, bool takenOver)
@@ -3301,16 +3350,17 @@ void AgentBridgeService::handleCommand(QString const& cmdType, QJsonObject const
                 callback(unavailableTab());
                 return;
             }
-            budget.needsControl = verb == "click" || verb == "fill" || verb == "type" || verb == "key";
             bool const human = !m_tabManager->sharedAutomationOrigin(tab->id, tab->automationGeneration).isEmpty();
-            if (human && (access == Access::Read || access == Access::Browse)
+            bool const linkOnly = human && access == Access::Browse && verb == "click"
+                && (cmdObj.contains("ref") || cmdObj.contains("selector"));
+            budget.needsControl = (verb == "click" && !linkOnly) || verb == "fill" || verb == "type" || verb == "key";
+            if ((access == Access::Read || access == Access::Browse)
                 && (budget.needsControl || verb == "upload" || verb == "screenshot" || (verb == "navigate" && access == Access::Read))) {
-                callback(AuthReadPolicy::buildDeniedOrErrorJson("denied", "read_only_violation", access == Access::Read
-                    ? "Read page only allows scrolling and reading this page."
-                    : "Browse site lets you follow links on this site with navigate. Clicking and typing require Full control."));
+                callback(access == Access::Read ? AuthReadPolicy::buildDeniedOrErrorJson("denied", "read_only_violation",
+                    "Read page only allows scrolling and reading this page.") : browseLinkDenied());
                 return;
             }
-            if ((!budget.needsControl && verb != "read" && verb != "snapshot" && verb != "wait" && verb != "scroll"
+            if ((!budget.needsControl && !linkOnly && verb != "read" && verb != "snapshot" && verb != "wait" && verb != "scroll"
                     && !(verb == "sleep_tab" && human)
                     && !(verb == "navigate" && (tab->researchJob || human)))
                 || !currentAdmission(m_tabManager, tab->id, tab->automationGeneration, budget.needsControl)) {
@@ -4051,7 +4101,7 @@ void AgentBridgeService::handleNavigate(QJsonObject const& cmdObj, CompletionCal
         callback(buildEssentialTabDeniedJson());
         return;
     }
-    if (!tab->agentOpened && tab->webView && wouldLoseUnsentWork(*tab->webView)) {
+    if (!tab->agentOpened && tab->webView && wouldLoseOwnerInput(*tab->webView)) {
         callback(buildUnsavedChangesJson(target.spaceName));
         return;
     }
@@ -4101,7 +4151,7 @@ void AgentBridgeService::handleNavigate(QJsonObject const& cmdObj, CompletionCal
             wrappedCb(buildPersonsTabJson(target.spaceName, normUrl));
             return;
         }
-        if (!liveAgentOpened && wouldLoseUnsentWork(*view)) {
+        if (!liveAgentOpened && wouldLoseOwnerInput(*view)) {
             wrappedCb(buildUnsavedChangesJson(target.spaceName));
             return;
         }
@@ -5235,6 +5285,10 @@ std::optional<QJsonObject> AgentBridgeService::validateActionReply(
         verb = QStringLiteral("key press");
         break;
     }
+    if (blocked == "link_only") {
+        finishOpById(opId, browseLinkDenied());
+        return {};
+    }
     if (blocked == QStringLiteral("domain_mismatch")) {
         finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("denied"), QStringLiteral("domain_not_allowed"),
@@ -5255,7 +5309,15 @@ std::optional<QJsonObject> AgentBridgeService::validateActionReply(
             QStringLiteral("error"), obj.value(QStringLiteral("error")).toString(verb + QStringLiteral("_failed")),
             obj.value(QStringLiteral("message")).toString(), target.spaceName);
         res.insert(QStringLiteral("untrusted"), AuthReadPolicy::buildUntrustedMeta(target.tabUrl,
-            { QStringLiteral("message"), QStringLiteral("choices") }));
+            { QStringLiteral("message"), QStringLiteral("choices"), QStringLiteral("obscured_by") }));
+        if (obj.value("error") == "element_obscured" && obj.value("obscured_by").isObject()) {
+            auto const hit = obj.value("obscured_by").toObject();
+            QJsonObject details;
+            for (auto field : { "tag", "role", "id", "text" })
+                details.insert(field, AuthReadPolicy::stripControlChars(hit.value(field).toString(), false).simplified().left(80));
+            res.insert("obscured_by", details);
+            res.insert("tab_id", target.tabId);
+        }
         if (action == Action::Fill) {
             QJsonArray choices;
             for (QJsonValue const& choice : obj.value(QStringLiteral("choices")).toArray())
@@ -5270,6 +5332,46 @@ std::optional<QJsonObject> AgentBridgeService::validateActionReply(
     if (!isValidNonBlockingCaptchaState(obj.value(QStringLiteral("captcha_state")).toString()))
         return blockCaptcha(captchaPageMessage(obj));
     return obj;
+}
+
+void AgentBridgeService::finishClickOrAction(quint64 opId, ResolvedTarget const& target, QJsonObject const& result)
+{
+    auto* pending = findOpById(opId);
+    if (!pending || !pending->sharedClick) {
+        finishOpById(opId, result);
+        return;
+    }
+    // The renderer can reply before the link's navigation reaches the UI
+    // process. Give it a turn, then wait for any observed load to finish.
+    constexpr int linkDispatchMs = 120;
+    QTimer::singleShot(linkDispatchMs, this, [this, opId, target, result] {
+        auto owned = takePendingOp(opId);
+        if (!owned)
+            return;
+        if (owned->deadline.hasExpired() || !currentAdmission(m_tabManager, target.tabId, target.admission, true)) {
+            owned->callback(unavailableTab());
+            return;
+        }
+        withCommandDeadline(owned->deadline, [&] {
+            ensureTabReadyForOp(target, std::move(owned->callback),
+                [result, routed = owned->routedToMiniRavel, target](RavelWebViewItem* page, CompletionCallback done) {
+                    auto reply = result;
+                    auto const url = AuthReadPolicy::sanitizePublicUrl(page->url());
+                    reply.insert("url", url);
+                    if (url != AuthReadPolicy::sanitizePublicUrl(target.tabUrl)) {
+                        reply.remove("name");
+                        reply.remove("title");
+                        reply.insert("untrusted", AuthReadPolicy::buildUntrustedMeta(url, { QStringLiteral("url"), QStringLiteral("tag") }));
+                    }
+                    if (routed) {
+                        reply.insert("opened_in_mini_ravel", true);
+                        reply.insert("outside_shared_scope", true);
+                        reply.insert("note", "Opened in Mini Ravel outside your shared scope.");
+                    }
+                    done(reply);
+                });
+        });
+    });
 }
 
 void AgentBridgeService::finishActionSuccess(quint64 opId, ResolvedTarget const& target, Action action,
@@ -5306,7 +5408,7 @@ void AgentBridgeService::finishActionSuccess(quint64 opId, ResolvedTarget const&
         bool const attn = requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
         AuthReadPolicy::attachVisibleCaptchaNotice(res, attn);
     }
-    finishOpById(opId, res);
+    finishClickOrAction(opId, target, res);
 }
 
 void AgentBridgeService::evaluateAction(RavelWebViewItem* view, QString const& script, quint64 opId,
@@ -5323,6 +5425,8 @@ void AgentBridgeService::evaluateAction(RavelWebViewItem* view, QString const& s
         finishOpById(opId, unavailableTab());
         return;
     }
+    if ((action == Action::Fill || action == Action::Type || action == Action::Key) && !wouldLoseUnsentWork(*view))
+        view->noteAgentEditOnCleanPage();
     QPointer<RavelWebViewItem> safeView(view);
     view->evaluateJavaScriptIsolated(script, [safeThis, safeView, opId, target, navGenBefore, action, keyName, typedLength](QString const& rawJson) {
         if (!safeThis || !safeThis->findOpById(opId))
@@ -5370,7 +5474,7 @@ void AgentBridgeService::evaluateAction(RavelWebViewItem* view, QString const& s
                         ? postCheck.normalizedUrl
                         : (curViewNow && !curViewNow->url().isEmpty() ? curViewNow->url() : target.tabUrl);
                     QString const titleNow = curViewNow ? curViewNow->title() : QString();
-                    safeThis->finishOpById(opId, buildNavigatedSuccessJson(target.tabId, target.spaceName,
+                    safeThis->finishClickOrAction(opId, target, buildNavigatedSuccessJson(target.tabId, target.spaceName,
                         urlNow, titleNow, keyName, action == Action::Fill, typedLength));
                     return;
                 }
@@ -5384,7 +5488,12 @@ void AgentBridgeService::evaluateAction(RavelWebViewItem* view, QString const& s
 
 void AgentBridgeService::handleClick(QJsonObject const& cmdObj, CompletionCallback callback)
 {
-    ResolvedTarget const target = resolveTargetTab(cmdObj, /*requireFullControl=*/true, /*requireWebUrl=*/true);
+    bool supplied = false;
+    int id = -1;
+    auto const* member = parseOptionalTabId(cmdObj, supplied, id) && supplied && m_tabManager ? m_tabManager->tabById(id) : nullptr;
+    bool const linkOnly = member && liveAccess(m_tabManager, *member) == TabManager::AutomationAccess::Browse
+        && !m_tabManager->sharedAutomationOrigin(id, member->automationGeneration).isEmpty();
+    ResolvedTarget const target = resolveTargetTab(cmdObj, !linkOnly, /*requireWebUrl=*/true);
     if (!target.ok) {
         callback(target.errorJson);
         return;
@@ -5425,7 +5534,8 @@ void AgentBridgeService::handleClick(QJsonObject const& cmdObj, CompletionCallba
             return;
         }
         quint64 const navGenBefore = view->navigationGeneration();
-        safeThis->markTabAgentDriven(target.tabId);
+        if (target.needsControl)
+            safeThis->markTabAgentDriven(target.tabId);
 
         auto op = std::make_unique<PendingOp>();
         quint64 const opId = safeThis->m_nextOpId++;
@@ -5434,10 +5544,66 @@ void AgentBridgeService::handleClick(QJsonObject const& cmdObj, CompletionCallba
         op->spaceId = target.spaceId;
         op->spaceName = target.spaceName;
         op->callback = std::move(wrappedCb);
+        if (target.admission && target.needsControl) {
+            op->sharedClick = true;
+            op->followsNavigation = true;
+            op->conns.append(connect(safeThis->m_tabManager, &TabManager::linkRoutedToMiniRavel, safeThis,
+                [safeThis, opId, id = target.tabId](int source) {
+                    if (source == id) {
+                        if (auto* pending = safeThis->findOpById(opId))
+                            pending->routedToMiniRavel = true;
+                    }
+                }));
+        }
         safeThis->registerPendingOp(std::move(op));
 
-        QString const script = buildClickScript(refId, selector, target.expectedHost);
-        safeThis->evaluateAction(view, script, opId, target, navGenBefore, Action::Click);
+        QString const script = buildClickScript(refId, selector, target.expectedHost, !target.needsControl);
+        if (target.needsControl) {
+            safeThis->evaluateAction(view, script, opId, target, navGenBefore, Action::Click);
+            return;
+        }
+        // Resolve in the isolated world, then use the normal navigate path
+        // for DNS, redirects, unsent owner input and the committed URL.
+        auto const* probe = safeThis->findOpById(opId);
+        if (!probe)
+            return;
+        auto stillBrowsing = [safeThis, target, bound = QPointer(view), navGenBefore, document = probe->document] {
+            auto* tabs = safeThis ? safeThis->m_tabManager.data() : nullptr;
+            return bound && currentAdmission(tabs, target.tabId, target.admission, false)
+                && tabs->webViewForTab(target.tabId) == bound && bound->navigationGeneration() == navGenBefore
+                && tabs->tabById(target.tabId)->automationDocument == document
+                && tabs->effectiveTabAutomationPolicy(target.tabId) == TabManager::AutomationAccess::Browse;
+        };
+        if (!stillBrowsing()) {
+            safeThis->finishOpById(opId, unavailableTab());
+            return;
+        }
+        view->evaluateJavaScriptIsolated(script, [safeThis, target, opId, stillBrowsing](QString const& raw) {
+            if (!safeThis || !safeThis->findOpById(opId))
+                return;
+            if (!stillBrowsing()) {
+                safeThis->finishOpById(opId, unavailableTab());
+                return;
+            }
+            auto const result = safeThis->validateActionReply(opId, target, Action::Click, raw);
+            if (!result)
+                return;
+            auto const url = result->value("destination").toString();
+            if (url.isEmpty() || AuthReadPolicy::originFromUrl(url) != target.expectedHost) {
+                safeThis->finishOpById(opId, browseLinkDenied());
+                return;
+            }
+            auto owned = safeThis->takePendingOp(opId);
+            if (!owned)
+                return;
+            if (!stillBrowsing() || owned->deadline.hasExpired()) {
+                owned->callback(unavailableTab());
+                return;
+            }
+            safeThis->withCommandDeadline(owned->deadline, [&] {
+                safeThis->handleNavigate({ { "tab_id", target.tabId }, { "url", url } }, std::move(owned->callback));
+            });
+        }, safeThis->effectiveJsEvalTimeoutMs());
     });
 }
 
@@ -6078,6 +6244,7 @@ void AgentBridgeService::handleKey(QJsonObject const& cmdObj, CompletionCallback
         op->spaceId = target.spaceId;
         op->spaceName = target.spaceName;
         op->callback = std::move(wrappedCb);
+        op->followsNavigation = true;
         safeThis->registerPendingOp(std::move(op));
 
         // Synthetic DOM keys never grant transient user activation.

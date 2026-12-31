@@ -532,7 +532,7 @@ public:
         std::shared_ptr<HeldLinkNavigation const> navigation,
         QString const& workspaceId,
         bool isPrivate,
-        bool fromEssential);
+        bool fromEssential, int sourceTabId);
     Q_INVOKABLE bool takePendingPeekFromEssential();
     Q_INVOKABLE void openInPeekFromSource(
         QString const& url,
@@ -1162,6 +1162,7 @@ signals:
     void miniRavelNeedsWindow(int tabId);
     // A page in Mini Ravel opened this one, so it needs a window of its own.
     void miniRavelNewTabOpened(int tabId);
+    void linkRoutedToMiniRavel(int sourceTabId);
     // Just before and just after the page leaves Mini Ravel. `how`: "shown" (now in the main
     // window), "quiet" (back in its spot, not shown) or "closed" (its tab is closing).
     void miniRavelTabLeaving(int tabId, QString const& how);

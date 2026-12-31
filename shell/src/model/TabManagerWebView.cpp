@@ -912,7 +912,7 @@ void TabManager::bindToWebApplication()
                             selfForPeek->openUrlFromSource(targetUrl, true, sourceTabId, /*skipStartPage=*/false);
                             return;
                         }
-                        selfForPeek->openLinkInPeek(targetUrl, std::move(navigation), sourceSpaceId, isPrivate, sourceIsEssential);
+                        selfForPeek->openLinkInPeek(targetUrl, std::move(navigation), sourceSpaceId, isPrivate, sourceIsEssential, sourceTabId);
                     },
                     [selfForPeek, slot, sourceTabId, activate, linkWindow, sourceSpaceId, isPrivate, safeOpenerView, openerNavGen]() {
                         if (!selfForPeek || !PopupLimits::hasRoom(*selfForPeek, slot->budget->limit, slot->budget->staged - 1))
@@ -1076,7 +1076,7 @@ void TabManager::bindToWebApplication()
                                     selfForPeek->resolvePeekTargetForTab(sourceId, spaceId, isPrivate);
                                     if (!(isPrivate && !selfForPeek->m_peekSupportsPrivate)) {
                                         selfForPeek->openLinkInPeek(
-                                            effectiveUrl, linkNavigation, spaceId, isPrivate, srcTab->isEssential);
+                                            effectiveUrl, linkNavigation, spaceId, isPrivate, srcTab->isEssential, sourceId);
                                         return;
                                     }
                                 }

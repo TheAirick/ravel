@@ -461,6 +461,7 @@ Item {
 
     PopoverCard {
         id: tileContextMenu
+        sidebarMenu: true
         objectName: "essentialTileContextMenu"
         property int targetTabId: -1
         property string targetStackId: ""

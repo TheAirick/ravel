@@ -1135,11 +1135,12 @@ void TabManager::openLinkInPeek(
     RavelWebViewItem::LinkNavigation navigation,
     QString const& workspaceId,
     bool isPrivate,
-    bool fromEssential)
+    bool fromEssential, int sourceTabId)
 {
     RavelWebViewItem::setPendingPeekNavigation(url, std::move(navigation), isPrivate);
     m_pendingPeekFromEssential = fromEssential;
     emit openInPeekForSpaceRequested(url, false, workspaceId, isPrivate);
+    emit linkRoutedToMiniRavel(sourceTabId);
 }
 
 bool TabManager::takePendingPeekFromEssential()
@@ -1259,10 +1260,10 @@ bool TabManager::maybeRouteCrossSiteLinkToPeek(
     QPointer<TabManager> self(this);
     QMetaObject::invokeMethod(
         this,
-        [self, effectiveUrl, navigation = std::move(navigation), spaceId, isPrivate, fromEssential]() {
+        [self, effectiveUrl, navigation = std::move(navigation), spaceId, isPrivate, fromEssential, sourceTabId]() {
             if (!self)
                 return;
-            self->openLinkInPeek(effectiveUrl, navigation, spaceId, isPrivate, fromEssential);
+            self->openLinkInPeek(effectiveUrl, navigation, spaceId, isPrivate, fromEssential, sourceTabId);
         },
         Qt::QueuedConnection);
     return true;

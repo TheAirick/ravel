@@ -259,6 +259,7 @@ private:
 
     enum class Action { Click, Fill, Type, Upload, Key, KeyProbe };
     std::optional<QJsonObject> validateActionReply(quint64 opId, ResolvedTarget const& target, Action action, QString const& rawJson);
+    void finishClickOrAction(quint64 opId, ResolvedTarget const& target, QJsonObject const& result);
     void finishActionSuccess(quint64 opId, ResolvedTarget const& target, Action action, QJsonObject const& obj,
         QString const& href, QString const& title, QString const& keyName);
     void evaluateAction(RavelWebViewItem* view, QString const& script, quint64 opId, ResolvedTarget const& target,

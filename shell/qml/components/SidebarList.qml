@@ -3070,6 +3070,7 @@ Item {
     // Shared in-window PopoverCard for TabRow right-click context menus
     PopoverCard {
         id: tabContextMenu
+        sidebarMenu: true
         onClosed: Qt.callLater(function() { if (!tabContextMenu.visible) tabContextMenu.targetUrl = "" })
         objectName: "tabContextMenu"
         property int targetTabId: -1
@@ -3160,6 +3161,7 @@ Item {
     // Shared in-window PopoverCard for SplitTabRow right-click context menus (RAV-29)
     PopoverCard {
         id: splitContextMenu
+        sidebarMenu: true
         objectName: "splitContextMenu"
         property string targetSplitGroupId: ""
         property int targetPaneTabId: -1
@@ -3198,6 +3200,7 @@ Item {
     // Shared in-window PopoverCard for TabGroupSection right-click context menus
     PopoverCard {
         id: groupContextMenu
+        sidebarMenu: true
         onClosed: Qt.callLater(function() { if (!groupContextMenu.visible) groupContextMenu.targetTitle = "" })
         objectName: "groupContextMenu"
         property string targetGroupId: ""
@@ -3244,6 +3247,7 @@ Item {
     // Shared in-window PopoverCard for "+ New Tab" Today Menu (§2.9 & §4.4, RAV-32)
     PopoverCard {
         id: todayMenu
+        sidebarMenu: true
         objectName: "todayMenu"
         property string sourceSpaceId: ""
 

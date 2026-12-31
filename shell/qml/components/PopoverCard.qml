@@ -723,6 +723,10 @@ GlassPopup {
         var wasOpen = card._openIntent
         card._closedByHost = true
         if (immediate) {
+            if (submenuPopup.visible) {
+                submenuPopup.closedBySelection = true
+                submenuPopup.closeImmediately()
+            }
             card.closeImmediately()
         } else if (card.visible || card._openIntent) {
             card.close()

@@ -7749,7 +7749,54 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             QString("grant=%1 input=%2 foreign=%3 nav=%4 woke=%5 read=%6 scroll=%7")
                                 .arg(browse).arg(noInput).arg(reason(foreign)).arg(reason(nav)).arg(nav.value("woke").toBool())
                                 .arg(reason(browseRead)).arg(reason(browseScroll)));
-                        bool const full = tabMgr->grantAutomation(key, "full_control", "5m");
+                        int const stableId = handleFor();
+                        auto navigate = [&](QString const& url) { return send("navigate", { { "url", url } }); };
+                        auto click = [&](QString const& selector) { return send("click", { { "selector", selector } }); };
+                        auto arrived = [&](QJsonObject const& reply, QString const& url) {
+                            return success(reply) && reply.value("tab_id").toInt() == stableId && handleFor() == stableId
+                                && reply.value("url").toString() == url;
+                        };
+                        auto const links = baseUrl + "/shared-links";
+                        auto const landing = navigate(links);
+                        bool refused = true;
+                        for (auto selector : { "#button", "#foreign", "#script", "#role", "#download", "#query" })
+                            refused &= reason(click(selector)) == "read_only_violation";
+                        auto const prior = agentBridgeService.deliveryGuard(landing);
+                        auto const followed = click("#plain"); // Its onclick cancels a real click.
+                        reportStep("26.browse-links", arrived(landing, links) && refused && arrived(followed, longPage)
+                            && prior && !prior() && waitTabReady(id, "/shared-scroll"),
+                            QString("landing=%1 denied=%2 followed=%3 url=%4").arg(reason(landing)).arg(refused)
+                                .arg(reason(followed), followed.value("url").toString()));
+                        bool const full = change("full_control");
+                        auto const search = navigate(links);
+                        auto const covered = click("#covered");
+                        auto const hit = covered.value("obscured_by").toObject();
+                        reportStep("26.obstruction", reason(covered) == "element_obscured" && hit.value("tag") == "div"
+                            && hit.value("role") == "dialog" && hit.value("id") == "banner" && hit.value("text") == "Subscribe first"
+                            && !covered.value("message").toString().isEmpty(),
+                            QString::fromUtf8(QJsonDocument(covered).toJson(QJsonDocument::Compact)));
+                        // Agent-driven popups are normally refused. Exercise the router's
+                        // source-only handoff notification during an actual shared click.
+                        auto routed = std::make_shared<QJsonObject>();
+                        agentBridgeService.handleCommand("click", { { "tab_id", stableId }, { "selector", "#button" } },
+                            [routed](auto const& reply) { *routed = reply; });
+                        tabMgr->linkRoutedToMiniRavel(id);
+                        bool const completed = waitUntil([&] { return !routed->isEmpty(); }, 4000);
+                        reportStep("26.mini-ravel-handoff", completed && arrived(*routed, links)
+                            && routed->value("opened_in_mini_ravel") == true && routed->value("outside_shared_scope") == true
+                            && !routed->contains("text") && !routed->contains("mini_ravel_tab_id") && listed().size() == 1, reason(*routed));
+                        auto const fill = send("fill", { { "selector", "#query" }, { "value", "ravel" } });
+                        auto const submit = send("key", { { "key", "Enter" } });
+                        bool const submitted = waitTabReady(id, "/shared-results?q=ravel");
+                        auto const result = click("#result");
+                        auto const afterSearch = navigate(agentAppUrl);
+                        reportStep("26.shared-search", arrived(search, links) && success(fill) && success(submit) && submitted
+                            && arrived(result, longPage) && !result.contains("opened_in_mini_ravel") && arrived(afterSearch, agentAppUrl),
+                            QString("search=%1 fill=%2 submit=%3 submitted=%4 click=%5 url=%6 next=%7").arg(reason(search), reason(fill), reason(submit))
+                                .arg(submitted).arg(reason(result), result.value("url").toString(), reason(afterSearch)));
+                        bool const tightened = change("read_page") && handleFor() == stableId
+                            && reason(click("#submit-btn")) == "read_only_violation" && reason(navigate(links)) == "read_only_violation";
+                        reportStep("26.live-downgrade", tightened && change("full_control") && handleFor() == stableId, {});
                         auto const fullNav = send("navigate", { { "url", agentAppUrl + "?step=2" } });
                         bool keys = true;
                         for (auto name : { "PageDown", "Home", "End", "Ctrl+A", "Shift+Tab" })

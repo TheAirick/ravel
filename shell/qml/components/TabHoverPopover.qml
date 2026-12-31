@@ -1162,6 +1162,23 @@ GlassPopup {
                         onChosen: hoverCard.detailKey = scroll.dataMap.target
                     }
                     Flow {
+                        visible: scroll.full && !!scroll.dataMap.shared
+                        width: parent.width
+                        spacing: Theme.glassPad
+                        Repeater {
+                            model: scroll.dataMap.fullControlBlocked ? ["read-only", "browse_site"]
+                                : ["read-only", "browse_site", "full-control"]
+                            delegate: ShareAction {
+                                required property string modelData
+                                objectName: "sharingLevel_" + modelData
+                                card: hoverCard
+                                text: (scroll.dataMap.level === modelData ? "✓ " : "")
+                                    + (hoverCard.sharing ? hoverCard.sharing.access(modelData) : "")
+                                onChosen: hoverCard.sharing.manage(scroll.dataMap, modelData)
+                            }
+                        }
+                    }
+                    Flow {
                         id: controls
                         readonly property real extra: Math.floor(Math.max(0, width - pause.implicitWidth
                             - stop.implicitWidth - spacing - (extend.visible ? extend.implicitWidth + spacing : 0))

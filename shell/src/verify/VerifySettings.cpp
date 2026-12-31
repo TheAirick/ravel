@@ -1657,8 +1657,16 @@ bool runVerifySettings(VerifyContext& ctx)
                             return id;
                         };
                         int const guide = sharePage("Travel guide", "browse_site");
-                        int const notes = sharePage("Trip notes", "full_control");
+                        int const notes = sharePage("Trip notes", "read_page");
                         pumpMs(160);
+                        auto const notesKey = "tab:" + QString::number(notes);
+                        auto* selector = findQuickItem(defaultCard, "sharingLevel_" + notesKey);
+                        if (selector)
+                            QMetaObject::invokeMethod(selector, "activate", Q_ARG(QVariant, QStringLiteral("full-control")));
+                        pumpMs(160);
+                        auto* notesStatus = findQuickItem(defaultCard, "sharingStatus_" + notesKey);
+                        bool const switched = notesStatus && notesStatus->property("text").toString().contains("Control site")
+                            && tabMgr->automationSummary(notesKey).value("remainingMs").toLongLong() > 3500000;
                         auto* stop = findQuickItem(defaultCard, "sharingStop_" + key);
                         auto* status = findQuickItem(defaultCard, "sharingStatus_" + key);
                         auto* flick = findQuickItem(settingsPage, "settingsContentFlickable");
@@ -1674,7 +1682,7 @@ bool runVerifySettings(VerifyContext& ctx)
                             pumpMs(6300);
                             rootWindow->grabWindow().save(dir + "/settings.png");
                         }
-                        bool const shown = shared && status && status->isVisible() && stop && stop->isVisible()
+                        bool const shown = shared && switched && status && status->isVisible() && stop && stop->isVisible()
                             && status->property("text").toString() == "1 tab · Read page · 5m left"
                             && tabMgr->automationShares("default").size() == 3;
                         clickItem(stop);

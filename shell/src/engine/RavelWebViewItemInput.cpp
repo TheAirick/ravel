@@ -906,6 +906,7 @@ void RavelWebViewItem::notePopupKeyPress(QKeyEvent const& event)
 
 void RavelWebViewItem::keyPressEvent(QKeyEvent* event)
 {
+    m_agentOnlyEdits = false; // Includes paste, shortcuts and auto-repeat.
     if (!recentAutomationInput() && (event->matches(QKeySequence::SelectAll)
             || (event->modifiers().testFlag(Qt::ShiftModifier)
                 && event->key() >= Qt::Key_Home && event->key() <= Qt::Key_PageDown)))
@@ -1184,6 +1185,8 @@ void RavelWebViewItem::inputMethodEvent(QInputMethodEvent* event)
     }
     m_pageView->set_marked_text_from_input_method(utf16_string_from_qstring(event->preeditString()));
     if (hasTextInput) {
+        m_userInteractedSinceLoadStart = true;
+        m_agentOnlyEdits = false;
         m_autofillFocusProbeTimer.stop();
         clearPendingLateAutofillProbe();
         ++m_inlineAutofillGeneration;

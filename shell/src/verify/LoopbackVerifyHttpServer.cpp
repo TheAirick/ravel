@@ -653,6 +653,23 @@ document.addEventListener("click", () => { window.clicks++; ask().then(r => { wi
                     "</script>"
                     "</body></html>");
                 resp = httpHtmlResponse(bodyBytes);
+            } else if (req.startsWith("GET /shared-links ")) {
+                resp = httpHtmlResponse(QByteArrayLiteral(
+                    "<!doctype html><title>Shared links</title><main>"
+                    "<a id='plain' href='/shared-scroll' onclick='return false'>Follow this link</a>"
+                    "<a id='foreign' href='https://other.example/'>External</a>"
+                    "<a id='script' href='javascript:void(0)'>Script</a>"
+                    "<a id='download' href='/shared-scroll' download>Download</a>"
+                    "<a id='role' href='/shared-scroll' role='button'>Not a link</a>"
+                    "<button id='button' type='button'>Action</button>"
+                    "<form action='/shared-results'><input id='query' name='q' type='search'></form>"
+                    "<div style='position:relative;width:200px;height:40px'>"
+                    "<button id='covered' style='width:100%;height:100%'>Covered</button>"
+                    "<div role='dialog' id='banner' style='position:absolute;inset:0;background:white'>Subscribe first</div>"
+                    "</div></main>"));
+            } else if (req.startsWith("GET /shared-results?")) {
+                resp = httpHtmlResponse(QByteArrayLiteral(
+                    "<!doctype html><title>Search results</title><a id='result' href='/shared-scroll'>Read result</a>"));
             } else if (req.startsWith("GET /shared-scroll ")) {
                 resp = httpHtmlResponse(QByteArrayLiteral("<!doctype html><title>Reading</title><main style='height:6000px'>A long shared page</main>"));
             } else if (req.contains("/agent-app?step=2")) {

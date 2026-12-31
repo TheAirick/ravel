@@ -632,6 +632,7 @@ GlassPopup {
 
     PopoverCard {
         id: headerMenu
+        sidebarMenu: true
         objectName: "stackHeaderMenu"
         z: 130
         hostPopup: stackPopover
@@ -654,6 +655,7 @@ GlassPopup {
 
     PopoverCard {
         id: rowContextMenu
+        sidebarMenu: true
         objectName: "stackRowContextMenu"
         z: 130
         hostPopup: stackPopover

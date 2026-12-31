@@ -15728,6 +15728,12 @@ struct AutomationGrantTests {
                 && cfg.spaceAutomationMatchingDomain("default", unlisted).isEmpty()
                 && tabs.automationShares("default").size() == 1,
             "RAV-554 an unlisted site is shared on one unpinned tab only");
+        int const tabHandle = tabs.tabById(single)->automationHandle;
+        auto const document = tabs.tabById(single)->automationDocument;
+        tabs.setTabUrlForTesting(single, unlisted + "/next");
+        check(allowed(single) && tabs.tabById(single)->automationHandle == tabHandle
+                && tabs.tabById(single)->automationDocument != document,
+            "RAV-556 same-origin navigation retires the old document and keeps the handle");
         auto const admission = tabs.tabById(single)->automationGeneration;
         check(tabs.sharedAutomationOrigin(single, admission) == "https://news.example.net"
                 && tabs.manageAutomation(tabKey, "pause", generation(tabKey))
@@ -15737,7 +15743,7 @@ struct AutomationGrantTests {
             "RAV-554 pause retires the origin exception and its generation");
         tabs.setTabUrlForTesting(single, "https://news.example.net:8888/");
         tabs.setTabUrlForTesting(single, unlisted);
-        check(!allowed(single) && !generation(tabKey), "RAV-554 a port change retires the individual grant permanently");
+        check(!allowed(single) && !generation(tabKey) && tabs.tabById(single)->automationHandle != tabHandle, "RAV-554 a port change retires the individual grant permanently");
         tabs.setTabUrlForTesting(single, publicUrl);
         check(tabs.grantAutomation(dropKey, "full-control", "5m")
                 && tabs.moveTabIntoSharedFolder(single, empty, generation(dropKey)) && allowed(single)
@@ -15750,6 +15756,8 @@ struct AutomationGrantTests {
         tabs.setTabEssential(twin, true);
         auto const namedKey = "essential:" + QString::number(twin);
         check(tabs.grantAutomation(namedKey, "read-only", "5m") && allowed(twin)
+                && tabs.manageAutomation(namedKey, "browse_site", generation(namedKey))
+                && tabs.effectiveTabAutomationPolicy(twin) == Access::Browse
                 && tabs.manageAutomation(namedKey, "stop", generation(namedKey)) && !allowed(twin),
             "RAV-554 a named Essential can share an unlisted public origin");
         cfg.setSpaceAutomationAllowedDomains("default", { "127.0.0.1", "localhost" });
@@ -15775,6 +15783,15 @@ struct AutomationGrantTests {
             check(deadline >= start + seconds * 1000 && deadline <= TabManager::bootTimeMs() + seconds * 1000
                     && change("extend") && tabs.m_grants.value(target).deadline == deadline + 900000
                     && !tabs.manageAutomation(target, "pause", old), "RAV-546 exact boot-time duration, extension and stale control");
+            int const handle = tabs.tabById(member)->automationHandle;
+            auto const original = gen();
+            check(change("full_control") && tabs.effectiveTabAutomationPolicy(member) == Access::Control
+                    && !tabs.manageAutomation(target, "read_page", original)
+                    && change("browse_site") && tabs.effectiveTabAutomationPolicy(member) == Access::Browse
+                    && change("read_page") && tabs.effectiveTabAutomationPolicy(member) == Access::Read
+                    && tabs.tabById(member)->automationHandle == handle && !allowed(excluded)
+                    && tabs.m_grants.value(target).deadline == deadline + 900000,
+                "RAV-556 changing level keeps the original timer, handle and member set");
             check(change("pause") && !allowed(member) && !tabs.moveTabIntoSharedFolder(unrelated, folder, gen())
                     && tabs.m_grants.value(target).deadline == deadline + 900000 && change("resume") && allowed(member),
                 "RAV-546 pause keeps deadline, refuses drops and resumes only current member");
@@ -15919,7 +15936,7 @@ struct AutomationGrantTests {
         restarted.finishAutomationSession();
         TabManager restoredLevels;
         check(restore(restoredLevels) && restoredLevels.effectiveTabAutomationPolicy(member) == Access::Browse
-                && restoredLevels.effectiveTabAutomationPolicy(named) == Access::Control, "RAV-555 restored Browse site and Full control");
+                && restoredLevels.effectiveTabAutomationPolicy(named) == Access::Control, "RAV-555 restored Browse site and Control site");
         restoredLevels.finishAutomationSession();
         QFile damage(path);
         check(damage.open(QIODevice::WriteOnly | QIODevice::Truncate), "RAV-546 damage primary");

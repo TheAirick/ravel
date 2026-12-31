@@ -172,7 +172,7 @@ SettingsAutomationRows {
                         objectName: "settingsAutomationSpaceStatus_" + spaceCard.workspaceId
                         Layout.alignment: Qt.AlignVCenter
                         text: spaceCard.currentTrust === "full-control"
-                            ? qsTr("Full control")
+                            ? qsTr("Control site")
                             : (spaceCard.currentTrust === "read-only"
                                 ? qsTr("Read-only")
                                 : qsTr("Off"))
@@ -312,7 +312,7 @@ SettingsAutomationRows {
                                             const s = entry.info
                                             if (!s.target) return ""
                                             const scope = s.site || (s.eligible === 1 ? qsTr("1 tab") : qsTr("%1 tabs").arg(s.eligible))
-                                            const level = s.level === "full-control" ? qsTr("Full control")
+                                            const level = s.level === "full-control" ? qsTr("Control site")
                                                 : s.level === "browse_site" ? qsTr("Browse site") : qsTr("Read page")
                                             const time = s.remainingMs < 0 ? qsTr("Forever")
                                                 : s.remainingMs < 60000 ? qsTr("%1s left").arg(Math.ceil(s.remainingMs / 1000))
@@ -324,6 +324,18 @@ SettingsAutomationRows {
                                         font.family: Theme.fontFamily
                                         font.pixelSize: Theme.fontSmall
                                     }
+                                }
+                                SettingsSegmented {
+                                    objectName: "sharingLevel_" + entry.modelData[0]
+                                    availableWidth: Math.max(Theme.glassRowH, entry.width * 0.48)
+                                    currentValue: entry.info.level || ""
+                                    model: [
+                                        {value: "read-only", label: qsTr("Read page")},
+                                        {value: "browse_site", label: qsTr("Browse site")},
+                                        {value: "full-control", label: qsTr("Control site")}
+                                    ].slice(0, entry.info.fullControlBlocked ? 2 : 3)
+                                    onActivated: value => automationRoot.tabManager.manageAutomation(
+                                        entry.modelData[0], String(value), entry.modelData[1])
                                 }
                                 HoverCardAction {
                                     objectName: "sharingStop_" + entry.modelData[0]

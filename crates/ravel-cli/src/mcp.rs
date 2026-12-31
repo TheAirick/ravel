@@ -1563,7 +1563,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "ravel_click",
-            "description": "Click an element by @eN ref or CSS selector in a full-control Space tab. Clicking a visible CAPTCHA challenge, clicking a form's Submit control while a visible CAPTCHA is shown, or acting on a full-page challenge interstitial is refused with ok: false, status: \"needs_attention\", reason: \"captcha\". Ordinary non-submit clicks on a page with a visible CAPTCHA widget return ok: true with status: \"needs_attention\" and reason: \"captcha\".",
+            "description": "Click an element by @eN ref or CSS selector with Control site or Full access. Browse site follows plain same-site links without running click handlers. Clicking a visible CAPTCHA challenge, clicking a form's Submit control while a visible CAPTCHA is shown, or acting on a full-page challenge interstitial is refused with ok: false, status: \"needs_attention\", reason: \"captcha\". Ordinary non-submit clicks on a page with a visible CAPTCHA widget return ok: true with status: \"needs_attention\" and reason: \"captcha\".",
             "annotations": {
                 "readOnlyHint": false,
                 "destructiveHint": true,
@@ -1659,7 +1659,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "ravel_key",
-            "description": "Send an allow-listed key press or editing shortcut in a Full control tab. Copy, cut and paste use only this page’s temporary clipboard. Activation and navigation keys into embedded frames are refused. While a visible CAPTCHA is shown, pressing Enter to submit the form or activation keys (Enter, Space) on submit controls are refused with ok: false, status: \"needs_attention\", reason: \"captcha\"; other keys in ordinary fields return ok: true with status: \"needs_attention\" and reason: \"captcha\".",
+            "description": "Send an allow-listed key press or editing shortcut in a tab with Control site. Copy, cut and paste use only this page’s temporary clipboard. Activation and navigation keys into embedded frames are refused. While a visible CAPTCHA is shown, pressing Enter to submit the form or activation keys (Enter, Space) on submit controls are refused with ok: false, status: \"needs_attention\", reason: \"captcha\"; other keys in ordinary fields return ok: true with status: \"needs_attention\" and reason: \"captcha\".",
             "annotations": {
                 "readOnlyHint": false,
                 "destructiveHint": true,
@@ -1734,7 +1734,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "ravel_sleep_tab",
-            "description": "Put a shared tab or a tab in a Full control Space to sleep after automation. Refused for the tab the person is looking at. Runs in the background; never switches the user's Space or takes their focus.",
+            "description": "Put a shared tab or a tab in a Space with Full access to sleep after automation. Refused for the tab the person is looking at. Runs in the background; never switches the user's Space or takes their focus.",
             "annotations": {
                 "readOnlyHint": false,
                 "destructiveHint": false,
@@ -1806,7 +1806,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "ravel_navigate",
-            "description": "With Browse site or Full control on a shared tab, navigate within its site. Otherwise open another address in a tab that is already open: a tab you opened, or with Full access a tab in a Space the person is not using. An unshared tab that belongs to the person in the Space they are using is refused (reason user_visible_tab), also with Full access, though ravel_click works there: open the address in your own tab in the background with ravel_open_tab instead. Also refused (reason unsaved_changes) when the person typed something there and has not sent it. In the Automation Space, Read-only access allows navigating tabs you opened yourself (clicking and typing still require Full access). When \"Let agents browse public websites\" is on and Logins is Sandboxed (or, in the Automation Space, anything but Share saved logins), any public http:// or https:// website works with no Allowed websites entry needed (local/private addresses are always blocked, by name and DNS). Runs in the background; never switches the user's Space or takes their focus.",
+            "description": "With Browse site or Control site on a shared tab, navigate within its site. Otherwise open another address in a tab that is already open: a tab you opened, or with Full access a tab in a Space the person is not using. An unshared tab that belongs to the person in the Space they are using is refused (reason user_visible_tab), also with Full access, though ravel_click works there: open the address in your own tab in the background with ravel_open_tab instead. Also refused (reason unsaved_changes) when the person typed something there and has not sent it. In the Automation Space, Read-only access allows navigating tabs you opened yourself (clicking and typing still require Full access). When \"Let agents browse public websites\" is on and Logins is Sandboxed (or, in the Automation Space, anything but Share saved logins), any public http:// or https:// website works with no Allowed websites entry needed (local/private addresses are always blocked, by name and DNS). Runs in the background; never switches the user's Space or takes their focus.",
             "annotations": {
                 "readOnlyHint": false,
                 "destructiveHint": false,

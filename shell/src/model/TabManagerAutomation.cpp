@@ -79,7 +79,7 @@ QString TabManager::sharingBlock(QString const& space, QString const& level) con
     if (!isAutomationWorkspace(space) && !cfg->spaceSharedOnly(space))
         return tr("Agents can already see other tabs here. Choose Only what I share in Settings first.");
     if (level == "full-control" && cfg->spaceAutomationTrust(space) != level)
-        return tr("Allow Full control in this Space to choose it here.");
+        return tr("Choose Full access in this Space to allow Control site.");
     if (cfg->spaceEffectiveLoginsMode(space) == "off")
         return tr("Logins are off. Allow agents to use your logins in Settings to share here.");
     return {};
@@ -460,7 +460,7 @@ void TabManager::noteAutomationWake(int id)
 
 void TabManager::automationPageChanging(int id, QString const& nextUrl)
 {
-    auto const* tab = tabById(id);
+    auto* tab = mutableTabById(id);
     if (!tab)
         return;
     auto const grant = m_grants.constFind(automationTarget(*tab));
@@ -469,7 +469,7 @@ void TabManager::automationPageChanging(int id, QString const& nextUrl)
     if (grant->origins.value(id) != AuthReadPolicy::originFromUrl(nextUrl))
         withdrawAutomation(id);
     else if (!tab->automationLoad)
-        invalidateAutomation({ id });
+        ++tab->automationDocument; // Retire old replies, not the admission to this origin.
 }
 
 void TabManager::refreshAutomationShares()
@@ -573,15 +573,27 @@ bool TabManager::manageAutomation(QString const& target, QString const& action, 
         revokeAutomationTarget(target);
         return true;
     }
+    auto const level = action == "elevate" ? QStringLiteral("full-control") : shareLevel(action);
     if (action == "extend" && it->deadline && currentGrant(target, *it)) {
         it->deadline += 900000;
     } else if (action == "pause" && !it->paused) {
         it->paused = true;
     } else if (action == "resume" && it->paused && currentGrant(target, *it)) {
         it->paused = false;
-    } else if (action == "elevate" && !it->paused && it->level != "full-control"
-        && sharingBlock(it->space, "full-control").isEmpty()) {
-        it->level = "full-control";
+    } else if (!level.isEmpty() && currentGrant(target, *it) && sharingBlock(it->space, level).isEmpty()
+        && !(action == "elevate" && (it->paused || it->level == level))) {
+        if (it->level == level)
+            return true;
+        it->level = level;
+        // Bind pending work to the old permissions, while keeping the
+        // public handle, membership, pause state and exact deadline.
+        auto const ids = it->origins.keys();
+        for (int id : ids) {
+            if (auto* member = mutableTabById(id)) {
+                member->automationGeneration = ++m_nextAuthorityGeneration;
+                ++member->automationDocument;
+            }
+        }
     } else {
         return false;
     }
@@ -589,6 +601,12 @@ bool TabManager::manageAutomation(QString const& target, QString const& action, 
     it->folderHandle = QUuid::createUuid().toString(QUuid::Id128);
     if (action == "pause")
         invalidateAutomation(QSet<int>(it->origins.keyBegin(), it->origins.keyEnd()));
+    else if (!level.isEmpty()) {
+        auto const ids = it->origins.keys();
+        QScopedValueRollback barrier(m_retiringAutomation, m_retiringAutomation | QSet<int>(ids.cbegin(), ids.cend()));
+        for (int id : ids)
+            emit automationAccessEnded(id);
+    }
     publishSharingChange();
     return true;
 }

@@ -622,7 +622,7 @@ function expandTemplates(ctx) {
         var sid = String(spaces[i].id || "")
         var sname = String(spaces[i].name || sid)
         out.push({ id: "space_trust_" + sid, page: "automation", card: sname, title: "Access for " + sname,
-                   desc: "", keywords: ["automation", "agent", "read-only", "full control"], key: "automation.spaces." + sid + ".trust", kind: "segmented" })
+                   desc: "", keywords: ["automation", "agent", "read-only", "control site"], key: "automation.spaces." + sid + ".trust", kind: "segmented" })
         if (spaces[i].canShare)
             out.push({ id: "space_shared_only_" + sid, page: "automation", card: sname, title: "Only what I share in " + sname,
                        desc: "Limit agents to shared folders and Essentials.", keywords: ["automation", "agent", "sharing", "pinned"],

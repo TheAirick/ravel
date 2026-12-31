@@ -204,6 +204,7 @@ void RavelWebViewItem::unloadPageViewInternal(OwnPtr<RavelPageView>* handover)
     m_appliedHdrHeadroom = {};
     m_screenRectsDirty = false;
     m_hasDispatchedInitialNavigation = false;
+    m_agentOnlyEdits = false;
     m_userInteractedSinceLoadStart = false;
     m_lastLinkGestureTimer.invalidate();
     clearPopupGestures();
