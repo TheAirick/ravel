@@ -62,6 +62,10 @@ GlassPopup {
         if (!Motion.fadesAllowed) {
             popup.enter = null
             popup.exit = null
+            // An interrupted exit can leave a reused menu partly transparent
+            // when the next open has no transition to restore its final state.
+            popup.opacity = 1
+            popup.scale = 1
         } else if (Motion.reducedMotion) {
             popup.enter = reducedEnter
             popup.exit = reducedExit

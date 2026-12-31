@@ -1229,6 +1229,7 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                         return webCanvas->mapRectToScene(webCanvas->boundingRect()).contains(rect)
                             && !sidebar->mapRectToScene(sidebar->boundingRect()).intersects(rect);
                     };
+                    QMetaObject::invokeMethod(actionToast, "dismiss");
                     config->setMotionMode("full");
                     waitMs(120);
                     rightClick(header());
@@ -1402,6 +1403,7 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                     auto singleRow = [&] { return itemFor(sidebarList, "rowItemForTab", individual); };
                     waitMs(120);
                     rightClick(singleRow());
+                    waitMs(300);
                     bool const options = pressed("menuRow_sharing") && pressed("menuChip_share-1h")
                         && pressed("menuChip_share-full-control");
                     capture("tab-menu");

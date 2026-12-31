@@ -530,7 +530,9 @@ Item {
             onExited: {
                 if (!row.menuCard)
                     return
-                if (!row.inSubmenu && row.hasSubmenu)
+                // Qt can enter the next row before delivering this exit.
+                // Do not cancel its pending flyout when crossing rows directly.
+                if (!row.inSubmenu && row.hasSubmenu && (!row.menuCard._hoveredRowItem || row.menuCard._hoveredRowItem === row))
                     row.menuCard.scheduleCloseSubmenu()
             }
 

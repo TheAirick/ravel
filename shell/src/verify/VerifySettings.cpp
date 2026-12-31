@@ -1644,6 +1644,7 @@ bool runVerifySettings(VerifyContext& ctx)
                         int const member = tabMgr->createTabInGroup(folder, "about:blank", false);
                         tabMgr->setTabLoaded(member, false);
                         tabMgr->setTabUrlForTesting(member, "https://example.com/desk");
+                        tabMgr->setTabPresentationForTesting(member, "Example desk", {});
                         bool const shared = config->spaceAutomationAllowedDomains("default").isEmpty()
                             && tabMgr->grantAutomation(key, "read-only", "5m");
                         pumpMs(160);
@@ -1657,8 +1658,11 @@ bool runVerifySettings(VerifyContext& ctx)
                             pumpMs(160);
                         }
                         auto const dir = qEnvironmentVariable("RAVEL_SHARING_SHOT_DIR");
-                        if (!dir.isEmpty() && QDir().mkpath(dir))
+                        if (!dir.isEmpty() && QDir().mkpath(dir)) {
+                            // Let the previous invalid-config test's banner time out.
+                            pumpMs(6300);
                             rootWindow->grabWindow().save(dir + "/settings.png");
+                        }
                         bool const shown = shared && status && status->isVisible() && stop && stop->isVisible()
                             && status->property("text").toString() == "1 tab · Read-only · 5m left";
                         clickItem(stop);
