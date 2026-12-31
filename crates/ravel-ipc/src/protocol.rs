@@ -14,6 +14,10 @@ pub struct RequestEnvelope {
     pub version: u32,
     pub id: u64,
     pub command: Command,
+    /// One-shot CLI calls share the verified launching process. Persistent clients
+    /// (including MCP) are scoped to their own process. Never accept a PID.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub parent_job: bool,
 }
 
 impl RequestEnvelope {
@@ -24,6 +28,7 @@ impl RequestEnvelope {
             version: PROTOCOL_VERSION,
             id,
             command,
+            parent_job: false,
         }
     }
 
@@ -119,6 +124,11 @@ pub enum Command {
     SpaceAction(SpaceActionRequest),
     Snapshot(SnapshotRequest),
     Tabs(LiveTabsRequest),
+    ListFolders(LiveTabsRequest),
+    CreateFolder(CreateFolderRequest),
+    // A distinct verb makes older peers reject the request instead of
+    // ignoring a new field and opening a loose tab.
+    OpenFolderTab(OpenFolderTabRequest),
     Click(ClickRequest),
     Fill(FillRequest),
     Upload(UploadRequest),
@@ -141,6 +151,7 @@ pub enum Command {
 
 /// Parameters for opening a URL in a workspace/tab.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OpenRequest {
     pub url: String,
     #[serde(default)]
@@ -151,6 +162,7 @@ pub struct OpenRequest {
 
 /// Parameters for opening a visible reconnect tab inside a live Space (`ravel open --visible --space <name> <url>`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OpenVisibleRequest {
     pub url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -159,6 +171,7 @@ pub struct OpenVisibleRequest {
 
 /// Parameters for opening a live background tab in an agent-allowed Space (`ravel open-tab`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OpenTabRequest {
     pub url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -240,9 +253,41 @@ pub struct SnapshotRequest {
 
 /// Parameters for listing live shell tabs (`ravel tabs [--space <name>]`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LiveTabsRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateFolderRequest {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenFolderTabRequest {
+    pub url: String,
+    pub folder_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+}
+
+pub fn valid_folder_id(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+pub fn valid_folder_name(name: &str) -> bool {
+    !name.trim().is_empty()
+        && name.encode_utf16().count() <= 120
+        && !name.contains(['<', '>'])
+        && crate::terminal::sanitize_terminal_single_line(name) == name
 }
 
 /// Parameters for clicking an element by snapshot ref (`@eN`) or CSS selector.
@@ -710,6 +755,10 @@ pub struct AgentResponse {
     pub truncated: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tabs: Option<Vec<serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folders: Option<Vec<serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub elements: Option<Vec<serde_json::Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1489,11 +1538,59 @@ mod tests {
     }
 
     #[test]
+    fn folder_wire_is_strict_and_distinct_from_unscoped_open() {
+        let id = "a".repeat(32);
+        assert!(valid_folder_id(&id) && !valid_folder_id("group-1"));
+        assert!(valid_folder_name(&"😀".repeat(60)));
+        for bad in ["", "   ", "<b>test", "x\ny", &"😀".repeat(61)] {
+            assert!(!valid_folder_name(bad));
+        }
+        for command in [
+            Command::ListFolders(LiveTabsRequest::default()),
+            Command::CreateFolder(CreateFolderRequest {
+                name: "Head shavers".into(),
+                space: None,
+            }),
+            Command::OpenFolderTab(OpenFolderTabRequest {
+                folder_id: id.clone(),
+                url: "https://example.org/".into(),
+                space: None,
+            }),
+        ] {
+            let mut wire = serde_json::to_value(&command).unwrap();
+            assert_eq!(
+                serde_json::from_value::<Command>(wire.clone()).unwrap(),
+                command
+            );
+            wire["job_id"] = serde_json::json!("other");
+            assert!(serde_json::from_value::<Command>(wire).is_err());
+        }
+        for verb in [
+            "grant_folder",
+            "pause_folder",
+            "extend_folder",
+            "elevate_folder",
+            "archive_folder",
+            "rename_folder",
+            "delete_folder",
+            "open",
+            "open_tab",
+            "open_visible",
+        ] {
+            assert!(serde_json::from_value::<Command>(
+                serde_json::json!({"type":verb,"folder_id":id,"url":"https://example.org/"})
+            )
+            .is_err());
+        }
+    }
+
+    #[test]
     fn rejects_mismatched_protocol_version() {
         let req = RequestEnvelope {
             version: PROTOCOL_VERSION + 1,
             id: 42,
             command: Command::Ping,
+            parent_job: false,
         };
         let err = req.validate_version().expect_err("must reject mismatch");
         assert_eq!(err.expected, PROTOCOL_VERSION);

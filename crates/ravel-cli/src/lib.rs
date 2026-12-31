@@ -64,6 +64,21 @@ pub struct CliArgs {
     pub command: CliCommand,
 }
 
+#[derive(Debug, Clone, Subcommand, PartialEq, Eq)]
+pub enum FolderCommand {
+    /// List authorized folders.
+    List {
+        #[arg(long)]
+        space: Option<String>,
+    },
+    /// Create a pinned folder for this job. Defaults to Automation.
+    Create {
+        name: String,
+        #[arg(long)]
+        space: Option<String>,
+    },
+}
+
 /// Supported `ravel` subcommands.
 #[derive(Debug, Clone, Subcommand, PartialEq, Eq)]
 pub enum CliCommand {
@@ -87,6 +102,16 @@ pub enum CliCommand {
         verbose: bool,
     },
 
+    /// List or create pinned research folders for this job.
+    Folder {
+        #[command(subcommand)]
+        command: FolderCommand,
+    },
+    /// List folders this job can use.
+    Folders {
+        #[arg(long)]
+        space: Option<String>,
+    },
     /// Open a URL in `raveld` (offscreen by default, or `--visible` for a live window).
     Open {
         /// Target URL to open (e.g. https://ravelbrowser.com or data:text/html,...).
@@ -99,6 +124,10 @@ pub enum CliCommand {
         /// Open in an offscreen headless tab (default).
         #[arg(long, conflicts_with = "visible")]
         offscreen: bool,
+
+        /// Open a background tab directly in this authorized folder.
+        #[arg(long, conflicts_with_all = ["visible", "offscreen", "workspace"])]
+        folder: Option<String>,
 
         /// Target Workspace name (legacy alias).
         #[arg(long, conflicts_with = "space")]
@@ -997,6 +1026,34 @@ fn fill_target_and_text(
     Ok((target, text))
 }
 
+fn folder_command(name: &str, space: Option<String>) -> Result<Command, CliError> {
+    if !ravel_ipc::valid_folder_name(name) {
+        return Err(CliError::InvalidArgument(
+            "Use a plain folder name of 1 to 120 characters.".into(),
+        ));
+    }
+    Ok(Command::CreateFolder(ravel_ipc::CreateFolderRequest {
+        name: name.trim().into(),
+        space,
+    }))
+}
+
+fn folder_open(url: &str, folder_id: &str, space: Option<String>) -> Result<Command, CliError> {
+    if !ravel_ipc::valid_folder_id(folder_id) {
+        return Err(CliError::InvalidArgument(
+            "Use a folder ID from the folder list.".into(),
+        ));
+    }
+    let (url, _) = validate_auth_http_url(url)
+        .or_else(|_| check_public_web_url(url).map(|t| (t.url, t.host)))
+        .map_err(|_| CliError::InvalidArgument("Use an allowed web address.".into()))?;
+    Ok(Command::OpenFolderTab(ravel_ipc::OpenFolderTabRequest {
+        url,
+        folder_id: folder_id.into(),
+        space,
+    }))
+}
+
 /// Builds a versioned [`RequestEnvelope`] for any [`CliCommand`].
 pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, CliError> {
     let ipc_command = match command {
@@ -1011,14 +1068,26 @@ pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, C
             ))
         }
         CliCommand::Status { .. } => Command::Status,
+        CliCommand::Folder {
+            command: FolderCommand::List { space },
+        }
+        | CliCommand::Folders { space } => Command::ListFolders(LiveTabsRequest {
+            space: space.clone(),
+        }),
+        CliCommand::Folder {
+            command: FolderCommand::Create { name, space },
+        } => folder_command(name, space.clone())?,
         CliCommand::Open {
             url,
+            folder,
             visible,
             offscreen: _,
             workspace,
             space,
         } => {
-            if *visible && space.is_some() {
+            if let Some(id) = folder {
+                folder_open(url, id, space.clone())?
+            } else if *visible && space.is_some() {
                 let (normalized, _) =
                     validate_auth_http_url(url).map_err(|reason| UrlValidationError {
                         url: url.clone(),
@@ -1383,6 +1452,11 @@ fn supports_live_shell_fallback(command: &CliCommand) -> bool {
             space: Some(_),
             ..
         }
+        | CliCommand::Open {
+            folder: Some(_), ..
+        }
+        | CliCommand::Folder { .. }
+        | CliCommand::Folders { .. }
         | CliCommand::OpenTab { .. }
         | CliCommand::Navigate { .. }
         | CliCommand::CloseTab { .. }
@@ -1541,7 +1615,8 @@ pub(crate) fn run_with_socket_overrides(
         }
     }
     let supports_fallback = supports_live_shell_fallback(&args.command);
-    let envelope = build_request_envelope(&args.command)?;
+    let mut envelope = build_request_envelope(&args.command)?;
+    envelope.parent_job = supports_fallback;
     let daemon_result = socket_path_result.map_err(CliError::Path).and_then(|path| {
         match send_request_raw(&path, &envelope) {
             Err(err) if is_missing_socket(&err) => {
@@ -1696,7 +1771,7 @@ fn dispatch_to_live_automation_socket(
 ) -> Result<ResponseEnvelope, CliError> {
     match &envelope.command {
         Command::Read(read_req) => {
-            send_live_read_via_automation_socket(auto_sock, envelope.id, read_req, config)
+            send_live_read_via_automation_socket(auto_sock, envelope, read_req, config)
         }
         _ => send_request_raw(auto_sock, envelope),
     }
@@ -1704,12 +1779,16 @@ fn dispatch_to_live_automation_socket(
 
 pub(crate) fn send_live_read_via_automation_socket(
     auto_sock: &Path,
-    req_id: u64,
+    envelope: &RequestEnvelope,
     req: &ReadRequest,
     config: &RavelConfig,
 ) -> Result<ResponseEnvelope, CliError> {
+    let req_id = envelope.id;
     let forward = |read| {
-        let forward_env = RequestEnvelope::new(req_id, Command::Read(read));
+        let forward_env = RequestEnvelope {
+            command: Command::Read(read),
+            ..*envelope
+        };
         let mut resp = send_request_raw(auto_sock, &forward_env)?;
         apply_max_chars_to_auth_read(&mut resp, req.max_chars);
         Ok(resp)
@@ -2907,7 +2986,28 @@ fn format_agent_response(resp: &AgentResponse) -> Result<String, CliError> {
         return Err(not_done(report));
     }
 
-    let body = if let Some(ref tabs) = resp.tabs {
+    let body = if let Some(ref folders) = resp.folders {
+        if folders.is_empty() {
+            "(no folders available)".to_owned()
+        } else {
+            folders
+                .iter()
+                .map(|f| {
+                    let field =
+                        |key: &str| sanitize_terminal_single_line(f[key].as_str().unwrap_or(""));
+                    format!(
+                        "{}  ({})  {}  [{} · {} tabs]",
+                        field("folder_id"),
+                        field("space"),
+                        field("name"),
+                        field("access"),
+                        f["tab_count"].as_u64().unwrap_or_default()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+    } else if let Some(ref tabs) = resp.tabs {
         if tabs.is_empty() {
             "(no tabs that assistants may use)".to_owned()
         } else {
@@ -2929,7 +3029,11 @@ fn format_agent_response(resp: &AgentResponse) -> Result<String, CliError> {
                     } else {
                         ""
                     };
-                    format!("{active} {tid}{left_tag}  ({space})  {title} — {url}")
+                    let folder = t["folder_id"]
+                        .as_str()
+                        .map(|id| format!(" [folder {}]", sanitize_terminal_single_line(id)))
+                        .unwrap_or_default();
+                    format!("{active} {tid}{left_tag}{folder}  ({space})  {title} — {url}")
                 })
                 .collect();
             lines.join("\n")
@@ -3619,6 +3723,7 @@ mod tests {
                 url: "https://ravelbrowser.com".to_owned(),
                 visible: false,
                 offscreen: true,
+                folder: None,
                 workspace: None,
                 space: None,
             },

@@ -1493,3 +1493,79 @@ fn bind_mock_socket(path: &std::path::Path) -> std::io::Result<UnixListener> {
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     Ok(listener)
 }
+
+#[test]
+fn folder_cli_never_falls_back_to_a_loose_open() {
+    let dir = private_runtime();
+    let config = dir.path().join("config.toml");
+    fs::write(&config, "[automation]\nenabled = true\n").unwrap();
+    let listener = bind_mock_socket(&dir.path().join("ravel/automation.sock")).unwrap();
+    let id = "1".repeat(32);
+    let run = |args: &[&str]| {
+        cli_in(&dir)
+            .arg("--config")
+            .arg(&config)
+            .arg("--json")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    for args in [
+        vec!["folder", "create", "bad\nname"],
+        vec!["folder", "create", &"x".repeat(121)],
+        vec!["open", "file:///etc/hosts", "--folder", &id],
+        vec!["open", "https://example.org", "--folder", "group-1"],
+        vec!["open", "https://example.org", "--folder", &id, "--visible"],
+        vec!["folder", "grant", &id],
+    ] {
+        assert!(!run(&args).status.success());
+    }
+    let worker = thread::spawn(move || {
+        for expected in [
+            "create_folder",
+            "list_folders",
+            "list_folders",
+            "open_folder_tab",
+            "tabs",
+        ] {
+            let stream = accept_mock(&listener);
+            let line = read_bounded_line(&mut BufReader::new(&stream), MAX_FRAME_BYTES)
+                .unwrap()
+                .unwrap();
+            let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(req["parent_job"], true);
+            assert_eq!(req["command"]["type"], expected);
+            if expected == "create_folder" {
+                assert_eq!(req["command"]["name"], "Head shavers");
+                assert_eq!(req["command"]["space"], "automation");
+            }
+            let id = "1".repeat(32);
+            if expected == "open_folder_tab" {
+                assert_eq!(req["command"]["folder_id"], id);
+            }
+            let reply = ResponseEnvelope::ok(
+                req["id"].as_u64().unwrap(),
+                ResponsePayload::Agent(Box::new(ravel_ipc::AgentResponse {
+                    ok: true,
+                    status: "ok".into(),
+                    folder_id: Some(id),
+                    ..Default::default()
+                })),
+            );
+            write_ndjson_frame(&mut BufWriter::new(stream), &reply, MAX_FRAME_BYTES).unwrap();
+        }
+    });
+    for args in [
+        vec!["folder", "create", "Head shavers", "--space", "automation"],
+        vec!["folders"],
+        vec!["folder", "list"],
+        vec!["open", "https://example.org", "--folder", &id],
+        vec!["tabs"],
+    ] {
+        let output = run(&args);
+        assert!(output.status.success(), "{output:?}");
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["folder_id"], id);
+    }
+    worker.join().unwrap();
+}

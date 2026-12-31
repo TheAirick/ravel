@@ -830,3 +830,138 @@ fn real_ladybird_e2e_daemon_and_cli_with_sigterm_cleanup() {
         "browser processes survived raveld: {left:?}"
     );
 }
+
+#[test]
+fn folder_commands_forward_the_verified_cli_peer_and_never_retry() {
+    use std::io::{BufRead, BufReader};
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    let dir = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    let runtime = dir.path();
+    let config = runtime.join("config.toml");
+    fs::write(&config, "[automation]\nenabled=true\n[automation.spaces.automation]\ntrust='read-only'\nallowed_domains=['example.com']\n[automation.spaces.personal]\ntrust='full-control'\nshared_only=true\n").unwrap();
+    let _daemon = ChildCleanup::new(
+        Command::new(raveld_bin())
+            .env("XDG_RUNTIME_DIR", runtime)
+            .arg("--config")
+            .arg(&config)
+            .spawn()
+            .unwrap(),
+    );
+    wait_for_socket(&runtime.join("ravel/socket"), Duration::from_secs(5));
+    let path = runtime.join("ravel/automation.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let id = "a".repeat(32);
+    let run = |args: &[&str]| run_ravel(&ravel_bin(), runtime, &config, args);
+    let denied = run(&[
+        "--json", "folder", "create", "Hidden", "--space", "personal",
+    ]);
+    assert!(!denied.status.success(), "{denied:?}");
+    assert!(!run(&[
+        "open",
+        "https://wrong.example/",
+        "--folder",
+        &id,
+        "--space",
+        "automation"
+    ])
+    .status
+    .success());
+    for (args, expected) in [
+        (vec!["folder", "create", "Head shavers"], "create_folder"),
+        (vec!["folders"], "list_folders"),
+        (
+            vec!["open", "https://example.com/", "--folder", &id],
+            "open_folder_tab",
+        ),
+    ] {
+        let cli = Command::new(ravel_bin())
+            .env("XDG_RUNTIME_DIR", runtime)
+            .arg("--config")
+            .arg(&config)
+            .arg("--json")
+            .args(args)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut poll = libc::pollfd {
+            fd: listener.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: the listening descriptor and single poll record are live.
+        assert_eq!(unsafe { libc::poll(&mut poll, 1, 5000) }, 1);
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut byte = 0_u8;
+        let mut iov = libc::iovec {
+            iov_base: std::ptr::from_mut(&mut byte).cast(),
+            iov_len: 1,
+        };
+        let mut control = [0_usize; 4];
+        // SAFETY: recvmsg supplies the one owned SCM_RIGHTS descriptor.
+        let peer = unsafe {
+            let mut msg: libc::msghdr = std::mem::zeroed();
+            msg.msg_iov = &mut iov;
+            msg.msg_iovlen = 1;
+            msg.msg_control = control.as_mut_ptr().cast();
+            msg.msg_controllen = std::mem::size_of_val(&control);
+            assert_eq!(
+                libc::recvmsg(socket.as_raw_fd(), &mut msg, libc::MSG_CMSG_CLOEXEC),
+                1
+            );
+            let h = libc::CMSG_FIRSTHDR(&msg);
+            assert!(!h.is_null());
+            assert_eq!((*h).cmsg_type, libc::SCM_RIGHTS);
+            UnixStream::from_raw_fd(libc::CMSG_DATA(h).cast::<i32>().read_unaligned())
+        };
+        assert_eq!(byte, b'\t');
+        let mut cred = libc::ucred {
+            pid: 0,
+            uid: 0,
+            gid: 0,
+        };
+        let mut len = std::mem::size_of_val(&cred) as libc::socklen_t;
+        // SAFETY: the size matches the writable credential record.
+        assert_eq!(
+            unsafe {
+                libc::getsockopt(
+                    peer.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_PEERCRED,
+                    std::ptr::from_mut(&mut cred).cast(),
+                    &mut len,
+                )
+            },
+            0
+        );
+        assert_eq!(cred.pid as u32, cli.id());
+        drop(peer);
+        let mut line = String::new();
+        BufReader::new(&socket).read_line(&mut line).unwrap();
+        let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(req["parent_job"], true);
+        assert_eq!(req["command"]["type"], expected);
+        if expected == "open_folder_tab" {
+            assert_eq!(req["command"]["folder_id"], id);
+            drop(socket);
+            assert!(!cli.wait_with_output().unwrap().status.success());
+        } else {
+            writeln!(socket,"{}",serde_json::json!({"version":1,"id":req["id"],"result":{"status":"ok","payload":{"type":"agent","ok":true,"status":"ok","folder_id":id}}})).unwrap();
+            let reply = cli.wait_with_output().unwrap();
+            assert!(reply.status.success(), "{reply:?}");
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&reply.stdout).unwrap()["folder_id"],
+                id
+            );
+        }
+    }
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}

@@ -185,6 +185,7 @@ struct TabEntry {
     LifecycleState lifecycleState { LifecycleState::Awake };
     // Sticky restriction, never proof of access. Only the profile model owns admissions.
     bool automationUserOnly { false };
+    QPointer<QObject> researchJob; // Live only. Never serialized or inferred from placement.
     quint64 automationGeneration { 0 };
     int automationHandle { -1 };
     bool agentActive { false };
@@ -748,11 +749,13 @@ public:
     using CommentSummary = std::function<QVariantMap(QString const&, QString const&, QString const&, int)>;
     void setCommentSummaryProvider(CommentSummary provider);
     enum class AutomationAccess { Denied, Space, Read, Control };
-    AutomationAccess effectiveTabAutomationPolicy(int tabId, QObject const* job = nullptr) const;
-    // The future folder backend supplies its own authenticated, lifetime-bound
+    AutomationAccess effectiveTabAutomationPolicy(int tabId, QObject const* job = nullptr, bool initialNetwork = false) const;
+    // The folder backend supplies its own authenticated, lifetime-bound
     // job object. Never accept a job ID or an agent name as a credential.
     QString createResearchFolder(QString const& space, QString const& name, QObject* job, QString const& creator);
     bool ownsResearchFolder(QString const& groupId, QObject const* job) const;
+    QString automationFolderHandle(QString const& groupId, QObject const* job, QString* level = nullptr) const;
+    int createAgentFolderTab(QString const& groupId, QString const& handle, QObject* job, QString const& url);
     bool automationRestricted(int tabId) const;
     void finishAutomationSession();
     void revokeAutomationShares(QString const& spaceId = {});
@@ -1218,6 +1221,8 @@ private:
         bool isEssential { false };
         bool isDraftTab { false };
         bool automationUserOnly { false };
+        QPointer<QObject> folderJob;
+        QString folderHandle;
         bool agentOpened { false };
         bool leftForUser { false };
         QString leftByAgent;
@@ -1234,6 +1239,8 @@ private:
     };
 
     int createTabInternal(CreateTabOptions const& opts);
+    bool admitNewFolderTab(TabEntry&, CreateTabOptions const&);
+    void issueAutomationHandle(TabEntry&);
     void applyInternalPageDefaults(TabEntry& entry) const;
     void applySettingsHistoryUrl(int row, QString const& url);
     int findIndexById(int tabId) const;
@@ -1584,6 +1591,7 @@ private:
     friend struct AutomationGrantTests;
     friend struct AutomationGrantVerify;
     struct AutomationGrant {
+        QString folderHandle;
         QString space;
         QString profile;
         QString level;
@@ -1591,6 +1599,7 @@ private:
         QStringList domains;
         QString trust;
         QHash<int, QString> origins;
+        QSet<int> freshFolderPages;
         QHash<int, QString> stacks;
         QVector<int> essentialMembers;
         qint64 deadline { 0 };
@@ -1599,6 +1608,7 @@ private:
     };
     // All windows, including floating and split pages, use this one profile model.
     struct ResearchOwner {
+        QString folderHandle;
         QPointer<QObject> job;
         QString creator;
         QString space;
