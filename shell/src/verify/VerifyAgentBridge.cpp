@@ -3,6 +3,7 @@
 #include "automation/AuthReadService.h"
 #include "automation/AutomationServer.h"
 #include "automation/UploadPolicy.h"
+#include "config/HostEnvironment.h"
 #include "config/RavelConfig.h"
 #include "credentials/CredentialManager.h"
 #include "engine/CrashLogStore.h"
@@ -82,6 +83,17 @@ struct AutomationGrantVerify {
 };
 
 namespace {
+
+// Each invocation owns its child so an MCP session can stay open across CLI calls.
+struct BridgeCliProcess {
+    QProcess process;
+
+    BridgeCliProcess(QProcessEnvironment const& env, QString const& program, QStringList const& arguments)
+    {
+        process.setProcessEnvironment(env);
+        process.start(program, arguments);
+    }
+};
 
 struct RequestAnswer {
     int calls { 0 };
@@ -200,6 +212,13 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     QCoreApplication::exit(1);
                     return;
                 }
+                auto const cliEnvironment = [verifyConfigSandboxDir] {
+                    auto env = HostEnvironment::forHostPrograms();
+                    // The release CLI discovers automation.sock in the shell's private runtime.
+                    env.remove(QStringLiteral("RAVEL_AUTOMATION_SOCKET"));
+                    env.insert(QStringLiteral("XDG_RUNTIME_DIR"), verifyConfigSandboxDir->filePath(QStringLiteral("runtime")));
+                    return env;
+                };
                 auto readToolTipText = [](QQuickItem* item) -> QString {
                     if (!item)
                         return {};
@@ -4296,12 +4315,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         QJsonObject json;
                     };
                     auto ravel = [&](QStringList const& words) {
-                        QProcess process;
-                        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-                        // The release CLI discovers automation.sock in the shell's private runtime.
-                        env.remove(QStringLiteral("RAVEL_AUTOMATION_SOCKET"));
-                        env.insert(QStringLiteral("XDG_RUNTIME_DIR"), verifyConfigSandboxDir->filePath(QStringLiteral("runtime")));
-                        process.setProcessEnvironment(env);
+                        auto env = cliEnvironment();
                         // What it says, and then how it ended, kept in files: the engine collects every child
                         // process that ends, so Qt may not get to see the exit code.
                         QString const base = cliHome.filePath(QStringLiteral("ran"));
@@ -4311,10 +4325,9 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         if (words.first() == QStringLiteral("--given")) {
                             env.insert(QStringLiteral("PATH"), QFileInfo(cli).absolutePath() + QLatin1Char(':') + env.value(QStringLiteral("PATH")));
                             env.insert(QStringLiteral("XDG_CONFIG_HOME"), cliHome.filePath(QStringLiteral("config")));
-                            process.setProcessEnvironment(env);
                             given = { QStringLiteral("/bin/sh"), QStringLiteral("-c"), words.last() };
                         }
-                        process.start(QStringLiteral("/bin/sh"),
+                        BridgeCliProcess child(env, QStringLiteral("/bin/sh"),
                             QStringList { QStringLiteral("-c"),
                                 QStringLiteral("base=$1; shift; \"$@\" >\"$base.out\" 2>\"$base.err\"; echo $? >\"$base.tmp\"; mv \"$base.tmp\" \"$base.code\""),
                                 QStringLiteral("sh"), base }
@@ -7836,15 +7849,11 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     if (settings.open(QIODevice::WriteOnly))
                         settings.write("[automation]\nenabled=true\n");
                     settings.close();
-                    auto env = QProcessEnvironment::systemEnvironment();
-                    env.remove("RAVEL_AUTOMATION_SOCKET");
-                    env.insert("XDG_RUNTIME_DIR", verifyConfigSandboxDir->filePath("runtime"));
+                    auto const env = cliEnvironment();
                     auto const run = [&](QStringList args) {
-                        QProcess process;
-                        process.setProcessEnvironment(env);
-                        process.start(cli, QStringList { "--config", settings.fileName(), "--json" } + args);
-                        waitUntil([&] { return process.state() == QProcess::NotRunning; }, 7000);
-                        return QJsonDocument::fromJson(process.readAllStandardOutput()).object();
+                        BridgeCliProcess child(env, cli, QStringList { "--config", settings.fileName(), "--json" } + args);
+                        waitUntil([&] { return child.process.state() == QProcess::NotRunning; }, 7000);
+                        return QJsonDocument::fromJson(child.process.readAllStandardOutput()).object();
                     };
                     auto const created = run({ "folder", "create", name });
                     auto const id = created.value("folder_id").toString();
@@ -7854,9 +7863,8 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         && row.value("name") == name && row.value("access") == "read-only" && row.value("tab_count").toInt(-1) == 0
                         && list(space).isEmpty(), QString::fromUtf8(QJsonDocument(created).toJson(QJsonDocument::Compact)));
 
-                    QProcess mcp;
-                    mcp.setProcessEnvironment(env);
-                    mcp.start(cli, { "--config", settings.fileName(), "mcp" });
+                    BridgeCliProcess session(env, cli, { "--config", settings.fileName(), "mcp" });
+                    auto& mcp = session.process;
                     auto const tool = [&](QString const& method, QJsonObject args, QString* nonce = nullptr) {
                         QJsonObject request { { "jsonrpc", "2.0" }, { "id", nextReqId++ }, { "method", "tools/call" },
                             { "params", QJsonObject { { "name", method }, { "arguments", args } } } };
