@@ -754,6 +754,18 @@ QVariantMap TabManager::moveGroupToWorkspace(
     return applyWorkspaceMove(unit, workspaceId, options);
 }
 
+static void changeTabWorkspace(TabEntry& tab, QString const& workspaceId)
+{
+    if (tab.workspaceId == workspaceId)
+        return;
+    // A same-login move keeps the view, including its network callback.
+    if (tab.webView)
+        tab.webView->setInteractiveAgentPage(false);
+    tab.agentPage.reset();
+    tab.agentModeOverride.reset();
+    tab.workspaceId = workspaceId;
+}
+
 QVariantMap TabManager::applyWorkspaceMove(
     MoveUnit const& unit,
     QString const& dest,
@@ -1004,11 +1016,7 @@ QVariantMap TabManager::applyWorkspaceMove(
             continue;
         bool const wasLeft = m_tabs[r].leftForUser;
         bool const wasAgentOpened = m_tabs[r].agentOpened;
-        if (m_tabs[r].workspaceId != dest) {
-            m_tabs[r].agentModeOverride.reset();
-            m_tabs[r].agentPage.reset();
-        }
-        m_tabs[r].workspaceId = dest;
+        changeTabWorkspace(m_tabs[r], dest);
         m_tabs[r].isEssential = false;
         m_tabs[r].isPinned = targetPinned;
         if (wasLeft || (wasAgentOpened && !isAutomationWorkspace(dest))) {
@@ -1653,11 +1661,7 @@ bool TabManager::undoLastWorkspaceMove(bool confirmBoundary)
         int const r = findIndexById(ut.tabId);
         if (r < 0)
             continue;
-        if (m_tabs[r].workspaceId != ut.workspaceId) {
-            m_tabs[r].agentModeOverride.reset();
-            m_tabs[r].agentPage.reset();
-        }
-        m_tabs[r].workspaceId = ut.workspaceId;
+        changeTabWorkspace(m_tabs[r], ut.workspaceId);
         m_tabs[r].isPinned = ut.isPinned;
         // The old folder may have moved between Pinned and Today while the Undo toast was up:
         // the tab takes the folder's kind (RAV-56 bug 9). Folders in the snapshot are already back.
@@ -1974,11 +1978,7 @@ bool TabManager::deleteWorkspace(QString const& id)
         }
         for (int i = 0; i < m_tabs.size(); ++i) {
             if (m_tabs.at(i).isEssential && m_tabs.at(i).workspaceId == id) {
-                if (m_tabs[i].workspaceId != liveFallbackWsId) {
-                    m_tabs[i].agentModeOverride.reset();
-                    m_tabs[i].agentPage.reset();
-                }
-                m_tabs[i].workspaceId = liveFallbackWsId;
+                changeTabWorkspace(m_tabs[i], liveFallbackWsId);
                 emitRowDataChanged(i, { WorkspaceIdRole, WorkspaceProfileKeyRole, WorkspaceSandboxedRole });
             }
         }

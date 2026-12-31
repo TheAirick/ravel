@@ -15681,6 +15681,33 @@ struct AutomationGrantTests {
     {
         using Access = TabManager::AutomationAccess;
         {
+            // Keep a single attached view across same-login Space changes.
+            // A stale Interactive flag would deny even ordinary page loads.
+            RavelConfig settings(false);
+            TabManager model;
+            model.setConfigForTesting(&settings);
+            auto const home = model.activeWorkspaceId();
+            auto const work = model.createWorkspace("Work");
+            int const id = model.createTabInWorkspace(work, "https://example.com/", false);
+            RavelWebViewItem view;
+            model.mutableTabById(id)->agentPage.emplace().backing = AgentMode::Interactive;
+            model.attachWebView(id, &view);
+            auto const cleared = [&] {
+                auto const* tab = model.tabById(id);
+                return tab && tab->webView == &view && !tab->agentPage && !view.interactiveAgentPage();
+            };
+            check(view.interactiveAgentPage() && model.moveTabToWorkspace(id, home).value("ok").toBool()
+                    && cleared(), "RAV-566 moving an Interactive tab restores normal loading on its existing view");
+            model.mutableTabById(id)->agentPage.emplace().backing = AgentMode::Interactive;
+            view.setInteractiveAgentPage(true);
+            check(model.undoLastWorkspaceMove() && cleared(), "RAV-566 undo clears the current Interactive filter");
+            model.setTabEssential(id, true);
+            model.mutableTabById(id)->agentPage.emplace().backing = AgentMode::Interactive;
+            view.setInteractiveAgentPage(true);
+            check(model.tabById(id)->workspaceId == work && model.deleteWorkspace(work) && cleared(),
+                "RAV-566 an Essential surviving Space deletion loses the Interactive filter");
+        }
+        {
             using S = AgentPage::Signal;
             using D = AgentPage::Decision;
             for (auto signal : { S::Captcha, S::Login, S::Hidden, S::Attachment, S::TlsFailure, S::Unresolved, S::Forbidden, S::Denied, S::Empty }) {
