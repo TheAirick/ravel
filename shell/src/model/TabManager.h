@@ -1578,6 +1578,7 @@ private:
     bool m_refreshingLayoutSignals { false };
     bool m_layoutRefreshPending { false };
     friend struct AutomationGrantTests;
+    friend struct AutomationGrantVerify;
     struct AutomationGrant {
         QString space;
         QString profile;

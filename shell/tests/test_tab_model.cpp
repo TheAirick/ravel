@@ -15743,6 +15743,26 @@ struct AutomationGrantTests {
             { { "https://example.com/imported", "Imported", "books", false } });
         check(imported.mergedFolders == 1 && imported.createdTabIds.size() == 1
                 && !allowed(imported.createdTabIds.first()), "RAV-546 merging an import by name never admits it");
+        int const book = imported.createdTabIds.value(0, -1);
+        tabs.setTabAgentBusy(first, true);
+        auto const excludedBook = tabs.tabAutomationSummary(book);
+        check(tabs.automationSummary(books).value("working").toBool() && tabs.tabAutomationSummary(first).value("working").toBool()
+                && !tabs.tabAutomationSummary(second).value("working").toBool()
+                && excludedBook.value("excluded").toBool() && !excludedBook.value("shared").toBool()
+                && !excludedBook.value("working").toBool() && !excludedBook.value("paused").toBool()
+                && excludedBook.value("level").toString().isEmpty() && excludedBook.value("remainingMs").toLongLong() == -1
+                && !excludedBook.value("generation").toULongLong(), "RAV-546 excluded tabs never inherit folder activity, level or timer");
+        tabs.setTabAgentBusy(first, false);
+        auto booksGeneration = [&] { return tabs.automationSummary(books).value("generation").toULongLong(); };
+        check(tabs.manageAutomation(books, "pause", booksGeneration()) && !tabs.tabAutomationSummary(book).value("paused").toBool()
+                && !tabs.tabAutomationSummary(first).value("excluded").toBool() && tabs.manageAutomation(books, "resume", booksGeneration()),
+            "RAV-546 pausing a folder keeps included and excluded members distinct");
+        check(tabs.tabById(book) && tabs.tabById(book)->automationUserOnly && !tabs.tabById(book)->automationGeneration
+                && tabs.moveTabIntoSharedFolder(book, grouped, booksGeneration()) && allowed(book)
+                && tabs.tabById(book)->automationHandle >= 1100000000 && tabs.tabById(book)->automationGeneration,
+            "RAV-546 a confirmed import admission creates a fresh handle even in the same folder");
+        tabs.setTabGroup(book, {});
+        check(!allowed(book), "RAV-546 dragging an admitted import out immediately retires access");
         bool batchRetired = false;
         auto const batchCheck = QObject::connect(&tabs, &TabManager::automationAccessEnded, &tabs, [&](int id) {
             if (id == first || id == second)
@@ -15795,6 +15815,12 @@ struct AutomationGrantTests {
         auto const essential = "essential:" + QString::number(named);
         check(!stack.isEmpty() && !allowed(named) && tabs.grantAutomation(essential, "read-only", "5m")
                 && tabs.activateTab(front) && allowed(named) && !allowed(front), "RAV-546 ESS-01 only the named stack member");
+        cfg.setSpaceLoginsMode(other, "sandboxed");
+        check(tabs.switchWorkspace(other) && tabs.isWorkspaceSandboxed(other) && !allowed(named)
+                && tabs.automationSummary(essential).isEmpty() && tabs.tabAutomationSummary(named).isEmpty(),
+            "RAV-546 a Private viewing Space receives no Essential sharing summary");
+        check(tabs.switchWorkspace("default") && tabs.automationSummary(essential).value("shared").toBool()
+                && allowed(named) && !allowed(front), "RAV-546 returning to the owner shows only its approved member");
         tabs.unstackTab(front);
         check(!allowed(named) && !allowed(front), "RAV-546 stack membership change ends admission");
         cfg.setSpaceAutomationTrust("default", "read-only");
@@ -15825,6 +15851,15 @@ struct AutomationGrantTests {
         TabManager restarted;
         check(restore(restarted) && !QFileInfo::exists(file) && restarted.effectiveTabAutomationPolicy(member) == Access::Read
                 && restarted.effectiveTabAutomationPolicy(named) == Access::Denied, "RAV-546 only verified indefinite admissions survive");
+        auto const* restored = restarted.tabById(sibling);
+        check(restored && restored->automationUserOnly && restored->automationHandle == -1 && !restored->automationGeneration
+                && restarted.moveTabIntoSharedFolder(sibling, folder, restarted.automationSummary(target).value("generation").toULongLong())
+                && restarted.tabById(sibling)->automationHandle >= 1100000000 && restarted.tabById(sibling)->automationGeneration
+                && restarted.effectiveTabAutomationPolicy(sibling) == Access::Read,
+            "RAV-546 a deliberate drop of a restored tab allocates a usable admission");
+        restarted.setTabGroup(sibling, {});
+        check(restarted.effectiveTabAutomationPolicy(sibling) == Access::Denied,
+            "RAV-546 moving the restored member out revokes its grant");
         restarted.finishAutomationSession();
         QFile damage(path);
         check(damage.open(QIODevice::WriteOnly | QIODevice::Truncate), "RAV-546 damage primary");

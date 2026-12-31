@@ -64,6 +64,22 @@ QJsonObject unavailableTab()
     return AuthReadPolicy::buildDeniedOrErrorJson("denied", "tab_not_found", "This tab is unavailable.");
 }
 
+// Zero identifies an ordinary Space request. It must never inherit a
+// selective grant installed while a callback or DNS result was pending.
+bool currentAdmission(TabManager const* tabs, int id, quint64 generation, bool needsControl)
+{
+    using Access = TabManager::AutomationAccess;
+    auto const* tab = tabs ? tabs->tabById(id) : nullptr;
+    if (!tab)
+        return false;
+    if (!generation)
+        return !tabs->automationRestricted(id);
+    if (tab->automationGeneration != generation)
+        return false;
+    auto const access = tabs->effectiveTabAutomationPolicy(id);
+    return access == Access::Control || (!needsControl && access == Access::Read);
+}
+
 bool isOnlyForUser(TabEntry const& tab, TabManager const* tabs = nullptr)
 {
     if (tab.miniRavelLink || tab.inMiniRavel)
@@ -1740,10 +1756,14 @@ void AgentBridgeService::markTabAgentDriven(int tabId)
 {
     if (!m_tabManager || tabId < 0)
         return;
-    if (auto const* tab = m_tabManager->tabById(tabId); !tab || isOnlyForUser(*tab, m_tabManager))
+    auto const* initial = m_tabManager->tabById(tabId);
+    if (!initial || isOnlyForUser(*initial, m_tabManager))
         return;
+    auto const admission = initial->automationGeneration;
     touchAgentTabUsage(tabId);
     m_tabManager->setTabAgentActive(tabId, true);
+    if (!currentAdmission(m_tabManager, tabId, admission, true))
+        return;
 
     // RAV-42 §1.2: Update background Space's lastActiveTabId so clicking the Space dot
     // lands directly on the tab the agent is driving (zero-reload Live Peek).
@@ -2194,6 +2214,8 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
     out.spaceName = resolvedSpaceName;
     out.tabUrl = dec.normalizedUrl.isEmpty() ? AuthReadPolicy::sanitizePublicUrl(currentUrl) : dec.normalizedUrl;
     out.expectedHost = dec.host;
+    out.admission = m_tabManager->automationRestricted(tab->id) ? tab->automationGeneration : 0;
+    out.needsControl = requireFullControl;
     out.userVisibleTab = hasTabId
         && tab->id == m_tabManager->activeTabId()
         && tab->workspaceId == m_tabManager->activeWorkspaceId();
@@ -2517,6 +2539,15 @@ void AgentBridgeService::ensureTabReadyForOp(
     QPointer<AgentBridgeService> safeSelf(this);
     int const wakeTimeoutMs = effectiveWakeTimeoutMs(commandDeadline);
 
+    // Both the immediate and asynchronous wake paths enter here.
+    onReady = [safeSelf, target, ready = std::move(onReady)](RavelWebViewItem* view, CompletionCallback cb) {
+        if (!safeSelf || !currentAdmission(safeSelf->m_tabManager, target.tabId, target.admission, target.needsControl)) {
+            cb(unavailableTab());
+            return;
+        }
+        ready(view, std::move(cb));
+    };
+
     auto makeWrappedCallback = [safeSelf, tabId = target.tabId, cb = std::move(callback), userVisible = target.userVisibleTab](bool woke) -> CompletionCallback {
         return [safeSelf, tabId, cb = std::move(cb), userVisible, woke](QJsonObject res) {
             if (res.value(QStringLiteral("ok")).toBool(false)) {
@@ -2677,7 +2708,7 @@ void AgentBridgeService::ensureTabReadyForOp(
                                 target.spaceName));
                         return;
                     }
-                    if (isOnlyForUser(*wokeTab)) {
+                    if (isOnlyForUser(*wokeTab, safeThis->m_tabManager)) {
                         if (*wrappedShared)
                             (*wrappedShared)(buildEssentialTabDeniedJson());
                         return;
@@ -3057,15 +3088,13 @@ void AgentBridgeService::handleCommand(QString const& cmdType, QJsonObject const
             }
         }
         if (!tab || m_tabManager->automationRestricted(tab->id)) {
-            using Access = TabManager::AutomationAccess;
-            auto const access = tab ? m_tabManager->effectiveTabAutomationPolicy(tab->id) : Access::Denied;
             auto const verb = cmdType.trimmed().toLower();
-            // An isolated script already sent to the renderer cannot be recalled.
-            // Keep renderer mutations, uploads and raw captures unavailable for a
-            // revocable human share until the executing process can fence them.
-            if (!tab || handle != tab->automationHandle
-                || (access != Access::Read && access != Access::Control)
-                || (verb != "read" && verb != "snapshot" && !(verb == "wait" && access == Access::Control))) {
+            // This is an explicit page-action allowlist. Uploads, raw captures,
+            // navigation and browser/layout operations have no selective grant.
+            budget.needsControl = verb == "wait" || verb == "click" || verb == "fill" || verb == "type" || verb == "key";
+            if (!tab || handle != tab->automationHandle || !tab->automationGeneration
+                || (!budget.needsControl && verb != "read" && verb != "snapshot")
+                || !currentAdmission(m_tabManager, tab->id, tab->automationGeneration, budget.needsControl)) {
                 callback(unavailableTab());
                 return;
             }
@@ -3074,10 +3103,8 @@ void AgentBridgeService::handleCommand(QString const& cmdType, QJsonObject const
             budget.member = tab->id;
             budget.generation = tab->automationGeneration;
             callback = [inner = std::move(callback), tabs = m_tabManager, handle, id = tab->id,
-                           generation = budget.generation](QJsonObject const& result) {
-                auto const* live = tabs ? tabs->tabById(id) : nullptr;
-                if (!live || live->automationGeneration != generation || live->automationHandle != handle
-                    || tabs->effectiveTabAutomationPolicy(id) == TabManager::AutomationAccess::Denied) {
+                           generation = budget.generation, control = budget.needsControl](QJsonObject const& result) {
+                if (!currentAdmission(tabs, id, generation, control) || tabs->tabById(id)->automationHandle != handle) {
                     inner(unavailableTab());
                     return;
                 }
@@ -3145,13 +3172,9 @@ void AgentBridgeService::runCommand(QString const& cmdType, QJsonObject const& o
             return;
         }
     }
-    if (budget.member >= 0) {
-        auto const* current = m_tabManager ? m_tabManager->tabById(budget.member) : nullptr;
-        if (!current || current->automationGeneration != budget.generation
-            || !isTabAuthAllowed(current->id, current->workspaceId)) {
-            callback(unavailableTab());
-            return;
-        }
+    if (budget.member >= 0 && !currentAdmission(m_tabManager, budget.member, budget.generation, budget.needsControl)) {
+        callback(unavailableTab());
+        return;
     }
     QScopedValueRollback clientScope(automationClient, budget.client);
     if (budget.parkRounds > 0) {
@@ -4910,10 +4933,24 @@ void AgentBridgeService::evaluateAction(RavelWebViewItem* view, QString const& s
     ResolvedTarget const& target, quint64 navGenBefore, Action action, QString const& keyName, int typedLength)
 {
     QPointer<AgentBridgeService> safeThis(this);
+    // Marking a tab active or busy emits signals. Recheck after both, at
+    // the last UI-process boundary before handing the action to the renderer.
+    if (!findOpById(opId))
+        return;
+    if (!currentAdmission(m_tabManager, target.tabId, target.admission, true)
+        || m_tabManager->webViewForTab(target.tabId) != view || !view
+        || view->navigationGeneration() != navGenBefore || !isTabAuthAllowed(target.tabId, target.spaceId)) {
+        finishOpById(opId, unavailableTab());
+        return;
+    }
     QPointer<RavelWebViewItem> safeView(view);
     view->evaluateJavaScriptIsolated(script, [safeThis, safeView, opId, target, navGenBefore, action, keyName, typedLength](QString const& rawJson) {
         if (!safeThis || !safeThis->findOpById(opId))
             return;
+        if (target.admission && !currentAdmission(safeThis->m_tabManager, target.tabId, target.admission, true)) {
+            safeThis->finishOpById(opId, unavailableTab());
+            return;
+        }
         // Keys stay bound to the view that received the activation script.
         auto* curView = action == Action::Key ? safeView.data()
             : (safeThis->m_tabManager ? safeThis->m_tabManager->webViewForTab(target.tabId) : nullptr);
@@ -4929,8 +4966,12 @@ void AgentBridgeService::evaluateAction(RavelWebViewItem* view, QString const& s
             [safeThis, opId, target, rawJson, navigated, action, keyName, typedLength](PolicyDecision const& postCheck) {
                 if (!safeThis || !safeThis->findOpById(opId))
                     return;
+                if (target.admission && !currentAdmission(safeThis->m_tabManager, target.tabId, target.admission, true)) {
+                    safeThis->finishOpById(opId, unavailableTab());
+                    return;
+                }
                 if (auto const* curTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr;
-                    curTab && isOnlyForUser(*curTab)) {
+                    curTab && isOnlyForUser(*curTab, safeThis->m_tabManager)) {
                     safeThis->finishOpById(opId, buildEssentialTabDeniedJson());
                     return;
                 }
@@ -5711,6 +5752,13 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
         QTimer* timer = new QTimer(safeThis);
         op->timer = timer;
         safeThis->registerPendingOp(std::move(op));
+
+        if (!safeThis->findOpById(opId))
+            return;
+        if (!currentAdmission(safeThis->m_tabManager, target.tabId, target.admission, true)) {
+            safeThis->finishOpById(opId, unavailableTab());
+            return;
+        }
 
         // Simple bounded delay wait (--ms only)
         if (selector.isEmpty() && text.isEmpty()) {

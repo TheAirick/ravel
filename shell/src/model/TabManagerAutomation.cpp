@@ -174,7 +174,8 @@ TabManager::AutomationAccess TabManager::effectiveTabAutomationPolicy(int id, QO
     if (it == m_grants.cend())
         return tab->isEssential || tab->automationUserOnly || cfg->spaceSharedOnly(space)
             ? AutomationAccess::Denied : AutomationAccess::Space;
-    if (it->paused || tab->agentPaused || tab->agentTakenOver || !currentGrant(target, *it)
+    if (!tab->automationGeneration || tab->automationHandle < 1100000000
+        || it->paused || tab->agentPaused || tab->agentTakenOver || !currentGrant(target, *it)
         || !it->origins.contains(id) || it->origins.value(id) != admittedOrigin(*tab, space)
         || it->stacks.value(id) != tab->stackId)
         return AutomationAccess::Denied;
@@ -453,9 +454,16 @@ bool TabManager::moveTabIntoSharedFolder(int id, QString const& groupId, quint64
         return false;
     if (grant.origins.contains(id))
         return true;
+    auto const oldGeneration = tab->automationGeneration;
     withdrawAutomation(id, true);
     if (!moveTabIntoGroup(id, groupId))
         return false;
+    // Restores, imports and copies are already user-only. In that case the
+    // move may not have retired anything, but admission still needs a new ID.
+    QScopedValueRollback guard(m_changingAuthority, true);
+    tab = tabById(id);
+    if (tab && tab->automationGeneration == oldGeneration)
+        invalidateAutomation({ id });
     tab = tabById(id);
     auto it = m_grants.find(target);
     if (!tab || it == m_grants.end() || it->generation != generation || !currentGrant(target, *it)
@@ -478,7 +486,8 @@ QVariantMap TabManager::automationSummary(QString const& target) const
 {
     auto const space = targetWorkspace(target);
     auto* cfg = effectiveConfig();
-    if (space.isEmpty() || !cfg || !cfg->automationEnabled() || jarFor(space, false) == SessionJar::PrivateSandbox)
+    if (space.isEmpty() || !cfg || !cfg->automationEnabled() || jarFor(space, false) == SessionJar::PrivateSandbox
+        || (target.startsWith("essential:") && jarFor(m_currentWorkspaceId, false) == SessionJar::PrivateSandbox))
         return {};
     auto const it = m_grants.constFind(target);
     bool const shared = it != m_grants.cend() && currentGrant(target, *it);
@@ -521,14 +530,32 @@ QVariantMap TabManager::automationSummary(QString const& target) const
 QVariantMap TabManager::tabAutomationSummary(int id) const
 {
     auto const* tab = tabById(id);
-    if (!tab || !effectiveConfig() || !effectiveConfig()->automationEnabled() || jarForTab(*tab) == SessionJar::PrivateSandbox)
+    if (!tab || !effectiveConfig() || !effectiveConfig()->automationEnabled() || jarForTab(*tab) == SessionJar::PrivateSandbox
+        || (tab->isEssential && jarFor(m_currentWorkspaceId, false) == SessionJar::PrivateSandbox))
         return {};
     auto const access = effectiveTabAutomationPolicy(id);
     auto const target = automationTarget(*tab);
     auto const space = tab->workspaceId;
     auto const folder = tab->groupId;
+    bool const shared = access == AutomationAccess::Read || access == AutomationAccess::Control;
+    bool const working = shared && (tab->agentBusy || tab->agentActive);
+    auto const grant = m_grants.constFind(target);
+    bool const admitted = grant != m_grants.cend() && grant->origins.contains(id);
     auto summary = automationSummary(target);
-    summary.insert("shared", access == AutomationAccess::Read || access == AutomationAccess::Control);
+    bool const excluded = !folder.isEmpty() && summary.value("shared").toBool() && !admitted;
+    summary.insert("excluded", excluded);
+    summary.insert("shared", shared);
+    summary.insert("working", working);
+    if (!shared) {
+        summary.insert("level", QString());
+        summary.insert("remainingMs", -1);
+        summary.insert("generation", 0);
+        summary.insert("paused", admitted && summary.value("paused").toBool());
+    }
+    if (!shared || summary.value("waitingTabId").toInt() != id) {
+        summary.insert("waitingTabId", -1);
+        summary.insert("attention", QString());
+    }
     summary.insert("comments", m_commentSummary ? QVariant(m_commentSummary(profileKeyForWorkspace(space), space, folder, id)) : QVariant());
     return summary;
 }

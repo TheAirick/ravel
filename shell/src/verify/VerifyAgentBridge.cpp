@@ -68,6 +68,19 @@
 
 namespace Ravel {
 
+// Advance only this grant past its deadline. Leave the UI timer pending so
+// dispatch and reply delivery must each independently notice expiry.
+struct AutomationGrantVerify {
+    static bool expire(TabManager& tabs, QString const& target)
+    {
+        auto grant = tabs.m_grants.find(target);
+        if (grant == tabs.m_grants.end() || !grant->deadline)
+            return false;
+        grant->deadline = TabManager::bootTimeMs() - 1;
+        return true;
+    }
+};
+
 namespace {
 
 struct RequestAnswer {
@@ -7600,8 +7613,66 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     auto manage = [&](QString const& action) {
                         return tabMgr->manageAutomation(target, action, tabMgr->automationSummary(target).value("generation").toULongLong());
                     };
+                    auto drop = [&](int id) {
+                        return tabMgr->moveTabIntoSharedFolder(id, folder, tabMgr->automationSummary(target).value("generation").toULongLong());
+                    };
+                    // A duplicate in this Space has precisely the same user-only
+                    // state as a restored session entry, with no prior handle.
+                    int const copy = tabMgr->duplicateTab(hidden);
+                    bool const restricted = waitTabReady(copy, "/agent-app") && tabMgr->tabById(copy)->automationUserOnly
+                        && !tabMgr->tabById(copy)->automationGeneration;
+                    bool const admitted = restricted && drop(copy);
+                    int const copyHandle = admitted ? tabMgr->tabById(copy)->automationHandle : -1;
+                    auto const copied = read(copyHandle);
+                    auto const guard = agentBridgeService.deliveryGuard(copied);
+                    bool const usable = copyHandle >= 1100000000 && copied.value("ok").toBool() && guard && guard() && listed().size() == 2;
+                    tabMgr->setTabGroup(copy, {});
+                    reportStep("26.restricted-drop", usable && !guard() && read(copyHandle) == missing && listed().size() == 1,
+                        QStringLiteral("restricted=%1 admitted=%2 usable=%3").arg(restricted).arg(admitted).arg(usable));
+                    tabMgr->activateTab(member);
+                    tabMgr->closeTab(copy);
+
+                    auto currentHandle = [&] { return listed().at(0).toObject().value("tab_id").toInt(-1); };
+                    auto action = [&](int id, QString const& verb) {
+                        QJsonObject cmd { { "type", verb }, { "tab_id", id } };
+                        if (verb == "fill") {
+                            cmd.insert("selector", "#username");
+                            cmd.insert("value", "Ravel");
+                        } else if (verb == "type") {
+                            cmd.insert("text", "!");
+                        } else if (verb == "click") {
+                            cmd.insert("selector", "#submit-btn");
+                        } else if (verb == "key") {
+                            cmd.insert("key", "Enter");
+                        }
+                        return sendAutomationJson(cmd);
+                    };
+                    auto denied = [&](int id, QString const& verb) {
+                        auto const result = action(id, verb);
+                        return !result.value("ok").toBool() && result.value("message") == "This tab is unavailable.";
+                    };
+                    auto blocked = [&](int id) {
+                        return denied(id, "click") && denied(id, "fill") && denied(id, "type") && denied(id, "key");
+                    };
+                    reportStep("26.read-only-actions", blocked(currentHandle()) && blocked(hidden), {});
                     bool const elevated = manage("elevate");
-                    auto const current = listed().at(0).toObject().value("tab_id").toInt(-1);
+                    auto const current = currentHandle();
+                    auto const filled = action(current, "fill");
+                    auto const typed = action(current, "type");
+                    auto const clicked = action(current, "click");
+                    auto const keyed = action(current, "key");
+                    auto const page = read(current).value("text").toString();
+                    reportStep("26.selective-full-control", elevated && filled.value("filled").toBool()
+                            && typed.value("typed_length").toInt() == 1 && clicked.value("ok").toBool()
+                            && keyed.value("key") == "Enter" && clicked.value("tab_id").toInt() == current
+                            && page.contains("saved:Ravel!") && page.contains("key:Enter"),
+                        QStringLiteral("fill=%1 type=%2 click=%3 key=%4 saved=%5 keyEvent=%6")
+                            .arg(filled.value("ok").toBool()).arg(typed.value("ok").toBool()).arg(clicked.value("ok").toBool())
+                            .arg(keyed.value("ok").toBool()).arg(page.contains("saved:Ravel!")).arg(page.contains("key:Enter")));
+                    reportStep("26.control-stays-on-page", denied(current, "upload") && denied(current, "screenshot")
+                            && denied(current, "navigate") && denied(current, "close_tab") && denied(current, "console")
+                            && denied(current, "split") && denied(current, "open_tab") && denied(current, "sleep_tab")
+                            && denied(current, "leave_for_user") && blocked(member), {});
                     auto stopped = std::make_shared<QJsonObject>();
                     agentBridgeService.handleCommand("wait", { { "tab_id", current }, { "ms", 5000 } },
                         [stopped](auto const& result) { *stopped = result; });
@@ -7610,6 +7681,46 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     reportStep("26.pause-in-flight", elevated && waiting && paused && manage("resume")
                             && stopped->value("message") == "This tab is unavailable." && read(current) == missing,
                         QStringLiteral("elevated=%1 waiting=%2 paused=%3").arg(elevated).arg(waiting).arg(paused));
+                    // Pause from the other window while registering the command.
+                    // A fill reaching the renderer would remove the trailing '!'.
+                    int const beforePause = currentHandle();
+                    bool intercepted = false;
+                    auto pauseBeforeSend = QObject::connect(tabMgr, &TabManager::automationSharingChanged, &secondWindow, [&] {
+                        if (!intercepted && tabMgr->tabById(member)->agentBusy) {
+                            intercepted = true;
+                            manage("pause");
+                        }
+                    });
+                    bool const refused = denied(beforePause, "fill");
+                    QObject::disconnect(pauseBeforeSend);
+                    bool const pauseBlocked = intercepted && refused && blocked(beforePause) && manage("resume");
+                    int const resumed = currentHandle();
+                    auto const afterPause = action(resumed, "click");
+                    auto const afterText = read(resumed).value("text").toString();
+                    reportStep("26.pause-before-dispatch", pauseBlocked && afterPause.value("ok").toBool()
+                            && afterText.contains("saved:Ravel!") && !afterText.contains("saved:Ravel!!"),
+                        QStringLiteral("intercepted=%1 denied=%2 resumed=%3").arg(intercepted).arg(refused).arg(pauseBlocked));
+
+                    auto pendingClick = [&](int id) {
+                        auto result = std::make_shared<QJsonObject>();
+                        agentBridgeService.handleCommand("click", { { "tab_id", id }, { "selector", "#submit-btn" } },
+                            [result](auto const& response) { *result = response; });
+                        return result;
+                    };
+                    auto lateClick = pendingClick(resumed);
+                    bool const inFlight = agentBridgeService.pendingOpCount() > 0;
+                    tabMgr->setTabGroup(member, {});
+                    bool const removed = blocked(resumed) && drop(member);
+                    reportStep("26.revoke-action-in-flight", inFlight && removed && blocked(resumed)
+                            && lateClick->value("message") == "This tab is unavailable." && !lateClick->contains("title")
+                            && !agentBridgeService.pendingOpCount(), {});
+                    int const expiring = currentHandle();
+                    auto lateExpiry = pendingClick(expiring);
+                    bool const expired = agentBridgeService.pendingOpCount() > 0 && AutomationGrantVerify::expire(*tabMgr, target);
+                    reportStep("26.expire-action-in-flight", expired && blocked(expiring)
+                            && waitUntil([&] { return !lateExpiry->isEmpty(); }, 2000)
+                            && lateExpiry->value("message") == "This tab is unavailable." && !lateExpiry->contains("title")
+                            && tabMgr->grantAutomation(target, "full-control", "5m") && blocked(expiring), {});
                     bool const forgot = tabMgr->forgetOrigin(agentAppUrl) && listed().isEmpty()
                         && !tabMgr->automationSummary(target).value("shared").toBool();
                     reportStep("26.forget-site", forgot, {});
@@ -7623,6 +7734,13 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     reportStep("26.named-essential", !stack.isEmpty() && granted && essentials.size() == 1
                             && essentials.at(0).toObject().value("tab_id").toInt() == tabMgr->tabById(member)->automationHandle
                             && read(hidden) == missing, QStringLiteral("approved=%1 visible=%2").arg(granted).arg(essentials.size()));
+                    bool const essentialControl = tabMgr->manageAutomation(named, "elevate",
+                        tabMgr->automationSummary(named).value("generation").toULongLong());
+                    int const namedHandle = currentHandle();
+                    auto const namedClick = action(namedHandle, "click");
+                    reportStep("26.named-essential-control", essentialControl && namedClick.value("ok").toBool()
+                            && namedClick.value("tab_id").toInt() == namedHandle && blocked(hidden),
+                        namedClick.value("reason").toString());
                     bool finished = false;
                     auto connection = QObject::connect(tabMgr, &TabManager::browsingDataClearFinished, tabMgr,
                         [&](bool success) { finished = success; });

@@ -130,6 +130,7 @@ private:
         QDeadlineTimer parkUntil; // last moment a parked command may still start
         int parkRounds { 0 };
         int member { -1 };
+        bool needsControl { false };
         quint64 generation { 0 };
         int policyRevision { 0 };
     };
@@ -169,6 +170,8 @@ private:
         QString spaceName;
         QString tabUrl;
         QString expectedHost;
+        quint64 admission { 0 };
+        bool needsControl { false };
         bool userVisibleTab { false };
         QJsonObject errorJson;
     };
