@@ -730,9 +730,12 @@ set(_ravel_timing_sources src/main.cpp src/palette/PaletteServer.cpp)
 set(_ravel_media_wake_sources src/lifecycle/DiscardSnapshot.cpp src/lifecycle/SmartResumeVerify.cpp)
 set(_ravel_variant_sources ${_ravel_timing_sources}
     src/actions/ContextActionParser.cpp
-    # Only the test build recognizes the local --verify-auth-read caption fixture.
+    # Only the test build recognizes local sharing and caption fixtures.
+    src/automation/AuthReadPolicy.cpp
     src/automation/AuthReadService.cpp
+    src/automation/AutomationServer.cpp
     src/lifecycle/DiscardSnapshot.cpp
+    src/model/DownloadsManager.cpp
     src/palette/LauncherHookup.cpp)
 
 option(RAVEL_EXPORT_SHELL_OBJECTS "Archive production objects for a separate test build" OFF)
