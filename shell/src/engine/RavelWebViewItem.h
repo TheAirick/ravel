@@ -624,6 +624,8 @@ public:
     quint64 navigationGeneration() const { return m_navigationGeneration; }
     enum class AgentRequest { Network, MainFrame, AwaitCommit, Subresource, NetworkRetry, SubresourceRetry, Popup, Upload, Screenshot };
     using AgentNetworkPolicy = std::function<bool(QString const&, AgentRequest, QString& pendingHost)>;
+    void setInteractiveAgentPage(bool enabled) { m_interactiveAgentPage = enabled; }
+    bool interactiveAgentPage() const { return m_interactiveAgentPage; }
     void setAgentNetworkPolicy(AgentNetworkPolicy policy) { m_agentNetworkPolicy = std::move(policy); }
     bool allowsAgentRequest(QString const& url, AgentRequest kind) const
     {
@@ -1095,6 +1097,7 @@ private:
     quint64 m_reloadKillSerial = 0;
     quint64 m_crashRepresentSerial = 0;
     QTimer m_hangProbeTimer;
+    bool m_interactiveAgentPage { false };
     AgentNetworkPolicy m_agentNetworkPolicy;
     QElapsedTimer m_consoleWindow;
     int m_consoleCount { 0 };

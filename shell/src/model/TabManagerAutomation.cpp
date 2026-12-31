@@ -405,6 +405,8 @@ void TabManager::invalidateAutomation(QSet<int> const& ids)
             m_activity.remove(id);
             tab->automationUserOnly = true;
             tab->researchJob.clear();
+            if (tab->agentPage)
+                tab->agentPage->stopped = true;
             auto const grant = m_grants.constFind(automationTarget(*tab));
             tab->pausedAutomationHandle = grant != m_grants.cend() && (grant->paused || tab->agentPaused)
                 ? tab->automationHandle : -1;

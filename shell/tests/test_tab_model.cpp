@@ -15680,6 +15680,83 @@ struct AutomationGrantTests {
     static void run()
     {
         using Access = TabManager::AutomationAccess;
+        {
+            using S = AgentPage::Signal;
+            using D = AgentPage::Decision;
+            for (auto signal : { S::Captcha, S::Login, S::Hidden, S::Attachment, S::TlsFailure, S::Unresolved, S::Forbidden, S::Denied, S::Empty }) {
+                AgentPage page;
+                check(page.decide(AgentMode::Smart, signal, true, false) == D::Stop
+                    && page.decide(AgentMode::Smart, S::ScriptShell, true, false) == D::Stop, "RAV-566 refusals are terminal");
+            }
+            for (auto signal : { S::Click, S::Fill, S::Type, S::Key }) {
+                AgentPage page;
+                check(page.decide(AgentMode::Smart, signal, false, false) == D::Stop
+                    && page.decide(AgentMode::Smart, signal, true, true) == D::ShowVisual
+                    && page.decide(AgentMode::Smart, signal, true, false) == D::LoadInteractive, "RAV-566 input needs access before promotion");
+            }
+            AgentPage page;
+            check(page.decide(AgentMode::Smart, S::Read, true, false) == D::LightweightUnavailable
+                    && page.decide(AgentMode::Lightweight, S::Read, true, false) == D::LightweightUnavailable,
+                "RAV-566 signed-in Lightweight unavailable without a session adapter");
+            check(page.decide(AgentMode::Smart, S::Static, true, false) == D::Stay
+                    && page.decide(AgentMode::Lightweight, S::ScriptShell, true, false) == D::InteractiveRequired
+                    && page.decide(AgentMode::Smart, S::ScriptShell, true, false) == D::LoadInteractive
+                    && page.decide(AgentMode::Smart, S::ScriptShell, true, false) == D::Stop, "RAV-566 only one hydration attempt");
+            RavelConfig settings(false);
+            check(!settings.loadFromTomlStrings("[automation.spaces.work]\nagent_mode = 'grant'"), "RAV-566 invalid config choice rejected");
+            check(settings.loadFromTomlStrings("[automation.spaces.work]\nagent_mode = 'visual'")
+                    && settings.rawSpaceAutomationPolicy("work")->agentMode == AgentMode::Visual
+                    && !settings.automationEnabled(), "RAV-566 valid choice never changes the kill switch");
+            settings.setAutomationEnabled(true);
+            settings.setAutomationSpaceEnabled(true);
+            TabManager model;
+            model.setConfigForTesting(&settings);
+            auto const space = model.ensureAutomationSpace();
+            settings.setSpaceAutomationTrust(space, "full-control");
+            settings.addSpaceAutomationDomain(space, "example.com");
+            QObject owner;
+            auto const group = model.createResearchFolder(space, "Research", &owner, "Rune");
+            QString const handle = model.automationFolderHandle(group, &owner);
+            model.enableAgentModes();
+            int const id = model.createAgentFolderTab(group, handle, &owner, "https://example.com/route?q=1#here");
+            check(id > 0 && model.isTabUnloaded(id) && !model.wakeTabInBackground(id)
+                    && model.resolvedAgentMode(id) == AgentMode::Smart, "RAV-566 parked research tab has no implicit wake");
+            settings.setSpaceAgentMode(space, AgentMode::Lightweight);
+            check(model.resolvedAgentMode(id) == AgentMode::Lightweight
+                    && model.setFolderAgentMode(group, AgentMode::Interactive) && model.resolvedAgentMode(id) == AgentMode::Interactive
+                    && model.setTabAgentMode(id, AgentMode::Visual) && model.resolvedAgentMode(id) == AgentMode::Visual
+                    && model.setTabAgentMode(id, {}) && model.resolvedAgentMode(id) == AgentMode::Interactive
+                    && model.effectiveTabAutomationPolicy(id, &owner) == Access::Space, "RAV-566 independent tab, folder and Space choices");
+            {
+                TabManager saved;
+                saved.setConfigForTesting(&settings);
+                saved.enableAgentModes();
+                auto const personal = saved.createTab("https://example.com/ordinary", true);
+                auto const folder = saved.addTabToNewGroup(personal, "Ordinary");
+                check(saved.resolvedAgentMode(personal) == AgentMode::Visual
+                        && saved.setFolderAgentMode(folder, AgentMode::Lightweight)
+                        && saved.setTabAgentMode(personal, AgentMode::Interactive)
+                        && saved.resolvedAgentMode(personal) == AgentMode::Interactive,
+                    "RAV-566 ordinary Spaces default to Visual");
+                TabManager restored;
+                restored.setConfigForTesting(&settings);
+                restored.enableAgentModes();
+                check(restored.restoreSessionFromJson(saved.serializeSessionToJson(), true)
+                        && restored.tabById(personal) && !restored.tabById(personal)->agentPage
+                        && !restored.tabById(personal)->agentModeOverride
+                        && restored.resolvedAgentMode(personal) == AgentMode::Lightweight
+                        && restored.effectiveTabAutomationPolicy(personal, &owner) == Access::Denied,
+                    "RAV-566 restart keeps the folder preference without overrides, jobs or grants");
+            }
+            settings.setSpaceAgentMode(space, AgentMode::Smart);
+            model.setFolderAgentMode(group, {});
+            int const active = model.activeTabId();
+            check(model.advanceAgentPage(id, &owner, S::ScriptShell) == D::LoadInteractive && model.activeTabId() == active
+                    && !model.isTabUnloaded(id) && model.activateTab(id) && !model.isTabAgentPaused(id)
+                    && model.tabById(id)->agentPage->backing == AgentMode::Visual, "RAV-566 watching a promoted tab retains control");
+            model.pauseAgentOnTab(id);
+            check(model.advanceAgentPage(id, &owner, S::Type) == D::Stop, "RAV-566 pause wins over agent input");
+        }
         RavelConfig cfg(false);
         cfg.setAutomationEnabled(true);
         cfg.setAutomationSpaceEnabled(false);

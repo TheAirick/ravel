@@ -406,8 +406,31 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     AuthReadPolicy::clearHostCacheForTesting();
                     auto expired = askNetworkPolicy(probeView ? probeView->pageViewPtr() : nullptr,
                         QStringLiteral("https://cdn.rav514.example/app.js"), "script");
+                    if (probeView) {
+                        auto const* page = probeView->pageViewPtr();
+                        QString const asset = "https://cdn.rav514.example/app.js";
+                        probeView->setInteractiveAgentPage(true);
+                        bool const light = askNetworkPolicy(page, asset, "image")->answered(false, true)
+                            && askNetworkPolicy(page, asset, "font")->answered(false, true)
+                            && askNetworkPolicy(page, asset, "media")->answered(false, true);
+                        probeView->setInteractiveAgentPage(false);
+                        reportStep("interactive-heavy-resources", light, "Same URL, three resource types");
+                    }
                     bool const refreshed = cached->answered(true, true)
                         && waitUntil([&] { return expired->calls > 0; }, 3000) && expired->answered(true, false);
+
+                    if (probeView) {
+                        auto const* page = probeView->pageViewPtr();
+                        QString const asset = "https://cdn.rav514.example/icon.png";
+                        probeView->setInteractiveAgentPage(true);
+                        bool const allowed = askNetworkPolicy(page, asset, "script")->answered(true, true)
+                            && askNetworkPolicy(page, asset, "stylesheet")->answered(true, true)
+                            && askNetworkPolicy(page, asset, "xmlhttprequest")->answered(true, true)
+                            && askNetworkPolicy(page, asset, "sub_frame")->answered(true, true);
+                        probeView->setInteractiveAgentPage(false);
+                        reportStep("interactive-dependencies", allowed && askNetworkPolicy(page, asset, "image")->answered(true, true),
+                            "Visual restores image loading on the same page");
+                    }
 
                     // Find the offscreen read's new view before processing events.
                     QSet<quint64> existing;
@@ -1751,6 +1774,25 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                 bool const noLeakBackToShared = personalCookiesAfter.contains(QStringLiteral("ravel42=shared"))
                     && !personalCookiesAfter.contains(QStringLiteral("sandbox"));
 
+                // Exercise the explicit private-to-shared wake while the
+                // Automation tab still owns a valid private session.
+                // Wake on a read-only endpoint so the fixture cannot overwrite the shared cookie.
+                sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("navigate") },
+                    { QStringLiteral("tab_id"), sbTabId },
+                    { QStringLiteral("url"), echoCookieUrl },
+                });
+                waitTabReady(sbTabId, QStringLiteral("/echo-cookie"));
+
+                auto* sbViewBeforeSwitch = tabMgr->webViewForTab(sbTabId);
+                quint64 const navGenBeforeSharedSwitch = sbViewBeforeSwitch ? sbViewBeforeSwitch->navigationGeneration() : 0;
+                config->setSpaceLoginsMode(autoId, QStringLiteral("shared"));
+                config->flushPendingWrites();
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 60);
+                bool const recreatedOnSharedSwitch = wakeAfterLoginChange(sbTabId, navGenBeforeSharedSwitch, false, echoCookieUrl);
+                bool const autoSeesSharedAfterSwitch = recreatedOnSharedSwitch
+                    && readCookiesViaJs(sbTabId).contains(QStringLiteral("ravel42=shared"));
+
                 // A second Sandboxed Space denies agent access and never sees the shared cookie.
                 QString const sandbox2Id = tabMgr->createWorkspace(QStringLiteral("SandboxTwo"));
                 config->setSpaceAutomationTrust(sandbox2Id, QStringLiteral("full-control"));
@@ -1769,23 +1811,6 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                 bool const secondSandboxDenied = !sb2Open.value(QStringLiteral("ok")).toBool()
                     && sb2Open.value(QStringLiteral("reason")).toString() == QStringLiteral("auth_not_allowed")
                     && !readCookiesViaJs(sb2TabId).contains(QStringLiteral("ravel42=shared"));
-
-                // Wake on a read-only endpoint so the fixture cannot overwrite the shared cookie.
-                sendAutomationJson(QJsonObject {
-                    { QStringLiteral("type"), QStringLiteral("navigate") },
-                    { QStringLiteral("tab_id"), sbTabId },
-                    { QStringLiteral("url"), echoCookieUrl },
-                });
-                waitTabReady(sbTabId, QStringLiteral("/echo-cookie"));
-
-                auto* sbViewBeforeSwitch = tabMgr->webViewForTab(sbTabId);
-                quint64 const navGenBeforeSharedSwitch = sbViewBeforeSwitch ? sbViewBeforeSwitch->navigationGeneration() : 0;
-                config->setSpaceLoginsMode(autoId, QStringLiteral("shared"));
-                config->flushPendingWrites();
-                QCoreApplication::processEvents(QEventLoop::AllEvents, 60);
-                bool const recreatedOnSharedSwitch = wakeAfterLoginChange(sbTabId, navGenBeforeSharedSwitch, false, echoCookieUrl);
-                bool const autoSeesSharedAfterSwitch = recreatedOnSharedSwitch
-                    && readCookiesViaJs(sbTabId).contains(QStringLiteral("ravel42=shared"));
 
                 // AuthRead `read --auth` in Sandboxed Space returns no ravel42=shared.
                 QJsonObject const sbAuthRead = sendAutomationJson(QJsonObject {
@@ -1806,11 +1831,16 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     && !credMgr->isTabEligibleForAutofill(sb2TabId, echoCookieUrl)
                     && credMgr->isTabEligibleForAutofill(personalTabId, echoCookieUrl);
 
+                // Release the private session before testing Automation again.
+                tabMgr->closeTab(sb2TabId);
+                tabMgr->deleteWorkspace(sandbox2Id);
+                config->flushPendingWrites();
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 60);
+
                 sendAutomationJson(QJsonObject {
                     { QStringLiteral("type"), QStringLiteral("close_tab") },
                     { QStringLiteral("tab_id"), sbTabId },
                 });
-                tabMgr->closeTab(sb2TabId);
 
                 bool const step10Ok = personalHasShared && sandboxIsolatedFromShared && noLeakBackToShared
                     && secondSandboxDenied && recreatedOnSharedSwitch && autoSeesSharedAfterSwitch

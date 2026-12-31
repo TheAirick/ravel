@@ -535,6 +535,17 @@ void RavelConfig::setSpaceLoginsMode(QString const& spaceKey, QString const& mod
         [cleanKey, mode](ConfigState& s) { s.automationSpaces[cleanKey].logins = mode; });
 }
 
+void RavelConfig::setSpaceAgentMode(QString const& spaceKey, std::optional<AgentMode> mode)
+{
+    bool valid = false;
+    auto const key = normalizeSpaceAutomationKey(spaceKey, &valid);
+    if (!valid || (mode && agentModeName(*mode).isEmpty()) || m_state.automationSpaces.value(key).agentMode == mode)
+        return;
+    auto const value = mode ? ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(agentModeName(*mode))) : ConfigTomlValue::remove();
+    commitSetting(QStringLiteral("automation.spaces.") + key, QStringLiteral("agent_mode"), value,
+        [key, mode](ConfigState& state) { state.automationSpaces[key].agentMode = mode; });
+}
+
 void RavelConfig::setSpaceWebMode(QString const& spaceKey, QString const& mode)
 {
     bool ok = false;
@@ -665,6 +676,7 @@ bool RavelConfig::removeSpaceAutomationPolicy(QString const& spaceKey)
         { section, QStringLiteral("allowed_domains") },
         { section, QStringLiteral("logins") },
         { section, QStringLiteral("web") },
+        { section, QStringLiteral("agent_mode") },
     };
     commitRemovals(keys);
     return true;
@@ -747,6 +759,9 @@ bool RavelConfig::migrateSpaceAutomationPolicy(QString const& fromSpaceKey, QStr
     targetMap.insert({ fromSec, QStringLiteral("allowed_domains") }, ConfigTomlValue::remove());
     targetMap.insert({ fromSec, QStringLiteral("logins") }, ConfigTomlValue::remove());
     targetMap.insert({ fromSec, QStringLiteral("web") }, ConfigTomlValue::remove());
+    targetMap.insert({ fromSec, QStringLiteral("agent_mode") }, ConfigTomlValue::remove());
+    if (policy.agentMode)
+        targetMap.insert({ toSec, QStringLiteral("agent_mode") }, ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(agentModeName(*policy.agentMode))));
     if (policy.trust.has_value())
         targetMap.insert({ toSec, QStringLiteral("trust") }, ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(*policy.trust)));
     if (policy.sharedOnly)

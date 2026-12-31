@@ -3,6 +3,7 @@
 #include "model/AgentSessionStore.h"
 
 #include "config/RavelConfig.h"
+#include "engine/PrivateSessionOwner.h"
 #include "credentials/CredentialTypes.h"
 #include "engine/AgentSessionGate.h"
 #include "engine/RavelWebViewItem.h"
@@ -208,6 +209,8 @@ void AgentSessionStore::refresh()
     do {
         m_refreshAgain = false;
         bool const otherSpaceSandboxed = m_tabManager && m_tabManager->hasSandboxedSpaceBesidesAutomation();
+        // Reserve before a reset can synchronously recreate a page.
+        PrivateSessionOwner::reserveForPerson(otherSpaceSandboxed);
         Mode const next = wantedMode();
         bool const wasMixed = m_sessionMayBeMixed;
         bool const sharesLogins = otherSpaceSandboxed && (next == Mode::OtherSpace || next == Mode::Private);
@@ -232,15 +235,10 @@ void AgentSessionStore::refresh()
     m_refreshing = false;
 }
 
-// While a Space of the person's is Sandboxed, agents and that Space use the same logins, both ways:
-// Ladybird has one private session. Erik decided on Dec 22 2026 that this is fine for now, as long as
-// Settings says so (RAV-130). The rule and its words are only here: to keep agents out after all, leave
-// their pages waiting (AgentSessionGate) in enterMode()'s OtherSpace and Private cases while
-// m_sharesLogins, and say so here.
 QString AgentSessionStore::sharedLoginsText() const
 {
     return m_sharesLogins
-        ? tr("Agents and your Sandboxed Spaces use the same logins: signing in to a site in one signs in the other too. Your other Spaces and Essentials are never part of this.")
+        ? tr("Agents cannot use private logins while you have a Sandboxed Space. Your logins stay separate.")
         : QString();
 }
 
@@ -410,7 +408,11 @@ void AgentSessionStore::attachToSession()
 {
     if (!WebView::Application::is_initialized())
         return;
-    auto session = WebView::Application::session_for_new_view(WebView::IsPrivate::Yes);
+    auto session = PrivateSessionOwner::claim(kAutomationSpaceId);
+    if (!session) {
+        detachFromSession();
+        return;
+    }
     if (m_session.ptr() == session.ptr())
         return;
     detachFromSession();
@@ -535,6 +537,10 @@ void AgentSessionStore::finishLoading(quint64 id, LoadResult result)
     switch (result.status) {
     case LoadStatus::Ok:
         attachToSession();
+        if (!m_session) {
+            setState(QStringLiteral("other-space"));
+            break;
+        }
         restore(result.contents);
         m_loaded = true;
         m_refreshTimer.start();

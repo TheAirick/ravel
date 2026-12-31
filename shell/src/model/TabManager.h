@@ -1,5 +1,7 @@
 #pragma once
 
+#include "model/AgentMode.h"
+
 #include "lifecycle/DiscardSnapshot.h"
 #include "lifecycle/SleepPolicy.h"
 #include "model/SplitLayout.h"
@@ -99,6 +101,7 @@ struct TabGroupEntry {
     QString sleepUnloadAfter;
     // RAV-4: tab IDs kept visible under this folder while collapsed (persisted in session.json).
     QVector<int> collapsedKeptTabIds;
+    std::optional<AgentMode> agentMode;
 };
 
 // RAV-43: strict normalizer shared by the invokable and session restore.
@@ -195,6 +198,8 @@ struct TabEntry {
     bool agentActive { false };
     bool agentPaused { false };
     bool agentTakenOver { false };
+    std::optional<AgentMode> agentModeOverride;
+    std::optional<AgentPage> agentPage;
     bool agentOpened { false };
     bool agentLive { false };
     bool agentBusy { false };
@@ -769,6 +774,12 @@ public:
     QString createResearchFolder(QString const& space, QString const& name, QObject* job, QString const& creator);
     bool ownsResearchFolder(QString const& groupId, QObject const* job) const;
     QString automationFolderHandle(QString const& groupId, QObject const* job, QString* level = nullptr) const;
+    // Internal only. No QML, socket or command-line opt-in before negotiation.
+    void enableAgentModes() { m_agentModesEnabled = true; }
+    AgentMode resolvedAgentMode(int tabId) const;
+    bool setTabAgentMode(int tabId, std::optional<AgentMode>);
+    bool setFolderAgentMode(QString const&, std::optional<AgentMode>);
+    AgentPage::Decision advanceAgentPage(int tabId, QObject* job, AgentPage::Signal);
     int createAgentFolderTab(QString const& groupId, QString const& handle, QObject* job, QString const& url);
     bool automationRestricted(int tabId) const;
     void finishAutomationSession();
@@ -1228,6 +1239,7 @@ signals:
     void focusWindowChanged();
 
 private:
+    bool m_agentModesEnabled { false };
     struct CreateTabOptions {
         QString url;
         bool activate { true };

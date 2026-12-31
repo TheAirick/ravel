@@ -1004,6 +1004,10 @@ QVariantMap TabManager::applyWorkspaceMove(
             continue;
         bool const wasLeft = m_tabs[r].leftForUser;
         bool const wasAgentOpened = m_tabs[r].agentOpened;
+        if (m_tabs[r].workspaceId != dest) {
+            m_tabs[r].agentModeOverride.reset();
+            m_tabs[r].agentPage.reset();
+        }
         m_tabs[r].workspaceId = dest;
         m_tabs[r].isEssential = false;
         m_tabs[r].isPinned = targetPinned;
@@ -1649,6 +1653,10 @@ bool TabManager::undoLastWorkspaceMove(bool confirmBoundary)
         int const r = findIndexById(ut.tabId);
         if (r < 0)
             continue;
+        if (m_tabs[r].workspaceId != ut.workspaceId) {
+            m_tabs[r].agentModeOverride.reset();
+            m_tabs[r].agentPage.reset();
+        }
         m_tabs[r].workspaceId = ut.workspaceId;
         m_tabs[r].isPinned = ut.isPinned;
         // The old folder may have moved between Pinned and Today while the Undo toast was up:
@@ -1966,6 +1974,10 @@ bool TabManager::deleteWorkspace(QString const& id)
         }
         for (int i = 0; i < m_tabs.size(); ++i) {
             if (m_tabs.at(i).isEssential && m_tabs.at(i).workspaceId == id) {
+                if (m_tabs[i].workspaceId != liveFallbackWsId) {
+                    m_tabs[i].agentModeOverride.reset();
+                    m_tabs[i].agentPage.reset();
+                }
                 m_tabs[i].workspaceId = liveFallbackWsId;
                 emitRowDataChanged(i, { WorkspaceIdRole, WorkspaceProfileKeyRole, WorkspaceSandboxedRole });
             }

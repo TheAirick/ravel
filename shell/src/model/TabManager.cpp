@@ -974,6 +974,14 @@ int TabManager::createTabInternal(CreateTabOptions const& opts)
 
     if (!opts.folderHandle.isEmpty() && !admitNewFolderTab(entry, opts))
         return -1;
+    if (m_agentModesEnabled && entry.researchJob && isAutomationWorkspace(entry.workspaceId)) {
+        // Reserve before publication. The shell cannot use a signed-out
+        // snapshot as a credential-bearing page. No implicit engine wake.
+        entry.agentPage.emplace();
+        entry.isLoaded = false;
+        entry.explicitlyUnloaded = true;
+        entry.lifecycleState = LifecycleState::Discarded;
+    }
     if (opts.askedByPerson)
         RavelWebViewItem::expectLoadAskedByPerson(entry.id);
     row = std::clamp<int>(row, 0, m_tabs.size());
@@ -1605,6 +1613,14 @@ bool TabManager::activateTab(int tabId)
     updatedTargetRow = findIndexById(tabId);
     if (updatedTargetRow < 0)
         return false;
+
+    // Watching is not a transfer of authority. Keep the same view and
+    // leave the userInteracted and Pause paths responsible for stopping work.
+    if (auto& tab = m_tabs[updatedTargetRow]; tab.agentPage) {
+        tab.agentPage->backing = AgentMode::Visual;
+        if (tab.webView)
+            tab.webView->setInteractiveAgentPage(false);
+    }
 
     // Synchronously thaw the tab's WebContent PID BEFORE waking/showing it (< 5 ms wake).
     notifyBeforeTabWake(tabId);

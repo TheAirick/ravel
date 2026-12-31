@@ -3,6 +3,7 @@
 #include "automation/AuthReadPolicy.h"
 #include "automation/NetworkRequestDecision.h"
 #include "config/RavelConfig.h"
+#include "engine/PrivateSessionOwner.h"
 #include "engine/AgentSessionGate.h"
 #include "engine/ContentBlockerBridge.h"
 #include "engine/EmbeddedMetadata.h"
@@ -738,6 +739,14 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
             QStringLiteral("Failed to load browser theme for offscreen read."),
             spaceName,
             decision.normalizedUrl));
+        return;
+    }
+
+    auto const owner = separateLogins ? PrivateSessionOwner::claim(spaceId) : nullptr;
+    if (separateLogins && (!owner || (m_tabManager && m_tabManager->isAutomationWorkspace(spaceId)
+            && m_tabManager->hasSandboxedSpaceBesidesAutomation()))) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson("denied", "session_unavailable",
+            tr("Another Space is using private logins."), spaceName, decision.normalizedUrl));
         return;
     }
 

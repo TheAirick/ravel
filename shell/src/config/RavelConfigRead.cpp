@@ -1324,6 +1324,10 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                 } else if (key == QStringLiteral("shared_only")) {
                     if (!parse_toml_bool(rawValue, policy.sharedOnly))
                         fail(QStringLiteral("shared_only must be a boolean"));
+                } else if (key == QStringLiteral("agent_mode")) {
+                    QString choice;
+                    if (!parse_quoted_toml_string(rawValue, choice) || !(policy.agentMode = parseAgentMode(choice)))
+                        fail(QStringLiteral("Invalid agent mode"));
                 } else if (key == QStringLiteral("allow_silent_upload")) {
                     if (!parse_toml_bool(rawValue, policy.allowSilentUpload))
                         fail(QStringLiteral("allow_silent_upload must be a boolean"));

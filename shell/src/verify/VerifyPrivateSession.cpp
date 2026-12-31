@@ -193,7 +193,25 @@ bool runVerifyPrivateSession(VerifyContext& ctx)
                             && !tabMgr->grantAutomation("folder:" + group, "read-only", "5m")
                             && tabMgr->effectiveTabAutomationPolicy(id) == TabManager::AutomationAccess::Denied,
                         QStringLiteral("private=%1").arg(tabMgr->isWorkspaceSandboxed(privateId)));
+                    int const login = tabMgr->createTabInWorkspace(privateId, setUrl, true);
+                    bool const signedIn = waitUntil([&] {
+                        auto* view = tabMgr->webViewForTab(login);
+                        return view && view->privateSession() && !view->isLoading() && view->committedUrl().contains("/rav54-set");
+                    }, 8000);
+                    settle(200);
+                    int const before = verifyPeekHttpServer.requestCount();
+                    auto const blocked = authRead(autoId, whoUrl);
+                    int const probe = tabMgr->createTabInWorkspace(autoId, whoUrl, true);
+                    settle(400);
+                    auto const* page = tabMgr->webViewForTab(probe);
+                    reportStep("2.no-cross-space-private-cookie", signedIn && probe > 0
+                            && (!page || !page->hasLivePageView()) && blocked.value("reason") == "session_unavailable"
+                            && before == verifyPeekHttpServer.requestCount(),
+                        QString("privateLogin=%1 denied=%2 requests=%3").arg(signedIn).arg(blocked.value("reason").toString())
+                            .arg(verifyPeekHttpServer.requestCount() - before));
                     tabMgr->switchWorkspace(personalId);
+                    tabMgr->closeTab(probe);
+                    tabMgr->closeTab(login);
                     tabMgr->closeTab(id);
                     tabMgr->deleteWorkspace(privateId);
                 }

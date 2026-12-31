@@ -151,6 +151,7 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
         return;
     disconnectTabConnections(*entry);
     entry->webView = view;
+    view->setInteractiveAgentPage(entry->agentPage && entry->agentPage->backing == AgentMode::Interactive && !entry->isActive);
     // A tab unloaded with a kept state may get a new view (its delegate was recreated).
     if (!entry->isLoaded && entry->discardSnapshot.has_value() && entry->discardSnapshot->kept && view->deferredLoad())
         view->setPendingDiscardRestore(entry->discardSnapshot->kept, entry->url, entry->discardSnapshot->resumeUrl());
@@ -244,7 +245,8 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
             if (current->automationLoad)
                 invalidateAutomation({ tabId });
         }
-        if (isTabAgentActive(tabId))
+        auto const* watched = tabById(tabId);
+        if (isTabAgentActive(tabId) || (watched && watched->agentPage && watched->researchJob))
             pauseAgentOnTab(tabId);
         if (auto const* tab = tabById(tabId); tab && tab->isDraftTab)
             promoteDraftTab(tabId);

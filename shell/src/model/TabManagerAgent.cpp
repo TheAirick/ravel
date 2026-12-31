@@ -7,6 +7,89 @@
 
 namespace Ravel {
 
+AgentMode TabManager::resolvedAgentMode(int id) const
+{
+    auto const* tab = tabById(id);
+    auto* cfg = effectiveConfig();
+    if (!m_agentModesEnabled || !tab || !cfg || !cfg->automationEnabled())
+        return AgentMode::Visual;
+    if (tab->agentModeOverride)
+        return *tab->agentModeOverride;
+    if (auto const* group = groupById(tab->groupId); group && group->workspaceId == tab->workspaceId && group->agentMode)
+        return *group->agentMode;
+    if (auto policy = cfg->rawSpaceAutomationPolicy(tab->workspaceId); policy && policy->agentMode)
+        return *policy->agentMode;
+    return isAutomationWorkspace(tab->workspaceId) ? AgentMode::Smart : AgentMode::Visual;
+}
+
+bool TabManager::setTabAgentMode(int id, std::optional<AgentMode> choice)
+{
+    auto* tab = mutableTabById(id);
+    if (!tab || !m_agentModesEnabled || (choice && agentModeName(*choice).isEmpty()))
+        return false;
+    tab->agentModeOverride = choice;
+    return true;
+}
+
+bool TabManager::setFolderAgentMode(QString const& id, std::optional<AgentMode> choice)
+{
+    auto* group = mutableGroupById(id);
+    if (!group || !m_agentModesEnabled || (choice && agentModeName(*choice).isEmpty()))
+        return false;
+    group->agentMode = choice;
+    scheduleSessionSave();
+    return true;
+}
+
+AgentPage::Decision TabManager::advanceAgentPage(int id, QObject* job, AgentPage::Signal signal)
+{
+    using Signal = AgentPage::Signal;
+    using Decision = AgentPage::Decision;
+    auto* tab = mutableTabById(id);
+    if (!m_agentModesEnabled || !job || !tab || !tab->agentPage || tab->researchJob != job
+        || !tab->agentOpened || tab->agentPaused || tab->agentTakenOver || tab->agentBusy
+        || effectiveTabAutomationPolicy(id, job) != AutomationAccess::Space)
+        return Decision::Stop;
+    bool const input = signal == Signal::Click || signal == Signal::Fill || signal == Signal::Key || signal == Signal::Type;
+    if (isTabSandboxedSession(*tab) && hasSandboxedSpaceBesidesAutomation())
+        return Decision::Stop;
+    if (input && effectiveConfig()->spaceAutomationTrust(tab->workspaceId) != "full-control")
+        return Decision::Stop;
+    auto& page = *tab->agentPage;
+    auto const decision = page.decide(resolvedAgentMode(id), signal, true, tab->isActive);
+    if (decision == Decision::LoadInteractive || decision == Decision::ShowVisual) {
+        QPointer<QObject> owner(job);
+        auto const generation = tab->automationGeneration;
+        auto const valid = [&] {
+            auto const* current = tabById(id);
+            return owner && current && current->researchJob == owner && current->automationGeneration == generation
+                && current->agentPage && !current->agentPage->stopped && !current->agentPaused && !current->agentTakenOver
+                && effectiveTabAutomationPolicy(id, owner) == AutomationAccess::Space
+                && (!input || effectiveConfig()->spaceAutomationTrust(current->workspaceId) == "full-control")
+                && (!isTabSandboxedSession(*current) || !hasSandboxedSpaceBesidesAutomation());
+        };
+        page.backing = decision == Decision::LoadInteractive ? AgentMode::Interactive : AgentMode::Visual;
+        if (tab->webView)
+            tab->webView->setInteractiveAgentPage(page.backing == AgentMode::Interactive);
+        bool const wake = !tab->isLoaded;
+        setTabAgentLive(id, true);
+        // A signal handler may have closed the tab or revoked its owner.
+        if (!valid() || (wake && !wakeTabInBackground(id)) || !valid()) {
+            // A failed promotion must not authorize a later implicit wake.
+            auto* current = mutableTabById(id);
+            if (current && current->agentPage && !current->isLoaded && !current->isActive) {
+                current->agentPage->backing = AgentMode::Lightweight;
+                current->agentPage->stopped = true;
+                if (current->webView)
+                    current->webView->setInteractiveAgentPage(false);
+                setTabAgentLive(id, false);
+            }
+            return Decision::Stop;
+        }
+    }
+    return decision;
+}
+
 QString TabManager::sanitizeAgentName(QString const& raw)
 {
     QString cleaned;
@@ -128,6 +211,9 @@ void TabManager::resetAgentState(int row, AgentReset mode, QList<int> roles)
     m_activity.remove(tabId);
     tab.agentAttention.clear();
     tab.agentTakenOver = mode != AgentReset::Clear;
+    if (tab.agentPage && tab.webView)
+        tab.webView->setInteractiveAgentPage(false);
+    tab.agentPage.reset();
 
     // RAV-146: disabling automation preserves tabs left for the user, including their mute state.
     bool const releaseOpened = tab.agentOpened && (mode != AgentReset::Clear || !tab.leftForUser);
