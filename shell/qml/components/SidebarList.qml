@@ -1656,6 +1656,10 @@ Item {
         items.push({ separator: true })
         if (!sidebarList.organizerMode && !isStackedRow && !isInternalRow)
             items.push(SleepMenu.parentRow("tab", tabId, TabLifecycleManager.tabSleepInfo(tabId)))
+        if (sharing && !sidebarList.organizerMode && !isStackedRow && !isInternalRow) {
+            const member = sharing.tab(tabId)
+            sharing.addRows(items, tabContextMenu, member.shared || member.paused ? member.target : "tab:" + tabId, "")
+        }
         if (!sidebarList.organizerMode && sidebarList.sharing && !isStackedRow && !isInternalRow && isAgentTakenOverRow)
             items.push({ id: "allow-agent-again", label: qsTr("Allow assistant on this tab again") })
         if (!isStackedRow && isLoadedRow && !isInternalRow) {
@@ -3078,6 +3082,8 @@ Item {
             if (!sidebarList.tabManager)
                 return
             if (SleepMenu.handle(actionId, sidebarList.tabManager, TabLifecycleManager))
+                return
+            if (sidebarList.sharing && sidebarList.sharing.handle(actionId, tabContextMenu, targetAnchor))
                 return
             if (actionId === "open-stack" && targetStackId.length > 0) {
                 sidebarList.openStackPopoverRequested(targetStackId, qsTr("Stack"), targetAnchor)

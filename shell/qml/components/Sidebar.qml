@@ -1896,17 +1896,21 @@ Item {
             if (info.logins !== "shared")
                 return qsTr("Automation uses separate logins.")
             return value === "full-control"
-                ? qsTr("Uses your personal logins. Agents can click and type as you on allowed websites.")
-                : qsTr("Uses your personal logins. Agents can read signed-in pages on allowed websites.")
+                ? qsTr("Uses your personal logins. Agents can click and type as you on shared sites.")
+                : qsTr("Uses your personal logins. Agents can read signed-in pages on shared sites.")
         }
         function count(info) {
             if (String(info.target).startsWith("essential:"))
-                return info.shared ? qsTr("This Essential only") : qsTr("Only this Essential is shared.")
+                return qsTr("Only this Essential · %1").arg(info.site || qsTr("Unavailable"))
+            if (String(info.target).startsWith("tab:"))
+                return info.site || qsTr("Unavailable")
+            if (!info.eligible && !info.excluded)
+                return qsTr("Empty folder — tabs you drag in will be shared")
             return (info.eligible === 1 ? qsTr("1 eligible tab") : qsTr("%1 eligible tabs").arg(info.eligible))
                 + (info.excluded ? qsTr(" · %1 excluded").arg(info.excluded) : "")
         }
         function clear() {
-            if (menu && menu.menuItems.some(row => row.id === "sharing" || row.id === "share-move")) {
+            if (menu && menu.menuItems.some(row => row.id === "sharing")) {
                 menu.closeFromHost(true)
                 menu.menuItems = []
             }
@@ -1952,12 +1956,9 @@ Item {
             duration = "5m"
             choice = stackId && !info.shared ? "" : info.target || ""
             menuGeneration = info.generation || 0
-            const folder = target.startsWith("folder:")
             if (!info.agentCreated)
                 items.push({ id: "sharing", icon: "sparkle",
                     label: info.shared ? qsTr("Manage sharing") : qsTr("Share with agents"), submenu: rows() })
-            if (folder && RavelConfig.automationSpaceEffectiveEnabled && info.spaceId !== "automation")
-                items.push({ id: "share-move", label: qsTr("Move to Automation"), icon: "arrow-right" })
         }
         function rows() {
             if (!choice && stack) {
@@ -1979,20 +1980,27 @@ Item {
                     label: info.paused ? qsTr("Resume") : qsTr("Pause")},
                     {id: "share-stop", label: qsTr("Stop sharing"), destructive: true})
             } else {
-                result.push({header: qsTr("Access")},
-                    {id: "share-read-only", label: access("read-only"), checked: level === "read-only", keepOpen: true},
-                    {id: "share-full-control", label: access("full-control"), enabled: !info.fullControlBlocked,
-                        checked: level === "full-control", keepOpen: true})
+                result.push({caption: count(info), wrap: true},
+                    {header: qsTr("Access")},
+                    {id: "share-access", keepOpen: true, chips: [
+                        {id: "share-read-only", label: access("read-only"), checked: level === "read-only"},
+                        {id: "share-full-control", label: access("full-control"), enabled: !info.fullControlBlocked,
+                            checked: level === "full-control"}
+                    ]})
                 if (info.fullControlBlocked && !info.blocked)
-                    result.push({caption: info.fullControlBlocked})
-                result.push({header: qsTr("How long")})
-                for (let i = 0; i < durations.length; i++)
-                    result.push({id: "share-" + durations[i], label: labels[i], checked: duration === durations[i], keepOpen: true})
+                    result.push({caption: info.fullControlBlocked, wrap: true})
+                result.push({header: qsTr("How long")},
+                    {id: "share-duration", keepOpen: true, chips: durations.map(value => ({
+                        id: "share-" + value, label: value === "indefinite" ? qsTr("Forever") : value,
+                        checked: duration === value
+                    }))})
             }
             result.push({caption: warning || qsTr("Unavailable"), wrap: true})
             if (!info.shared)
-                result.push({id: "share-confirm", label: choice.startsWith("folder:") ? qsTr("Share folder") : qsTr("Share Essential"),
-                    enabled: Boolean(info.eligible && !info.blocked && (level !== "full-control" || !info.fullControlBlocked))})
+                result.push({id: "share-confirm", primary: true,
+                    label: choice.startsWith("folder:") ? qsTr("Share folder")
+                        : choice.startsWith("tab:") ? qsTr("Share tab") : qsTr("Share Essential"),
+                    enabled: Boolean(info.target && !info.blocked && (level !== "full-control" || !info.fullControlBlocked))})
             return result
         }
         function handle(action, host, anchor) {
@@ -2005,12 +2013,8 @@ Item {
                 return true
             }
             const key = action.slice(6)
-            if (key === "move") {
-                if (choice.startsWith("folder:") && RavelConfig.automationSpaceEffectiveEnabled)
-                    sidebar.requestMove("group", choice.slice(7), manager.ensureAutomationSpace(), anchor,
-                        { _folderTitle: current.name })
-            } else if (key === "confirm") {
-                if (!current.shared && current.eligible && !current.blocked)
+            if (key === "confirm") {
+                if (!current.shared && !current.blocked)
                     consent.review(choice, "share")
             } else if (["stop", "pause", "resume", "extend"].includes(key)) {
                 manage(current, key)
@@ -2150,7 +2154,7 @@ Item {
                     sidebar.toastRequested(qsTr("Couldn’t archive this folder. Check its tabs and try again."), false)
             } else if (mode === "share") {
                 const ok = sidebar.tabManager.grantAutomation(key, shareUi.level, shareUi.duration)
-                sidebar.toastRequested(ok ? qsTr("Shared with agents") : qsTr("Couldn’t share. Check access and allowed websites."), ok)
+                sidebar.toastRequested(ok ? qsTr("Shared with agents") : qsTr("Couldn’t share. Check this Space’s access and logins."), ok)
             }
         }
         onExposedChanged: restart()

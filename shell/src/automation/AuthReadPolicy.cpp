@@ -494,8 +494,18 @@ QString plain_space_label(QString const& spaceId, QString const& spaceName)
 }
 }
 
-bool AuthReadPolicy::validateLiveTabUrl(RavelConfig const* config, QString const& spaceId, QString const&, QString const& rawUrl, QString& outNormalizedUrl, QString& outHost)
+bool AuthReadPolicy::validateLiveTabUrl(RavelConfig const* config, QString const& spaceId, QString const&, QString const& rawUrl, QString& outNormalizedUrl, QString& outHost, LiveScope scope)
 {
+    if (scope == LiveScope::SharedOrigin) {
+#if RAVEL_BUILD_TESTS
+        if (!sharedFixtureOrigin.isEmpty() && originFromUrl(rawUrl) == sharedFixtureOrigin
+            && validateAuthHttpUrl(rawUrl, outNormalizedUrl, outHost) && outHost == "127.0.0.1"
+            && config && config->spaceAutomationAllowedDomains(spaceId).contains(outHost))
+            return true;
+#endif
+        QString message;
+        return checkPublicWebUrl(rawUrl, outNormalizedUrl, outHost, message) == PublicWebCheck::Ok;
+    }
     if (validateAuthHttpUrl(rawUrl, outNormalizedUrl, outHost))
         return true;
     if (config && config->spacePublicWebEffective(spaceId)
@@ -506,7 +516,7 @@ bool AuthReadPolicy::validateLiveTabUrl(RavelConfig const* config, QString const
     return false;
 }
 
-bool AuthReadPolicy::spaceAllowsLiveHost(RavelConfig const* config, QString const& spaceId, QString const&, QString const& host, LiveHostCheck check, bool* outLookupPending)
+bool AuthReadPolicy::spaceAllowsLiveHost(RavelConfig const* config, QString const& spaceId, QString const&, QString const& host, LiveHostCheck check, bool* outLookupPending, LiveScope scope)
 {
     if (outLookupPending)
         *outLookupPending = false;
@@ -514,7 +524,7 @@ bool AuthReadPolicy::spaceAllowsLiveHost(RavelConfig const* config, QString cons
         return false;
     bool const listed = hostMatchesAllowlist(host, config->spaceAutomationAllowedDomains(spaceId));
     QString cleanHost;
-    if (listed) {
+    if (listed || scope == LiveScope::SharedOrigin) {
         if (host == QStringLiteral("127.0.0.1") || host == QStringLiteral("localhost"))
             return config->spaceAutomationAllowedDomains(spaceId).contains(host, Qt::CaseInsensitive);
         cleanHost = host;
@@ -694,7 +704,8 @@ PolicyDecision AuthReadPolicy::evaluateLiveTabPolicy(
     QString const& currentTabUrl,
     bool requireFullControl,
     bool tabPausedOrTakenOver,
-    LiveHostCheck hostCheck)
+    LiveHostCheck hostCheck,
+    QString const& sharedOrigin)
 {
     PolicyDecision dec;
     if (!config || !config->automationEnabled()) {
@@ -746,7 +757,9 @@ PolicyDecision AuthReadPolicy::evaluateLiveTabPolicy(
 
     if (!currentTabUrl.isEmpty()) {
         QString const effectiveLogins = config->spaceEffectiveLoginsMode(spaceId);
-        if (!validateLiveTabUrl(config, spaceId, spaceName, currentTabUrl, dec.normalizedUrl, dec.host)) {
+        auto const scope = sharedOrigin.isEmpty() ? LiveScope::Space : LiveScope::SharedOrigin;
+        if ((!sharedOrigin.isEmpty() && originFromUrl(currentTabUrl) != sharedOrigin)
+            || !validateLiveTabUrl(config, spaceId, spaceName, currentTabUrl, dec.normalizedUrl, dec.host, scope)) {
             dec.status = QStringLiteral("denied");
             dec.reason = QStringLiteral("domain_not_allowed");
             if (config->spacePublicWebEffective(spaceId) && (is_logged_out_agent_session(config, spaceId) || config->spaceKeepsLogins(spaceId))) {
@@ -762,7 +775,7 @@ PolicyDecision AuthReadPolicy::evaluateLiveTabPolicy(
         }
         dec.allowedDomains = config->spaceAutomationAllowedDomains(spaceId);
         bool lookupPending = false;
-        if (!spaceAllowsLiveHost(config, spaceId, spaceName, dec.host, hostCheck, &lookupPending)) {
+        if (!spaceAllowsLiveHost(config, spaceId, spaceName, dec.host, hostCheck, &lookupPending, scope)) {
             dec.status = QStringLiteral("denied");
             dec.reason = QStringLiteral("domain_not_allowed");
             if (lookupPending) {

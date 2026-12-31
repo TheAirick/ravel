@@ -137,6 +137,8 @@ private:
     };
     // A live-tab policy check that may have to wait for a DNS answer.
     struct LiveTabCheck {
+        int tabId { -1 };
+        quint64 admission { 0 };
         QString spaceId;
         QString spaceName;
         std::function<QString()> url; // read again after every wait

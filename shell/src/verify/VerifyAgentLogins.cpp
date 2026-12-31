@@ -1,3 +1,4 @@
+#include "automation/AuthReadPolicy.h"
 #include "config/OnboardingManager.h"
 #include "config/RavelConfig.h"
 #include "engine/RavelWebApplication.h"
@@ -563,6 +564,7 @@ void childLeavesNothing(Child& c)
 // Both kinds of Mini Ravel window follow the agents' session.
 void childMiniRavel(Child& c)
 {
+    AuthReadPolicy::sharedFixtureOrigin = AuthReadPolicy::originFromUrl(c.site);
     QString const path = QStringLiteral("/who?as=agent&in=mini");
     c.check(QStringLiteral("state"), c.waitForState(QStringLiteral("kept")), c.store->state());
     c.check(QStringLiteral("agent-signs-in"), c.signIn(kAutomation, agentLoginPath()));

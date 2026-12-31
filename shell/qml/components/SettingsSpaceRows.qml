@@ -173,7 +173,7 @@ Item {
             return RavelConfig.spaceSharedOnly(spaceCard.workspaceId)
         }
         title: qsTr("Only what I share")
-        subtitle: qsTr("Limit agents to the pinned folders and individual Essentials you share.")
+        subtitle: qsTr("Limit agents to the tabs, Pinned folders and Essentials you share.")
         stacked: spaceCard.host.stacked
         clickableRow: true
         rowEnabled: spaceCard.spaceInteractive
@@ -226,7 +226,7 @@ Item {
             subtitle: [loginsText, spaceCard.isAutomation ? AgentSessionStore.changeLoginsText : ""].filter(t => t.length > 0).join(" ")
             subtitleInFull: spaceCard.isAutomation && AgentSessionStore.changeLoginsText.length > 0
             readonly property string loginsText: spaceCard.effectiveLoginsValue === "shared"
-                ? qsTr("Uses your saved Ravel logins strictly for the allowed websites below.")
+                ? qsTr("Uses your saved logins on allowed websites and tabs you share.")
                 : spaceCard.sharedLoginsText.length > 0
                 ? (spaceCard.isAutomation ? "" : qsTr("Separate, temporary logins.") + " ") + spaceCard.sharedLoginsText
                 : spaceCard.isAutomation
@@ -235,8 +235,8 @@ Item {
                     ? qsTr("Off: agents never see pages where you're signed in. Pick Sandboxed to let agents browse signed out here.")
                     : qsTr("Temporary logins shared with other Sandboxed Spaces."))
             infoTip: spaceCard.isAutomation
-                ? qsTr("Its own, kept: agents have accounts of their own here and stay signed in between restarts; their logins are saved encrypted on this computer. To sign one in, open its tab in this Space and sign in there. Agents can read every tab in this Space, also the ones you open. Private: the same, but wiped when Ravel closes. Share saved logins: agents use your logins, only on Allowed websites. Agents can only use Essentials you share.")
-                : qsTr("Off: agents cannot read, screenshot, or interact with tabs that have your logins. Sandboxed gives this Space a separate, temporary set of logins, which agents in the Automation Space use too. Share saved logins allows your logins only on Allowed websites. Agents can only use Essentials you share.")
+                ? qsTr("Its own, kept: agents have accounts of their own here and stay signed in between restarts; their logins are saved encrypted on this computer. To sign one in, open its tab in this Space and sign in there. Agents can read every tab in this Space, also the ones you open. Private: the same, but wiped when Ravel closes. Share saved logins: agents use your logins on allowed or shared sites. Agents can only use Essentials you share.")
+                : qsTr("Off: agents cannot read, screenshot, or interact with tabs that have your logins. Sandboxed gives this Space a separate, temporary set of logins, which agents in the Automation Space use too. Share saved logins allows your logins on allowed or shared sites. Agents can only use Essentials you share.")
             captionActionLabel: (!spaceCard.isAutomation && spaceCard.currentLogins === "sandboxed" && !spaceCard.host.inSearch && spaceCard.host.tabManager !== null)
                 ? (spaceCard.host.confirmClearSandbox
                     ? qsTr("Click again to sign out all Sandboxed Spaces and forget their archived tabs")
@@ -359,7 +359,7 @@ Item {
         title: qsTr("Allowed websites")
         subtitle: spaceCard.currentPublicWeb
             ? qsTr("Signed-in reads only work on websites listed here.")
-            : qsTr("Only websites listed here can be read in the background. Everything else is blocked.")
+            : qsTr("Background reads are limited to these sites. Tabs you share work without adding a website here.")
         stacked: true
         rowEnabled: spaceCard.spaceInteractive && visible
 
@@ -368,7 +368,7 @@ Item {
             strictAutomationMode: true
             domains: spaceCard.currentDomains
             placeholderText: qsTr("netflix.com, youtube.com, amazon.com")
-            emptyText: qsTr("No websites allowed yet. Add a website above to allow background reads in this Space.")
+            emptyText: qsTr("No websites added for background reads.")
             invalidErrorText: qsTr("Enter a website like netflix.com or youtube.com")
             onDomainAdded: function(dom) {
                 RavelConfig.addSpaceAutomationDomain(spaceCard.workspaceId, dom)

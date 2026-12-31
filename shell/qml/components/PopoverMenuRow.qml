@@ -46,7 +46,8 @@ Item {
     property bool editing: false
 
     width: parent ? parent.width : 0
-    height: menuCard ? menuCard.rowHeightFor(modelData) : Theme.glassRowH
+    height: isCaption && modelData.wrap ? Math.ceil(caption.implicitHeight) + Theme.glassPad * 2
+        : menuCard ? menuCard.rowHeightFor(modelData) : Theme.glassRowH
 
     // ---- Separator ----
     Rectangle {
@@ -62,6 +63,7 @@ Item {
 
     // ---- Header / caption ----
     Text {
+        id: caption
         visible: row.isHeader || row.isCaption
         anchors.verticalCenter: parent.verticalCenter
         anchors.left: parent.left
@@ -158,7 +160,7 @@ Item {
         Row {
             id: chipsRow
             objectName: "menuChips_" + row.rowId
-            x: 32
+            x: row.isChips && row.modelData.keepOpen ? Theme.settingsRowPadY : 32
             anchors.verticalCenter: parent.verticalCenter
             spacing: Theme.menuChipGap
             opacity: row.editing ? 0.0 : 1.0
@@ -180,6 +182,17 @@ Item {
                         : Boolean(modelData.checked)
                     readonly property bool inherited: !selected && !row.pendingInGroup && Boolean(modelData.inherited)
                     objectName: "menuChip_" + chipId
+                    enabled: row.isEnabled && modelData.enabled !== false
+                    opacity: enabled ? 1 : 0.45
+                    Accessible.role: row.modelData.keepOpen ? Accessible.RadioButton : Accessible.Button
+                    Accessible.name: chipText.text
+                    Accessible.checked: selected
+                    Accessible.onPressAction: {
+                        if (enabled && row.menuCard) {
+                            if (modelData.custom) row.startEditing()
+                            else row.menuCard.triggerChip(row.modelData, modelData)
+                        }
+                    }
                     width: chipText.implicitWidth + 2 * Theme.menuChipPadX
                     height: Theme.menuChipH
                     radius: Theme.menuChipRadius
@@ -331,7 +344,8 @@ Item {
         anchors.fill: parent
         radius: Theme.glassRowRadius
         // RAV-76 / item 16: PopoverCard draws one gliding highlight Rectangle under the rows.
-        color: "transparent"
+        readonly property bool primary: Boolean(row.modelData && row.modelData.primary)
+        color: !primary ? "transparent" : row.isEnabled ? Theme.sharingViolet : Theme.menuChipFill
 
         // Optional colour dot ("Move to folder")
         Rectangle {
@@ -379,14 +393,15 @@ Item {
                 return row.isAction && row.modelData.indent ? 18 : 10
             }
             width: Math.max(0, parent.width - x - rightBlock.width - 10)
+            horizontalAlignment: actionRow.primary ? Text.AlignHCenter : Text.AlignLeft
             text: row.isAction && row.modelData.label ? String(row.modelData.label) : ""
             textFormat: Text.PlainText
             color: !row.isEnabled
                 ? Theme.textDisabled
-                : (row.isDestructive ? Theme.danger : Theme.textPrimary)
+                : actionRow.primary ? Theme.accentText : (row.isDestructive ? Theme.danger : Theme.textPrimary)
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontBody - 1
-            font.weight: ((row.inSubmenu && row.isChecked && !row.checkGroup) || (row.isChecked && Boolean(row.modelData.boldChecked)))
+            font.weight: actionRow.primary || ((row.inSubmenu && row.isChecked && !row.checkGroup) || (row.isChecked && Boolean(row.modelData.boldChecked)))
                 ? Theme.fontWeightSemiBold
                 : Theme.fontWeightMedium
             font.hintingPreference: Font.PreferNoHinting

@@ -249,6 +249,98 @@ SettingsAutomationRows {
                     }
                 }
 
+                SettingsRow {
+                    id: liveShares
+                    objectName: "settingsShares_" + card.workspaceId
+                    title: qsTr("Shared right now")
+                    stacked: true
+                    visible: shares.length > 0
+                    readonly property var shares: {
+                        const tabs = automationRoot.tabManager
+                        if (!tabs || !RavelConfig.automationEnabled || !card.visible)
+                            return []
+                        tabs.sharingRevision
+                        tabs.activeWorkspaceId
+                        return tabs.automationShares(card.workspaceId)
+                    }
+                    // Keep Stop focused and clickable across timer ticks. Rebuild
+                    // only if the identity of an action actually changes.
+                    property var actions: []
+                    onSharesChanged: {
+                        const next = shares.map(s => [s.target, s.generation])
+                        if (JSON.stringify(next) !== JSON.stringify(actions))
+                            actions = next
+                    }
+
+                    Column {
+                        width: liveShares.availableControlWidth
+                        spacing: Theme.settingsRowPadY
+                        Repeater {
+                            model: liveShares.actions
+                            delegate: RowLayout {
+                                id: entry
+                                required property var modelData
+                                required property int index
+                                readonly property var info: liveShares.shares[index] || ({})
+                                width: parent.width
+                                spacing: Theme.settingsRowGap
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    spacing: Theme.glassPad
+                                    Text {
+                                        Layout.fillWidth: true
+                                        textFormat: Text.PlainText
+                                        text: {
+                                            const name = entry.info.name || qsTr("Untitled tab")
+                                            if (entry.modelData[0].startsWith("folder:"))
+                                                return qsTr("Folder · %1").arg(name)
+                                            return entry.modelData[0].startsWith("tab:")
+                                                ? qsTr("Tab · %1").arg(name) : qsTr("Essential · %1").arg(name)
+                                        }
+                                        elide: Text.ElideRight
+                                        color: Theme.textPrimary
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.fontBody
+                                        font.weight: Theme.fontWeightMedium
+                                    }
+                                    Text {
+                                        Layout.fillWidth: true
+                                        objectName: "sharingStatus_" + entry.modelData[0]
+                                        textFormat: Text.PlainText
+                                        text: {
+                                            const s = entry.info
+                                            if (!s.target) return ""
+                                            const scope = s.site || (s.eligible === 1 ? qsTr("1 tab") : qsTr("%1 tabs").arg(s.eligible))
+                                            const level = s.level === "full-control" ? qsTr("Full control") : qsTr("Read-only")
+                                            const time = s.remainingMs < 0 ? qsTr("Forever")
+                                                : s.remainingMs < 60000 ? qsTr("%1s left").arg(Math.ceil(s.remainingMs / 1000))
+                                                : qsTr("%1m left").arg(Math.ceil(s.remainingMs / 60000))
+                                            return [scope, level, s.paused ? qsTr("Paused") : "", time].filter(Boolean).join(" · ")
+                                        }
+                                        wrapMode: Text.Wrap
+                                        color: Theme.textSecondary
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.fontSmall
+                                    }
+                                }
+                                HoverCardAction {
+                                    objectName: "sharingStop_" + entry.modelData[0]
+                                    text: qsTr("Stop")
+                                    danger: true
+                                    activeFocusOnTab: true
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: qsTr("Stop sharing %1").arg(entry.info.name || "")
+                                    Accessible.onPressAction: clicked()
+                                    Keys.onReturnPressed: clicked()
+                                    Keys.onSpacePressed: clicked()
+                                    onClicked: automationRoot.tabManager.manageAutomation(entry.modelData[0], "stop", entry.modelData[1])
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Repeater { model: 1; delegate: spaceCard.domains }
 
             }

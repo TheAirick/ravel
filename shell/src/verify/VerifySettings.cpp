@@ -1638,6 +1638,35 @@ bool runVerifySettings(VerifyContext& ctx)
                             && defaultLoginsSeg->property("currentValue").toString() == QStringLiteral("shared")
                             && defaultDomainsRow->isVisible()
                             && defaultDomains->isEnabled();
+                        config->setSpaceSharedOnly("default", true);
+                        auto const folder = tabMgr->createGroup("Desk setup", true);
+                        auto const key = "folder:" + folder;
+                        int const member = tabMgr->createTabInGroup(folder, "about:blank", false);
+                        tabMgr->setTabLoaded(member, false);
+                        tabMgr->setTabUrlForTesting(member, "https://example.com/desk");
+                        bool const shared = config->spaceAutomationAllowedDomains("default").isEmpty()
+                            && tabMgr->grantAutomation(key, "read-only", "5m");
+                        pumpMs(160);
+                        auto* stop = findQuickItem(defaultCard, "sharingStop_" + key);
+                        auto* status = findQuickItem(defaultCard, "sharingStatus_" + key);
+                        auto* flick = findQuickItem(settingsPage, "settingsContentFlickable");
+                        if (stop && flick) {
+                            auto const y = stop->mapToItem(flick, QPointF()).y() + flick->property("contentY").toReal();
+                            flick->setProperty("contentY", qBound(0., y - flick->height() * 0.55,
+                                qMax(0., flick->property("contentHeight").toReal() - flick->height())));
+                            pumpMs(160);
+                        }
+                        auto const dir = qEnvironmentVariable("RAVEL_SHARING_SHOT_DIR");
+                        if (!dir.isEmpty() && QDir().mkpath(dir))
+                            rootWindow->grabWindow().save(dir + "/settings.png");
+                        bool const shown = shared && status && status->isVisible() && stop && stop->isVisible()
+                            && status->property("text").toString() == "1 tab · Read-only · 5m left";
+                        clickItem(stop);
+                        reportStep("13a.live-shares", shown && tabMgr->automationShares("default").isEmpty()
+                            && !tabMgr->tabAutomationSummary(member).value("shared").toBool(),
+                            QString("shared=%1 shown=%2").arg(shared).arg(shown));
+                        tabMgr->closeGroup(folder);
+                        config->setSpaceSharedOnly("default", false);
                         // RAV-49: Switching Share -> Off takes effect at once, hides Allowed websites, and persists across reload.
                         QMetaObject::invokeMethod(defaultLoginsSeg, "activate", Q_ARG(QVariant, QStringLiteral("off")));
                         pumpMs(40);

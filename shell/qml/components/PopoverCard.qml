@@ -117,7 +117,7 @@ GlassPopup {
     readonly property Item _effectiveSubmenuHighlightRow: {
         if (_keyboardActive && submenuPopup._openIntent && _submenuKeyboardRowIndex >= 0) {
             var kbSub = submenuRepeater.itemAt(_submenuKeyboardRowIndex)
-            if (kbSub && kbSub.isAction && kbSub.isEnabled)
+            if (_isRowEnabledAction(kbSub))
                 return kbSub
         }
         return _submenuHoveredRowItem
@@ -276,7 +276,7 @@ GlassPopup {
     }
 
     function _isRowEnabledAction(rowItem) {
-        return Boolean(rowItem && rowItem.isAction && rowItem.isEnabled)
+        return Boolean(rowItem && (rowItem.isAction || (rowItem.isChips && rowItem.modelData.keepOpen)) && rowItem.isEnabled)
     }
 
     function _indexForRowItem(rowItem, inSubmenu) {
@@ -295,7 +295,7 @@ GlassPopup {
             return -1
         for (var i = 0; i < items.length; ++i) {
             var m = items[i]
-            if (!m || m.separator || m.header || m.caption || m.swatches || m.chips)
+            if (!m || m.separator || m.header || m.caption || m.swatches || (m.chips && !m.keepOpen))
                 continue
             if (m.enabled !== undefined && !Boolean(m.enabled))
                 continue
@@ -393,7 +393,7 @@ GlassPopup {
 
     function _activateKeyboardRow() {
         var activeRow = submenuPopup._openIntent ? _effectiveSubmenuHighlightRow : _effectiveHighlightRow
-        if (!activeRow || !activeRow.isAction || !activeRow.isEnabled)
+        if (!_isRowEnabledAction(activeRow))
             return false
         if (!submenuPopup._openIntent && activeRow.hasSubmenu)
             return _openSubmenuFromKeyboard(activeRow)
@@ -505,8 +505,6 @@ GlassPopup {
             return Theme.glassRowH
         if (m.separator)
             return 9
-        if (m.wrap)
-            return Theme.glassRowH * 2
         if (m.header || m.caption)
             return 22
         if (m.swatches || m.chips)
@@ -526,7 +524,7 @@ GlassPopup {
             if (m.header) {
                 rowW = 20 + measureTextWidth(headerMetrics, m.header)
             } else if (m.caption) {
-                rowW = 20 + measureTextWidth(shortcutMetrics, m.caption)
+                rowW = m.wrap ? Theme.glassRowH * 9 : 20 + measureTextWidth(shortcutMetrics, m.caption)
             } else if (m.swatches) {
                 var sc = m.swatches.length || 0
                 rowW = 20 + sc * 18 + Math.max(0, sc - 1) * 7
@@ -916,22 +914,18 @@ GlassPopup {
         submenuPopup.contentItem.contentY = 0
         card.activeSubmenuId = rowData.id ? String(rowData.id) : ""
 
-        var subItemsH = 0
-        for (var i = 0; i < rowData.submenu.length; ++i) {
-            var sm = rowData.submenu[i]
-            if (i > 0)
-                subItemsH += 2
-            subItemsH += card.rowHeightFor(sm)
-        }
         var margin = card.margins
         var subMaxW = Math.min(card.cardMaxWidth, Math.max(156, targetParent.width - 2 * margin))
         var subMeasuredW = card.estimatedItemsWidth(rowData.submenu) + submenuPopup.leftPadding + submenuPopup.rightPadding
-        var subW = Math.max(156, Math.min(subMaxW, Math.max(subMeasuredW, submenuColumn.implicitWidth + submenuPopup.leftPadding + submenuPopup.rightPadding)))
-        var subH = Math.min(Math.max(subItemsH + submenuPopup.topPadding + submenuPopup.bottomPadding, 36), Math.max(40, targetParent.height - 2 * margin))
+        var subW = Math.max(156, Math.min(subMaxW, subMeasuredW))
+        // Lay out wrapped captions at the final width before clamping the flyout.
+        submenuPopup.width = Math.round(subW)
+        submenuColumn.forceLayout()
+        var subH = Math.min(Math.max(submenuColumn.implicitHeight + submenuPopup.topPadding + submenuPopup.bottomPadding, 36), Math.max(40, targetParent.height - 2 * margin))
 
         var rowPos = rowItem.mapToItem(targetParent, 0, 0)
-        var rightX = card.x + card.width + 2
-        var leftX = card.x - subW - 2
+        var rightX = card.x + card.width + Theme.glassPadPanel
+        var leftX = card.x - subW - Theme.glassPadPanel
         var opensRight = (rightX + subW <= targetParent.width - margin)
         var chosenX = opensRight ? rightX : leftX
         var maxX = Math.max(margin, targetParent.width - subW - margin)
@@ -954,12 +948,14 @@ GlassPopup {
         var clampedWinY = Math.round(subY)
         // RAV-76: submenus slide in from x +/- Motion.menuSubmenuSlidePx and grow from the matching corner.
         submenuPopup.slideFromX = opensRight ? -Motion.menuSubmenuSlidePx : Motion.menuSubmenuSlidePx
-        submenuPopup.slideOffsetX = Motion.reducedMotion ? 0.0 : submenuPopup.slideFromX
+        // An already visible Popup does not run enter again. Reapplying
+        // slideFromX here used to leave the next card shifted toward its parent.
+        if (submenuPopup.visible)
+            submenuPopup.slideOffsetX = 0
         submenuPopup.transformOrigin = subOriginBottom
             ? (opensRight ? Item.BottomLeft : Item.BottomRight)
             : (opensRight ? Item.TopLeft : Item.TopRight)
         card._submenuOpenRowItem = rowItem ? rowItem.parent : null
-        submenuPopup.width = Math.round(subW)
         submenuPopup.height = Math.round(subH)
         submenuPopup.x = clampedWinX - card.x
         submenuPopup.y = clampedWinY - card.y
@@ -1014,8 +1010,12 @@ GlassPopup {
 
     // A click on an action row (menu or submenu).
     function triggerRow(rowData, rowItem, inSubmenu) {
-        if (!rowData)
+        if (!rowData || rowData.enabled === false)
             return
+        if (rowData.chips && rowData.keepOpen) {
+            cycleChoice(rowData, 1)
+            return
+        }
         var hasSub = Boolean(rowData.submenu && rowData.submenu.length > 0)
         if (!inSubmenu && hasSub) {
             card.openSubmenuForRow(rowData, rowItem)
@@ -1042,10 +1042,22 @@ GlassPopup {
             card.menuItemTriggered(actionId)
     }
 
+    function cycleChoice(data, direction) {
+        const options = data.chips.filter(chip => chip.enabled !== false)
+        if (options.length > 1) {
+            const selected = options.findIndex(chip => chip.checked)
+            triggerChip(data, options[(selected + direction + options.length) % options.length])
+        }
+    }
+
     // A click on a chip (or Enter in the inline duration field).
     function triggerChip(chipsRowData, chip) {
-        if (!chipsRowData || !chip)
+        if (!chipsRowData || !chip || chip.enabled === false)
             return
+        if (chipsRowData.keepOpen) {
+            card.menuItemTriggered(chip.id)
+            return
+        }
         var chipId = String(chip.id || "")
         card.pendingCheckGroup = chipsRowData.checkGroup ? String(chipsRowData.checkGroup) : ""
         card.pendingCheckId = chipsRowData.rowId ? String(chipsRowData.rowId) : ""
@@ -1182,6 +1194,12 @@ GlassPopup {
         }
 
         Keys.onRightPressed: function(event) {
+            const row = card._effectiveSubmenuHighlightRow
+            if (card._keyboardActive && row && row.isChips && row.modelData.keepOpen) {
+                card.cycleChoice(row.modelData, 1)
+                event.accepted = true
+                return
+            }
             if (submenuPopup._openIntent) {
                 if (!card._keyboardActive || card._submenuKeyboardRowIndex < 0) {
                     var subIdx = card._indexForRowItem(card._submenuHoveredRowItem, true)
@@ -1205,6 +1223,12 @@ GlassPopup {
         }
 
         Keys.onLeftPressed: function(event) {
+            const row = card._effectiveSubmenuHighlightRow
+            if (card._keyboardActive && row && row.isChips && row.modelData.keepOpen) {
+                card.cycleChoice(row.modelData, -1)
+                event.accepted = true
+                return
+            }
             if (submenuPopup._openIntent) {
                 var parentIdx = card._indexForRowItem(card._submenuOpenRowItem, false)
                 submenuPopup.closedBySelection = true

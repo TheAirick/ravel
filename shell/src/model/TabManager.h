@@ -735,9 +735,10 @@ public:
     Q_INVOKABLE bool canUnloadTab(int tabId) const;
     Q_INVOKABLE bool isTabUnloaded(int tabId) const;
     // Trusted browser controls only. No corresponding automation socket verbs.
-    // A target is folder:<stable folder ID> or essential:<named member ID>.
+    // A target is folder:<stable folder ID>, tab:<ID> or essential:<named member ID>.
     quint64 sharingRevision() const { return m_sharingRevision; }
     Q_INVOKABLE QVariantMap automationSummary(QString const& target) const;
+    Q_INVOKABLE QVariantList automationShares(QString const& space) const;
     Q_INVOKABLE QVariantMap tabAutomationSummary(int tabId) const;
     Q_INVOKABLE bool grantAutomation(QString const& target, QString const& level, QString const& duration);
     Q_INVOKABLE bool manageAutomation(QString const& target, QString const& action, quint64 generation);
@@ -749,6 +750,7 @@ public:
     using CommentSummary = std::function<QVariantMap(QString const&, QString const&, QString const&, int)>;
     void setCommentSummaryProvider(CommentSummary provider);
     enum class AutomationAccess { Denied, Space, Read, Control };
+    QString sharedAutomationOrigin(int tabId, quint64 admission) const;
     AutomationAccess effectiveTabAutomationPolicy(int tabId, QObject const* job = nullptr, bool initialNetwork = false) const;
     // The folder backend supplies its own authenticated, lifetime-bound
     // job object. Never accept a job ID or an agent name as a credential.
@@ -1626,9 +1628,10 @@ private:
     CommentSummary m_commentSummary;
     static qint64 bootTimeMs();
     QString automationTarget(TabEntry const&) const;
+    bool matchesAutomationTarget(TabEntry const&, QString const& target) const;
     QString targetWorkspace(QString const&) const;
     QString sharingBlock(QString const& space, QString const& level) const;
-    QString admittedOrigin(TabEntry const& tab, QString const& space) const;
+    QString admittedOrigin(TabEntry const& tab, QString const& space, bool humanShare = true) const;
     bool currentGrant(QString const& target, AutomationGrant const&) const;
     void refreshAutomationShares();
     void invalidateAutomation(QSet<int> const& ids);

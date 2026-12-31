@@ -15701,7 +15701,7 @@ struct AutomationGrantTests {
         int const member = tabs.createTabInGroup(folder, url);
         int const sibling = tabs.createTabInGroup(nested, url, false);
         int const unrelated = tabs.createTab(url, false);
-        int const excluded = tabs.createTabInGroup(folder, "https://other.example/", false);
+        int const excluded = tabs.createTabInGroup(folder, "https://192.168.1.10/", false);
         auto allowed = [&](int id) { return tabs.effectiveTabAutomationPolicy(id) != Access::Denied; };
         auto gen = [&] { return tabs.automationSummary(target).value("generation").toULongLong(); };
         auto change = [&](QString const& action) { return tabs.manageAutomation(target, action, gen()); };
@@ -15711,6 +15711,54 @@ struct AutomationGrantTests {
             "RAV-546 selective mode ends research authority and refuses creation");
         check(!allowed(member) && !allowed(unrelated) && !tabs.grantAutomation(target, "read-only", "0"),
             "RAV-546 selective access starts empty and bad durations are refused");
+        auto const empty = tabs.createGroup("Drop here", true);
+        auto const dropKey = "folder:" + empty;
+        auto const publicUrl = QStringLiteral("http://news.example.net:8080/article");
+        auto const unlisted = QStringLiteral("https://news.example.net/article");
+        auto const single = tabs.createTab(unlisted, false);
+        auto const twin = tabs.createTab(unlisted, false);
+        auto const tabKey = "tab:" + QString::number(single);
+        auto generation = [&](QString const& key) { return tabs.automationSummary(key).value("generation").toULongLong(); };
+        check(tabs.grantAutomation(tabKey, "read-only", "5m") && allowed(single) && !allowed(twin)
+                && cfg.spaceAutomationMatchingDomain("default", unlisted).isEmpty()
+                && tabs.automationShares("default").size() == 1,
+            "RAV-554 an unlisted site is shared on one unpinned tab only");
+        auto const admission = tabs.tabById(single)->automationGeneration;
+        check(tabs.sharedAutomationOrigin(single, admission) == "https://news.example.net"
+                && tabs.manageAutomation(tabKey, "pause", generation(tabKey))
+                && tabs.sharedAutomationOrigin(single, admission).isEmpty()
+                && tabs.manageAutomation(tabKey, "resume", generation(tabKey)) && allowed(single)
+                && tabs.sharedAutomationOrigin(single, admission).isEmpty(),
+            "RAV-554 pause retires the origin exception and its generation");
+        tabs.setTabUrlForTesting(single, "https://news.example.net:8888/");
+        tabs.setTabUrlForTesting(single, unlisted);
+        check(!allowed(single) && !generation(tabKey), "RAV-554 a port change retires the individual grant permanently");
+        tabs.setTabUrlForTesting(single, publicUrl);
+        check(tabs.grantAutomation(dropKey, "full-control", "5m")
+                && tabs.moveTabIntoSharedFolder(single, empty, generation(dropKey)) && allowed(single)
+                && !tabs.grantAutomation(tabKey, "read-only", "1h"),
+            "RAV-554 empty folder accepts a deliberate public HTTP drop without overlapping grants");
+        tabs.setTabGroup(single, {});
+        check(!allowed(single) && tabs.manageAutomation(dropKey, "stop", generation(dropKey))
+                && tabs.automationShares("default").isEmpty(),
+            "RAV-554 drag-out retires the origin and Stop removes the empty folder");
+        tabs.setTabEssential(twin, true);
+        auto const namedKey = "essential:" + QString::number(twin);
+        check(tabs.grantAutomation(namedKey, "read-only", "5m") && allowed(twin)
+                && tabs.manageAutomation(namedKey, "stop", generation(namedKey)) && !allowed(twin),
+            "RAV-554 a named Essential can share an unlisted public origin");
+        cfg.setSpaceAutomationAllowedDomains("default", { "127.0.0.1", "localhost" });
+        for (auto const* address : { "file:///tmp/page", "ravel://settings", "about:blank", "http://localhost/",
+                 "http://127.0.0.1/", "http://0x7f000001/", "https://[::1]/", "https://10.2.3.4/",
+                 "http://169.254.169.254/", "https://metadata.google.internal/", "https://user@example.com/" }) {
+            tabs.setTabUrlForTesting(single, address);
+            check(!tabs.grantAutomation(tabKey, "full-control", "5m") && !allowed(single),
+                "RAV-554 no local, private, internal or credential-bearing origin can be shared");
+        }
+        cfg.setSpaceAutomationAllowedDomains("default", { "example.com", "example.org" });
+        tabs.closeTab(single);
+        tabs.closeTab(twin);
+        tabs.closeGroup(empty);
         int ended = 0;
         QObject::connect(&tabs, &TabManager::automationSharingEnded, &tabs, [&](auto, auto) { ++ended; });
         for (auto const& [duration, seconds] : QMap<QString, int> { { "5m", 300 }, { "1h", 3600 }, { "1d", 86400 } }.asKeyValueRange()) {

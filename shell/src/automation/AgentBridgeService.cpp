@@ -1289,6 +1289,7 @@ struct AgentBridgeService::PendingOp {
     bool isWakeOp { false };
     bool startedPrivate { false };
     QString startedTrust;
+    quint64 admission { 0 };
     bool finished { false };
     quint64 armedUploadToken { 0 };
     QElapsedTimer elapsed;
@@ -1362,7 +1363,8 @@ void AgentBridgeService::revalidatePendingOps()
             || !isTabAuthAllowed(op->tabId, op->spaceId)
             || !AuthReadPolicy::evaluateLiveTabPolicy(m_config, true, op->spaceId, op->spaceName,
                 current->url, op->startedTrust == QStringLiteral("full-control"),
-                current->agentPaused || current->agentTakenOver).allowed) {
+                current->agentPaused || current->agentTakenOver, AuthReadPolicy::LiveHostCheck::Resolve,
+                m_tabManager->sharedAutomationOrigin(op->tabId, op->admission)).allowed) {
             authRevokedTabs.insert(op->tabId);
             continue;
         }
@@ -1635,7 +1637,8 @@ void AgentBridgeService::syncConsoleCaptureForTab(int tabId)
             return false;
         bool const command = kind == Request::Upload || kind == Request::Screenshot;
         auto const decision = AuthReadPolicy::evaluateLiveTabPolicy(config, true, space, space, url,
-            kind == Request::Upload, command && t->agentPaused);
+            kind == Request::Upload, command && t->agentPaused, AuthReadPolicy::LiveHostCheck::Resolve,
+            tabs->sharedAutomationOrigin(tabId, t->automationGeneration));
         if (decision.reason == QStringLiteral("address_check_pending")) {
             pendingHost = decision.host;
             // Creating a tab sends nothing. Its actual request waits for the
@@ -1901,6 +1904,7 @@ void AgentBridgeService::registerPendingOp(std::unique_ptr<PendingOp> op)
     if (m_tabManager && tabId >= 0) {
         auto const* tab = m_tabManager->tabById(tabId);
         auto* view = m_tabManager->webViewForTab(tabId);
+        op->admission = tab ? tab->automationGeneration : 0;
         op->startedPrivate = (view && view->hasLivePageView())
             ? view->isPageViewPrivate()
             : (tab && m_tabManager->isTabSandboxedSession(*tab));
@@ -2202,7 +2206,8 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
         requireWebUrl ? (currentUrl.isEmpty() ? QStringLiteral("about:blank") : currentUrl) : QString(),
         requireFullControl,
         pausedOrTakenOver,
-        syntacticHostCheck ? AuthReadPolicy::LiveHostCheck::Syntactic : AuthReadPolicy::LiveHostCheck::Resolve);
+        syntacticHostCheck ? AuthReadPolicy::LiveHostCheck::Syntactic : AuthReadPolicy::LiveHostCheck::Resolve,
+        m_tabManager->sharedAutomationOrigin(tab->id, tab->automationGeneration));
     if (!dec.allowed) {
         // S1: Never echo back non-allowlisted URLs or query strings in denial responses!
         out.errorJson = AuthReadPolicy::buildDeniedOrErrorJson(
@@ -2964,6 +2969,8 @@ AgentBridgeService::LiveTabCheck AgentBridgeService::liveTabCheckFor(
     ResolvedTarget const& target, QString const& url, bool requireFullControl, quint64 opId, bool checkPaused)
 {
     LiveTabCheck check;
+    check.tabId = target.tabId;
+    check.admission = target.admission;
     check.spaceId = target.spaceId;
     check.spaceName = target.spaceName;
     check.url = [url]() { return url; };
@@ -3000,7 +3007,8 @@ void AgentBridgeService::checkLiveTabPolicy(LiveTabCheck check, std::function<vo
         check.spaceName,
         check.url ? check.url() : QString(),
         check.requireFullControl,
-        check.paused ? check.paused() : false);
+        check.paused ? check.paused() : false, AuthReadPolicy::LiveHostCheck::Resolve,
+        m_tabManager ? m_tabManager->sharedAutomationOrigin(check.tabId, check.admission) : QString());
     QStringList hosts = AuthReadPolicy::takeHostsAwaitingLookup();
     if (dec.reason != QLatin1String(kAddressCheckPending)) {
         // Anything `then` starts (an op, a wake) keeps this command's deadline.
@@ -3546,15 +3554,16 @@ void AgentBridgeService::handleTabs(QJsonObject const& cmdObj, CompletionCallbac
         if ((tab.researchJob && tab.researchJob != automationJob) || !isTabAuthAllowed(tab.id, tab.workspaceId))
             continue;
 
-        // S1: Omit tabs whose URL is NOT allowlisted in this Space so non-allowlisted
-        // URLs (e.g. ?session_token=...) and titles (e.g. "Bank statement") NEVER leak!
+        // An exception belongs to one admitted tab, never another tab on that site.
+        auto const scope = m_tabManager->sharedAutomationOrigin(tab.id, tab.automationGeneration).isEmpty()
+            ? AuthReadPolicy::LiveScope::Space : AuthReadPolicy::LiveScope::SharedOrigin;
         QString normUrl;
         QString host;
-        if (!AuthReadPolicy::validateLiveTabUrl(cfg, tab.workspaceId, wsName, tab.url, normUrl, host))
+        if (!AuthReadPolicy::validateLiveTabUrl(cfg, tab.workspaceId, wsName, tab.url, normUrl, host, scope))
             continue;
         // Listing only filters what is shown: syntactic (no DNS per tab on the UI thread).
         // Every command on a tab (read / navigate / interact) re-checks with DNS.
-        if (!AuthReadPolicy::spaceAllowsLiveHost(cfg, tab.workspaceId, wsName, host, AuthReadPolicy::LiveHostCheck::Syntactic))
+        if (!AuthReadPolicy::spaceAllowsLiveHost(cfg, tab.workspaceId, wsName, host, AuthReadPolicy::LiveHostCheck::Syntactic, nullptr, scope))
             continue;
 
         QString const pubUrl = AuthReadPolicy::sanitizePublicUrl(normUrl);
@@ -6080,7 +6089,8 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
                 return;
             }
             PolicyDecision const recheck = AuthReadPolicy::evaluateLiveTabPolicy(
-                cfg, true, target.spaceId, target.spaceName, tab->url, requireFullControl);
+                cfg, true, target.spaceId, target.spaceName, tab->url, requireFullControl, false,
+                AuthReadPolicy::LiveHostCheck::Resolve, safeThis->m_tabManager->sharedAutomationOrigin(target.tabId, target.admission));
             if (recheck.reason == QLatin1String(kAddressCheckPending)) {
                 // RAV-49: the tab moved to a host whose address is still being looked up (a
                 // redirect, or an expired answer); the lookup is already running off the GUI

@@ -76,8 +76,13 @@ public:
     static QStringList takeHostsAwaitingLookup();
     static bool isPublicIpv6(quint8 const (&bytes)[16]);
     // Live tabs: allowlisted host, OR (Space web = "public" AND Space logins = "sandboxed"
-    // AND the host is public). Shared-login Spaces never browse beyond allowed_domains so
-    // agents can never ride the user's own sessions on arbitrary sites.
+    // AND the host is public). Only an explicit human grant admits an additional
+    // public origin, for that one tab. Never apply it to a Space or a new page.
+    enum class LiveScope { Space, SharedOrigin };
+#if RAVEL_BUILD_TESTS
+    // The in-process bridge and login gates use an explicitly listed local server.
+    static inline QString sharedFixtureOrigin;
+#endif
     // `LiveHostCheck::Resolve` (used for open / navigate / read / interact) also resolves the
     // host and refuses names whose answers are local or private (e.g. 127.0.0.1.nip.io).
     // `Syntactic` skips DNS for hot paths that only filter what is listed or captured.
@@ -87,8 +92,8 @@ public:
     };
     // On the GUI thread `Resolve` only consults the cache; a miss returns false and sets
     // `*outLookupPending` (the caller should ask the agent to retry).
-    static bool spaceAllowsLiveHost(RavelConfig const* config, QString const& spaceId, QString const& spaceName, QString const& host, LiveHostCheck check = LiveHostCheck::Resolve, bool* outLookupPending = nullptr);
-    static bool validateLiveTabUrl(RavelConfig const* config, QString const& spaceId, QString const& spaceName, QString const& rawUrl, QString& outNormalizedUrl, QString& outHost);
+    static bool spaceAllowsLiveHost(RavelConfig const* config, QString const& spaceId, QString const& spaceName, QString const& host, LiveHostCheck check = LiveHostCheck::Resolve, bool* outLookupPending = nullptr, LiveScope scope = LiveScope::Space);
+    static bool validateLiveTabUrl(RavelConfig const* config, QString const& spaceId, QString const& spaceName, QString const& rawUrl, QString& outNormalizedUrl, QString& outHost, LiveScope scope = LiveScope::Space);
     static bool validateAuthHttpUrl(QString const& rawUrl, QString& outNormalizedUrl, QString& outHost);
     static bool hostMatchesAllowlist(QString const& host, QStringList const& allowedDomains);
     static bool isTrustedFederatedSsoUrl(QString const& rawUrl);
@@ -112,7 +117,8 @@ public:
         QString const& currentTabUrl,
         bool requireFullControl,
         bool tabPausedOrTakenOver = false,
-        LiveHostCheck hostCheck = LiveHostCheck::Resolve);
+        LiveHostCheck hostCheck = LiveHostCheck::Resolve,
+        QString const& sharedOrigin = {});
 
     static PageAttentionKind classifyPageAttention(
         QString const& finalUrl,

@@ -269,6 +269,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                 };
                 QString const baseUrl = QStringLiteral("http://127.0.0.1:%1").arg(verifyPeekHttpServer.port());
                 QString const agentAppUrl = baseUrl + QStringLiteral("/agent-app");
+                AuthReadPolicy::sharedFixtureOrigin = AuthReadPolicy::originFromUrl(baseUrl);
                 QString const splitUrl = baseUrl + QStringLiteral("/agent-split");
                 QString const captchaUrl = baseUrl + QStringLiteral("/auth-captcha");
                 QString const foreignUrl = QStringLiteral("http://localhost:%1/foreign-secret").arg(verifyPeekHttpServer.port());
@@ -7579,6 +7580,35 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     config->setSpaceAutomationAllowAuth(space, true);
                     config->setSpaceAutomationAllowedDomains(space, { "127.0.0.1" });
                     tabMgr->switchWorkspace(space);
+                    // Only this grant can authorize an unlisted origin. Use a
+                    // deterministic resolver, without opening a public site.
+                    {
+                        auto const page = QStringLiteral("http://unlisted.example/guide");
+                        auto const origin = AuthReadPolicy::originFromUrl(page);
+                        AuthReadPolicy::setHostResolverForTesting([](QString const& host) {
+                            AuthReadPolicy::ResolvedAddress address;
+                            address.v4 = host == "unlisted.example" ? 0x5db8d822u : 0x7f000001u;
+                            return std::vector<AuthReadPolicy::ResolvedAddress> { address };
+                        });
+                        auto decide = [&](QString const& url, QString const& grant) {
+                            return AuthReadPolicy::evaluateLiveTabPolicy(config, true, space, space, url, false, false,
+                                AuthReadPolicy::LiveHostCheck::Resolve, grant);
+                        };
+                        auto const local = QStringLiteral("https://private.example");
+                        bool const pending = decide(page, origin).reason == "address_check_pending"
+                            && decide(local, local).reason == "address_check_pending";
+                        bool const resolved = waitUntil([&] {
+                            return !AuthReadPolicy::isHostLookupInFlightForTesting("unlisted.example")
+                                && !AuthReadPolicy::isHostLookupInFlightForTesting("private.example");
+                        }, 2000);
+                        reportStep("26.exact-public-origin", pending && resolved && decide(page, origin).allowed
+                            && !decide(page, {}).allowed && !decide(local, local).allowed
+                            && !decide("http://unlisted.example:8080", origin).allowed
+                            && !decide("https://unlisted.example", origin).allowed
+                            && !decide(agentAppUrl, origin).allowed, {});
+                        AuthReadPolicy::takeHostsAwaitingLookup();
+                        AuthReadPolicy::setHostResolverForTesting({});
+                    }
                     int const hidden = tabMgr->createTab(agentAppUrl, false);
                     int const member = tabMgr->createTab(agentAppUrl, true);
                     auto const folder = tabMgr->addTabToNewGroup(member, "Selective");
@@ -7588,6 +7618,21 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     auto listed = [&] {
                         return sendAutomationJson({ { "type", "tabs" }, { "space", space } }).value("tabs").toArray();
                     };
+                    {
+                        auto const single = tabMgr->createTab("about:blank", false);
+                        tabMgr->setTabLoaded(single, false);
+                        tabMgr->setTabUrlForTesting(single, "https://news.example.net/story");
+                        auto const key = "tab:" + QString::number(single);
+                        bool const shared = tabMgr->grantAutomation(key, "read-only", "5m");
+                        auto const rows = listed();
+                        auto const queued = agentBridgeService.deliveryGuard({ { "tabs", rows } });
+                        auto const generation = tabMgr->automationSummary(key).value("generation").toULongLong();
+                        bool const visible = shared && rows.size() == 2 && queued && queued()
+                            && config->spaceAutomationMatchingDomain(space, tabMgr->tabById(single)->url).isEmpty();
+                        bool const stopped = tabMgr->manageAutomation(key, "stop", generation);
+                        reportStep("26.individual-unlisted", visible && stopped && !queued() && listed().size() == 1, {});
+                        tabMgr->closeTab(single);
+                    }
                     auto const folders = [&] {
                         return sendAutomationJson({ { "type", "list_folders" }, { "space", space } }).value("folders").toArray();
                     };
