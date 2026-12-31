@@ -79,19 +79,30 @@ pub(super) async fn parse(
     result
 }
 
-fn restrict() -> bool {
-    let memory = libc::rlimit {
-        rlim_cur: 128 << 20,
-        rlim_max: 128 << 20,
-    };
-    let cpu = libc::rlimit {
-        rlim_cur: 3,
-        rlim_max: 3,
+fn parser_filter() -> Option<Vec<libc::sock_filter>> {
+    // Linux audit ABI tags include the word size and byte order. Never
+    // interpret another ABI's syscall numbers using the native allowlist.
+    let arch = if cfg!(all(target_arch = "x86_64", target_pointer_width = "64")) {
+        0xc000_003e // AUDIT_ARCH_X86_64
+    } else if cfg!(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_pointer_width = "64"
+    )) {
+        0xc000_00b7 // AUDIT_ARCH_AARCH64
+    } else {
+        return None;
     };
     // Only the pipe descriptors survive. Default deny includes open, exec,
     // socket and all connection operations. Allow allocation and exit.
     let op = |code, jt, jf, k| libc::sock_filter { code, jt, jf, k };
-    let mut rules = vec![op(0x20, 0, 0, 0)]; // load seccomp_data.nr
+    let load_word = |offset: usize| op(0x20, 0, 0, offset as u32);
+    let mut rules = vec![
+        load_word(std::mem::offset_of!(libc::seccomp_data, arch)),
+        op(0x15, 1, 0, arch), // Only the native ABI may skip the kill.
+        op(0x06, 0, 0, libc::SECCOMP_RET_KILL_PROCESS),
+        load_word(std::mem::offset_of!(libc::seccomp_data, nr)),
+    ];
     for call in [
         libc::SYS_read,
         libc::SYS_write,
@@ -113,6 +124,44 @@ fn restrict() -> bool {
         rules.push(op(0x06, 0, 0, libc::SECCOMP_RET_ALLOW));
     }
     rules.push(op(0x06, 0, 0, libc::SECCOMP_RET_ERRNO | libc::EPERM as u32));
+    Some(rules)
+}
+
+#[test]
+fn parser_checks_native_arch_before_syscall_number() {
+    let native = match (
+        std::env::consts::ARCH,
+        usize::BITS,
+        cfg!(target_endian = "little"),
+    ) {
+        ("x86_64", 64, true) => 0xc000_003e,
+        ("aarch64", 64, true) => 0xc000_00b7,
+        _ => return assert!(parser_filter().is_none()),
+    };
+    let rules = parser_filter().expect("supported native ABI");
+    // Check the emitted BPF, including the true and false branch offsets.
+    let instruction = |i: usize| {
+        let op = &rules[i];
+        (op.code, op.jt, op.jf, op.k)
+    };
+    assert_eq!(instruction(0), (0x20, 0, 0, 4));
+    assert_eq!(instruction(1), (0x15, 1, 0, native));
+    assert_eq!(instruction(2), (0x06, 0, 0, libc::SECCOMP_RET_KILL_PROCESS));
+    assert_eq!(instruction(3), (0x20, 0, 0, 0));
+}
+
+fn restrict() -> bool {
+    let Some(mut rules) = parser_filter() else {
+        return false;
+    };
+    let memory = libc::rlimit {
+        rlim_cur: 128 << 20,
+        rlim_max: 128 << 20,
+    };
+    let cpu = libc::rlimit {
+        rlim_cur: 3,
+        rlim_max: 3,
+    };
     let filter = libc::sock_fprog {
         len: rules.len() as u16,
         filter: rules.as_mut_ptr(),
