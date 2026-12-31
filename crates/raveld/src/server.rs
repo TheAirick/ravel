@@ -1013,6 +1013,7 @@ impl DaemonState {
             req.command,
             Command::CreateFolder(_)
                 | Command::OpenFolderTab(_)
+                | Command::Navigate(_)
                 | Command::ListFolders(_)
                 | Command::Tabs(_)
                 | Command::Read(_)

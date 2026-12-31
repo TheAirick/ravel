@@ -7924,8 +7924,37 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         && !run({ "open", agentAppUrl, "--folder", other }).value("ok").toBool()
                         && !sendAutomationJson({ { "type", "read" }, { "auth", true }, { "tab_id", handle } }).value("ok").toBool(),
                         QStringLiteral("own=%1 refusal=%2 isolated=%3").arg(own.size()).arg(refused.value("reason").toString()).arg(isolated));
+                    auto const next = agentAppUrl + "?research";
+                    auto const moved = run({ "navigate", "--tab", QString::number(handle), next });
+                    bool const reached = moved.value("ok").toBool() && waitTabReady(internal, "/agent-app?research");
+                    reportStep("27.research-navigation", reached
+                        && !run({ "navigate", "--tab", QString::number(handle), "https://wrong.invalid/" }).value("ok").toBool()
+                        && !sendAutomationJson({ { "type", "navigate" }, { "tab_id", handle }, { "url", agentAppUrl } }).value("ok").toBool(),
+                        QStringLiteral("reached=%1 reason=%2").arg(reached).arg(moved.value("reason").toString()));
+                    auto const starts = verifyPeekHttpServer.redirectStarts.load();
+                    auto const trap = tool("ravel_open", { { "folder_id", other }, { "url", baseUrl + "/prewire-redirect" } });
+                    bool const requested = trap.value("ok").toBool()
+                        && waitUntil([&] { return verifyPeekHttpServer.redirectStarts.load() == starts + 1; }, 8000);
+                    waitUntil([] { return false; }, 350);
+                    int secondTab = -1;
+                    for (auto const& tab : tabMgr->tabs()) {
+                        if (tab.automationHandle == trap.value("tab_id").toInt(-1) && tab.isPinned && tab.agentOpened)
+                            secondTab = tab.id;
+                    }
+                    reportStep("27.mcp-folder-redirect", requested && secondTab > 0 && trap.value("folder_id") == other
+                        && !verifyPeekHttpServer.forbiddenHits.load() && !verifyPeekHttpServer.forbiddenCookies.load(),
+                        QStringLiteral("requested=%1 created=%2 hits=%3 reason=%4").arg(requested).arg(secondTab > 0)
+                            .arg(verifyPeekHttpServer.forbiddenHits.load()).arg(trap.value("reason").toString()));
                     mcp.closeWriteChannel();
                     waitUntil([&] { return mcp.state() == QProcess::NotRunning; }, 3000);
+                    if (secondTab > 0) {
+                        bool const ended = waitUntil([&] {
+                            auto const* tab = tabMgr->tabById(secondTab);
+                            return tab && !tab->researchJob && tab->isPinned && tab->automationUserOnly;
+                        }, 3000);
+                        reportStep("27.job-exit", ended && !open(other, agentAppUrl).value("ok").toBool(), {});
+                        tabMgr->closeTab(secondTab);
+                    }
                     if (internal > 0)
                         tabMgr->closeTab(internal);
 

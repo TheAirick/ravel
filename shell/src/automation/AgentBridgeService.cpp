@@ -3155,12 +3155,14 @@ void AgentBridgeService::handleCommand(QString const& cmdType, QJsonObject const
         }
         if (!tab || m_tabManager->automationRestricted(tab->id)) {
             auto const verb = cmdType.trimmed().toLower();
-            // This is an explicit page-action allowlist. Uploads, raw captures,
-            // navigation and browser/layout operations have no selective grant.
+            // Navigation is a Space right on the verified job's own fresh
+            // research tabs. It is never a right conveyed by a human share.
+            bool const researchNavigation = verb == "navigate" && tab && tab->researchJob
+                && m_tabManager->ownsResearchFolder(tab->groupId, automationJob);
             budget.needsControl = verb == "wait" || verb == "click" || verb == "fill" || verb == "type" || verb == "key";
             if (!tab || (tab->researchJob && tab->researchJob != automationJob)
                 || handle != tab->automationHandle || !tab->automationGeneration
-                || (!budget.needsControl && verb != "read" && verb != "snapshot")
+                || (!budget.needsControl && verb != "read" && verb != "snapshot" && !researchNavigation)
                 || !currentAdmission(m_tabManager, tab->id, tab->automationGeneration, budget.needsControl)) {
                 callback(unavailableTab());
                 return;
@@ -3863,7 +3865,9 @@ void AgentBridgeService::handleNavigate(QJsonObject const& cmdObj, CompletionCal
         callback(buildPersonsTabJson(target.spaceName, targetDec.normalizedUrl));
         return;
     }
-    if (protectedLayout(*tab) || (tab->workspaceId == m_tabManager->activeWorkspaceId()
+    bool const ownResearch = target.admission && tab->researchJob && tab->stackId.isEmpty() && tab->splitGroupId.isEmpty()
+        && m_tabManager->ownsResearchFolder(tab->groupId, automationJob);
+    if ((protectedLayout(*tab) && !ownResearch) || (tab->workspaceId == m_tabManager->activeWorkspaceId()
         && (tab->isActive || m_tabManager->activeTabId() == tab->id || m_tabManager->isTabInActiveSplit(tab->id)))) {
         callback(buildEssentialTabDeniedJson());
         return;
@@ -3875,7 +3879,7 @@ void AgentBridgeService::handleNavigate(QJsonObject const& cmdObj, CompletionCal
 
     QPointer<AgentBridgeService> safeThis(this);
     QString const normUrl = targetDec.normalizedUrl;
-    ensureTabReadyForOp(target, std::move(callback), [safeThis, target, normUrl](RavelWebViewItem* view, CompletionCallback wrappedCb) {
+    ensureTabReadyForOp(target, std::move(callback), [safeThis, target, normUrl, ownResearch](RavelWebViewItem* view, CompletionCallback wrappedCb) {
         if (!safeThis || !view)
             return;
         if (!safeThis->isTabAuthAllowed(target.tabId, target.spaceId)) {
@@ -3928,6 +3932,16 @@ void AgentBridgeService::handleNavigate(QJsonObject const& cmdObj, CompletionCal
             QStringLiteral("Tab navigated to a new page."),
             false);
         view->cancelPendingJsEvaluations();
+        if (ownResearch) {
+            auto* tabs = safeThis->m_tabManager.data();
+            auto const* current = tabs ? tabs->tabById(target.tabId) : nullptr;
+            if (!current || current->webView != view || !current->researchJob
+                || !currentAdmission(tabs, target.tabId, target.admission, target.needsControl)
+                || !current->stackId.isEmpty() || !current->splitGroupId.isEmpty() || current->isActive) {
+                wrappedCb(unavailableTab());
+                return;
+            }
+        }
         if (liveAgentOpened)
             view->loadUrlFromAgent(normUrl);
         else
