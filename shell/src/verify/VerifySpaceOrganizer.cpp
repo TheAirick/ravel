@@ -1192,6 +1192,16 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                         return qobject_cast<QQuickItem*>(result.value<QObject*>());
                     };
                     auto header = [&] { return itemFor(sidebarList, "rowItemForGroup", folder); };
+                    auto wash = [&] { return findVisualItem(header(), "sharingWash"); };
+                    auto painted = [](QQuickItem* item) {
+                        return item && item->isVisible() && item->opacity() > 0 && item->property("active").toBool();
+                    };
+                    auto menuRow = [&](QString const& id, QString const& text, QString const& detail) {
+                        auto* item = visual("menuRow_" + id);
+                        auto* parent = item ? item->parentItem() : nullptr;
+                        return parent && item->isVisible() && parent->property("labelText") == text
+                            && parent->property("detailText").toString() == detail && parent->property("hasSubmenu").toBool();
+                    };
                     auto show = [&](QQuickItem* row) {
                         if (hover && row)
                             QMetaObject::invokeMethod(hover, "openForRow", Q_ARG(QVariant, QVariant::fromValue(row)));
@@ -1267,6 +1277,7 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                         QMetaObject::invokeMethod(groupMenu, "closeImmediately");
                     waitMs(120);
                     rightClick(header());
+                    bool const blank = menuRow("sharing", "Agents", "");
                     bool const openedMenu = pressed("menuRow_sharing");
                     bool const asked = pressed("submenuRow_share-confirm");
                     bool const guarded = consent && consent->property("visible").toBool()
@@ -1343,9 +1354,12 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                     sidebar->setScale(previousScale);
                     show(header());
                     bool const extended = pressed("sharingExtend") && summary().value("remainingMs").toInt() > 1100000;
+                    tabMgr->setTabAgentBusy(first, true);
+                    tabMgr->setTabAgentBusy(first, false);
+                    bool const fallback = painted(wash()) && wash()->property("tint") == header()->property("effectiveAccent");
                     bool const paused = pressed("sharingPause") && summary().value("paused").toBool()
-                        && label("sharingTime").startsWith("Paused");
-                    bool const resumed = pressed("sharingPause") && !summary().value("paused").toBool();
+                        && label("sharingTime").startsWith("Paused") && !painted(wash());
+                    bool const resumed = pressed("sharingPause") && !summary().value("paused").toBool() && !painted(wash());
                     reportStep("sharing.card-fit-and-actions", narrow && fractional && extended && paused && resumed,
                         QString("fit=%1 extend=%2 pause=%3 resume=%4 fractional=%5").arg(narrow).arg(extended).arg(paused).arg(resumed).arg(fractional));
                     dismiss();
@@ -1363,9 +1377,31 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                     // Let the list rebuild after moving the tab back out, before
                     // resolving the header and the waiting member by their IDs.
                     waitMs(100);
+                    tabMgr->setGroupExpanded(folder, false); // A drag dwell can have opened it.
+                    tabMgr->setTabPresentationForTesting(first, "Design notes", {});
                     tabMgr->setWorkspaceLastActiveTab(space, first);
                     tabMgr->setSpaceAttention(space, "login");
                     waitMs(60);
+                    auto folderDot = [&] { return findVisualItem(header(), "sharingFolderDot_" + folder); };
+                    bool const collapsed = header() && !header()->property("isExpanded").toBool()
+                        && header()->property("alert").toBool() && folderDot() && folderDot()->isVisible();
+                    auto const amber = folderDot() ? folderDot()->property("color") : QVariant();
+                    capture("needs-you-collapsed");
+                    bool const foldedCard = show(header()) && label("sharingAttention") == "Sign in to continue.";
+                    dismiss();
+                    tabMgr->setGroupExpanded(folder, true);
+                    waitMs(160);
+                    auto* waitingRow = itemFor(sidebarList, "rowItemForTab", first);
+                    auto* waitingDot = findVisualItem(waitingRow, "tabAgentDot_" + QString::number(first));
+                    bool const expanded = header() && !header()->property("alert").toBool()
+                        && folderDot() && folderDot()->isVisible() && folderDot()->property("color") != amber
+                        && waitingDot && waitingDot->isVisible() && waitingDot->property("color") == amber
+                        && tabMgr->tabAutomationSummary(excluded).value("waitingTabId").toInt() == -1;
+                    capture("needs-you-expanded");
+                    bool const memberCard = show(waitingRow) && label("sharingAttention") == "Sign in to continue.";
+                    dismiss();
+                    reportStep("sharing.attention-placement", collapsed && expanded && foldedCard && memberCard,
+                        QString("collapsed=%1 expanded=%2 folder=%3 member=%4").arg(collapsed).arg(expanded).arg(foldedCard).arg(memberCard));
                     int const waiting = summary().value("waitingTabId").toInt();
                     bool const opened = show(header());
                     auto const reason = label("sharingAttention");
@@ -1398,9 +1434,60 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                             && blocked.value("message") == "Pause agents before moving this folder.",
                         QString("refused=%1 pending=%2 settled=%3").arg(refused).arg(pending).arg(settled));
                     show(header());
-                    bool const stopped = pressed("sharingStop") && !summary().value("shared").toBool();
+                    bool const stopped = pressed("sharingStop") && !summary().value("shared").toBool() && !painted(wash());
                     reportStep("sharing.stop", stopped, {});
                     dismiss();
+
+                    auto manage = [&](QString const& action) {
+                        return tabMgr->manageAutomation(target, action, summary().value("generation").toULongLong());
+                    };
+                    QColor const green("#9ECE6A");
+                    tabMgr->setGroupColor(folder, green);
+                    tabMgr->setGroupSleepLevel(folder, "unload", "2h");
+                    bool const timed = tabMgr->grantAutomation(target, "full-control", "1h") && manage("extend");
+                    QMetaObject::invokeMethod(actionToast, "dismiss");
+                    waitMs(200);
+                    rightClick(header());
+                    bool const compact = menuRow("sleep-menu-group", "Sleep", "Unload 2h")
+                        && menuRow("sharing", "Agents", "Control · 75m");
+                    capture("agents-menu-row");
+                    if (groupMenu)
+                        QMetaObject::invokeMethod(groupMenu, "closeImmediately");
+                    manage("pause");
+                    rightClick(header());
+                    bool const pauseLabel = menuRow("sharing", "Agents", "Paused");
+                    if (groupMenu)
+                        QMetaObject::invokeMethod(groupMenu, "closeImmediately");
+                    manage("resume");
+                    reportStep("sharing.agents-menu", blank && timed && compact && pauseLabel,
+                        QString("blank=%1 timed=%2 compact=%3 paused=%4").arg(blank).arg(timed).arg(compact).arg(pauseLabel));
+
+                    config->setMotionMode("full");
+                    tabMgr->setTabAgentBusy(first, true);
+                    waitMs(80);
+                    tabMgr->setTabAgentBusy(first, false);
+                    QElapsedTimer elapsed;
+                    elapsed.start();
+                    waitMs(160);
+                    bool const tinted = painted(wash()) && wash()->property("tint").value<QColor>() == green
+                        && wash()->width() == header()->property("pillWidth").toReal() && wash()->height() == header()->height()
+                        && !tabMgr->tabById(first)->agentBusy;
+                    capture("silk-breath-active-folder");
+                    waitMs(6200);
+                    bool const linger = painted(wash()) && summary().value("working").toBool();
+                    bool const faded = waitUntil([&] { return !painted(wash()); }, 2000)
+                        && !summary().value("working").toBool() && elapsed.elapsed() >= 7000;
+                    config->setMotionMode("reduced");
+                    tabMgr->setTabAgentBusy(first, true);
+                    tabMgr->setTabAgentBusy(first, false);
+                    waitMs(80);
+                    auto* shape = wash() ? qobject_cast<QQuickItem*>(wash()->property("item").value<QObject*>()) : nullptr;
+                    bool const calm = shape && qAbs(shape->opacity() - 0.7) < 0.01;
+                    bool const clear = manage("stop") && !painted(wash());
+                    reportStep("sharing.silk-breath", fallback && tinted && linger && faded && calm && clear,
+                        QString("accent=%1 tint=%2 linger=%3 faded=%4 reduced=%5 clear=%6 elapsed=%7")
+                            .arg(fallback).arg(tinted).arg(linger).arg(faded).arg(calm).arg(clear).arg(elapsed.elapsed()));
+                    config->setMotionMode("off");
 
                     // Background model pages stay unloaded. No public network is
                     // needed to exercise human consent, placement or revocation.
@@ -1423,10 +1510,14 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                     bool const singleShared = individualInfo.value("shared").toBool()
                         && individualInfo.value("level") == "full-control" && individualInfo.value("remainingMs").toLongLong() > 3500000
                         && config->spaceAutomationMatchingDomain(space, "https://example.com/guide").isEmpty();
+                    tabMgr->setTabAgentBusy(individual, true);
+                    tabMgr->setTabAgentBusy(individual, false);
+                    bool const singleCue = painted(findVisualItem(singleRow(), "sharingWash"));
                     bool const cardShown = show(singleRow()) && label("sharingTime").contains("Control site");
                     capture("tab-card");
                     dismiss();
                     rightClick(singleRow());
+                    bool const hour = menuRow("sharing", "Agents", "Control · 1h");
                     bool const managing = pressed("menuRow_sharing");
                     waitMs(120);
                     capture("manage");
@@ -1440,7 +1531,8 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                         && adjusted.value("remainingMs").toLongLong() <= individualInfo.value("remainingMs").toLongLong(),
                         QString("menu=%1 checked=%2 changed=%3 level=%4").arg(managing).arg(checkedControl).arg(changed).arg(adjusted.value("level").toString()));
                     bool const ended = tabMgr->manageAutomation(singleKey, "stop", adjusted.value("generation").toULongLong());
-                    reportStep("sharing.single-tab", options && chose && singleShared && cardShown && ended,
+                    reportStep("sharing.single-tab", options && chose && singleShared && cardShown && ended
+                            && singleCue && hour && !painted(findVisualItem(singleRow(), "sharingWash")),
                         QString("options=%1 chose=%2 shared=%3 card=%4 ended=%5").arg(options).arg(chose).arg(singleShared).arg(cardShown).arg(ended));
                     auto const empty = tabMgr->createGroup("Travel plans", true);
                     auto const emptyKey = "folder:" + empty;
@@ -1485,7 +1577,8 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                     waitMs(80);
                     auto tile = [&] { return itemFor(grid, "tileForStack", stack); };
                     rightClick(tile());
-                    bool const picked = pressed("menuRow_sharing") && pressed("submenuRow_share-member:" + QString::number(named))
+                    bool const picked = menuRow("sharing", "Agents", "") && pressed("menuRow_sharing")
+                        && pressed("submenuRow_share-member:" + QString::number(named))
                         && pressed("submenuRow_share-browse_site");
                     capture("essential-menu");
                     bool const confirmed = pressed("submenuRow_share-confirm");

@@ -294,6 +294,25 @@ void testConfigParsingSavingAndParity()
 
 void testDomainAllowlistAndUrlValidation()
 {
+    auto const pair = &AuthReadPolicy::sameSharedSite;
+    expect(pair("https://www.example.com", "https://example.com")
+            && pair("https://example.com", "https://WWW.Example.COM")
+            && pair("https://example.co.uk:8080", "https://www.example.co.uk:8080"),
+        QStringLiteral("RAV-559 only the exact www pair on one scheme and port"));
+    expect(!pair("https://example.com", "https://other.example.com")
+            && !pair("https://www.example.com", "https://evil.example")
+            && !pair("https://docs.google.com", "https://accounts.google.com")
+            && !pair("https://news.example.com", "https://www.news.example.com")
+            && !pair("https://co.uk", "https://www.co.uk")
+            && !pair("https://example.com", "http://www.example.com")
+            && !pair("https://example.com", "https://www.example.com:8443")
+            && !pair("https://localhost", "https://www.localhost")
+            && !pair("https://router", "https://www.router")
+            && !pair("https://8.8.8.8", "https://www.8.8.8.8")
+            && !pair("http://127.0.0.1", "http://www.127.0.0.1")
+            && !pair("http://169.254.1.2", "http://www.169.254.1.2"),
+        QStringLiteral("RAV-559 no sibling, public suffix, downgrade, port change or local/IP alias"));
+
     QStringList const allow = {
         QStringLiteral("netflix.com"),
         QStringLiteral("youtube.com"),

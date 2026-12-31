@@ -104,6 +104,16 @@ QString TabManager::admittedOrigin(TabEntry const& tab, QString const& space, bo
     return AuthReadPolicy::originFromUrl(normalized);
 }
 
+bool TabManager::AutomationGrant::matchesOrigin(int id, QString const& origin) const
+{
+    auto const approved = origins.value(id);
+    if (approved.isEmpty())
+        return false;
+    if (level == "read-only" || freshFolderPages.contains(id))
+        return approved == origin;
+    return AuthReadPolicy::sameSharedSite(approved, origin);
+}
+
 bool TabManager::currentGrant(QString const& target, AutomationGrant const& grant) const
 {
     auto* cfg = effectiveConfig();
@@ -280,8 +290,8 @@ TabManager::AutomationAccess TabManager::effectiveTabAutomationPolicy(int id, QO
         // page's network check can precede its first same-origin commit.
         auto const committed = tab->webView->committedUrl();
         bool const starting = (loading || (initialNetwork && tab->agentOpened)) && (committed.isEmpty() || committed == "about:blank");
-        if (AuthReadPolicy::originFromUrl(tab->webView->url()) != it->origins.value(id)
-            || (!starting && AuthReadPolicy::originFromUrl(committed) != it->origins.value(id)))
+        if (!it->matchesOrigin(id, AuthReadPolicy::originFromUrl(tab->webView->url()))
+            || (!starting && !it->matchesOrigin(id, AuthReadPolicy::originFromUrl(committed))))
             return AutomationAccess::Denied;
     }
     if (tab->isEssential && m_currentWorkspaceId != space) {
@@ -313,8 +323,36 @@ QString TabManager::sharedAutomationOrigin(int id, quint64 admission) const
     return access == AutomationAccess::Read || access == AutomationAccess::Browse || access == AutomationAccess::Control ? grant->origins.value(id) : QString();
 }
 
+// Presentation only. In-flight requests and sleep eligibility still use agentBusy.
+void TabManager::noteSharedActivity(int id)
+{
+    auto const* tab = tabById(id);
+    if (!tab || m_changingAuthority)
+        return;
+    auto grant = m_grants.find(automationTarget(*tab));
+    if (grant == m_grants.end() || !grant->origins.contains(id)
+        || effectiveTabAutomationPolicy(id) == AutomationAccess::Denied)
+        return;
+    grant->activityUntil.insert(id, bootTimeMs() + 7000);
+    publishSharingChange();
+}
+
 void TabManager::publishSharingChange()
 {
+    // One wakeup for the earliest expiring cue, even for indefinite shares.
+    auto const now = bootTimeMs();
+    qint64 next = 0;
+    for (auto& grant : m_grants) {
+        grant.activityUntil.removeIf([&](auto it) { return it.value() <= now; });
+        for (auto deadline : std::as_const(grant.activityUntil)) {
+            if (!next || deadline < next)
+                next = deadline;
+        }
+    }
+    if (next)
+        m_activityTimer.start(int(next - now));
+    else
+        m_activityTimer.stop();
     bool const timed = std::any_of(m_grants.cbegin(), m_grants.cend(), [](auto const& g) { return g.deadline != 0; });
     if (!timed)
         m_sharingTimer.stop();
@@ -421,6 +459,8 @@ void TabManager::withdrawAutomationMembers(QVector<int> const& members, bool use
         for (auto it = m_grants.begin(); it != m_grants.end(); ++it) {
             if (!it->origins.remove(id))
                 continue;
+            it->activityUntil.remove(id);
+            it->attention.remove(id);
             it->freshFolderPages.remove(id);
             it->stacks.remove(id);
             it->generation = ++m_nextAuthorityGeneration;
@@ -463,12 +503,18 @@ void TabManager::automationPageChanging(int id, QString const& nextUrl)
     auto* tab = mutableTabById(id);
     if (!tab)
         return;
-    auto const grant = m_grants.constFind(automationTarget(*tab));
-    if (grant == m_grants.cend() || !grant->origins.contains(id))
+    auto grant = m_grants.find(automationTarget(*tab));
+    if (grant == m_grants.end() || !grant->origins.contains(id))
         return;
-    if (grant->origins.value(id) != AuthReadPolicy::originFromUrl(nextUrl))
+    auto const nextOrigin = AuthReadPolicy::originFromUrl(nextUrl);
+    if (!grant->matchesOrigin(id, nextOrigin)) {
         withdrawAutomation(id);
-    else if (!tab->automationLoad)
+        return;
+    }
+    // Pin scripts, a later Read page downgrade and session receipts to the
+    // actual origin. The old document's replies must still be retired.
+    grant->origins[id] = nextOrigin;
+    if (!tab->automationLoad)
         ++tab->automationDocument; // Retire old replies, not the admission to this origin.
 }
 
@@ -578,6 +624,7 @@ bool TabManager::manageAutomation(QString const& target, QString const& action, 
         it->deadline += 900000;
     } else if (action == "pause" && !it->paused) {
         it->paused = true;
+        it->activityUntil.clear();
     } else if (action == "resume" && it->paused && currentGrant(target, *it)) {
         it->paused = false;
     } else if (!level.isEmpty() && currentGrant(target, *it) && sharingBlock(it->space, level).isEmpty()
@@ -688,6 +735,8 @@ QVariantMap TabManager::automationSummary(QString const& target) const
     int eligible = 0;
     int count = 0;
     bool working = false;
+    int waiting = -1;
+    auto const* workspace = workspaceById(space);
     QString name;
     QString site;
     QString const folder = target.startsWith("folder:") ? target.mid(7) : QString();
@@ -703,12 +752,12 @@ QVariantMap TabManager::automationSummary(QString const& target) const
         }
         if (shared ? it->origins.contains(tab.id) : !admittedOrigin(tab, space).isEmpty())
             ++eligible;
-        if (shared && (tab.agentBusy || tab.agentActive) && effectiveTabAutomationPolicy(tab.id) != AutomationAccess::Denied)
+        if (shared && (tab.agentBusy || it->activityUntil.contains(tab.id))
+            && effectiveTabAutomationPolicy(tab.id) != AutomationAccess::Denied)
             working = true;
+        if (shared && it->attention.contains(tab.id) && (waiting < 0 || (workspace && tab.id == workspace->lastActiveTabId)))
+            waiting = tab.id;
     }
-    auto const* workspace = workspaceById(space);
-    int const waiting = shared && workspace && it->origins.contains(workspace->lastActiveTabId)
-            && spaceNeedsAttention(space) ? workspace->lastActiveTabId : -1;
     auto reason = sharingBlock(space, "read-only");
     if (reason.isEmpty() && count && !eligible)
         reason = tr("This website isn’t allowed.");
@@ -718,7 +767,7 @@ QVariantMap TabManager::automationSummary(QString const& target) const
         { "paused", shared && it->paused }, { "generation", shared ? it->generation : 0 },
         { "level", shared ? it->level : QString() }, { "agentCreated", m_researchOwners.contains(folder) },
         { "creator", m_researchOwners.value(folder).creator },
-        { "waitingTabId", waiting }, { "attention", waiting >= 0 ? m_spaceAttention.value(space) : QString() },
+        { "waitingTabId", waiting }, { "attention", waiting >= 0 ? it->attention.value(waiting) : QString() },
         { "remainingMs", shared && it->deadline ? qMax<qint64>(0, it->deadline - bootTimeMs()) : -1 },
         { "comments", m_commentSummary ? QVariant(m_commentSummary(profileKeyForWorkspace(space), space, folder,
               folder.isEmpty() ? target.section(':', 1).toInt() : -1)) : QVariant() } };
@@ -752,8 +801,8 @@ QVariantMap TabManager::tabAutomationSummary(int id) const
     auto const space = tab->workspaceId;
     auto const folder = tab->groupId;
     bool const shared = access == AutomationAccess::Read || access == AutomationAccess::Browse || access == AutomationAccess::Control;
-    bool const working = shared && (tab->agentBusy || tab->agentActive);
     auto const grant = m_grants.constFind(target);
+    bool const working = shared && (tab->agentBusy || grant->activityUntil.contains(id));
     bool const admitted = grant != m_grants.cend() && grant->origins.contains(id);
     auto summary = automationSummary(target);
     bool const excluded = !folder.isEmpty() && summary.value("shared").toBool() && !admitted;
@@ -766,10 +815,9 @@ QVariantMap TabManager::tabAutomationSummary(int id) const
         summary.insert("generation", 0);
         summary.insert("paused", admitted && summary.value("paused").toBool());
     }
-    if (!shared || summary.value("waitingTabId").toInt() != id) {
-        summary.insert("waitingTabId", -1);
-        summary.insert("attention", QString());
-    }
+    bool const waiting = admitted && grant->attention.contains(id);
+    summary.insert("waitingTabId", waiting ? id : -1);
+    summary.insert("attention", waiting ? grant->attention.value(id) : QString());
     summary.insert("comments", m_commentSummary ? QVariant(m_commentSummary(profileKeyForWorkspace(space), space, folder, id)) : QVariant());
     return summary;
 }

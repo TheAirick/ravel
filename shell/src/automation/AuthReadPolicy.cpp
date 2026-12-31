@@ -769,7 +769,7 @@ PolicyDecision AuthReadPolicy::evaluateLiveTabPolicy(
     if (!currentTabUrl.isEmpty()) {
         QString const effectiveLogins = config->spaceEffectiveLoginsMode(spaceId);
         auto const scope = sharedOrigin.isEmpty() ? LiveScope::Space : LiveScope::SharedOrigin;
-        if ((!sharedOrigin.isEmpty() && originFromUrl(currentTabUrl) != sharedOrigin)
+        if ((!sharedOrigin.isEmpty() && !sameSharedSite(sharedOrigin, originFromUrl(currentTabUrl)))
             || !validateLiveTabUrl(config, spaceId, spaceName, currentTabUrl, dec.normalizedUrl, dec.host, scope)) {
             dec.status = QStringLiteral("denied");
             dec.reason = QStringLiteral("domain_not_allowed");
@@ -1232,6 +1232,29 @@ QString AuthReadPolicy::originFromUrl(QString const& rawUrl)
     if (parsed.port(-1) != -1)
         origin += QLatin1Char(':') + QString::number(parsed.port());
     return origin;
+}
+
+bool AuthReadPolicy::sameSharedSite(QString const& origin, QString const& destination)
+{
+    if (origin.isEmpty() || destination.isEmpty())
+        return false;
+    if (origin == destination)
+        return true;
+    QUrl const a(origin, QUrl::StrictMode);
+    QUrl const b(destination, QUrl::StrictMode);
+    if (a.scheme() != b.scheme() || a.port() != b.port())
+        return false;
+    QString normalized, left, right, message;
+    if (checkPublicWebUrl(origin, normalized, left, message) != PublicWebCheck::Ok
+        || checkPublicWebUrl(destination, normalized, right, message) != PublicWebCheck::Ok)
+        return false;
+    if (left.size() > right.size())
+        left.swap(right);
+    // Both PSL checks matter: a suffix such as co.uk can itself be returned
+    // as a fallback, but www.co.uk is a registrable name of its own.
+    return left.contains('.') && !is_ipv4_literal(left) && right == "www." + left
+        && RavelConfig::registrableDomainForUrl(origin) == left
+        && RavelConfig::registrableDomainForUrl(destination) == left;
 }
 
 QString AuthReadPolicy::sharedTextVisibilityJs()

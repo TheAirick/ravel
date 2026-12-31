@@ -1823,6 +1823,18 @@ Item {
         readonly property var labels: [qsTr("5 minutes"), qsTr("1 hour"), qsTr("1 day"), qsTr("Until I turn it off")]
         readonly property var current: choice ? summary(choice) : ({})
         readonly property string menuTime: status(current)
+        readonly property string menuDetail: {
+            if (!current.shared)
+                return ""
+            if (current.paused)
+                return qsTr("Paused")
+            const mode = current.level === "full-control" ? qsTr("Control")
+                : current.level === "browse_site" ? qsTr("Browse") : qsTr("Read")
+            const minutes = Math.ceil(current.remainingMs / 60000)
+            const time = current.remainingMs < 0 ? qsTr("Forever")
+                : minutes > 0 && minutes % 60 === 0 ? qsTr("%1h").arg(minutes / 60) : qsTr("%1m").arg(minutes)
+            return mode + " · " + time
+        }
         readonly property string warning: notice(current, current.shared ? current.level : level)
 
         function summary(target) {
@@ -1961,7 +1973,7 @@ Item {
             menuGeneration = info.generation || 0
             if (!info.agentCreated)
                 items.push({ id: "sharing", icon: "sparkle",
-                    label: info.shared ? qsTr("Manage sharing") : qsTr("Share with agents"), submenu: rows() })
+                    label: qsTr("Agents"), detail: menuDetail, liveDetail: shareUi, submenu: rows() })
         }
         function rows() {
             if (!choice && stack) {

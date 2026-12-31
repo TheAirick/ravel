@@ -522,6 +522,13 @@ Item {
         }
     }
 
+    SharingWash {
+        x: tabRow.pillX
+        width: tabRow.pillWidth
+        height: tabRow.height
+        info: tabRow.shareInfo && tabRow.shareInfo.target === "tab:" + tabRow.tabId ? tabRow.shareInfo : null
+    }
+
     // Pressed fill (RAV-53 item 2). The active fill is SidebarList's shared ActiveRowPill
     // (item 1), drawn under the rows; this shows the press in every motion mode, also under
     // Reduced and Off where nothing scales.
@@ -719,13 +726,6 @@ Item {
             anchors.topMargin: -Theme.glassPad / 2
             color: tabRow.shareAlert ? Theme.agentAttention : Theme.sharingViolet
             opacity: tabRow.agentPaused ? 0.50 : 0.95
-            Rectangle {
-                visible: parent.visible && !!(tabRow.shareAlert || tabRow.shareInfo && tabRow.shareInfo.working)
-                anchors.fill: parent
-                anchors.margins: -Theme.glassPad / 2
-                radius: width / 2
-                color: Theme.withA(parent.color, 0.18)
-            }
         }
     }
 

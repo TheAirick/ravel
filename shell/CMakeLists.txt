@@ -438,6 +438,7 @@ set(_ravel_space_and_tab_components
     StartPage.qml
     StartPageWash.qml
     ${_ravel_start_js}
+    SharingWash.qml
     TabGroupSection.qml
     TabHoverPopover.qml
     TabRow.qml

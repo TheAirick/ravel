@@ -15823,9 +15823,29 @@ struct AutomationGrantTests {
                 && excludedBook.value("level").toString().isEmpty() && excludedBook.value("remainingMs").toLongLong() == -1
                 && !excludedBook.value("generation").toULongLong(), "RAV-546 excluded tabs never inherit folder activity, level or timer");
         tabs.setTabAgentBusy(first, false);
+        auto const linger = tabs.m_grants.value(books).activityUntil.value(first) - TabManager::bootTimeMs();
+        check(linger > 6500 && linger <= 7000 && !tabs.tabById(first)->agentBusy
+                && tabs.automationSummary(books).value("working").toBool()
+                && !tabs.tabAutomationSummary(second).value("working").toBool(),
+            "RAV-559 the seven second cue belongs to the working member and never holds the busy lock");
+        tabs.m_grants[books].activityUntil[first] = TabManager::bootTimeMs() + 10;
+        tabs.setTabAgentBusy(first, true);
+        tabs.setTabAgentBusy(first, false);
+        check(tabs.m_grants.value(books).activityUntil.value(first) > TabManager::bootTimeMs() + 6500,
+            "RAV-559 each step renews the visual deadline");
+        tabs.setWorkspaceLastActiveTab("default", first);
+        tabs.setSpaceAttention("default", "login");
+        tabs.setWorkspaceLastActiveTab("default", second);
+        tabs.setSpaceAttention("default", "captcha");
+        check(tabs.tabAutomationSummary(first).value("attention") == "login"
+                && tabs.tabAutomationSummary(second).value("attention") == "captcha"
+                && tabs.automationSummary(books).value("waitingTabId") == second,
+            "RAV-559 simultaneous requests stay on their own tabs");
+        tabs.clearSpaceAttention("default");
         auto booksGeneration = [&] { return tabs.automationSummary(books).value("generation").toULongLong(); };
         check(tabs.manageAutomation(books, "pause", booksGeneration()) && !tabs.tabAutomationSummary(book).value("paused").toBool()
-                && !tabs.tabAutomationSummary(first).value("excluded").toBool() && tabs.manageAutomation(books, "resume", booksGeneration()),
+                && !tabs.tabAutomationSummary(first).value("excluded").toBool() && tabs.manageAutomation(books, "resume", booksGeneration())
+                && !tabs.automationSummary(books).value("working").toBool(),
             "RAV-546 pausing a folder keeps included and excluded members distinct");
         check(tabs.tabById(book) && tabs.tabById(book)->automationUserOnly && !tabs.tabById(book)->automationGeneration
                 && tabs.moveTabIntoSharedFolder(book, grouped, booksGeneration()) && allowed(book)

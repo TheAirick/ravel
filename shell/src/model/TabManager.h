@@ -759,6 +759,7 @@ public:
     bool beginSharedLoad(int id, quint64 admission);
     void endSharedLoad(int id, quint64 admission);
     void noteAutomationWake(int id);
+    void noteSharedActivity(int id);
     // The folder backend supplies its own authenticated, lifetime-bound
     // job object. Never accept a job ID or an agent name as a credential.
     QString createResearchFolder(QString const& space, QString const& name, QObject* job, QString const& creator);
@@ -1609,6 +1610,9 @@ private:
         QStringList domains;
         QString trust;
         QHash<int, QString> origins;
+        QHash<int, qint64> activityUntil;
+        QHash<int, QString> attention;
+        bool matchesOrigin(int id, QString const& origin) const;
         QSet<int> freshFolderPages;
         QHash<int, QString> stacks;
         QVector<int> essentialMembers;
@@ -1627,6 +1631,7 @@ private:
     QHash<QString, ResearchOwner> m_researchOwners;
     QHash<QString, AutomationGrant> m_grants;
     QTimer m_sharingTimer;
+    QTimer m_activityTimer;
     quint64 m_sharingRevision { 0 };
     quint64 m_nextAuthorityGeneration { 0 };
     bool m_changingAuthority { false };

@@ -41,6 +41,7 @@ Item {
         && menuCard.activeSubmenuId === rowId
     readonly property bool isEnabled: !modelData || modelData.enabled === undefined ? true : Boolean(modelData.enabled)
     readonly property string labelText: actionLabel.text
+    readonly property string detailText: hintLabel.text
     readonly property color checkColor: checkMark.color
     readonly property bool hasCheckSlot: isChecked || Boolean(modelData && (modelData.inherited || modelData.checkGroup))
     property bool editing: false
@@ -493,6 +494,8 @@ Item {
                 text: {
                     if (!row.isAction)
                         return ""
+                    if (row.hasSubmenu && row.modelData.liveDetail)
+                        return row.modelData.liveDetail.menuDetail
                     if (row.hasSubmenu)
                         return row.modelData.detail ? String(row.modelData.detail) : ""
                     return row.modelData.shortcut ? String(row.modelData.shortcut) : ""

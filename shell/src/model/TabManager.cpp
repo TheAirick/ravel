@@ -78,6 +78,9 @@ TabManager::TabManager(QObject* parent)
     connect(&m_quitTimer, &QTimer::timeout, this, &TabManager::onQuitTimeout);
     m_debugSessionSave = qEnvironmentVariableIntValue("RAVEL_DEBUG_SESSION_SAVE") > 0;
 
+    m_activityTimer.setSingleShot(true);
+    m_activityTimer.setTimerType(Qt::PreciseTimer);
+    connect(&m_activityTimer, &QTimer::timeout, this, &TabManager::publishSharingChange);
     m_sharingTimer.setInterval(1000);
     connect(&m_sharingTimer, &QTimer::timeout, this, [this] {
         refreshAutomationShares();

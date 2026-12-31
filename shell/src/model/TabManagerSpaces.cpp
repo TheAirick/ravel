@@ -140,7 +140,18 @@ void TabManager::setSpaceAttention(QString const& workspaceId, QString const& re
     if (workspaceId.isEmpty() || findWorkspaceIndexById(workspaceId) < 0)
         return;
     QString const cleanReason = reason.trimmed().isEmpty() ? QStringLiteral("attention") : reason.trimmed();
-    if (m_spaceAttention.value(workspaceId) == cleanReason)
+    // Remember the requesting member. Later activity can move the Space's
+    // last-active pointer without moving or replacing another tab's dot.
+    int const id = workspaceById(workspaceId)->lastActiveTabId;
+    bool changed = false;
+    if (auto const* tab = tabById(id); tab && tab->workspaceId == workspaceId) {
+        auto grant = m_grants.find(automationTarget(*tab));
+        if (grant != m_grants.end() && grant->origins.contains(id) && grant->attention.value(id) != cleanReason) {
+            grant->attention.insert(id, cleanReason);
+            changed = true;
+        }
+    }
+    if (!changed && m_spaceAttention.value(workspaceId) == cleanReason)
         return;
     m_spaceAttention.insert(workspaceId, cleanReason);
     emit spaceAttentionChanged(workspaceId);
@@ -148,6 +159,10 @@ void TabManager::setSpaceAttention(QString const& workspaceId, QString const& re
 
 void TabManager::clearSpaceAttention(QString const& workspaceId)
 {
+    for (auto& grant : m_grants) {
+        if (grant.space == workspaceId)
+            grant.attention.clear();
+    }
     if (m_spaceAttention.remove(workspaceId) > 0)
         emit spaceAttentionChanged(workspaceId);
 }

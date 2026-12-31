@@ -13,8 +13,8 @@ Item {
     readonly property var shareInfo: sharing && isPinned && !pooled ? sharing.summary("folder:" + groupId) : null
     readonly property string detailKey: shareInfo && sharing && (shareInfo.shared || shareInfo.agentCreated
         || sharing.hasReply(shareInfo) || sharing.attention(shareInfo)) ? shareInfo.target : ""
-    readonly property bool alert: !!(shareInfo && sharing && sharing.attention(shareInfo))
-    readonly property bool glowing: alert || !!(shareInfo && shareInfo.working && !shareInfo.paused)
+    readonly property bool alert: !isExpanded && !!(shareInfo && sharing && sharing.attention(shareInfo))
+    readonly property bool glowing: !!(shareInfo && shareInfo.working && !shareInfo.paused)
     Accessible.role: Accessible.Button
     Accessible.name: title
     Accessible.description: sharing && shareInfo ? sharing.description(shareInfo) : ""
@@ -387,23 +387,12 @@ Item {
         }
     }
 
-    Loader {
-        active: groupRow.glowing && !groupRow.pooled && groupRow.visible
-        x: groupRow.iconX - Theme.hoverCardPad / 2
-        anchors.verticalCenter: parent.verticalCenter
-        sourceComponent: Rectangle {
-            width: Theme.favicon + Theme.hoverCardPad
-            height: width
-            radius: width / 2
-            color: groupRow.alert ? Theme.agentAttention : Theme.sharingViolet
-            opacity: 0.16
-            SequentialAnimation on opacity {
-                running: !Motion.reducedMotion && Motion.scale > 0 && groupRow.visible && !groupRow.pooled
-                loops: Animation.Infinite
-                NumberAnimation { from: 0.10; to: 0.26; duration: Motion.sharingBreath; easing.type: Easing.InOutSine }
-                NumberAnimation { from: 0.26; to: 0.10; duration: Motion.sharingBreath; easing.type: Easing.InOutSine }
-            }
-        }
+    SharingWash {
+        x: groupRow.pillX
+        width: groupRow.pillWidth
+        height: groupRow.height
+        info: groupRow.shareInfo
+        tint: groupRow.hasGroupColor ? groupRow.groupColor : groupRow.effectiveAccent
     }
 
     // 18x18 monochrome Lucide folder with hinged lid animation, centered on the 16px favicon column (RAV-34 §6.1)
@@ -414,14 +403,13 @@ Item {
         anchors.verticalCenter: parent.verticalCenter
         opticalSize: 18
         open: groupRow.isExpanded
-        color: groupRow.shareInfo && groupRow.shareInfo.shared
-            ? Qt.tint(groupRow.iconColor, Theme.withA(Theme.sharingViolet, groupRow.shareInfo.paused ? 0.5 : 0.86))
-            : groupRow.iconColor
+        color: groupRow.iconColor
     }
 
     Rectangle {
         objectName: "sharingFolderDot_" + groupRow.groupId
-        visible: groupRow.glowing
+        visible: groupRow.alert || !!(groupRow.shareInfo && groupRow.shareInfo.shared)
+        opacity: groupRow.shareInfo && groupRow.shareInfo.paused ? 0.5 : 1
         x: groupRow.iconX + Theme.favicon - width / 2
         y: folderIcon.y - height / 2
         width: Theme.sharingDot

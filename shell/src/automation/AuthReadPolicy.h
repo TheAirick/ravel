@@ -148,6 +148,8 @@ public:
     static QString truncateChars(QString const& input, int maxChars, bool* outTruncated = nullptr);
     static QString sanitizePublicUrl(QString const& rawUrl);
     static QString originFromUrl(QString const& rawUrl);
+    // Compare two origins only. Public address resolution still applies to each host.
+    static bool sameSharedSite(QString const& origin, QString const& destination);
     static QString sharedTextVisibilityJs();
     static QString sharedCaptchaDetectJs();
     // ravelSignInState(R, pageText): "login" (a password is asked for), "code" (a one-time code) or

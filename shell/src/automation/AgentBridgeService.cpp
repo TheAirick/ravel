@@ -447,7 +447,12 @@ QString sharedCaptchaAndHostCheckJs()
         const result = {ok:false, error:'element_obscured', href, title,
             message:hit ? 'Another element covers the target. Dismiss it or take a new snapshot.'
                         : 'The target is outside the visible page. Scroll to it and try again.'};
-        if (hit && !isSensitiveInput(hit) && !ravelIsEmbeddedFrameEl(R,hit) && ravelTextVisibility(hit) === 'visible') {
+        if (hit && ravelIsEmbeddedFrameEl(R,hit)) {
+            result.embedded = true;
+            result.message = 'Covered by an embedded overlay frame (for example a paywall or popup).';
+            result.obscured_by = {tag:R.lower(R.tag(hit)), role:'embedded_frame',
+                id:ravelCleanText(__S.call(hit,'getAttribute','id'),80), text:''};
+        } else if (hit && !isSensitiveInput(hit) && ravelTextVisibility(hit) === 'visible') {
             result.obscured_by = {tag:R.lower(R.tag(hit)),
                 role:ravelCleanText(__S.call(hit,'getAttribute','role'),40),
                 id:ravelCleanText(__S.call(hit,'getAttribute','id'),80),
@@ -718,7 +723,7 @@ QString buildClickScript(QString const& refId, QString const& selector, QString 
         return R.jsonStringify({ok:false,error:'external_protocol',href,title});
     {
         const topHit = deepElementFromPoint(cx, cy);
-        if (!topHit || !__S.call(el,'contains',topHit))
+        if (!topHit || ravelIsEmbeddedFrameEl(R, topHit) || !__S.call(el,'contains',topHit))
             return ravelObstruction(R, topHit, href, title);
         if (topHit) {
             if (ravelIsCaptchaTarget(R, topHit, captcha.widgets)) {
@@ -726,9 +731,6 @@ QString buildClickScript(QString const& refId, QString const& selector, QString 
             }
             if (ravelIsBlockedSubmitClick(R, topHit, captcha)) {
                 return R.jsonStringify({ ok: false, blocked: 'captcha_submit', captcha_state: captcha.state, href, title });
-            }
-            if (ravelIsEmbeddedFrameEl(R, topHit)) {
-                return R.jsonStringify({ ok: false, blocked: 'cross_origin_iframe', message: 'Target element is obscured by an iframe.', href, title });
             }
         }
     }
@@ -1712,11 +1714,17 @@ void AgentBridgeService::syncConsoleCaptureForTab(int tabId)
             return kind == Request::Network;
         if (tabs->automationRestricted(tabId)) {
             // A fresh folder page may load, including a deferred DNS retry.
-            // Human shares remain origin-bound. No popup or upload inherits it.
+            // Only a human Browse or Control grant admits the www counterpart.
+            // No popup, upload, read-only share or new folder page inherits it.
+            auto const access = liveAccess(tabs, *t, true);
             if ((kind != Request::Network && !(kind == Request::NetworkRetry && (t->agentOpened || t->automationLoad)))
-                || liveAccess(tabs, *t, true) == TabManager::AutomationAccess::Denied)
+                || access == TabManager::AutomationAccess::Denied)
                 return false;
-            if (!t->researchJob && AuthReadPolicy::originFromUrl(url) != AuthReadPolicy::originFromUrl(t->url)) {
+            auto const origin = AuthReadPolicy::originFromUrl(t->url);
+            auto const destination = AuthReadPolicy::originFromUrl(url);
+            bool const paired = (access == TabManager::AutomationAccess::Browse || access == TabManager::AutomationAccess::Control)
+                && AuthReadPolicy::sameSharedSite(tabs->sharedAutomationOrigin(tabId, t->automationGeneration), destination);
+            if (!t->researchJob && origin != destination && !paired) {
                 // A refused redirect can finish at the original URL without
                 // an engine error. Remember the refusal until loadFinished.
                 // Subresources blocked after commit do not fail the page.
@@ -3394,6 +3402,9 @@ void AgentBridgeService::handleCommand(QString const& cmdType, QJsonObject const
                 filtered.remove("downloads_blocked");
                 inner(filtered);
             };
+            // Some authorized steps (for example sleeping a tab) are synchronous.
+            if (human)
+                m_tabManager->noteSharedActivity(budget.member);
         }
     }
 
@@ -4159,7 +4170,8 @@ void AgentBridgeService::handleNavigate(QJsonObject const& cmdObj, CompletionCal
             // A reload may have redirected. Check again before the second load,
             // then wait for its actual committed address before replying.
             if (!liveTab || liveTab->webView != view
-                || safeThis->m_tabManager->sharedAutomationOrigin(target.tabId, target.admission) != AuthReadPolicy::originFromUrl(normUrl)) {
+                || !AuthReadPolicy::sameSharedSite(safeThis->m_tabManager->sharedAutomationOrigin(target.tabId, target.admission),
+                    AuthReadPolicy::originFromUrl(normUrl))) {
                 wrappedCb(unavailableTab());
                 return;
             }
@@ -5316,6 +5328,17 @@ std::optional<QJsonObject> AgentBridgeService::validateActionReply(
             for (auto field : { "tag", "role", "id", "text" })
                 details.insert(field, AuthReadPolicy::stripControlChars(hit.value(field).toString(), false).simplified().left(80));
             res.insert("obscured_by", details);
+            if (!obj.value("embedded").toBool()) {
+                QStringList summary;
+                for (auto field : { "role", "id", "text" }) {
+                    auto const value = details.value(field).toString();
+                    if (!value.isEmpty())
+                        summary.append(value.left(40));
+                }
+                auto const extra = summary.isEmpty() ? QString() : " (" + summary.join(" / ") + ")";
+                res.insert("message", QStringLiteral("Covered by <%1>%2. Dismiss it or take a new snapshot.")
+                    .arg(details.value("tag").toString(), extra));
+            }
             res.insert("tab_id", target.tabId);
         }
         if (action == Action::Fill) {
@@ -5589,7 +5612,7 @@ void AgentBridgeService::handleClick(QJsonObject const& cmdObj, CompletionCallba
             if (!result)
                 return;
             auto const url = result->value("destination").toString();
-            if (url.isEmpty() || AuthReadPolicy::originFromUrl(url) != target.expectedHost) {
+            if (!AuthReadPolicy::sameSharedSite(target.expectedHost, AuthReadPolicy::originFromUrl(url))) {
                 safeThis->finishOpById(opId, browseLinkDenied());
                 return;
             }

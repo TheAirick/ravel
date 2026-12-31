@@ -7587,7 +7587,8 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         auto const origin = AuthReadPolicy::originFromUrl(page);
                         AuthReadPolicy::setHostResolverForTesting([](QString const& host) {
                             AuthReadPolicy::ResolvedAddress address;
-                            address.v4 = host == "unlisted.example" ? 0x5db8d822u : 0x7f000001u;
+                            address.v4 = (host == "unlisted.example" || host == "example.com" || host == "www.example.com")
+                                ? 0x5db8d822u : 0x7f000001u;
                             return std::vector<AuthReadPolicy::ResolvedAddress> { address };
                         });
                         auto decide = [&](QString const& url, QString const& grant) {
@@ -7608,6 +7609,38 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             && !decide("http://unlisted.example:8080", origin).allowed
                             && !decide("https://unlisted.example", origin).allowed
                             && !decide(agentAppUrl, origin).allowed, {});
+                        // Resolve both names independently, then cross in both directions
+                        // on an unloaded real grant. No request leaves the fixture.
+                        QString const apex = "https://example.com";
+                        QString const www = "https://www.example.com";
+                        decide(apex, www);
+                        decide(www, apex);
+                        decide("https://www.example.org", "https://example.org");
+                        bool const checked = waitUntil([&] {
+                            return !AuthReadPolicy::isHostLookupInFlightForTesting("example.com")
+                                && !AuthReadPolicy::isHostLookupInFlightForTesting("www.example.com")
+                                && !AuthReadPolicy::isHostLookupInFlightForTesting("www.example.org");
+                        }, 2000);
+                        for (auto const& level : { QStringLiteral("browse_site"), QStringLiteral("full-control") }) {
+                            int const member = tabMgr->createTab("about:blank", false);
+                            tabMgr->setTabLoaded(member, false);
+                            tabMgr->setTabUrlForTesting(member, www + "/news");
+                            auto const key = "tab:" + QString::number(member);
+                            bool const granted = tabMgr->grantAutomation(key, level, "5m");
+                            auto const admission = tabMgr->tabById(member)->automationGeneration;
+                            auto current = [&] { return tabMgr->sharedAutomationOrigin(member, admission); };
+                            bool const toApex = current() == www && decide(apex + "/science", current()).allowed;
+                            tabMgr->setTabUrlForTesting(member, apex + "/science");
+                            bool const back = current() == apex && decide(www + "/story", current()).allowed;
+                            tabMgr->setTabUrlForTesting(member, www + "/story");
+                            bool const limited = current() == www && !decide("https://other.example.com", current()).allowed
+                                && !decide("https://evil.example", current()).allowed && !decide("http://example.com", current()).allowed
+                                && !decide("https://www.example.org", "https://example.org").allowed;
+                            tabMgr->setTabUrlForTesting(member, "https://other.example.com/");
+                            reportStep("26.www-pair-" + level, checked && granted && toApex && back && limited && current().isEmpty(),
+                                QString("resolved=%1 granted=%2 apex=%3 www=%4 limited=%5").arg(checked).arg(granted).arg(toApex).arg(back).arg(limited));
+                            tabMgr->closeTab(member);
+                        }
                         AuthReadPolicy::takeHostsAwaitingLookup();
                         AuthReadPolicy::setHostResolverForTesting({});
                     }
@@ -7773,8 +7806,16 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         auto const hit = covered.value("obscured_by").toObject();
                         reportStep("26.obstruction", reason(covered) == "element_obscured" && hit.value("tag") == "div"
                             && hit.value("role") == "dialog" && hit.value("id") == "banner" && hit.value("text") == "Subscribe first"
-                            && !covered.value("message").toString().isEmpty(),
+                            && covered.value("message").toString().contains("<div> (dialog / banner / Subscribe first)"),
                             QString::fromUtf8(QJsonDocument(covered).toJson(QJsonDocument::Compact)));
+                        auto const framed = click("#behind-frame");
+                        auto const frame = framed.value("obscured_by").toObject();
+                        reportStep("26.iframe-obstruction", reason(framed) == "element_obscured"
+                            && frame.value("tag") == "iframe" && frame.value("role") == "embedded_frame"
+                            && frame.value("id") == "overlay" && frame.value("text") == ""
+                            && framed.value("message").toString().contains("embedded overlay frame")
+                            && !QJsonDocument(framed).toJson().contains("Private frame text"),
+                            QString::fromUtf8(QJsonDocument(framed).toJson(QJsonDocument::Compact)));
                         // Agent-driven popups are normally refused. Exercise the router's
                         // source-only handoff notification during an actual shared click.
                         auto routed = std::make_shared<QJsonObject>();

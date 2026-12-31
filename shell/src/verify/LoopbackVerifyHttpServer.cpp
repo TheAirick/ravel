@@ -666,6 +666,9 @@ document.addEventListener("click", () => { window.clicks++; ask().then(r => { wi
                     "<div style='position:relative;width:200px;height:40px'>"
                     "<button id='covered' style='width:100%;height:100%'>Covered</button>"
                     "<div role='dialog' id='banner' style='position:absolute;inset:0;background:white'>Subscribe first</div>"
+                    "</div><div style='position:relative;width:200px;height:40px'>"
+                    "<button id='behind-frame' style='width:100%;height:100%'>Under frame</button>"
+                    "<iframe id='overlay' srcdoc='Private frame text' style='position:absolute;inset:0;width:100%;height:100%'></iframe>"
                     "</div></main>"));
             } else if (req.startsWith("GET /shared-results?")) {
                 resp = httpHtmlResponse(QByteArrayLiteral(
