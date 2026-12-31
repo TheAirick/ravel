@@ -183,6 +183,10 @@ struct TabEntry {
     bool isLoaded { true };
     bool explicitlyUnloaded { false };
     LifecycleState lifecycleState { LifecycleState::Awake };
+    // Sticky restriction, never proof of access. Only the profile model owns admissions.
+    bool automationUserOnly { false };
+    quint64 automationGeneration { 0 };
+    int automationHandle { -1 };
     bool agentActive { false };
     bool agentPaused { false };
     bool agentTakenOver { false };
@@ -307,6 +311,7 @@ class TabManager : public QAbstractListModel {
     Q_PROPERTY(QColor activeWorkspaceAccent READ activeWorkspaceAccent NOTIFY activeWorkspaceChanged)
     Q_PROPERTY(int workspaceCount READ workspaceCount NOTIFY workspacesChanged)
     Q_PROPERTY(int activeWorkspaceIndex READ activeWorkspaceIndex NOTIFY activeWorkspaceChanged)
+    Q_PROPERTY(quint64 sharingRevision READ sharingRevision NOTIFY automationSharingChanged)
     Q_PROPERTY(bool hasAutomationSpace READ hasAutomationSpace NOTIFY workspacesChanged)
 
     // Auto-Archive & Clear/Tidy Undo Notices (§4.4 & SidebarTray)
@@ -728,6 +733,25 @@ public:
     static bool canUnloadEntry(TabEntry const& tab) { return tab.isLoaded && tab.internalPage.isEmpty(); }
     Q_INVOKABLE bool canUnloadTab(int tabId) const;
     Q_INVOKABLE bool isTabUnloaded(int tabId) const;
+    // Trusted browser controls only. No corresponding automation socket verbs.
+    // A target is folder:<stable folder ID> or essential:<named member ID>.
+    quint64 sharingRevision() const { return m_sharingRevision; }
+    Q_INVOKABLE QVariantMap automationSummary(QString const& target) const;
+    Q_INVOKABLE QVariantMap tabAutomationSummary(int tabId) const;
+    Q_INVOKABLE bool grantAutomation(QString const& target, QString const& level, QString const& duration);
+    Q_INVOKABLE bool manageAutomation(QString const& target, QString const& action, quint64 generation);
+    Q_INVOKABLE bool moveTabIntoSharedFolder(int tabId, QString const& groupId, quint64 generation);
+    using CommentSummary = std::function<QVariantMap(QString const&, QString const&, QString const&, int)>;
+    void setCommentSummaryProvider(CommentSummary provider);
+    enum class AutomationAccess { Denied, Space, Read, Control };
+    AutomationAccess effectiveTabAutomationPolicy(int tabId, QObject const* job = nullptr) const;
+    // The future folder backend supplies its own authenticated, lifetime-bound
+    // job object. Never accept a job ID or an agent name as a credential.
+    QString createResearchFolder(QString const& space, QString const& name, QObject* job, QString const& creator);
+    bool ownsResearchFolder(QString const& groupId, QObject const* job) const;
+    bool automationRestricted(int tabId) const;
+    void finishAutomationSession();
+    void revokeAutomationShares(QString const& spaceId = {});
     Q_INVOKABLE void setTabAgentActive(int tabId, bool active);
     Q_INVOKABLE bool isTabAgentActive(int tabId) const;
     Q_INVOKABLE bool isTabAgentPaused(int tabId) const;
@@ -1139,6 +1163,9 @@ signals:
     void tabWebViewDetaching(int tabId);
     void tabLifecycleStateChanged(int tabId, QString const& state);
     void sleepLevelsChanged();
+    void automationAccessEnded(int tabId);
+    void automationSharingChanged();
+    void automationSharingEnded(QString target, QString name);
     void tabAgentActiveChanged(int tabId, bool active);
     void tabAgentPausedChanged(int tabId, bool paused);
     void tabAgentTakenOver(int tabId);
@@ -1186,6 +1213,7 @@ private:
         bool isPinned { false };
         bool isEssential { false };
         bool isDraftTab { false };
+        bool automationUserOnly { false };
         bool agentOpened { false };
         bool leftForUser { false };
         QString leftByAgent;
@@ -1549,6 +1577,50 @@ private:
     QHash<int, int> m_cachedPaneIndices;
     bool m_refreshingLayoutSignals { false };
     bool m_layoutRefreshPending { false };
+    friend struct AutomationGrantTests;
+    struct AutomationGrant {
+        QString space;
+        QString profile;
+        QString level;
+        QString login;
+        QStringList domains;
+        QString trust;
+        QHash<int, QString> origins;
+        QHash<int, QString> stacks;
+        QVector<int> essentialMembers;
+        qint64 deadline { 0 };
+        quint64 generation { 0 };
+        bool paused { false };
+    };
+    // All windows, including floating and split pages, use this one profile model.
+    struct ResearchOwner {
+        QPointer<QObject> job;
+        QString creator;
+        QString space;
+        QString login;
+    };
+    QHash<QString, ResearchOwner> m_researchOwners;
+    QHash<QString, AutomationGrant> m_grants;
+    QTimer m_sharingTimer;
+    quint64 m_sharingRevision { 0 };
+    quint64 m_nextAuthorityGeneration { 0 };
+    bool m_changingAuthority { false };
+    QSet<int> m_retiringAutomation;
+    bool m_automationSessionFinished { false };
+    CommentSummary m_commentSummary;
+    static qint64 bootTimeMs();
+    QString automationTarget(TabEntry const&) const;
+    QString targetWorkspace(QString const&) const;
+    QString sharingBlock(QString const& space, QString const& level) const;
+    QString admittedOrigin(TabEntry const& tab, QString const& space) const;
+    bool currentGrant(QString const& target, AutomationGrant const&) const;
+    void refreshAutomationShares();
+    void invalidateAutomation(QSet<int> const& ids);
+    void withdrawAutomation(int tabId, bool userOnly = false);
+    void revokeAutomationTarget(QString const& target, bool expired = false);
+    void automationPageChanging(int tabId, QString const& nextUrl);
+    void publishSharingChange();
+    void restoreAutomationShares(QByteArray const& bytes, QByteArray const& session);
     StableList<TabEntry> m_tabs;
     StableList<TabGroupEntry> m_groups;
     StableList<TabStackEntry> m_stacks;

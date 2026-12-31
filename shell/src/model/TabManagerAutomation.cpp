@@ -1,0 +1,601 @@
+#include "model/TabManager.h"
+
+#include "automation/AuthReadPolicy.h"
+#include "config/LocalTrustStore.h"
+#include "config/RavelConfig.h"
+#include "engine/RavelWebViewItem.h"
+#include "model/SessionStore.h"
+
+#include <QJsonDocument>
+#include <QScopedValueRollback>
+#include <QRandomGenerator>
+#include <ctime>
+
+namespace Ravel {
+
+qint64 TabManager::bootTimeMs()
+{
+    timespec ts {};
+    if (::clock_gettime(CLOCK_BOOTTIME, &ts) != 0)
+        return -1;
+    return ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+QString TabManager::automationTarget(TabEntry const& tab) const
+{
+    if (tab.isEssential)
+        return "essential:" + QString::number(tab.id);
+    return tab.groupId.isEmpty() ? QString() : "folder:" + tab.groupId;
+}
+
+QString TabManager::targetWorkspace(QString const& target) const
+{
+    if (target.startsWith("folder:")) {
+        auto const* group = groupById(target.mid(7));
+        if (group && group->isPinned)
+            return group->workspaceId;
+    } else if (target.startsWith("essential:")) {
+        auto const* tab = tabById(target.mid(10).toInt());
+        if (tab && tab->isEssential && automationTarget(*tab) == target)
+            return tab->workspaceId;
+    }
+    return {};
+}
+
+QString TabManager::sharingBlock(QString const& space, QString const& level) const
+{
+    auto* cfg = effectiveConfig();
+    if (!cfg || !cfg->lastConfigValid() || !cfg->automationEnabled() || !workspaceById(space)
+        || jarFor(space, false) == SessionJar::PrivateSandbox
+        || (isAutomationWorkspace(space) && !cfg->automationSpaceEnabled())
+        || cfg->spaceAutomationTrust(space) == "off")
+        return tr("Access is off in this Space.");
+    if (!isAutomationWorkspace(space) && !cfg->spaceSharedOnly(space))
+        return tr("Agents can already see other tabs here. Choose Only what I share in Settings first.");
+    if (level == "full-control" && cfg->spaceAutomationTrust(space) != level)
+        return tr("This Space allows reading only.");
+    if (cfg->spaceEffectiveLoginsMode(space) == "off")
+        return tr("Agents can’t use your logins here.");
+    return {};
+}
+
+QString TabManager::admittedOrigin(TabEntry const& tab, QString const& space) const
+{
+    auto* cfg = effectiveConfig();
+    if (!cfg || tab.workspaceId != space || tab.inMiniRavel || tab.miniRavelLink
+        || !tab.internalPage.isEmpty() || tab.leftForUser || (!tab.isPinned && !tab.isEssential)
+        || jarForTab(tab) == SessionJar::PrivateSandbox || (tab.isEssential && jarForTab(tab) != SessionJar::Shared))
+        return {};
+    QString normalized;
+    QString host;
+    if (!AuthReadPolicy::validateLiveTabUrl(cfg, space, {}, tab.url, normalized, host)
+        || !AuthReadPolicy::spaceAllowsLiveHost(cfg, space, {}, host, AuthReadPolicy::LiveHostCheck::Syntactic))
+        return {};
+    if (!isTabSandboxedSession(tab) && (!cfg->spaceAutomationAllowAuth(space)
+            || cfg->spaceAutomationMatchingDomain(space, tab.url).isEmpty()))
+        return {};
+    return AuthReadPolicy::originFromUrl(normalized);
+}
+
+bool TabManager::currentGrant(QString const& target, AutomationGrant const& grant) const
+{
+    auto* cfg = effectiveConfig();
+    auto const& space = grant.space;
+    qint64 const now = bootTimeMs();
+    if (!grant.essentialMembers.isEmpty()) {
+        auto const* stack = stackById(grant.stacks.value(target.mid(10).toInt()));
+        if (!stack || stack->memberTabIds != grant.essentialMembers)
+            return false;
+    }
+    return cfg && (!grant.deadline || (now >= 0 && now < grant.deadline))
+        && targetWorkspace(target) == space && profileKeyForWorkspace(space) == grant.profile
+        && sharingBlock(space, grant.level).isEmpty()
+        && cfg->spaceEffectiveLoginsMode(space) == grant.login
+        && cfg->spaceAutomationTrust(space) == grant.trust
+        && cfg->spaceAutomationAllowedDomains(space) == grant.domains;
+}
+
+bool TabManager::automationRestricted(int id) const
+{
+    auto const* tab = tabById(id);
+    auto* cfg = effectiveConfig();
+    return !tab || !cfg || tab->automationUserOnly || cfg->spaceSharedOnly(tab->workspaceId)
+        || m_grants.contains(automationTarget(*tab));
+}
+
+QString TabManager::createResearchFolder(QString const& space, QString const& name, QObject* job, QString const& creator)
+{
+    auto* cfg = effectiveConfig();
+    QString const label = sanitizeAgentName(creator);
+    if (!job || label.isEmpty() || name.trimmed().isEmpty() || name.size() > 120
+        || name.contains('<') || name.contains('>') || AuthReadPolicy::stripControlChars(name, false) != name
+        || m_changingAuthority || m_automationSessionFinished || m_researchOwners.size() >= 40
+        || !cfg || !cfg->automationEnabled() || !cfg->lastConfigValid() || !workspaceById(space)
+        || cfg->spaceSharedOnly(space) || jarFor(space, false) == SessionJar::PrivateSandbox
+        || (isAutomationWorkspace(space) && !cfg->automationSpaceEnabled())
+        || cfg->spaceEffectiveLoginsMode(space) == "off" || cfg->spaceAutomationTrust(space) == "off"
+        || (!isAutomationWorkspace(space) && cfg->spaceAutomationTrust(space) != "full-control"))
+        return {};
+    TabGroupEntry group;
+    group.id = "group-" + QString::number(m_nextGroupId++);
+    group.workspaceId = space;
+    group.isPinned = true;
+    group.name = name.trimmed();
+    m_researchOwners.insert(group.id, { job, label, space, cfg->spaceEffectiveLoginsMode(space) });
+    m_groups.append(group);
+    connect(job, &QObject::destroyed, this, [this, id = group.id] {
+        if (m_researchOwners.contains(id))
+            revokeAutomationTarget("folder:" + id);
+    });
+    emit structureChanged();
+    return group.id;
+}
+
+bool TabManager::ownsResearchFolder(QString const& groupId, QObject const* job) const
+{
+    auto const owner = m_researchOwners.constFind(groupId);
+    auto const* group = groupById(groupId);
+    auto* cfg = effectiveConfig();
+    if (!job || owner == m_researchOwners.cend() || owner->job != job || !group || !group->isPinned
+        || !group->parentGroupId.isEmpty() || owner->space != group->workspaceId
+        || !cfg || !cfg->automationEnabled() || !cfg->lastConfigValid() || m_automationSessionFinished)
+        return false;
+    auto const& space = owner->space;
+    return !cfg->spaceSharedOnly(space) && cfg->spaceEffectiveLoginsMode(space) == owner->login
+        && jarFor(space, false) != SessionJar::PrivateSandbox && cfg->spaceAutomationTrust(space) != "off"
+        && (isAutomationWorkspace(space) ? cfg->automationSpaceEnabled() : cfg->spaceAutomationTrust(space) == "full-control");
+}
+
+TabManager::AutomationAccess TabManager::effectiveTabAutomationPolicy(int id, QObject const* job) const
+{
+    auto* cfg = effectiveConfig();
+    auto const* tab = tabById(id);
+    if (!tab || !cfg || !cfg->lastConfigValid() || !cfg->automationEnabled() || m_automationSessionFinished
+        || m_retiringAutomation.contains(id)
+        || tab->miniRavelLink || tab->inMiniRavel || !workspaceById(tab->workspaceId))
+        return AutomationAccess::Denied;
+    auto const& space = tab->workspaceId;
+    if (cfg->spaceAutomationTrust(space) == "off" || jarForTab(*tab) == SessionJar::PrivateSandbox
+        || (isAutomationWorkspace(space) && !cfg->automationSpaceEnabled())
+        || (!isTabSandboxedSession(*tab) && !cfg->spaceAutomationAllowAuth(space))
+        || (tab->webView && tab->webView->hasLivePageView()
+            && tab->webView->isPageViewPrivate() != isTabSandboxedSession(*tab)))
+        return AutomationAccess::Denied;
+
+    if (m_researchOwners.contains(tab->groupId)) {
+        if (!ownsResearchFolder(tab->groupId, job) || tab->automationUserOnly || !tab->agentOpened
+            || tab->agentPaused || tab->agentTakenOver || admittedOrigin(*tab, space).isEmpty())
+            return AutomationAccess::Denied;
+        return AutomationAccess::Space;
+    }
+    auto const target = automationTarget(*tab);
+    auto const it = m_grants.constFind(target);
+    if (it == m_grants.cend())
+        return tab->isEssential || tab->automationUserOnly || cfg->spaceSharedOnly(space)
+            ? AutomationAccess::Denied : AutomationAccess::Space;
+    if (it->paused || tab->agentPaused || tab->agentTakenOver || !currentGrant(target, *it)
+        || !it->origins.contains(id) || it->origins.value(id) != admittedOrigin(*tab, space)
+        || it->stacks.value(id) != tab->stackId)
+        return AutomationAccess::Denied;
+    if (tab->webView && tab->webView->hasLivePageView()
+        && AuthReadPolicy::originFromUrl(tab->webView->url()) != it->origins.value(id))
+        return AutomationAccess::Denied;
+    if (tab->isEssential && m_currentWorkspaceId != space) {
+        if (jarFor(m_currentWorkspaceId, false) != SessionJar::Shared
+            || !sharingBlock(m_currentWorkspaceId, it->level).isEmpty()
+            || cfg->spaceAutomationMatchingDomain(m_currentWorkspaceId, tab->url).isEmpty())
+            return AutomationAccess::Denied;
+    }
+    return it->level == "full-control" ? AutomationAccess::Control : AutomationAccess::Read;
+}
+
+void TabManager::publishSharingChange()
+{
+    bool const timed = std::any_of(m_grants.cbegin(), m_grants.cend(), [](auto const& g) { return g.deadline != 0; });
+    if (!timed)
+        m_sharingTimer.stop();
+    else if (!m_sharingTimer.isActive())
+        m_sharingTimer.start();
+    ++m_sharingRevision;
+    emit automationSharingChanged();
+}
+
+void TabManager::invalidateAutomation(QSet<int> const& ids)
+{
+    // Retire the entire batch before the first synchronous cancellation callback.
+    QScopedValueRollback barrier(m_retiringAutomation, m_retiringAutomation | ids);
+    for (int id : ids) {
+        if (auto* tab = mutableTabById(id)) {
+            tab->automationUserOnly = true;
+            tab->automationGeneration = ++m_nextAuthorityGeneration;
+            // The session reader caps internal IDs at one billion. Never expose
+            // that counter, or reuse a handle from an earlier admission.
+            do {
+                tab->automationHandle = QRandomGenerator::system()->bounded(1100000000, 2100000000);
+            } while (std::any_of(m_tabs.cbegin(), m_tabs.cend(), [tab](auto const& other) {
+                return &other != tab && other.automationHandle == tab->automationHandle;
+            }));
+        }
+    }
+    for (int id : ids)
+        emit automationAccessEnded(id);
+}
+
+void TabManager::revokeAutomationTarget(QString const& target, bool expired)
+{
+    QScopedValueRollback guard(m_changingAuthority, true);
+    if (target.startsWith("folder:") && m_researchOwners.remove(target.mid(7))) {
+        QSet<int> ids;
+        for (auto const& tab : m_tabs) {
+            if (automationTarget(tab) == target)
+                ids.insert(tab.id);
+        }
+        invalidateAutomation(ids);
+        publishSharingChange();
+    }
+    if (!m_grants.contains(target))
+        return;
+    auto const grant = m_grants.take(target);
+    invalidateAutomation(QSet<int>(grant.origins.keyBegin(), grant.origins.keyEnd()));
+    publishSharingChange();
+    if (expired) {
+        auto const* group = groupById(target.mid(7));
+        auto const* member = tabById(target.mid(10).toInt());
+        QString const name = AuthReadPolicy::stripControlChars(group ? group->name : member ? member->title : QString(), false).left(120);
+        emit automationSharingEnded(target, name);
+        emit internalPageErrorToast(tr("Sharing ended · %1").arg(name));
+    }
+}
+
+void TabManager::revokeAutomationShares(QString const& spaceId)
+{
+    QScopedValueRollback guard(m_changingAuthority, true);
+    for (auto const& id : m_researchOwners.keys()) {
+        if (spaceId.isEmpty() || m_researchOwners.value(id).space == spaceId)
+            revokeAutomationTarget("folder:" + id);
+    }
+    QSet<int> ids;
+    bool changed = false;
+    for (auto it = m_grants.begin(); it != m_grants.end();) {
+        if (spaceId.isEmpty() || it->space == spaceId) {
+            ids.unite(QSet<int>(it->origins.keyBegin(), it->origins.keyEnd()));
+            it = m_grants.erase(it);
+            changed = true;
+        } else {
+            ++it;
+        }
+    }
+    if (changed) {
+        invalidateAutomation(ids);
+        publishSharingChange();
+    }
+}
+
+void TabManager::withdrawAutomation(int id, bool userOnly)
+{
+    auto const* tab = tabById(id);
+    QScopedValueRollback guard(m_changingAuthority, true);
+    for (auto it = m_grants.begin(); it != m_grants.end(); ++it) {
+        if (!it->origins.remove(id))
+            continue;
+        it->stacks.remove(id);
+        it->generation = ++m_nextAuthorityGeneration;
+        if (it.key().startsWith("essential:"))
+            m_grants.erase(it);
+        invalidateAutomation({ id });
+        publishSharingChange();
+        return;
+    }
+    if (userOnly && tab && !tab->automationUserOnly)
+        invalidateAutomation({ id });
+}
+
+void TabManager::automationPageChanging(int id, QString const& nextUrl)
+{
+    auto const* tab = tabById(id);
+    if (!tab)
+        return;
+    auto const grant = m_grants.constFind(automationTarget(*tab));
+    if (grant == m_grants.cend() || !grant->origins.contains(id))
+        return;
+    if (grant->origins.value(id) != AuthReadPolicy::originFromUrl(nextUrl))
+        withdrawAutomation(id);
+    else
+        invalidateAutomation({ id });
+}
+
+void TabManager::refreshAutomationShares()
+{
+    if (m_changingAuthority || (m_grants.isEmpty() && m_researchOwners.isEmpty()))
+        return;
+    QScopedValueRollback guard(m_changingAuthority, true);
+    for (auto const& id : m_researchOwners.keys()) {
+        if (!ownsResearchFolder(id, m_researchOwners.value(id).job))
+            revokeAutomationTarget("folder:" + id);
+    }
+    for (auto const& target : m_grants.keys()) {
+        auto const grant = m_grants.value(target);
+        if (!currentGrant(target, grant)) {
+            revokeAutomationTarget(target, grant.deadline && bootTimeMs() >= grant.deadline);
+            continue;
+        }
+        for (int id : grant.origins.keys()) {
+            auto const* tab = tabById(id);
+            if (!tab || automationTarget(*tab) != target || tab->stackId != grant.stacks.value(id)
+                || admittedOrigin(*tab, grant.space) != grant.origins.value(id))
+                withdrawAutomation(id);
+        }
+    }
+}
+
+bool TabManager::grantAutomation(QString const& target, QString const& level, QString const& duration)
+{
+    if (m_changingAuthority || m_automationSessionFinished || (level != "read-only" && level != "full-control"))
+        return false;
+    refreshAutomationShares();
+    auto const space = targetWorkspace(target);
+    if (!sharingBlock(space, level).isEmpty() || (target.startsWith("folder:") && m_researchOwners.contains(target.mid(7))))
+        return false;
+    auto* cfg = effectiveConfig();
+    AutomationGrant grant;
+    grant.space = space;
+    grant.profile = profileKeyForWorkspace(space);
+    grant.level = level;
+    grant.trust = cfg->spaceAutomationTrust(space);
+    grant.login = cfg->spaceEffectiveLoginsMode(space);
+    grant.domains = cfg->spaceAutomationAllowedDomains(space);
+    if (duration != "indefinite") {
+        int const seconds = duration == "5m" ? 300 : duration == "1h" ? 3600 : duration == "1d" ? 86400 : 0;
+        auto const now = bootTimeMs();
+        if (!seconds || now < 0)
+            return false;
+        grant.deadline = now + seconds * 1000;
+    }
+    QSet<int> affected;
+    for (auto const& tab : m_tabs) {
+        if (automationTarget(tab) != target)
+            continue;
+        affected.insert(tab.id);
+        auto const origin = admittedOrigin(tab, space);
+        if (origin.isEmpty())
+            continue;
+        grant.origins.insert(tab.id, origin);
+        grant.stacks.insert(tab.id, tab.stackId);
+        if (tab.isEssential && !tab.stackId.isEmpty()) {
+            auto const* stack = stackById(tab.stackId);
+            if (!stack)
+                return false;
+            grant.essentialMembers = stack->memberTabIds;
+        }
+    }
+    if (grant.origins.isEmpty())
+        return false;
+    if (target.startsWith("essential:") && m_currentWorkspaceId != space) {
+        auto const* tab = tabById(target.mid(10).toInt());
+        if (!tab || jarFor(m_currentWorkspaceId, false) != SessionJar::Shared
+            || !sharingBlock(m_currentWorkspaceId, level).isEmpty()
+            || cfg->spaceAutomationMatchingDomain(m_currentWorkspaceId, tab->url).isEmpty())
+            return false;
+    }
+    QScopedValueRollback guard(m_changingAuthority, true);
+    m_grants.remove(target);
+    invalidateAutomation(affected);
+    grant.generation = ++m_nextAuthorityGeneration;
+    if (!currentGrant(target, grant))
+        return false;
+    m_grants.insert(target, grant);
+    publishSharingChange();
+    return true;
+}
+
+bool TabManager::manageAutomation(QString const& target, QString const& action, quint64 generation)
+{
+    if (m_changingAuthority)
+        return false;
+    refreshAutomationShares();
+    auto it = m_grants.find(target);
+    if (it == m_grants.end() || it->generation != generation)
+        return false;
+    QScopedValueRollback guard(m_changingAuthority, true);
+    if (action == "stop") {
+        revokeAutomationTarget(target);
+        return true;
+    }
+    if (action == "extend" && it->deadline && currentGrant(target, *it)) {
+        it->deadline += 900000;
+    } else if (action == "pause" && !it->paused) {
+        it->paused = true;
+    } else if (action == "resume" && it->paused && currentGrant(target, *it)) {
+        it->paused = false;
+    } else if (action == "elevate" && !it->paused && it->level == "read-only"
+        && sharingBlock(it->space, "full-control").isEmpty()) {
+        it->level = "full-control";
+    } else {
+        return false;
+    }
+    it->generation = ++m_nextAuthorityGeneration;
+    if (action == "pause")
+        invalidateAutomation(QSet<int>(it->origins.keyBegin(), it->origins.keyEnd()));
+    publishSharingChange();
+    return true;
+}
+
+bool TabManager::moveTabIntoSharedFolder(int id, QString const& groupId, quint64 generation)
+{
+    // Only the trusted, confirmed drop/menu route calls this. Import, auto-grouping,
+    // split creation and ordinary model moves cannot enroll another page.
+    refreshAutomationShares();
+    QString const target = "folder:" + groupId;
+    auto const grant = m_grants.value(target);
+    auto const* tab = tabById(id);
+    if (!tab || m_changingAuthority || !generation || grant.generation != generation || grant.paused
+        || tab->isEssential || !tab->stackId.isEmpty() || !tab->splitGroupId.isEmpty()
+        || tab->workspaceId != grant.space || tab->inMiniRavel || tab->miniRavelLink)
+        return false;
+    auto candidate = *tab;
+    candidate.isPinned = true;
+    auto const origin = admittedOrigin(candidate, grant.space);
+    if (origin.isEmpty())
+        return false;
+    if (grant.origins.contains(id))
+        return true;
+    withdrawAutomation(id, true);
+    if (!moveTabIntoGroup(id, groupId))
+        return false;
+    tab = tabById(id);
+    auto it = m_grants.find(target);
+    if (!tab || it == m_grants.end() || it->generation != generation || !currentGrant(target, *it)
+        || automationTarget(*tab) != target || admittedOrigin(*tab, grant.space) != origin)
+        return false;
+    it->origins.insert(id, origin);
+    it->stacks.insert(id, {});
+    it->generation = ++m_nextAuthorityGeneration;
+    publishSharingChange();
+    return true;
+}
+
+void TabManager::setCommentSummaryProvider(CommentSummary provider)
+{
+    m_commentSummary = std::move(provider);
+    publishSharingChange();
+}
+
+QVariantMap TabManager::automationSummary(QString const& target) const
+{
+    auto const space = targetWorkspace(target);
+    auto* cfg = effectiveConfig();
+    if (space.isEmpty() || !cfg || !cfg->automationEnabled() || jarFor(space, false) == SessionJar::PrivateSandbox)
+        return {};
+    auto const it = m_grants.constFind(target);
+    bool const shared = it != m_grants.cend() && currentGrant(target, *it);
+    int eligible = 0;
+    int count = 0;
+    bool working = false;
+    QString name;
+    QString const folder = target.startsWith("folder:") ? target.mid(7) : QString();
+    if (auto const* group = groupById(folder))
+        name = group->name;
+    for (auto const& tab : m_tabs) {
+        if (automationTarget(tab) != target)
+            continue;
+        ++count;
+        if (tab.isEssential)
+            name = tab.title.left(300);
+        if (shared ? it->origins.contains(tab.id) : !admittedOrigin(tab, space).isEmpty())
+            ++eligible;
+        if (shared && tab.agentBusy && effectiveTabAutomationPolicy(tab.id) != AutomationAccess::Denied)
+            working = true;
+    }
+    auto reason = sharingBlock(space, "read-only");
+    if (reason.isEmpty() && count && !eligible)
+        reason = tr("This website isn’t allowed.");
+    return { { "target", target }, { "name", name }, { "spaceId", space }, { "blocked", reason },
+        { "fullControlBlocked", sharingBlock(space, "full-control") }, { "logins", cfg->spaceEffectiveLoginsMode(space) },
+        { "eligible", eligible }, { "excluded", count - eligible }, { "shared", shared }, { "working", working },
+        { "paused", shared && it->paused }, { "generation", shared ? it->generation : 0 },
+        { "level", shared ? it->level : QString() }, { "agentCreated", m_researchOwners.contains(folder) },
+        { "creator", m_researchOwners.value(folder).creator },
+        { "remainingMs", shared && it->deadline ? qMax<qint64>(0, it->deadline - bootTimeMs()) : -1 },
+        { "comments", m_commentSummary ? QVariant(m_commentSummary(profileKeyForWorkspace(space), space, folder,
+              folder.isEmpty() ? target.mid(10).toInt() : -1)) : QVariant() } };
+}
+
+QVariantMap TabManager::tabAutomationSummary(int id) const
+{
+    auto const* tab = tabById(id);
+    if (!tab || !effectiveConfig() || !effectiveConfig()->automationEnabled() || jarForTab(*tab) == SessionJar::PrivateSandbox)
+        return {};
+    auto const access = effectiveTabAutomationPolicy(id);
+    auto const target = automationTarget(*tab);
+    auto const space = tab->workspaceId;
+    auto const folder = tab->groupId;
+    auto summary = automationSummary(target);
+    summary.insert("shared", access == AutomationAccess::Read || access == AutomationAccess::Control);
+    summary.insert("comments", m_commentSummary ? QVariant(m_commentSummary(profileKeyForWorkspace(space), space, folder, id)) : QVariant());
+    return summary;
+}
+
+// Session backups contain placement only. A receipt is issued only at clean
+// shutdown, after the final primary has reached disk. There is no valid
+// affirmative file to rewrite while the browser is running.
+void TabManager::finishAutomationSession()
+{
+    refreshAutomationShares();
+    m_automationSessionFinished = true;
+    auto const grants = m_grants;
+    revokeAutomationShares();
+    if (!saveSessionNow() || m_sessionWriteProtected || m_untouchedSession
+        || (m_sessionPathOverride.isEmpty() && SessionStore::isSessionDisabledByEnvironment()))
+        return;
+    QJsonArray items;
+    for (auto it = grants.cbegin(); it != grants.cend(); ++it) {
+        if (it->deadline || !currentGrant(it.key(), *it) || it->origins.isEmpty())
+            continue;
+        QJsonObject members;
+        for (auto id = it->origins.cbegin(); id != it->origins.cend(); ++id)
+            members.insert(QString::number(id.key()), id.value());
+        items.append(QJsonObject { { "target", it.key() }, { "space", it->space }, { "profile", it->profile },
+            { "level", it->level }, { "paused", it->paused }, { "login", it->login }, { "trust", it->trust },
+            { "domains", QJsonArray::fromStringList(it->domains) }, { "members", members } });
+    }
+    if (items.isEmpty())
+        return;
+    auto const primary = SessionStore::inspectJsonFile(sessionPath(), SessionStore::kSchemaVersion);
+    if (primary.status != SessionStore::LoadStatus::Ok)
+        return;
+    auto const receipt = QJsonDocument(QJsonObject {
+        { "nonce", QUuid::createUuid().toString(QUuid::Id128) },
+        { "primary", QString::fromLatin1(LocalTrustStore::digest(primary.rawBytes)) }, { "items", items }
+    }).toJson(QJsonDocument::Compact);
+    auto const file = sessionPath() + ".shares";
+    if (receipt.size() > SafeStateFile::smallLimit || !SafeStateFile::write(file, receipt, true)
+        || !LocalTrustStore::approve("automation_shares", {}, file, LocalTrustStore::digest(receipt))) {
+        SafeStateFile::remove(file);
+        LocalTrustStore::approve("automation_shares", {}, file, LocalTrustStore::digest("consumed"));
+    }
+}
+
+void TabManager::restoreAutomationShares(QByteArray const& bytes, QByteArray const& session)
+{
+    if (session.isEmpty())
+        return;
+    auto const root = QJsonDocument::fromJson(bytes).object();
+    if (root.value("primary").toString() != QString::fromLatin1(LocalTrustStore::digest(session)))
+        return;
+    for (auto const& value : root.value("items").toArray()) {
+        auto const item = value.toObject();
+        auto const target = item.value("target").toString();
+        AutomationGrant grant;
+        grant.space = item.value("space").toString();
+        grant.profile = item.value("profile").toString();
+        grant.level = item.value("level").toString();
+        grant.paused = item.value("paused").toBool(true);
+        grant.login = item.value("login").toString();
+        grant.trust = item.value("trust").toString();
+        grant.domains = item.value("domains").toVariant().toStringList();
+        if ((grant.level != "read-only" && grant.level != "full-control") || !currentGrant(target, grant))
+            continue;
+        auto const members = item.value("members").toObject();
+        for (auto it = members.begin(); it != members.end(); ++it) {
+            auto const* tab = tabById(it.key().toInt());
+            if (!tab || automationTarget(*tab) != target || it.value().toString().isEmpty()
+                || admittedOrigin(*tab, grant.space) != it.value().toString())
+                break;
+            grant.origins.insert(tab->id, it.value().toString());
+            grant.stacks.insert(tab->id, tab->stackId);
+            if (tab->isEssential && !tab->stackId.isEmpty()) {
+                if (auto const* stack = stackById(tab->stackId))
+                    grant.essentialMembers = stack->memberTabIds;
+            }
+        }
+        if (!members.isEmpty() && members.size() == grant.origins.size()) {
+            grant.generation = ++m_nextAuthorityGeneration;
+            m_grants.insert(target, grant);
+            invalidateAutomation(QSet<int>(grant.origins.keyBegin(), grant.origins.keyEnd()));
+        }
+    }
+    if (!m_grants.isEmpty())
+        publishSharingChange();
+}
+
+}

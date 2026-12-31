@@ -78,6 +78,13 @@ TabManager::TabManager(QObject* parent)
     connect(&m_quitTimer, &QTimer::timeout, this, &TabManager::onQuitTimeout);
     m_debugSessionSave = qEnvironmentVariableIntValue("RAVEL_DEBUG_SESSION_SAVE") > 0;
 
+    m_sharingTimer.setInterval(1000);
+    connect(&m_sharingTimer, &QTimer::timeout, this, [this] {
+        refreshAutomationShares();
+        if (m_sharingTimer.isActive())
+            publishSharingChange();
+    });
+    connect(this, &TabManager::structureChanged, this, &TabManager::refreshAutomationShares);
     connect(this, &TabManager::structureChanged, this, &TabManager::returnTabsFromSplits);
     connect(this, &TabManager::structureChanged, this, &TabManager::syncCollapsedKeptTabs);
     connect(this, &TabManager::structureChanged, this, &TabManager::scheduleSessionSave);
@@ -136,6 +143,7 @@ void TabManager::connectConfigSignals()
         m_lastAutomationSpaceConfigEnabled = cfg->automationSpaceEnabled();
         m_lastAutomationSpaceEffective = isAutomationSpaceEffectivelyEnabled();
         m_configChangedConn = QObject::connect(cfg, &RavelConfig::configChanged, this, [this]() {
+            refreshAutomationShares();
             emit loginsPolicyAboutToApply();
             auto* curCfg = effectiveConfig();
             if (!curCfg || !curCfg->automationEnabled())
@@ -921,6 +929,8 @@ int TabManager::createTabInternal(CreateTabOptions const& opts)
         : (shouldActivate ? LifecycleState::Active : LifecycleState::Awake);
     entry.isEssential = opts.isEssential;
     entry.isDraftTab = opts.isDraftTab;
+    entry.automationUserOnly = opts.automationUserOnly || m_grants.contains("folder:" + opts.groupId)
+        || m_researchOwners.contains(opts.groupId);
     entry.agentOpened = opts.agentOpened;
     entry.leftForUser = opts.leftForUser;
     entry.leftByAgent = opts.leftByAgent;
@@ -1531,6 +1541,7 @@ int TabManager::duplicateTab(int tabId)
     opts.insertIndex = sourceIdx + 1;
     opts.isPinned = source.isPinned;
     opts.isEssential = false;
+    opts.automationUserOnly = automationRestricted(tabId);
     opts.groupId = source.groupId;
     opts.workspaceId = source.isEssential ? m_currentWorkspaceId : source.workspaceId;
     opts.titleOverride = source.title;
@@ -2581,6 +2592,17 @@ void TabManager::emitRowDataChanged(int row, QList<int> const& roles)
 {
     if (row < 0 || row >= m_tabs.size())
         return;
+    if (!m_grants.isEmpty() && (roles.isEmpty() || roles.contains(GroupIdRole) || roles.contains(StackIdRole)
+            || roles.contains(IsEssentialRole) || roles.contains(IsPinnedRole) || roles.contains(WorkspaceIdRole)
+            || roles.contains(UrlRole))) {
+        int const id = m_tabs.at(row).id;
+        if (m_grants.contains(automationTarget(m_tabs.at(row))) && !m_tabs.at(row).automationUserOnly)
+            invalidateAutomation({ id });
+        refreshAutomationShares();
+        row = findIndexById(id);
+        if (row < 0)
+            return;
+    }
     QModelIndex const idx = index(row, 0);
     // A direct dataChanged handler can close this tab or move another into its row.
     bool const inMiniRavel = m_tabs.at(row).inMiniRavel;

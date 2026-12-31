@@ -115,6 +115,7 @@ private:
     // RAV-49: work parked until every host it needs has a DNS answer (looked up off the GUI
     // thread). Exactly one of the callbacks runs.
     struct HostWait {
+        int tabId { -1 };
         std::function<void()> onReady;   // every host has an answer, before the deadline
         std::function<void()> onTimeout; // the deadline passed first
         std::function<void()> onCancel;  // cancelAll()
@@ -127,6 +128,9 @@ private:
         QDeadlineTimer respondBy; // answer before the client gives up
         QDeadlineTimer parkUntil; // last moment a parked command may still start
         int parkRounds { 0 };
+        int member { -1 };
+        quint64 generation { 0 };
+        int policyRevision { 0 };
     };
     // A live-tab policy check that may have to wait for a DNS answer.
     struct LiveTabCheck {

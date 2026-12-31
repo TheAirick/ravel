@@ -181,6 +181,7 @@ TabManager::ImportApplyResult TabManager::applyImportPlan(
 
     for (ValidatedItem const& it : keptItems) {
         TabEntry entry;
+        entry.automationUserOnly = true;
         entry.id = m_nextTabId++;
         entry.url = it.url;
         entry.initialUrl = it.url;

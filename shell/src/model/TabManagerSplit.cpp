@@ -229,6 +229,8 @@ QString TabManager::joinSplit(int targetTabId, int draggedTabId,
     if (!place(layoutNow()))
         return {};
 
+    if (draggedInit.groupId != targetInit.groupId)
+        withdrawAutomation(draggedTabId);
     returnMiniRavelTab(targetTabId);
     returnMiniRavelTab(draggedTabId);
     // Detach draggedTabId from any previous split group cleanly before joining target.
@@ -742,6 +744,11 @@ bool TabManager::setSplitGroupPinned(QString const& splitGroupId, bool pinned)
             clearGroup = true;
     }
 
+    if (clearGroup) {
+        auto const ids = sg->paneTabIds;
+        for (int id : ids)
+            withdrawAutomation(id);
+    }
     sg->isPinned = pinned;
     if (clearGroup)
         sg->groupId.clear();
@@ -780,6 +787,11 @@ bool TabManager::setSplitGroupFolder(QString const& splitGroupId, QString const&
         nextWorkspace = grp->workspaceId;
     }
 
+    if (sg->groupId != groupId) {
+        auto const ids = sg->paneTabIds;
+        for (int id : ids)
+            withdrawAutomation(id);
+    }
     sg->groupId = groupId;
     sg->isPinned = nextPinned;
     sg->workspaceId = nextWorkspace;
@@ -817,6 +829,11 @@ bool TabManager::reorderSplitGroupRelative(QString const& draggedSplitGroupId, i
     if (targetCopy.workspaceId != sg->workspaceId)
         return false;
 
+    if (sg->groupId != targetCopy.groupId) {
+        auto const ids = sg->paneTabIds;
+        for (int id : ids)
+            withdrawAutomation(id);
+    }
     sg->isPinned = targetCopy.isPinned;
     sg->groupId = targetCopy.groupId;
     sg->workspaceId = targetCopy.workspaceId;

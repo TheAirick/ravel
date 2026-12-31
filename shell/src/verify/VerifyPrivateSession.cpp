@@ -180,6 +180,24 @@ bool runVerifyPrivateSession(VerifyContext& ctx)
                         .arg(yesNo(emptySandboxReleased), yesNo(releasedWhenShared), yesNo(emptyAgainReleased), yesNo(releasedWhenAutoSpaceOff),
                             yesNo(emptyAutomationReleased), yesNo(offNoTabsReleased), yesNo(offWithTabHeld), yesNo(offTabClosedReleased), yesNo(onReleased)));
 
+                {
+                    auto const privateId = tabMgr->createWorkspace("Private sharing check");
+                    config->setSpaceLoginsMode(privateId, "sandboxed");
+                    config->setSpaceSharedOnly(privateId, true);
+                    config->setSpaceAutomationTrust(privateId, "full-control");
+                    config->setSpaceAutomationAllowAuth(privateId, true);
+                    config->addSpaceAutomationDomain(privateId, "127.0.0.1");
+                    int const id = tabMgr->createTabInWorkspace(privateId, whoUrl, false);
+                    auto const group = tabMgr->addTabToNewGroup(id, "Private");
+                    reportStep("2.private-sharing-refused", !group.isEmpty() && tabMgr->isWorkspaceSandboxed(privateId)
+                            && !tabMgr->grantAutomation("folder:" + group, "read-only", "5m")
+                            && tabMgr->effectiveTabAutomationPolicy(id) == TabManager::AutomationAccess::Denied,
+                        QStringLiteral("private=%1").arg(tabMgr->isWorkspaceSandboxed(privateId)));
+                    tabMgr->switchWorkspace(personalId);
+                    tabMgr->closeTab(id);
+                    tabMgr->deleteWorkspace(privateId);
+                }
+
                 // 3. Sign in by fixture in a Sandboxed (Automation Space) tab, unload every Sandboxed tab,
                 //    then read --auth: the login cookie is still sent. RAV-130: AgentSessionStore owns the
                 //    session too, so it stops here; from now on this is about the keeper alone.

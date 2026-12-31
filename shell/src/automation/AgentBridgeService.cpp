@@ -58,11 +58,17 @@ QJsonObject buildAuthNotAllowedJson(QString const& spaceName)
         spaceName);
 }
 
-// RAV-127: Single predicate for tabs that are only the user's (RAV-128 will exclude Automation Essentials
-// here): Essentials, and links in Mini Ravel until they are opened as tabs (RAV-305).
-bool isOnlyForUser(TabEntry const& tab)
+// Never distinguish a hidden selective member from a missing tab.
+QJsonObject unavailableTab()
 {
-    return tab.isEssential || tab.miniRavelLink || tab.inMiniRavel;
+    return AuthReadPolicy::buildDeniedOrErrorJson("denied", "tab_not_found", "This tab is unavailable.");
+}
+
+bool isOnlyForUser(TabEntry const& tab, TabManager const* tabs = nullptr)
+{
+    if (tab.miniRavelLink || tab.inMiniRavel)
+        return true;
+    return tab.isEssential && (!tabs || tabs->effectiveTabAutomationPolicy(tab.id) == TabManager::AutomationAccess::Denied);
 }
 
 bool protectedLayout(TabEntry const& tab)
@@ -256,7 +262,7 @@ bool parseOptionalTabId(QJsonObject const& cmdObj, bool& hasTabId, int& outTabId
         return true;
     if (val.isDouble()) {
         double const d = val.toDouble(-1.0);
-        if (!std::isfinite(d) || d < 0.0 || std::floor(d) != d)
+        if (!std::isfinite(d) || d < 0.0 || d > std::numeric_limits<int>::max() || std::floor(d) != d)
             return false;
         hasTabId = true;
         outTabId = static_cast<int>(d);
@@ -1275,6 +1281,10 @@ AgentBridgeService::~AgentBridgeService()
 void AgentBridgeService::setConfig(RavelConfig* config)
 {
     m_config = config;
+    if (!m_config) {
+        cancelAll();
+        clearAllAgentTimers();
+    }
     if (m_config) {
         connect(m_config, &RavelConfig::configChanged, this, [this]() {
             if (!m_config || !m_config->automationEnabled()) {
@@ -1310,6 +1320,9 @@ void AgentBridgeService::revalidatePendingOps()
     QSet<int> sessionChangedTabs;
     for (auto const& op : m_pendingOps) {
         if (!op || op->finished || op->tabId < 0)
+            continue;
+        // Preserve the dedicated Space shutdown response from configChanged.
+        if (!m_config->automationSpaceEnabled() && m_tabManager->isAutomationWorkspace(op->spaceId))
             continue;
         auto const* current = m_tabManager->tabById(op->tabId);
         auto const policy = m_config->rawSpaceAutomationPolicy(op->spaceId);
@@ -1358,8 +1371,35 @@ void AgentBridgeService::setTabManager(TabManager* tabManager)
         // cancel a signed-in operation as an ordinary sleep. Keep the configChanged check
         // for other policy changes and the dedicated Automation Space shutdown response.
         connect(m_tabManager, &TabManager::loginsPolicyAboutToApply, this, [this] {
-            if (m_config && m_config->automationSpaceEnabled())
+            if (!m_config)
+                cancelAll();
+            else
                 revalidatePendingOps();
+        });
+        // Selective grants also exist with the dedicated Space switched off.
+        connect(m_tabManager, &TabManager::automationAccessEnded, this, [this](int id) {
+            clearTabAgentTimer(id);
+            for (auto token : m_hostWaits.keys()) {
+                if (m_hostWaits.value(token).tabId != id)
+                    continue;
+                auto wait = m_hostWaits.take(token);
+                if (wait.timer) {
+                    wait.timer->stop();
+                    wait.timer->deleteLater();
+                }
+                if (wait.onCancel)
+                    wait.onCancel();
+            }
+            cancelOpsForTab(id, "tab_not_found", "This tab is unavailable.", false);
+            if (!m_tabManager)
+                return;
+            if (auto* view = m_tabManager->webViewForTab(id)) {
+                view->disarmAgentFilePicker();
+                view->cancelPendingJsEvaluations();
+            }
+            m_tabManager->setTabAgentActive(id, false);
+            m_tabManager->setTabAgentLive(id, false);
+            syncConsoleCaptureForTab(id);
         });
         connect(m_tabManager, &TabManager::tabClosed, this, [this](int tabId) {
             m_agentTabLastUseSeq.remove(tabId);
@@ -1480,35 +1520,20 @@ void AgentBridgeService::setAgentIdleTimeoutMsForTesting(int timeoutMs)
 
 RavelConfig* AgentBridgeService::effectiveConfig() const
 {
-    return m_config ? m_config.data() : RavelConfig::instance();
+    return m_config.data();
 }
 
 bool AgentBridgeService::isTabAuthAllowed(int tabId, QString const& spaceId) const
 {
-    RavelConfig* cfg = effectiveConfig();
-    if (!cfg || !m_tabManager)
-        return false;
-    auto const* tab = m_tabManager->tabById(tabId);
-    if (!tab || tab->workspaceId != spaceId || !cfg->automationEnabled()
-        || cfg->spaceAutomationTrust(spaceId) == QStringLiteral("off")
-        || (m_tabManager->isTabSandboxedSession(*tab) && !m_tabManager->isAutomationWorkspace(spaceId)))
-        return false;
-    if (cfg->spaceAutomationAllowAuth(spaceId))
-        return true;
-    // RAV-49 S2: When signed-in reads are off, only tabs genuinely running in a logged-out,
-    // sandboxed session may be accessed. Refuse any tab carrying the user's shared logins,
-    // including an agent tab whose view has not yet recreated into private mode.
-    if (!m_tabManager->isTabSandboxedSession(*tab))
-        return false;
-    if (tab->webView && tab->webView->hasLivePageView() && !tab->webView->isPageViewPrivate())
-        return false;
-    return true;
+    auto const* tab = m_tabManager ? m_tabManager->tabById(tabId) : nullptr;
+    return m_config && tab && tab->workspaceId == spaceId
+        && m_tabManager->effectiveTabAutomationPolicy(tabId) != TabManager::AutomationAccess::Denied;
 }
 
 bool AgentBridgeService::canOpenAgentTabInSpace(QString const& spaceId) const
 {
     RavelConfig* cfg = effectiveConfig();
-    if (!cfg || !m_tabManager)
+    if (!cfg || !m_tabManager || cfg->spaceSharedOnly(spaceId))
         return false;
     if (cfg->spaceLoginsMode(spaceId) == QStringLiteral("sandboxed"))
         return m_tabManager->isAutomationWorkspace(spaceId);
@@ -1552,6 +1577,8 @@ void AgentBridgeService::syncConsoleCaptureForTab(int tabId)
             return kind == Request::Network;
         if (!t->agentActive && !t->agentOpened && !t->agentBusy && kind != Request::Screenshot)
             return kind == Request::Network;
+        if (tabs->automationRestricted(tabId))
+            return kind == Request::Network && !t->agentOpened;
         if (!self->isTabAuthAllowed(tabId, space) || isOnlyForUser(*t))
             return false;
         auto* config = self->effectiveConfig();
@@ -1577,7 +1604,7 @@ void AgentBridgeService::syncConsoleCaptureForTab(int tabId)
         }
         return decision.allowed;
     });
-    bool const allowed = cfg && cfg->automationEnabled()
+    bool const allowed = cfg && cfg->automationEnabled() && !m_tabManager->automationRestricted(tabId)
         && !tab->agentPaused && !tab->agentTakenOver && !tab->leftForUser
         && !isOnlyForUser(*tab)
         && !(m_tabManager->isAutomationWorkspace(tab->workspaceId) && !cfg->automationSpaceEnabled())
@@ -1604,7 +1631,7 @@ void AgentBridgeService::syncConsoleCaptureForTab(int tabId)
             return false;
         if (c->spaceAutomationTrust(spaceId) == QStringLiteral("off"))
             return false;
-        if (!safeThis->isTabAuthAllowed(tabId, spaceId))
+        if (safeThis->m_tabManager->automationRestricted(tabId) || !safeThis->isTabAuthAllowed(tabId, spaceId))
             return false;
         QString norm;
         QString host;
@@ -1979,7 +2006,7 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
     }
 
     TabEntry const* tab = hasTabId ? m_tabManager->tabById(requestedTabId) : nullptr;
-    if (tab && isOnlyForUser(*tab)) {
+    if (tab && isOnlyForUser(*tab, m_tabManager)) {
         out.errorJson = buildEssentialTabDeniedJson();
         return out;
     }
@@ -2047,6 +2074,10 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
                 resolvedSpaceName = m_tabManager->activeWorkspaceName();
             }
         }
+        if (cfg->spaceSharedOnly(resolvedSpaceId)) {
+            out.errorJson = unavailableTab();
+            return out;
+        }
         bool skippedEssential = false;
         bool skippedLeftForUser = false;
         if (requireFullControl) {
@@ -2055,7 +2086,7 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
             auto const& allTabs = m_tabManager->tabs();
             for (int i = static_cast<int>(allTabs.size()) - 1; i >= 0; --i) {
                 TabEntry const& candidate = allTabs.at(i);
-                if (!isOnlyForUser(candidate)
+                if (!m_tabManager->automationRestricted(candidate.id) && !isOnlyForUser(candidate)
                     && candidate.workspaceId == resolvedSpaceId
                     && candidate.agentOpened
                     && !(candidate.workspaceId == m_tabManager->activeWorkspaceId()
@@ -2073,7 +2104,7 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
         // An implicit target must never be a page the person is using.
         if (!tab) {
             for (auto const& candidate : m_tabManager->tabs()) {
-                if (candidate.workspaceId != resolvedSpaceId)
+                if (candidate.workspaceId != resolvedSpaceId || m_tabManager->automationRestricted(candidate.id))
                     continue;
                 if (isOnlyForUser(candidate)) {
                     skippedEssential = true;
@@ -2325,7 +2356,7 @@ bool AgentBridgeService::wakeTabForAgentOp(
             spaceName);
         return false;
     }
-    if (isOnlyForUser(*tab)) {
+    if (isOnlyForUser(*tab, m_tabManager)) {
         outErrorJson = buildEssentialTabDeniedJson();
         return false;
     }
@@ -2347,6 +2378,11 @@ bool AgentBridgeService::wakeTabForAgentOp(
         touchAgentTabUsage(tabId);
         outOutcome = WakeOutcome::None;
         return true;
+    }
+
+    if (m_tabManager->automationRestricted(tabId)) {
+        outErrorJson = unavailableTab();
+        return false;
     }
 
     // Refuse to reload unloaded user tabs outside the Automation Space before touching awake caps.
@@ -2541,7 +2577,7 @@ void AgentBridgeService::ensureTabReadyForOp(
             target.spaceName));
         return;
     }
-    if (isOnlyForUser(*preTab)) {
+    if (isOnlyForUser(*preTab, m_tabManager)) {
         makeWrappedCallback(false)(buildEssentialTabDeniedJson());
         return;
     }
@@ -2931,6 +2967,8 @@ void AgentBridgeService::checkLiveTabPolicy(LiveTabCheck check, std::function<vo
 
     QPointer<AgentBridgeService> safeThis(this);
     HostWait wait;
+    if (auto* op = findOpById(check.opId))
+        wait.tabId = op->tabId;
     wait.onReady = [safeThis, check, then]() {
         if (safeThis)
             safeThis->checkLiveTabPolicy(check, then); // re-reads the URL and re-checks
@@ -2957,6 +2995,62 @@ void AgentBridgeService::handleCommand(QString const& cmdType, QJsonObject const
     if (!callback)
         return;
 
+    if (!m_config || !m_config->automationEnabled()) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson("denied", "automation_disabled", "Local automation is disabled."));
+        return;
+    }
+    bool explicitTab = false;
+    int handle = -1;
+    QJsonObject command = cmdObj;
+    CommandBudget budget;
+    if (!parseOptionalTabId(cmdObj, explicitTab, handle)) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson("error", "invalid_request", "Invalid tab_id parameter."));
+        return;
+    }
+    if (m_tabManager && explicitTab) {
+        auto const* tab = m_tabManager->tabById(handle);
+        if (!tab && handle >= 1100000000) {
+            for (auto const& candidate : m_tabManager->tabs()) {
+                if (candidate.automationHandle == handle) {
+                    tab = &candidate;
+                    break;
+                }
+            }
+        }
+        if (!tab || m_tabManager->automationRestricted(tab->id)) {
+            using Access = TabManager::AutomationAccess;
+            auto const access = tab ? m_tabManager->effectiveTabAutomationPolicy(tab->id) : Access::Denied;
+            auto const verb = cmdType.trimmed().toLower();
+            // An isolated script already sent to the renderer cannot be recalled.
+            // Keep renderer mutations, uploads and raw captures unavailable for a
+            // revocable human share until the executing process can fence them.
+            if (!tab || handle != tab->automationHandle
+                || (access != Access::Read && access != Access::Control)
+                || (verb != "read" && verb != "snapshot" && !(verb == "wait" && access == Access::Control))) {
+                callback(unavailableTab());
+                return;
+            }
+            command.insert("tab_id", tab->id);
+            command.remove("include_embedded");
+            budget.member = tab->id;
+            budget.generation = tab->automationGeneration;
+            callback = [inner = std::move(callback), tabs = m_tabManager, handle, id = tab->id,
+                           generation = budget.generation](QJsonObject const& result) {
+                auto const* live = tabs ? tabs->tabById(id) : nullptr;
+                if (!live || live->automationGeneration != generation || live->automationHandle != handle
+                    || tabs->effectiveTabAutomationPolicy(id) == TabManager::AutomationAccess::Denied) {
+                    inner(unavailableTab());
+                    return;
+                }
+                auto filtered = result;
+                if (filtered.contains("tab_id"))
+                    filtered.insert("tab_id", handle);
+                filtered.remove("downloads_blocked");
+                inner(filtered);
+            };
+        }
+    }
+
     // Include the number of refused downloads with the command result.
     CompletionCallback inner = std::move(callback);
     callback = [inner = std::move(inner), tabs = m_tabManager, cmdType, requested = cmdObj.value("tab_id").toInt(-1),
@@ -2981,7 +3075,7 @@ void AgentBridgeService::handleCommand(QString const& cmdType, QJsonObject const
     // (AutomationServer gives up after clientTimeoutMsFor()). Work parked on a DNS lookup
     // answers before then, and a parked command never starts after parkUntil.
     int const clientMs = AutomationServer::clientTimeoutMsFor(cmdType, cmdObj);
-    CommandBudget budget;
+    budget.policyRevision = m_config ? m_config->automationRevision() : -1;
     budget.client = automationClient;
     budget.hasClient = !automationClient.isNull();
     budget.started.start();
@@ -2990,7 +3084,7 @@ void AgentBridgeService::handleCommand(QString const& cmdType, QJsonObject const
     if (m_maxParkMsForTesting >= 0)
         parkMs = std::min(parkMs, m_maxParkMsForTesting);
     budget.parkUntil = QDeadlineTimer(std::max(0, parkMs));
-    runCommand(cmdType, cmdObj, std::move(callback), budget);
+    runCommand(cmdType, command, std::move(callback), budget);
 }
 
 void AgentBridgeService::runCommand(QString const& cmdType, QJsonObject const& originalCmd, CompletionCallback callback, CommandBudget budget)
@@ -2998,6 +3092,18 @@ void AgentBridgeService::runCommand(QString const& cmdType, QJsonObject const& o
     QJsonObject cmdObj = originalCmd;
     if (budget.hasClient && !budget.client)
         return;
+    if (budget.parkRounds && (!m_config || m_config->automationRevision() != budget.policyRevision)) {
+        callback(unavailableTab());
+        return;
+    }
+    if (budget.member >= 0) {
+        auto const* current = m_tabManager ? m_tabManager->tabById(budget.member) : nullptr;
+        if (!current || current->automationGeneration != budget.generation
+            || !isTabAuthAllowed(current->id, current->workspaceId)) {
+            callback(unavailableTab());
+            return;
+        }
+    }
     QScopedValueRollback clientScope(automationClient, budget.client);
     if (budget.parkRounds > 0) {
         // Time spent waiting for the lookup comes out of the command's own wait budget, so
@@ -3053,6 +3159,7 @@ void AgentBridgeService::runCommand(QString const& cmdType, QJsonObject const& o
     }
     QPointer<AgentBridgeService> safeThis(this);
     HostWait wait;
+    wait.tabId = budget.member;
     wait.onReady = [safeThis, cmdType, originalCmd, callback, budget, space]() {
         if (!safeThis)
             return;
@@ -3194,11 +3301,12 @@ void AgentBridgeService::handleTabs(QJsonObject const& cmdObj, CompletionCallbac
         return;
     }
 
-    QString const spaceFilter = cmdObj.value(QStringLiteral("space")).toString().trimmed();
+    QString const idFilter = cmdObj.value("space_id").toString().trimmed();
+    QString const spaceFilter = idFilter.isEmpty() ? cmdObj.value("space").toString().trimmed() : idFilter;
     QString filterSpaceId;
     QString filterSpaceName;
     if (!spaceFilter.isEmpty()) {
-        if (auto error = resolveCommandSpace(*cfg, spaceFilter, filterSpaceId, filterSpaceName)) {
+        if (auto error = resolveCommandSpace(*cfg, spaceFilter, filterSpaceId, filterSpaceName, !idFilter.isEmpty())) {
             callback(*error);
             return;
         }
@@ -3216,7 +3324,7 @@ void AgentBridgeService::handleTabs(QJsonObject const& cmdObj, CompletionCallbac
     QJsonArray tabsArr;
     QSet<QString> distinctOrigins;
     for (TabEntry const& tab : m_tabManager->tabs()) {
-        if (isOnlyForUser(tab))
+        if (isOnlyForUser(tab, m_tabManager))
             continue;
         if (!tab.internalPage.isEmpty() || tab.url.startsWith(QStringLiteral("ravel://"), Qt::CaseInsensitive))
             continue;
@@ -3249,7 +3357,8 @@ void AgentBridgeService::handleTabs(QJsonObject const& cmdObj, CompletionCallbac
             distinctOrigins.insert(tabOrigin);
 
         QJsonObject item;
-        item.insert(QStringLiteral("tab_id"), tab.id);
+        bool const selective = m_tabManager->automationRestricted(tab.id);
+        item.insert(QStringLiteral("tab_id"), selective ? tab.automationHandle : tab.id);
         item.insert(QStringLiteral("space_id"), tab.workspaceId);
         item.insert(QStringLiteral("space_name"), wsName);
         item.insert(
@@ -3269,7 +3378,7 @@ void AgentBridgeService::handleTabs(QJsonObject const& cmdObj, CompletionCallbac
         item.insert(QStringLiteral("lifecycle_state"), lifecycleStateToString(tab.lifecycleState));
         item.insert(QStringLiteral("logins"), effectiveTabLoginsMode(tab.id, tab.workspaceId));
         // RAV-57 M6: downloads the tab's page tried after its first one (never saved).
-        if (int const blocked = DownloadGuard::instance()->downloadsBlockedForTab(tab.id); blocked > 0)
+        if (int const blocked = DownloadGuard::instance()->downloadsBlockedForTab(tab.id); !selective && blocked > 0)
             item.insert(QStringLiteral("downloads_blocked"), blocked);
         tabsArr.append(item);
     }
@@ -3765,12 +3874,22 @@ void AgentBridgeService::handleRead(QJsonObject const& cmdObj, CompletionCallbac
     QDeadlineTimer const drawnBy(asked > 0 ? std::min(asked, kEmptyPageWaitMs) : kEmptyPageWaitMs);
     QDeadlineTimer const commandDeadline = currentCommandDeadline();
     QPointer<AgentBridgeService> safeThis(this);
+    int const requested = cmdObj.value("tab_id").toInt(-1);
+    auto const* member = m_tabManager ? m_tabManager->tabById(requested) : nullptr;
+    auto const generation = member ? member->automationGeneration : 0;
     auto again = std::make_shared<std::function<void(QJsonObject const&)>>();
     std::weak_ptr<std::function<void(QJsonObject const&)>> const weakAgain = again;
-    *again = [safeThis, drawnBy, commandDeadline, weakAgain, callback = std::move(callback)](QJsonObject const& cmd) {
+    *again = [safeThis, drawnBy, commandDeadline, weakAgain, generation, requested, callback = std::move(callback)](QJsonObject const& cmd) {
         auto const self = weakAgain.lock();
         if (!safeThis || !self)
             return;
+        if (generation) {
+            auto const* current = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(requested) : nullptr;
+            if (!current || current->automationGeneration != generation || !safeThis->isTabAuthAllowed(requested, current->workspaceId)) {
+                callback(unavailableTab());
+                return;
+            }
+        }
         safeThis->readLiveTab(cmd, [safeThis, drawnBy, commandDeadline, self, callback, cmd](QJsonObject res) {
             bool const stillEmpty = res.value(QStringLiteral("reason")).toString() == QStringLiteral("page_empty");
             QJsonObject withCaptcha = res.take(kEmptyWithCaptcha).toObject();
@@ -3900,7 +4019,7 @@ void AgentBridgeService::readLiveTab(QJsonObject const& cmdObj, CompletionCallba
                             target.spaceName));
                         return;
                     }
-                    if (isOnlyForUser(*curTab)) {
+                    if (isOnlyForUser(*curTab, safeThis->m_tabManager)) {
                         safeThis->finishOpById(opId, buildEssentialTabDeniedJson());
                         return;
                     }
@@ -3964,7 +4083,7 @@ void AgentBridgeService::readLiveTab(QJsonObject const& cmdObj, CompletionCallba
                             target.spaceName));
                         return;
                     }
-                    if (isOnlyForUser(*curTab)) {
+                    if (isOnlyForUser(*curTab, safeThis->m_tabManager)) {
                         safeThis->finishOpById(opId, buildEssentialTabDeniedJson());
                         return;
                     }
@@ -4129,7 +4248,7 @@ void AgentBridgeService::handleSnapshot(QJsonObject const& cmdObj, CompletionCal
             if (!safeThis || !safeThis->findOpById(opId))
                 return;
             if (auto const* curTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr;
-                curTab && isOnlyForUser(*curTab)) {
+                curTab && isOnlyForUser(*curTab, safeThis->m_tabManager)) {
                 safeThis->finishOpById(opId, buildEssentialTabDeniedJson());
                 return;
             }
@@ -4514,7 +4633,7 @@ bool AgentBridgeService::isCrashVisibleToAgent(CrashLogEntry const& entry) const
     RavelConfig* cfg = effectiveConfig();
     if (!cfg || !m_tabManager)
         return false;
-    if (entry.essentialTab)
+    if (entry.essentialTab || cfg->spaceSharedOnly(entry.workspaceId))
         return false;
     if (entry.workspaceId.trimmed().isEmpty())
         return false;
@@ -5450,7 +5569,7 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
                 auto const& allTabs = m_tabManager->tabs();
                 for (int i = static_cast<int>(allTabs.size()) - 1; i >= 0; --i) {
                     TabEntry const& candidate = allTabs.at(i);
-                    if (!isOnlyForUser(candidate)
+                    if (!m_tabManager->automationRestricted(candidate.id) && !isOnlyForUser(candidate)
                         && !candidate.leftForUser
                         && candidate.workspaceId == resolvedSpaceId
                         && candidate.agentOpened
@@ -6008,6 +6127,10 @@ void AgentBridgeService::handleSwitchSpace(QJsonObject const& cmdObj, Completion
     QString spaceId;
     QString spaceName;
     bool const found = resolveSpace(spaceQuery, spaceId, spaceName);
+    if (found && (cfg->spaceSharedOnly(spaceId) || m_tabManager->jarFor(spaceId, false) == TabManager::SessionJar::PrivateSandbox)) {
+        callback(unavailableTab());
+        return;
+    }
     if (!cfg->automationSpaceEnabled()
         && ((found && m_tabManager->isAutomationWorkspace(spaceId))
             || (!found && RavelConfig::isAutomationSpaceKey(spaceQuery)))) {

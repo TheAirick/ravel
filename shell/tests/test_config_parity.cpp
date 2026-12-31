@@ -357,6 +357,14 @@ void testPeekLinksParity(QTemporaryDir const& dir)
 
 void testUploadFoldersParity(QTemporaryDir const& dir)
 {
+    RavelConfig selective(false);
+    loadTempConfig(dir, "selective.toml", "[automation.spaces.work]\nshared_only = true\ntrust = 'read-only'\n", selective);
+    expect(selective.lastConfigValid() && selective.spaceSharedOnly("work") && !selective.spaceSharedOnly("unknown")
+            && selective.spaceAutomationTrust("work") == "read-only", "Only what I share is separate from the access ceiling");
+    RavelConfig malformed(false);
+    loadTempConfig(dir, "bad-selective.toml", "[automation.spaces.work]\nshared_only = 1\n", malformed);
+    expect(!malformed.lastConfigValid(), "shared_only requires a boolean");
+
     QString const tempFile = QStringLiteral("upload-folders.toml");
 
     RavelConfig defCfg(false);

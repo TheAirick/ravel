@@ -394,7 +394,7 @@ bool RavelConfig::spacePublicWebEffective(QString const& spaceKey, QString const
         return false;
     if (spaceAutomationTrust(spaceKey) == QStringLiteral("off"))
         return false;
-    return spaceWebMode(spaceKey) == QStringLiteral("public");
+    return !spaceSharedOnly(spaceKey) && spaceWebMode(spaceKey) == QStringLiteral("public");
 }
 
 QStringList RavelConfig::spaceAutomationAllowedDomains(QString const& spaceKey, QString const&) const
@@ -483,6 +483,23 @@ void RavelConfig::setSpaceAutomationAllowAuth(QString const& spaceKey, bool allo
         QStringLiteral("allow_agent_auth"),
         ConfigTomlValue::fromLiteral(allow ? QStringLiteral("true") : QStringLiteral("false")),
         [cleanKey, allow](ConfigState& s) { s.automationSpaces[cleanKey].allowAgentAuth = allow; });
+}
+
+bool RavelConfig::spaceSharedOnly(QString const& spaceKey) const
+{
+    auto const policy = rawSpaceAutomationPolicy(spaceKey);
+    return policy && policy->sharedOnly;
+}
+
+void RavelConfig::setSpaceSharedOnly(QString const& spaceKey, bool enabled)
+{
+    bool valid = false;
+    auto const key = normalizeSpaceAutomationKey(spaceKey, &valid);
+    if (!valid || spaceSharedOnly(key) == enabled)
+        return;
+    commitSetting(QStringLiteral("automation.spaces.") + key, QStringLiteral("shared_only"),
+        ConfigTomlValue::fromLiteral(enabled ? QStringLiteral("true") : QStringLiteral("false")),
+        [key, enabled](ConfigState& s) { s.automationSpaces[key].sharedOnly = enabled; });
 }
 
 void RavelConfig::setSpaceSilentUpload(QString const& spaceKey, bool allow)
@@ -643,6 +660,7 @@ bool RavelConfig::removeSpaceAutomationPolicy(QString const& spaceKey)
     QList<ConfigEditKey> const keys = {
         { section, QStringLiteral("trust") },
         { section, QStringLiteral("allow_agent_auth") },
+        { section, QStringLiteral("shared_only") },
         { section, QStringLiteral("allow_silent_upload") },
         { section, QStringLiteral("allowed_domains") },
         { section, QStringLiteral("logins") },
@@ -724,12 +742,15 @@ bool RavelConfig::migrateSpaceAutomationPolicy(QString const& fromSpaceKey, QStr
     auto& targetMap = m_persistenceEnabled ? m_pendingEdits : m_sessionOverrides;
     targetMap.insert({ fromSec, QStringLiteral("trust") }, ConfigTomlValue::remove());
     targetMap.insert({ fromSec, QStringLiteral("allow_agent_auth") }, ConfigTomlValue::remove());
+    targetMap.insert({ fromSec, QStringLiteral("shared_only") }, ConfigTomlValue::remove());
     targetMap.insert({ fromSec, QStringLiteral("allow_silent_upload") }, ConfigTomlValue::remove());
     targetMap.insert({ fromSec, QStringLiteral("allowed_domains") }, ConfigTomlValue::remove());
     targetMap.insert({ fromSec, QStringLiteral("logins") }, ConfigTomlValue::remove());
     targetMap.insert({ fromSec, QStringLiteral("web") }, ConfigTomlValue::remove());
     if (policy.trust.has_value())
         targetMap.insert({ toSec, QStringLiteral("trust") }, ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(*policy.trust)));
+    if (policy.sharedOnly)
+        targetMap.insert({ toSec, QStringLiteral("shared_only") }, ConfigTomlValue::fromLiteral(QStringLiteral("true")));
     if (policy.allowSilentUpload)
         targetMap.insert({ toSec, QStringLiteral("allow_silent_upload") }, ConfigTomlValue::fromLiteral(QStringLiteral("true")));
     if (policy.allowAgentAuth)

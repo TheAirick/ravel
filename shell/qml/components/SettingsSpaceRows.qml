@@ -212,8 +212,8 @@ Item {
                     ? qsTr("Off: agents never see pages where you're signed in. Pick Sandboxed to let agents browse signed out here.")
                     : qsTr("Temporary logins shared with other Sandboxed Spaces."))
             infoTip: spaceCard.isAutomation
-                ? qsTr("Its own, kept: agents have accounts of their own here and stay signed in between restarts; their logins are saved encrypted on this computer. To sign one in, open its tab in this Space and sign in there. Agents can read every tab in this Space, also the ones you open. Private: the same, but wiped when Ravel closes. Share saved logins: agents use your logins, only on Allowed websites. Your Essentials are never accessible to agents.")
-                : qsTr("Off: agents cannot read, screenshot, or interact with tabs that have your logins. Sandboxed gives this Space a separate, temporary set of logins, which agents in the Automation Space use too. Share saved logins allows your logins only on Allowed websites. Your Essentials are never accessible to agents.")
+                ? qsTr("Its own, kept: agents have accounts of their own here and stay signed in between restarts; their logins are saved encrypted on this computer. To sign one in, open its tab in this Space and sign in there. Agents can read every tab in this Space, also the ones you open. Private: the same, but wiped when Ravel closes. Share saved logins: agents use your logins, only on Allowed websites. Agents can only use Essentials you share.")
+                : qsTr("Off: agents cannot read, screenshot, or interact with tabs that have your logins. Sandboxed gives this Space a separate, temporary set of logins, which agents in the Automation Space use too. Share saved logins allows your logins only on Allowed websites. Agents can only use Essentials you share.")
             captionActionLabel: (!spaceCard.isAutomation && spaceCard.currentLogins === "sandboxed" && !spaceCard.host.inSearch && spaceCard.host.tabManager !== null)
                 ? (spaceCard.host.confirmClearSandbox
                     ? qsTr("Click again to sign out all Sandboxed Spaces and forget their archived tabs")

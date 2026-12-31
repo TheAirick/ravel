@@ -2127,7 +2127,7 @@ int main(int argc, char* argv[])
         QObject::connect(&app, &QCoreApplication::aboutToQuit, &automationServer, &Ravel::AutomationServer::stop);
         if (auto* tabMgr = engine.rootObjects().first()->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"))) {
             if (sessionPersistenceEnabled)
-                QObject::connect(&app, &QCoreApplication::aboutToQuit, tabMgr, &Ravel::TabManager::saveSessionNow);
+                QObject::connect(&app, &QCoreApplication::aboutToQuit, tabMgr, &Ravel::TabManager::finishAutomationSession);
             authReadService.setTabManager(tabMgr);
             agentBridgeService.setTabManager(tabMgr);
             privateSessionKeeper.setTabManager(tabMgr);

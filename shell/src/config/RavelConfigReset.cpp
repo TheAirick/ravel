@@ -456,6 +456,10 @@ bool RavelConfig::resetKeyInState(ConfigState& s, QString const& section, QStrin
             s.automationSpaces[spaceKey].allowAgentAuth = false;
             return true;
         }
+        if (key == QStringLiteral("shared_only")) {
+            s.automationSpaces[spaceKey].sharedOnly = false;
+            return true;
+        }
         if (key == QStringLiteral("allow_silent_upload")) {
             s.automationSpaces[spaceKey].allowSilentUpload = false;
             return true;
@@ -700,6 +704,7 @@ void RavelConfig::resetCategory(QString const& category)
             QString const sec = QStringLiteral("automation.spaces.") + spaceKey;
             keys.append({ sec, QStringLiteral("trust") });
             keys.append({ sec, QStringLiteral("allow_agent_auth") });
+            keys.append({ sec, QStringLiteral("shared_only") });
             keys.append({ sec, QStringLiteral("allow_silent_upload") });
             keys.append({ sec, QStringLiteral("allowed_domains") });
             keys.append({ sec, QStringLiteral("logins") });

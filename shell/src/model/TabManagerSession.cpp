@@ -1,4 +1,5 @@
 #include "model/SafeStateFile.h"
+#include "automation/AuthReadPolicy.h"
 #include "model/UrlDisplayParts.h"
 #include "engine/RavelWebApplication.h"
 #include "model/DownloadGuard.h"
@@ -9,6 +10,7 @@
 #include "model/TabManagerInternal.h"
 
 #include "config/RavelConfig.h"
+#include "config/LocalTrustStore.h"
 #include "engine/FaviconPalette.h"
 #include "engine/RavelWebViewItem.h"
 #include "model/ErrorPageTitle.h"
@@ -657,6 +659,7 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
 
         TabEntry tab;
         tab.id = id;
+        tab.automationUserOnly = true; // A restored layout never authorizes a page.
         tab.url = sanitizedUrl;
         tab.initialUrl = tab.url;
         tab.title = rawTitle;
@@ -1041,6 +1044,7 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
     QJsonObject const sidebarObj = root.value(QStringLiteral("sidebar")).toObject();
     bool const nextPinnedCollapsed = sidebarObj.value(QStringLiteral("pinnedCollapsed")).toBool(false);
 
+    revokeAutomationShares();
     // Commit atomically into model state while suppressing redundant auto-save triggers.
     m_restoringSession = true;
     m_sessionSaveTimer.stop();
@@ -1141,6 +1145,15 @@ bool TabManager::loadSession(bool deferAllTabs)
     }
 
     QString const path = sessionPath();
+    // Consume the single-use receipt BEFORE loading any primary or backup. A crash
+    // or interrupted write cannot turn an earlier approval into a new grant.
+    auto const receiptPath = path + ".shares";
+    auto const receipt = SafeStateFile::read(receiptPath, SafeStateFile::smallLimit, true);
+    bool const approved = receipt.status == ReadFileStatus::Ok && LocalTrustStore::approved(
+        "automation_shares", {}, receiptPath, LocalTrustStore::digest(receipt.rawBytes));
+    bool const consumed = receipt.status == ReadFileStatus::Ok && SafeStateFile::remove(receiptPath);
+    bool const validReceipt = approved && LocalTrustStore::approve("automation_shares", {}, receiptPath,
+        LocalTrustStore::digest("consumed")) && consumed;
     SessionStore::LoadResult const res = SessionStore::inspectJsonFile(path, SessionStore::kSchemaVersion);
     if (res.status == SessionStore::LoadStatus::Missing)
         return false;
@@ -1160,6 +1173,8 @@ bool TabManager::loadSession(bool deferAllTabs)
 
     if (res.status == SessionStore::LoadStatus::Ok) {
         if (restoreSessionFromJson(res.root, deferAllTabs)) {
+            if (validReceipt)
+                restoreAutomationShares(receipt.rawBytes, res.rawBytes);
             if ((!QFileInfo::exists(SessionStore::lastGoodBackupPath(path))
                     || !QFileInfo::exists(SessionStore::dailyBackupPath(path, SessionStore::currentBackupDate())))
                 && SessionStore::isMeaningfulSession(res.root)) {
@@ -1197,6 +1212,7 @@ bool TabManager::loadSession(bool deferAllTabs)
 
 bool TabManager::clearBrowsingData()
 {
+    revokeAutomationShares();
     if (!WebView::Application::is_initialized())
         return false;
     auto localSuccess = std::make_shared<bool>(false);
@@ -1251,6 +1267,10 @@ bool TabManager::forgetOrigin(QString const& address)
     auto const origin = canonical_origin_key(url.toString());
     if (origin.isEmpty())
         return false;
+    for (auto const& key : m_grants.keys()) {
+        if (m_grants.value(key).origins.values().contains(AuthReadPolicy::originFromUrl(url.toString())))
+            revokeAutomationTarget(key);
+    }
     if (!RavelWebApplication::the().forgetOrigin(origin))
         return false;
     auto* guard = DownloadGuard::instance();

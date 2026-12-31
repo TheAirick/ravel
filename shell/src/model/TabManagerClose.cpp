@@ -1055,6 +1055,7 @@ void TabManager::closeGroupMembers(ClosedTabsStep::Kind kind, QVector<int> const
 
 bool TabManager::teardownAndRemoveClosingTab(int tabId)
 {
+    withdrawAutomation(tabId);
     exitTabHtmlFullscreen(tabId);
     if (findIndexById(tabId) < 0)
         return false;
@@ -1646,6 +1647,7 @@ int TabManager::reopenClosedFolder(ClosedTabsStep const& step)
     for (auto const& rec : step.tabs) {
         int const index = rec.index - indexShift;
         CreateTabOptions opts;
+        opts.automationUserOnly = true;
         opts.url = rec.url;
         opts.activate = false;
         opts.insertIndex = (index >= 0 && index <= m_tabs.size()) ? index : -1;
@@ -1741,6 +1743,7 @@ int TabManager::reopenClosedTogether(ClosedTabsStep const& step)
         ClosedTabRecord const& rec = step.tabs.at(i);
         int const index = rec.index - indexShift;
         CreateTabOptions opts;
+        opts.automationUserOnly = true;
         opts.url = rec.url;
         opts.activate = false;
         opts.insertIndex = (index >= 0 && index <= m_tabs.size()) ? index : -1;
@@ -1795,6 +1798,7 @@ int TabManager::reopenClosedTab(ClosedTabRecord const& rec)
     }
 
     CreateTabOptions opts;
+    opts.automationUserOnly = true;
     opts.url = rec.url;
     opts.activate = true;
     opts.insertIndex = (rec.index >= 0 && rec.index <= m_tabs.size()) ? rec.index : -1;

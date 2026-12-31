@@ -130,6 +130,12 @@ QByteArray RavelConfig::automationPolicy(ConfigState const& state)
             { "trust", it->trust.value_or("") }, { "logins", it->logins.value_or("") },
             { "web", it->web.value_or("") }, { "allow_agent_auth", it->allowAgentAuth }, { "allow_silent_upload", it->allowSilentUpload },
             { "allowed_domains", ordered(it->allowedDomains) } });
+        // Preserve existing trust receipts when the optional restriction is absent.
+        if (it->sharedOnly) {
+            auto item = spaces.value(it.key()).toObject();
+            item.insert("shared_only", true);
+            spaces.insert(it.key(), item);
+        }
     }
     QJsonObject policy {
         { "enabled", state.automationEnabled }, { "automation_space_enabled", state.automationSpaceEnabled },

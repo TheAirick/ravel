@@ -25,6 +25,11 @@ void TabManager::removeTabFromStackInternal(int tabId, bool insertBesideInEssent
     if (stackId.isEmpty())
         return;
 
+    if (auto const* stack = stackById(stackId); stack && stack->isEssential) {
+        auto const members = stack->memberTabIds;
+        for (int member : members)
+            withdrawAutomation(member);
+    }
     int const stackIdx = findStackIndexById(stackId);
     m_tabs[tabRow].stackId.clear();
     emitRowDataChanged(tabRow, { StackIdRole });
@@ -97,6 +102,7 @@ void TabManager::setTabEssential(int tabId, bool essential, bool confirmBoundary
         emit boundaryConfirmationRequested(essential ? "promote" : "demote", tabId, destination);
         return;
     }
+    withdrawAutomation(tabId);
     returnMiniRavelTab(tabId);
     if (crossedJar) {
         if (tabId == m_activeTabId && afterJar != jarFor(m_currentWorkspaceId, false))

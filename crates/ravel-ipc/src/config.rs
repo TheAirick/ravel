@@ -796,6 +796,7 @@ const KNOWN_SPACE_AUTOMATION_FIELDS: &[&str] = &[
     "trust",
     "allow_agent_auth",
     "allow_silent_upload",
+    "shared_only",
     "allowed_domains",
     "logins",
     "web",
@@ -1393,10 +1394,12 @@ impl RavelConfig {
                         } else {
                             space_cfg.allow_agent_auth
                         },
+                    shared_only: space_cfg.shared_only,
                     configured_allow_agent_auth: space_cfg.allow_agent_auth,
                     allowed_domains: space_cfg.allowed_domains.clone(),
                     logins,
-                    public_web: self.automation.enabled
+                    public_web: !space_cfg.shared_only
+                        && self.automation.enabled
                         && trust != AutomationTrust::Off
                         && space_cfg.web == Some(AutomationWeb::Public),
                     has_explicit_policy: true,
@@ -1407,6 +1410,7 @@ impl RavelConfig {
                 allow_agent_auth: is_automation_space
                     && self.automation.enabled
                     && self.automation.default_trust != AutomationTrust::Off,
+                shared_only: false,
                 configured_allow_agent_auth: false,
                 allowed_domains: Vec::new(),
                 logins: if is_automation_space {
@@ -2416,6 +2420,8 @@ pub struct SpaceAutomationConfig {
     pub allow_agent_auth: bool,
     #[serde(default)]
     pub allow_silent_upload: bool,
+    /// Restrict access to explicitly admitted live tab instances.
+    pub shared_only: bool,
     #[serde(default)]
     pub allowed_domains: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2455,6 +2461,7 @@ pub struct EffectiveSpaceAutomation {
     pub trust: AutomationTrust,
     pub allow_agent_auth: bool,
     pub configured_allow_agent_auth: bool,
+    pub shared_only: bool,
     pub allowed_domains: Vec<String>,
     pub logins: AutomationLogins,
     /// True only when `web = "public"`, the global kill switch is on, and trust is not `off`.
@@ -2575,6 +2582,19 @@ pub enum ConfigError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selective_visibility_is_independent_of_access_level() {
+        let cfg = RavelConfig::from_toml_str(
+            "[automation]\nenabled = true\n[automation.spaces.work]\nshared_only = true\ntrust = 'read-only'\nweb = 'public'\n",
+        )
+        .unwrap();
+        assert!(RavelConfig::from_toml_str("[automation.spaces.work]\nshared_only = 1").is_err());
+        let eff = cfg.effective_space_automation("work");
+        assert!(eff.shared_only && !eff.public_web);
+        assert_eq!(eff.trust, AutomationTrust::ReadOnly);
+        assert!(!cfg.effective_space_automation("elsewhere").shared_only);
+    }
 
     #[test]
     fn defaults_disable_automation_and_agent_auth() {
@@ -4260,6 +4280,7 @@ mod tests {
                 trust: Some(AutomationTrust::FullControl),
                 allow_agent_auth: true,
                 allow_silent_upload: false,
+                shared_only: true,
                 allowed_domains: vec!["example.com".to_owned()],
                 logins: Some(AutomationLogins::Sandboxed),
                 web: Some(AutomationWeb::Public),

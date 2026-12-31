@@ -1321,6 +1321,9 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                         fail(QStringLiteral("automation.spaces.%1.allow_agent_auth must be a boolean").arg(cleanSpaceKey));
                     else
                         policy.allowAgentAuth = b;
+                } else if (key == QStringLiteral("shared_only")) {
+                    if (!parse_toml_bool(rawValue, policy.sharedOnly))
+                        fail(QStringLiteral("shared_only must be a boolean"));
                 } else if (key == QStringLiteral("allow_silent_upload")) {
                     if (!parse_toml_bool(rawValue, policy.allowSilentUpload))
                         fail(QStringLiteral("allow_silent_upload must be a boolean"));

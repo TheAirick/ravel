@@ -210,7 +210,7 @@ bool SessionStore::purgeBackups(QString const& sessionPath)
 bool SessionStore::resetSession(QString const& sessionPath, QString const& cookiesPath)
 {
     bool ok = purgeBackups(sessionPath);
-    ok = removeSessionFiles(sessionPath, { QFileInfo(sessionPath).fileName() }) && ok;
+    ok = removeSessionFiles(sessionPath, { QFileInfo(sessionPath).fileName(), QFileInfo(sessionPath).fileName() + ".shares" }) && ok;
     return removeSessionFiles(cookiesPath, { "session-cookies*", "agent-session*" }) && ok;
 }
 

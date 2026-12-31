@@ -59,6 +59,7 @@ bool TabManager::hostTabInMiniRavel(int tabId, bool ownWindow)
     if (!admitMiniRavel())
         return false;
 
+    withdrawAutomation(tabId);
     // Choosing a tab an agent left makes it the user's, as clicking its row does (RAV-146).
     claimLeftForUserTabIfNeeded(tabId);
     exitTabHtmlFullscreen(tabId);

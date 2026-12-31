@@ -291,6 +291,7 @@ int TabManager::undoLastArchive()
         }
 
         CreateTabOptions opts;
+        opts.automationUserOnly = true;
         opts.url = entry.url;
         opts.activate = false;
         opts.insertIndex = insertAt;
@@ -351,6 +352,7 @@ int TabManager::restoreArchivedTab(QString const& archiveId)
         ++insertAt;
 
     CreateTabOptions opts;
+    opts.automationUserOnly = true;
     opts.url = entry.url;
     opts.activate = true;
     opts.insertIndex = insertAt;

@@ -27,6 +27,7 @@ void TabManager::setTabPinned(int tabId, bool pinned, bool confirmBoundary)
     returnMiniRavelTab(tabId);
 
     if (m_tabs.at(row).isEssential) {
+        withdrawAutomation(tabId);
         // B6: unload before crossing Shared (Essential) -> Sandboxed Space jar.
         bool const crossedJar = (jarForTab(m_tabs.at(row)) != jarFor(m_currentWorkspaceId, false));
         if (crossedJar)
@@ -61,6 +62,8 @@ void TabManager::setTabPinned(int tabId, bool pinned, bool confirmBoundary)
     if (m_tabs[row].isPinned == pinned)
         return;
 
+    if (!pinned)
+        withdrawAutomation(tabId);
     // Unstack if unpinning a member of a Pinned stack (Today tabs never stack).
     if (!pinned && !m_tabs[row].stackId.isEmpty())
         removeTabFromStackInternal(tabId, /*insertBesideInEssentials=*/false);
@@ -95,6 +98,12 @@ void TabManager::setTabGroup(int tabId, QString const& groupId)
             return;
     }
 
+    if (m_tabs.at(row).groupId != groupId) {
+        withdrawAutomation(tabId, m_grants.contains("folder:" + groupId));
+        row = findIndexById(tabId);
+        if (row < 0)
+            return;
+    }
     bool crossedJar = false;
     if (m_tabs.at(row).isEssential && grp) {
         // Demoting the active Essential into a folder of a Space that isn't on screen (API,
@@ -231,6 +240,8 @@ bool TabManager::moveTabToSection(int tabId, int targetIndex, QString const& wor
         if (row < 0)
             return false;
     }
+    if (wasEssential || !pinned)
+        withdrawAutomation(tabId);
     if (wasEssential || !pinned) {
         if (!m_tabs.at(row).stackId.isEmpty())
             removeTabFromStackInternal(tabId, /*insertBesideInEssentials=*/false);
@@ -384,6 +395,7 @@ bool TabManager::reorderTabRelative(int draggedTabId, int targetTabId, bool inse
 
     bool crossedJar = false;
     if (m_tabs.at(fromRow).isEssential) {
+        withdrawAutomation(draggedTabId);
         crossedJar = (jarForTab(m_tabs.at(fromRow)) != jarFor(targetCopy.workspaceId, false));
         if (crossedJar)
             unloadForSessionBoundary(draggedTabId);
@@ -405,6 +417,8 @@ bool TabManager::reorderTabRelative(int draggedTabId, int targetTabId, bool inse
         return false;
 
     m_tabs[fromRow].isPinned = targetCopy.isPinned;
+    if (m_tabs.at(fromRow).groupId != targetCopy.groupId)
+        withdrawAutomation(draggedTabId);
     m_tabs[fromRow].groupId = targetCopy.groupId;
     m_tabs[fromRow].workspaceId = targetCopy.workspaceId;
     emitRowDataChanged(fromRow, { IsEssentialRole, IsPinnedRole, GroupIdRole, StackIdRole, WorkspaceIdRole, WorkspaceProfileKeyRole, WorkspaceSandboxedRole });
@@ -590,6 +604,10 @@ bool TabManager::setGroupPinned(QString const& groupId, bool pinned)
             affectedGroupIds.insert(candidate.id);
     }
 
+    if (!pinned) {
+        for (auto const& id : affectedGroupIds)
+            revokeAutomationTarget("folder:" + id);
+    }
     // RAV-192: pinning changes whether the row stays while its page is in Mini Ravel, so the page
     // comes back to its row first.
     for (int const id : QSet<int>(m_miniRavelTabs)) {
@@ -641,6 +659,8 @@ bool TabManager::closeGroup(QString const& groupId)
             closingGroups.insert(g.id);
     }
 
+    for (auto const& id : closingGroups)
+        revokeAutomationTarget("folder:" + id);
     // RAV-192: a tab away in Mini Ravel isn't in the folder the user sees, so closing the folder
     // doesn't close the page they are using. Its spot moves up to the folder around it, or to none.
     auto const* closing = groupById(groupId);
@@ -733,6 +753,7 @@ QString TabManager::addTabToNewGroup(int tabId, QString const& name)
         return groupId;
     }
 
+    withdrawAutomation(tabId);
     m_tabs[finalRow].isPinned = true;
     m_tabs[finalRow].groupId = groupId;
     emitRowDataChanged(finalRow, { IsPinnedRole, GroupIdRole });

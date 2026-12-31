@@ -302,6 +302,8 @@ void TabManager::pauseAgentOnTab(int tabId)
     if (row < 0 || m_tabs[row].agentPaused)
         return;
     m_tabs[row].agentPaused = true;
+    if (m_tabs[row].automationUserOnly)
+        invalidateAutomation({ tabId });
     emitRowDataChanged(row, { AgentPausedRole });
     emit tabAgentPausedChanged(tabId, true);
     if (m_activeTabId == tabId)
@@ -327,6 +329,8 @@ void TabManager::takeOverAgentTab(int tabId)
     int const row = findIndexById(tabId);
     if (row < 0)
         return;
+    if (m_tabs[row].automationUserOnly)
+        invalidateAutomation({ tabId });
     resetAgentState(row, AgentReset::TakeOver);
     emit tabAgentTakenOver(tabId);
     activateTab(tabId);

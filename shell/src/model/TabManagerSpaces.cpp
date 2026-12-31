@@ -283,6 +283,7 @@ void TabManager::clearSandbox()
 
 void TabManager::replaceSandboxLogins()
 {
+    revokeAutomationShares("automation");
     if (WebView::Application::is_initialized())
         RavelWebApplication::the().reset_private_browsing_session();
     // RAV-54: let PrivateSessionKeeper drop the wiped jar before the views below are recreated.
@@ -613,8 +614,12 @@ QVariantMap TabManager::validateMoveToWorkspace(
 
     for (int tid : unit.tabIds) {
         auto const* tab = tabById(tid);
-        if (tab && tab->agentActive && !tab->agentPaused && !tab->agentTakenOver)
-            return makeResult(false, QStringLiteral("assistant-active"), false, fromJarStr, toJarStr);
+        if (tab && (tab->agentBusy || (tab->agentActive && !tab->agentPaused && !tab->agentTakenOver))) {
+            auto result = makeResult(false, QStringLiteral("assistant-active"), false, fromJarStr, toJarStr);
+            if (unit.isGroupMove)
+                result.insert("message", tr("Pause agents before moving this folder."));
+            return result;
+        }
     }
 
     bool const hasAnchor = options.contains(QStringLiteral("anchorTabId"))
@@ -840,6 +845,13 @@ QVariantMap TabManager::applyWorkspaceMove(
             if (unitGroupSet.contains(arch.groupId) && arch.workspaceId != dest)
                 undoSnap.archivedPrevWorkspace.insert(arch.archiveId, arch.workspaceId);
         }
+    }
+
+    if (dest != unit.sourceWorkspaceId) {
+        for (auto const& group : unit.groupIds)
+            revokeAutomationTarget("folder:" + group);
+        for (int id : unit.tabIds)
+            withdrawAutomation(id, unit.isGroupMove);
     }
 
     // Moving a paused tab takes it back without activating it. Revoke the old
@@ -1500,6 +1512,12 @@ bool TabManager::undoLastWorkspaceMove(bool confirmBoundary)
         }
     }
 
+    // The snapshot restores placement only. A new admission at the destination
+    // must end too, before any signal announces the undo.
+    for (auto const& group : snapGroupIds)
+        revokeAutomationTarget("folder:" + group);
+    for (int id : snapTabIds)
+        withdrawAutomation(id, true);
     WorkspaceMoveUndoState const snap = std::move(m_workspaceMoveUndo);
     m_workspaceMoveUndo = {};
     emit workspaceMoveUndoChanged();
@@ -1880,6 +1898,7 @@ bool TabManager::deleteWorkspace(QString const& id)
         }
     }
 
+    revokeAutomationShares(id);
     // I-2: Invalidate any pending workspace-move undo before deleting a Space.
     dismissWorkspaceMoveUndo();
 
@@ -2021,6 +2040,13 @@ bool TabManager::switchWorkspace(QString const& id)
             prevWs->lastActiveTabId = active->id;
     }
 
+    // A new viewing Space never inherits outstanding Essential requests.
+    QSet<int> essentialIds;
+    for (auto it = m_grants.cbegin(); it != m_grants.cend(); ++it) {
+        if (it.key().startsWith("essential:"))
+            essentialIds.insert(it.key().mid(10).toInt());
+    }
+    invalidateAutomation(essentialIds);
     m_currentWorkspaceId = id;
     m_previousVisitedTabId = -1;
     dismissWorkspaceMoveUndo();

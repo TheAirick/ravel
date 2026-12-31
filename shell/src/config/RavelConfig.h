@@ -310,6 +310,7 @@ public:
     struct SpaceAutomationPolicy {
         std::optional<QString> trust; // "off" | "read-only" | "full-control"
         bool allowAgentAuth { false };
+        bool sharedOnly { false };
         bool allowSilentUpload { false };
         QStringList allowedDomains;
         std::optional<QString> logins; // "shared" | "sandboxed"
@@ -693,6 +694,8 @@ public:
     Q_INVOKABLE QString spaceAutomationMatchingDomain(QString const& spaceKey, QString const& rawUrl, QString const& spaceName = QString()) const;
     static bool hostMatchesAutomationPattern(QString const& host, QString const& rawPattern);
     Q_INVOKABLE bool spaceAutomationEffectiveAuthAllowed(QString const& spaceKey, QString const& spaceName = QString()) const;
+    Q_INVOKABLE bool spaceSharedOnly(QString const& spaceKey) const;
+    Q_INVOKABLE void setSpaceSharedOnly(QString const& spaceKey, bool enabled);
     Q_INVOKABLE void setSpaceAutomationTrust(QString const& spaceKey, QString const& trust);
     Q_INVOKABLE void setSpaceAutomationAllowAuth(QString const& spaceKey, bool allow);
     Q_INVOKABLE void setSpaceLoginsMode(QString const& spaceKey, QString const& mode);

@@ -423,7 +423,7 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
         if (!emptyQuery) {
             stamps.reserve(tabs.size());
             for (TabEntry const& t : tabs) {
-                if (t.lastUsedMs > 0)
+                if (t.lastUsedMs > 0 && (!forSocket || !isWorkspaceHiddenFromSocket(t.workspaceId)))
                     stamps.append(t.lastUsedMs);
             }
             std::sort(stamps.begin(), stamps.end());
@@ -939,7 +939,7 @@ bool PaletteProvider::isWorkspaceHiddenFromSocket(QString const& workspaceId) co
     // Sandboxed Spaces run in Ravel's private session (their tabs' views use it), the only private
     // browsing Ravel has; they never reach a launcher. Agent trust doesn't matter here: a launcher
     // isn't an agent and can't read pages.
-    return m_tabManager->isWorkspaceSandboxed(workspaceId);
+    return cfg->spaceSharedOnly(workspaceId) || m_tabManager->isWorkspaceSandboxed(workspaceId);
 }
 
 QString PaletteProvider::sanitizeSocketText(QString const& text, int maxChars)

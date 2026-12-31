@@ -15676,6 +15676,149 @@ void test_rav464_automation_space_sandboxed_seeding_and_transitions()
 
 namespace Ravel {
 
+struct AutomationGrantTests {
+    static void run()
+    {
+        using Access = TabManager::AutomationAccess;
+        RavelConfig cfg(false);
+        cfg.setAutomationEnabled(true);
+        cfg.setAutomationSpaceEnabled(false);
+        cfg.setSpaceAutomationTrust("default", "full-control");
+        cfg.setSpaceAutomationAllowAuth("default", true);
+        cfg.setSpaceAutomationAllowedDomains("default", { "example.com", "example.org" });
+        TabManager tabs;
+        tabs.setConfigForTesting(&cfg);
+        QObject job;
+        QObject otherJob;
+        auto const research = tabs.createResearchFolder("default", "Research", &job, "Rune");
+        check(!research.isEmpty() && tabs.ownsResearchFolder(research, &job) && !tabs.ownsResearchFolder(research, &otherJob)
+                && tabs.automationSummary("folder:" + research).value("agentCreated").toBool(),
+            "RAV-546 same folder name confers no rights on another job");
+        auto const folder = tabs.createGroup("Research", true);
+        auto const target = "folder:" + folder;
+        auto const nested = tabs.createGroup("Private", true, {}, folder);
+        auto const url = QStringLiteral("https://example.com/page");
+        int const member = tabs.createTabInGroup(folder, url);
+        int const sibling = tabs.createTabInGroup(nested, url, false);
+        int const unrelated = tabs.createTab(url, false);
+        int const excluded = tabs.createTabInGroup(folder, "https://other.example/", false);
+        auto allowed = [&](int id) { return tabs.effectiveTabAutomationPolicy(id) != Access::Denied; };
+        auto gen = [&] { return tabs.automationSummary(target).value("generation").toULongLong(); };
+        auto change = [&](QString const& action) { return tabs.manageAutomation(target, action, gen()); };
+        check(!tabs.grantAutomation(target, "read-only", "5m"), "RAV-546 broader Space requires explicit selective choice");
+        cfg.setSpaceSharedOnly("default", true);
+        check(!tabs.ownsResearchFolder(research, &job) && tabs.createResearchFolder("default", "Research", &job, "Rune").isEmpty(),
+            "RAV-546 selective mode ends research authority and refuses creation");
+        check(!allowed(member) && !allowed(unrelated) && !tabs.grantAutomation(target, "read-only", "0"),
+            "RAV-546 selective access starts empty and bad durations are refused");
+        int ended = 0;
+        QObject::connect(&tabs, &TabManager::automationSharingEnded, &tabs, [&](auto, auto) { ++ended; });
+        for (auto const& [duration, seconds] : QMap<QString, int> { { "5m", 300 }, { "1h", 3600 }, { "1d", 86400 } }.asKeyValueRange()) {
+            auto const start = TabManager::bootTimeMs();
+            check(tabs.grantAutomation(target, "read-only", duration) && allowed(member) && !allowed(sibling)
+                    && !allowed(excluded) && !allowed(unrelated), "RAV-546 direct eligible members only");
+            auto const deadline = tabs.m_grants.value(target).deadline;
+            auto const old = gen();
+            check(deadline >= start + seconds * 1000 && deadline <= TabManager::bootTimeMs() + seconds * 1000
+                    && change("extend") && tabs.m_grants.value(target).deadline == deadline + 900000
+                    && !tabs.manageAutomation(target, "pause", old), "RAV-546 exact boot-time duration, extension and stale control");
+            check(change("pause") && !allowed(member) && !tabs.moveTabIntoSharedFolder(unrelated, folder, gen())
+                    && tabs.m_grants.value(target).deadline == deadline + 900000 && change("resume") && allowed(member),
+                "RAV-546 pause keeps deadline, refuses drops and resumes only current member");
+            change("pause");
+            tabs.m_grants[target].deadline = TabManager::bootTimeMs() - 1;
+            check(!allowed(member) && !change("extend") && !change("resume") && !gen(),
+                "RAV-546 suspend past deadline before timer signal cannot resume or extend");
+        }
+        check(ended == 3, "RAV-546 one expiry notification per share");
+        check(tabs.grantAutomation(target, "read-only", "indefinite") && !change("extend")
+                && change("elevate") && tabs.effectiveTabAutomationPolicy(member) == Access::Control,
+            "RAV-546 indefinite explicit elevation within Space ceiling");
+        check(tabs.moveTabIntoSharedFolder(unrelated, folder, gen()) && allowed(unrelated),
+            "RAV-546 trusted drop admits the exact member");
+        auto const oldHandle = tabs.tabById(unrelated)->automationHandle;
+        bool beforePlacement = false;
+        QObject::connect(&tabs, &TabManager::automationAccessEnded, &tabs, [&](int id) {
+            if (id == unrelated)
+                beforePlacement = !allowed(id) && tabs.tabById(id)->groupId == folder;
+        });
+        tabs.setTabGroup(unrelated, {});
+        check(beforePlacement && !allowed(unrelated) && allowed(member) && tabs.tabById(unrelated)->automationHandle != oldHandle,
+            "RAV-546 drag out retires the member before publishing placement, without cancelling its sibling");
+        tabs.setTabGroup(unrelated, folder);
+        check(!allowed(unrelated) && !allowed(tabs.duplicateTab(member)), "RAV-546 automatic moves and copies never enroll");
+        tabs.setTabUrlForTesting(member, "https://example.org/");
+        tabs.setTabUrlForTesting(member, url);
+        check(!allowed(member), "RAV-546 changing site and returning does not revive admission");
+        check(change("stop") && tabs.grantAutomation(target, "read-only", "5m"), "RAV-546 fresh approval");
+        auto const other = tabs.createWorkspace("Second");
+        tabs.switchWorkspace("default");
+        tabs.setTabAgentBusy(member, true);
+        check(tabs.checkMoveToWorkspace("group", folder, other).value("code") == "assistant-active"
+                && tabs.moveGroupToWorkspace(folder, other).value("message") == "Pause agents before moving this folder.",
+            "RAV-546 both move checks reject busy folders");
+        tabs.setTabAgentBusy(member, false);
+        check(tabs.moveGroupToWorkspace(folder, other).value("ok").toBool() && !allowed(member)
+                && tabs.undoLastWorkspaceMove() && !gen() && !allowed(member), "RAV-546 undo restores placement only");
+        cfg.setSpaceSharedOnly("default", false);
+        check(!allowed(member), "RAV-546 no Space fallback after undo");
+        cfg.setSpaceSharedOnly("default", true);
+        int const named = tabs.createTab(url, true);
+        int const front = tabs.createTab(url, false);
+        tabs.setTabEssential(named, true);
+        tabs.setTabEssential(front, true);
+        auto const stack = tabs.stackTabs(named, front);
+        auto const essential = "essential:" + QString::number(named);
+        check(!stack.isEmpty() && !allowed(named) && tabs.grantAutomation(essential, "read-only", "5m")
+                && tabs.activateTab(front) && allowed(named) && !allowed(front), "RAV-546 ESS-01 only the named stack member");
+        tabs.unstackTab(front);
+        check(!allowed(named) && !allowed(front), "RAV-546 stack membership change ends admission");
+        cfg.setSpaceAutomationTrust("default", "read-only");
+        check(!tabs.grantAutomation(target, "full-control", "1h") && tabs.grantAutomation(target, "read-only", "1h")
+                && !change("elevate"), "RAV-546 Space ceiling restricts approval and elevation");
+        cfg.setSpaceAutomationAllowAuth("default", false);
+        cfg.setSpaceAutomationAllowAuth("default", true);
+        check(!gen() && !allowed(member), "RAV-546 login revocation with dedicated Space disabled");
+        tabs.grantAutomation(target, "read-only", "indefinite");
+        cfg.setAutomationEnabled(false);
+        cfg.setAutomationEnabled(true);
+        check(!gen() && !allowed(member), "RAV-546 global off then on never restores access");
+
+        QTemporaryDir dir;
+        auto const path = dir.filePath("session.json");
+        tabs.setSessionPathForTesting(path);
+        check(tabs.grantAutomation(target, "read-only", "indefinite") && tabs.grantAutomation(essential, "read-only", "1h"),
+            "RAV-546 prepare clean restart");
+        tabs.finishAutomationSession();
+        auto const file = path + ".shares";
+        check(QFileInfo(file).isFile() && !(QFileInfo(file).permissions() & (QFile::ReadOther | QFile::ReadGroup)),
+            "RAV-546 private clean shutdown receipt");
+        auto restore = [&](TabManager& model) {
+            model.setConfigForTesting(&cfg);
+            model.setSessionPathForTesting(path);
+            return model.loadSession(true);
+        };
+        TabManager restarted;
+        check(restore(restarted) && !QFileInfo::exists(file) && restarted.effectiveTabAutomationPolicy(member) == Access::Read
+                && restarted.effectiveTabAutomationPolicy(named) == Access::Denied, "RAV-546 only verified indefinite admissions survive");
+        restarted.finishAutomationSession();
+        QFile damage(path);
+        check(damage.open(QIODevice::WriteOnly | QIODevice::Truncate), "RAV-546 damage primary");
+        damage.write("{");
+        damage.close();
+        TabManager backup;
+        check(restore(backup) && !backup.sessionNotice().isEmpty() && backup.effectiveTabAutomationPolicy(member) == Access::Denied,
+            "RAV-546 recovery from a backup cannot restore authority");
+        check(backup.grantAutomation(target, "read-only", "indefinite") && QDir().mkdir(file),
+            "RAV-546 inject failed safe state commit");
+        backup.finishAutomationSession();
+        QDir().rmdir(file);
+        TabManager failed;
+        check(restore(failed) && failed.effectiveTabAutomationPolicy(member) == Access::Denied,
+            "RAV-546 failed receipt write requires reapproval");
+    }
+};
+
 struct PopupGestureTest {
     static void run()
     {
@@ -15883,6 +16026,7 @@ int main(int argc, char* argv[])
     if (argc >= 3 && QByteArray(argv[1]) == "--rav55-crash-mid-save")
         return run_rav55_crash_mid_save_child(QString::fromLocal8Bit(argv[2]));
 
+    Ravel::AutomationGrantTests::run();
     testResourceLimits();
     test_tab_creation_switching_and_closing();
     test_rav265_closed_together_comes_back_together();

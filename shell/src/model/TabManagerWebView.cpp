@@ -144,6 +144,11 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
     if (entry->webView == view)
         return;
 
+    if (entry->webView)
+        automationPageChanging(tabId, entry->url);
+    entry = mutableTabById(tabId);
+    if (!entry)
+        return;
     disconnectTabConnections(*entry);
     entry->webView = view;
     // A tab unloaded with a kept state may get a new view (its delegate was recreated).
@@ -198,6 +203,9 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
         if (m_tabs[row].url != view->url()) {
             QString const prevUrl = m_tabs[row].url;
             QString const nextUrl = view->url();
+            automationPageChanging(tabId, nextUrl);
+            if (findIndexById(tabId) != row)
+                return;
             m_tabs[row].url = nextUrl;
             if (m_tabs[row].titleUrl.isEmpty())
                 m_tabs[row].titleUrl = prevUrl.isEmpty() ? QStringLiteral("about:blank") : prevUrl;
@@ -238,12 +246,16 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
     });
 
     connectProp(&RavelWebViewItem::navigationStarted, [this, tabId]() {
+        if (auto const* current = tabById(tabId))
+            automationPageChanging(tabId, current->url);
         auto const* tab = tabById(tabId);
         if (tab && tab->readerState != QStringLiteral("off"))
             exitReaderMode(tabId, QStringLiteral("navigation"));
     });
 
     connectProp(&RavelWebViewItem::pageViewUnloaded, [this, tabId]() {
+        if (auto const* current = tabById(tabId))
+            automationPageChanging(tabId, current->url);
         auto const* tab = tabById(tabId);
         if (tab && tab->readerState != QStringLiteral("off"))
             exitReaderMode(tabId, QStringLiteral("unloaded"));
@@ -497,6 +509,10 @@ void TabManager::detachWebView(int tabId, RavelWebViewItem* view)
         return;
     if (entry->readerState != QStringLiteral("off"))
         exitReaderMode(tabId, QStringLiteral("unloaded"));
+    automationPageChanging(tabId, entry->url);
+    entry = mutableTabById(tabId);
+    if (!entry || entry->webView != view)
+        return;
     emit tabWebViewDetaching(tabId);
     bool const wasFullscreen = entry->htmlFullscreen;
     entry->htmlFullscreen = false;
@@ -1079,6 +1095,7 @@ void TabManager::setTabUrlForTesting(int tabId, QString const& url)
         return;
     if (m_tabs[row].url == url)
         return;
+    automationPageChanging(tabId, url);
     m_tabs[row].url = url;
     if (m_tabs[row].readerState != QStringLiteral("off")) {
         if (stripUrlFragment(url) != m_tabs[row].readerUrlNoFragment)

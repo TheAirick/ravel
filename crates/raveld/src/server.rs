@@ -1136,7 +1136,8 @@ impl DaemonState {
         // addresses and allowed-only Spaces still require allowlisting.
         {
             let eff = cfg.effective_space_automation(&space_name);
-            if eff.trust != AutomationTrust::FullControl || !allows_logins(&eff) {
+            if eff.shared_only || eff.trust != AutomationTrust::FullControl || !allows_logins(&eff)
+            {
                 return ResponseEnvelope::ok(
                     id,
                     ResponsePayload::OpenedVisible(OpenVisibleResponse::denied(
@@ -1199,7 +1200,7 @@ impl DaemonState {
         cfg: &RavelConfig,
     ) -> ResponseEnvelope {
         let eff = cfg.effective_space_automation(&req.space);
-        if eff.trust == AutomationTrust::Off {
+        if eff.shared_only || eff.trust == AutomationTrust::Off {
             return ResponseEnvelope::ok(
                 id,
                 ResponsePayload::AuthRead(Box::new(AuthReadResponse::denied(

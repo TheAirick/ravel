@@ -843,7 +843,7 @@ PolicyDecision AuthReadPolicy::evaluateOpenVisiblePolicy(
     }
 
     QString const displaySpace = plain_space_label(spaceId, spaceName);
-    dec.trust = config->spaceAutomationTrust(spaceId);
+    dec.trust = config->spaceSharedOnly(spaceId) ? QStringLiteral("off") : config->spaceAutomationTrust(spaceId);
     if (dec.trust != QStringLiteral("full-control") || config->spaceEffectiveLoginsMode(spaceId) == QStringLiteral("off")
         || (config->spaceLoginsMode(spaceId) == QStringLiteral("sandboxed") && !RavelConfig::isAutomationSpaceKey(spaceId))) {
         dec.status = QStringLiteral("denied");
@@ -1003,7 +1003,7 @@ PolicyDecision AuthReadPolicy::evaluateSpaceReadPolicy(
         return dec;
     }
 
-    dec.trust = config->spaceAutomationTrust(spaceId);
+    dec.trust = config->spaceSharedOnly(spaceId) ? QStringLiteral("off") : config->spaceAutomationTrust(spaceId);
     QString const displaySpace = plain_space_label(spaceId, spaceName);
     bool const allowAuth = config->spaceAutomationEffectiveAuthAllowed(spaceId) || is_logged_out_agent_session(config, spaceId);
     if (dec.trust == QStringLiteral("off")) {
@@ -1072,7 +1072,7 @@ PolicyDecision AuthReadPolicy::evaluateSpaceMutationPolicy(
         return dec;
     }
 
-    dec.trust = config->spaceAutomationTrust(spaceId);
+    dec.trust = config->spaceSharedOnly(spaceId) ? QStringLiteral("off") : config->spaceAutomationTrust(spaceId);
     QString const displaySpace = plain_space_label(spaceId, spaceName);
     if (dec.trust == QStringLiteral("off")) {
         dec.status = QStringLiteral("denied");

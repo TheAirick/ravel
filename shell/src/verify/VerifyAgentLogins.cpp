@@ -566,7 +566,11 @@ void childMiniRavel(Child& c)
     QString const path = QStringLiteral("/who?as=agent&in=mini");
     c.check(QStringLiteral("state"), c.waitForState(QStringLiteral("kept")), c.store->state());
     c.check(QStringLiteral("agent-signs-in"), c.signIn(kAutomation, agentLoginPath()));
-    c.open(kAutomation, agentPath());
+    int const member = c.open(kAutomation, agentPath());
+    auto const folder = c.tabs->addTabToNewGroup(member, "Agent logins");
+    auto const target = "folder:" + folder;
+    c.config->addSpaceAutomationDomain(kAutomation, QUrl(c.site).host());
+    c.check("share-with-separate-logins", c.tabs->grantAutomation(target, "read-only", "5m"));
     QString last = c.whoIn(c.openInMiniRavel(path));
     c.check(QStringLiteral("mini-ravel-before"), last == kAgentSignedIn, last);
 
@@ -576,6 +580,7 @@ void childMiniRavel(Child& c)
         return last == kSignedOut;
     }, 10000);
     c.check(QStringLiteral("mini-ravel-signed-out"), signedOut, last);
+    c.check("sign-out-revokes-sharing", !c.tabs->automationSummary(target).value("shared").toBool());
 
     // A page of a session that was replaced can't become a tab in a Sandboxed Space.
     QString const research = c.tabs->createWorkspace(QStringLiteral("Research"));

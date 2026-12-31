@@ -661,6 +661,7 @@ set(RAVEL_TABMANAGER_SOURCES
     src/model/SplitLayout.cpp
     src/model/TabManager.cpp
     src/model/TabManagerAgent.cpp
+    src/model/TabManagerAutomation.cpp
     src/model/TabManagerClose.cpp
     src/model/TabManagerFolders.cpp
     src/model/TabManagerImport.cpp

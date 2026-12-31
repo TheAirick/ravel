@@ -67,7 +67,7 @@ pub fn enforce_space_read_policy(
     if !policy.has_explicit_policy {
         return None;
     }
-    let (reason, message) = if policy.trust == AutomationTrust::Off {
+    let (reason, message) = if policy.shared_only || policy.trust == AutomationTrust::Off {
         ("auth_not_allowed", plain_space_off_msg(space_name))
     } else if !allows_logins(&policy) {
         let message = match messages {

@@ -7544,6 +7544,71 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             .arg(navProbeOk ? "true" : "false"));
                 }
 
+                // Two window controllers share the same profile model. Hold both the
+                // command and the renderer reply across a revoke and fresh approval.
+                {
+                    QString const space = tabMgr->createWorkspace("Selective");
+                    config->setSpaceSharedOnly(space, true);
+                    config->setSpaceAutomationTrust(space, "full-control");
+                    config->setSpaceAutomationAllowAuth(space, true);
+                    config->setSpaceAutomationAllowedDomains(space, { "127.0.0.1" });
+                    tabMgr->switchWorkspace(space);
+                    int const hidden = tabMgr->createTab(agentAppUrl, false);
+                    int const member = tabMgr->createTab(agentAppUrl, true);
+                    auto const folder = tabMgr->addTabToNewGroup(member, "Selective");
+                    auto const target = "folder:" + folder;
+                    bool const loaded = waitTabReady(member, "/agent-app");
+                    bool const approved = tabMgr->grantAutomation(target, "read-only", "5m");
+                    auto listed = [&] {
+                        return sendAutomationJson({ { "type", "tabs" }, { "space", space } }).value("tabs").toArray();
+                    };
+                    auto const entries = listed();
+                    int const handle = entries.at(0).toObject().value("tab_id").toInt(-1);
+                    auto read = [&](int id) {
+                        return sendAutomationJson({ { "type", "read" }, { "auth", true }, { "tab_id", id } });
+                    };
+                    auto const missing = read(1010101010);
+                    auto const reply = read(handle);
+                    auto const fresh = sendAutomationJson({ { "type", "open_tab" }, { "space", space }, { "url", agentAppUrl } });
+                    reportStep("26.selective-visibility", loaded && approved && entries.size() == 1 && handle != member
+                            && reply.value("ok").toBool() && read(hidden) == missing && read(member) == missing
+                            && missing.value("message") == "This tab is unavailable." && !fresh.value("ok").toBool(),
+                        QStringLiteral("loaded=%1 approved=%2 visible=%3 read=%4").arg(loaded).arg(approved)
+                            .arg(entries.size()).arg(reply.value("reason").toString()));
+                    QQuickWindow secondWindow;
+                    auto lateReply = std::make_shared<QJsonObject>();
+                    agentBridgeService.handleCommand("read", { { "tab_id", handle } },
+                        [lateReply](auto const& response) { *lateReply = response; });
+                    bool const pending = agentBridgeService.pendingOpCount() > 0;
+                    QJsonObject queuedAction;
+                    QTimer::singleShot(0, &secondWindow, [&] {
+                        queuedAction = callDirect("click", { { "tab_id", handle }, { "selector", "button" } });
+                    });
+                    tabMgr->setTabGroup(member, {});
+                    bool const cancelled = !agentBridgeService.pendingOpCount() && !agentBridgeService.busyTabCount();
+                    bool const regranted = tabMgr->moveTabIntoSharedFolder(member, folder,
+                        tabMgr->automationSummary(target).value("generation").toULongLong());
+                    waitUntil([&] { return !queuedAction.isEmpty(); }, 1000);
+                    reportStep("26.cross-window-revoke", pending && cancelled && regranted && read(handle) == missing
+                            && lateReply->value("message") == "This tab is unavailable." && !lateReply->contains("text")
+                            && queuedAction.value("message") == "This tab is unavailable." && listed().size() == 1,
+                        QStringLiteral("pending=%1 cancelled=%2 regranted=%3").arg(pending).arg(cancelled).arg(regranted));
+                    tabMgr->setTabEssential(member, true);
+                    tabMgr->setTabEssential(hidden, true);
+                    auto const stack = tabMgr->stackTabs(member, hidden);
+                    auto const named = "essential:" + QString::number(member);
+                    bool const granted = tabMgr->grantAutomation(named, "read-only", "5m");
+                    tabMgr->activateTab(hidden);
+                    auto const essentials = listed();
+                    reportStep("26.named-essential", !stack.isEmpty() && granted && essentials.size() == 1
+                            && essentials.at(0).toObject().value("tab_id").toInt() == tabMgr->tabById(member)->automationHandle
+                            && read(hidden) == missing, QStringLiteral("approved=%1 visible=%2").arg(granted).arg(essentials.size()));
+                    tabMgr->closeTab(hidden);
+                    tabMgr->closeTab(member);
+                    tabMgr->switchWorkspace(personalId);
+                    tabMgr->deleteWorkspace(space);
+                }
+
                 // Check 7: Disable automation -> socket unlinked, 0 QML warnings, 0 pending/busy ops, real XDG/runtime untouched
                 config->setAutomationEnabled(false);
                 config->flushPendingWrites();
