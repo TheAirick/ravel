@@ -40,9 +40,7 @@ footer button{padding:7px 9px;white-space:nowrap}
 .step:before{content:"";height:1px;width:26px;background:var(--rv-accent)}
 h1{font-size:36px;font-weight:570;letter-spacing:-1.65px;line-height:1.12;margin:17px 0}
 p{line-height:1.6;color:var(--rv-muted);margin:0;font-size:14px}
-.legend{gap:12px;margin:17px 0;font-size:13px}
-.legend>span:first-child{display:flex;align-items:center;justify-content:center;width:32px;flex:none}
-.key{margin:26px 0;border-top:1px solid var(--line);padding-top:5px}
+
 .panel,.glass,dialog,.toast{border:1px solid var(--line);background:rgb(40 40 47/.84);box-shadow:0 12px 32px #0004,0 2px 5px #0002,inset 0 1px #ffffff05;backdrop-filter:blur(24px) saturate(120%);border-radius:12px}
 .panel{padding:15px}
 .panel p,.glass p,dialog p{font-size:12px}
@@ -56,17 +54,14 @@ button.danger,.danger{color:#ffaaa9}
 .label{height:36px;gap:8px;margin:0 4px 7px;font-size:16px;font-weight:600;letter-spacing:-.35px}
 .label small{font-weight:400;letter-spacing:0;display:flex;align-items:center;gap:6px}
 .dot{display:inline-block;border-radius:50%;height:6px;width:6px;background:currentColor;flex:none}
-.pulse{background:#a49cff;box-shadow:0 0 0 3px #8780ff2b,0 0 9px #8780ffb0;animation:pulse 2.4s ease-in-out infinite}
-@keyframes pulse{50%{box-shadow:0 0 0 5px #8780ff10,0 0 10px #8780ff50}}
+
 .side{width:308px;max-width:100%;background:linear-gradient(165deg,#ffffff04,transparent 60%),rgb(30 30 36/.965);border-radius:16px;padding:8px;box-shadow:0 18px 35px #07060e55,0 3px 7px #0002,inset 0 0 0 1px #ffffff20;display:flex;flex-direction:column;min-height:579px}
 .tools{height:32px;gap:15px;padding:0 9px;color:#cdccd5}
 .address{height:34px;gap:8px;padding:0 10px;border-radius:9px;background:#ffffff13;color:#dedde7;font-size:12px;margin:6px 0 9px}
 .address svg{color:var(--dim)}
 .tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:5px}
 .tile{height:40px;position:relative;border-radius:9px;background:#ffffff11;display:flex;align-items:center;justify-content:center}
-.tile.shared{box-shadow:inset 0 0 0 1px #a8a2ff80;background:#8780ff1f}
-.tile .time{position:absolute;right:2px;bottom:2px;font-size:10px;background:#423e68;color:#dfddff;padding:1px 4px}
-.tile.shared>.fav{transform:translate(-8px,-3px)}
+
 .fav{position:relative;display:inline-grid;place-items:center;flex:none;height:16px;width:16px;line-height:1;color:white;border-radius:4px;font-size:11px;letter-spacing:-.4px;font-weight:700}
 .tile .fav{width:21px;height:21px;font-size:14px;border-radius:5px}
 .fav svg{width:100%;height:100%}
@@ -77,27 +72,23 @@ button.danger,.danger{color:#ffaaa9}
 .fold b,.row .title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .folder:hover,.folder:focus-within,.hover,.row.hot{background:#ffffff15}
 .mark{position:relative;width:18px;display:inline-flex;flex:none}
-.mark .spark{position:absolute;bottom:-3px;right:-4px;background:#292833;color:#c2bbff;display:grid;place-items:center;border-radius:50%}
+
 .child{margin-left:14px;margin-right:6px}
 .child:before{content:"";position:absolute;left:-6px;top:-2px;height:37px;border-left:1px solid #ffffff20}
 .row{color:#dfdee8}
 .row.active{background:#ffffff1a;box-shadow:inset 0 0 0 1px #ffffff26}
 .row .tail{margin-left:auto;display:flex;gap:8px;align-items:center}
-.chip,.time,.need,.replies{display:inline-flex;align-items:center;gap:5px;border-radius:6px;font-size:11px;font-weight:550;line-height:18px;white-space:nowrap;padding:1px 6px}
-.time{background:#8780ff24;color:#c5c1ff;font-variant-numeric:tabular-nums}
+.need{display:inline-flex;align-items:center;gap:5px;border-radius:6px;font-size:11px;font-weight:550;line-height:18px;white-space:nowrap;padding:1px 6px}
+
 .need,.ending{color:#ffd28a;background:#f5b3421c}
 .need .dot{background:var(--warm)}
-.replies{background:#ffffff0c;color:#d7d6e1}
-.quick{gap:1px;display:none}
-.quick button,.square{width:24px;height:24px;color:#edeafc}
-.folder:is(:hover,:focus-within,.hover) .quick{display:flex}
-.folder:is(:hover,:focus-within,.hover) .swap{display:none}
+
 .sep{height:27px;gap:7px;padding:0 9px;display:flex;align-items:center;font-size:11px;color:var(--dim)}
 .sep:after{content:"";border-bottom:1px dashed #ffffff25;flex:1}
 .strip{height:28px;gap:6px;justify-content:center;position:relative;color:#ffffff4a;margin-top:8px}
 .strip .current{width:16px;border-radius:5px;color:var(--lav)}
 .strip button{position:absolute;left:6px;padding:6px;color:var(--rv-muted);font-size:11px}
-.archive{margin:4px 6px 10px 22px;background:#ffffff0b;padding:7px 10px;color:#dddae9;font-size:12px;align-self:flex-start}
+
 .note{display:flex;gap:7px;align-items:center;font-size:12px;color:var(--rv-muted);margin-top:13px}
 #scene.menuScene{gap:18px}
 .menus{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:center}
@@ -144,14 +135,10 @@ button.danger,.danger{color:#ffaaa9}
 .dragZone{padding:1px;border-radius:9px}
 .over{box-shadow:0 0 0 1px #b9b1ff,0 0 24px #8780ff55}
 #scene.comments{gap:0}
-.browser{position:relative;display:flex;align-items:stretch;border-radius:17px;background:var(--side);box-shadow:0 16px 40px #0005,inset 0 0 0 1px #ffffff21;padding:8px;width:min(100%,1118px)}
-.browser .side{flex:none;box-shadow:none;background:none;padding:0 8px 0 0;min-height:550px;width:348px}
-.page{background:#f4f2ef;color:#272925;flex:1;position:relative;overflow:hidden;border-radius:10px;min-width:0}
+
 .news{height:56px;background:#244741;color:#fffcf5;padding:0 24px;gap:25px;font-size:12px}
 .news b{font:600 20px Georgia,serif;letter-spacing:-.7px}
-.article{padding:34px 28px 20px;max-width:424px}
-.article h2{font:normal 32px/1.1 Georgia,serif;letter-spacing:-1.3px;margin:14px 0}
-.article p{color:#5b5c5a;font-size:13px;line-height:1.7}
+
 .category{color:#54736a;font-size:10px;letter-spacing:1.7px;font-weight:700}
 .ill{display:block;width:100%;margin:20px 0;border-radius:10px;background:#d9e1dd}
 .highlight{background:#a9d9ee;border-radius:3px;display:inline-block;padding:0 4px;font-weight:550;font-size:14px}
@@ -166,11 +153,7 @@ button.danger,.danger{color:#ffaaa9}
 .reply input::placeholder{color:#c2c1cd}
 .reply input{border:1px solid var(--line);border-radius:7px;min-width:0;flex:1;background:var(--wash);padding:8px}
 .quote{margin:12px 0 0;border-left:2px solid var(--sky);padding-left:9px;font-size:12px;color:#cccbd4}
-.inbox{padding:10px;margin:6px 0;background:#ffffff08;box-shadow:none}
-.inbox .select{margin:10px 0 5px}
-.inbox .select button{flex:1;font-size:11px;height:24px;padding:0 7px}
-.jump{font-size:12px;display:block;text-align:left;padding:9px;width:100%;background:#ffffff0a}
-.jump small{display:block;margin-top:5px}
+
 dialog{width:min(370px,92vw);padding:21px;background:#2d2c38;color:var(--ink)}
 dialog::backdrop{background:#07071288;backdrop-filter:blur(4px)}
 dialog h2{margin:0 0 12px;font-size:18px}
@@ -178,27 +161,122 @@ dialog p{font-size:14px;margin:12px 0 20px}
 dialog .actions{justify-content:end}
 .toast{position:fixed;bottom:35px;left:50%;transform:translateX(-50%);padding:13px 18px;z-index:10;color:white;background:#34333ff5;max-width:90vw}
 .toast:empty{display:none}
-.side .folder:has(.replies) .fold{gap:5px}
-@media(max-width:400px){.side .folder .quick{display:none}.side{max-width:calc(100vw - 30px)}.phase{max-width:calc(100vw - 30px)}.phase .ghost{width:78%}.actions{gap:4px}}
+
+@media(max-width:400px){.side{max-width:calc(100vw - 30px)}.phase{max-width:calc(100vw - 30px)}.phase .ghost{width:78%}.actions{gap:4px}}
 
 .menuScene .menu{background:linear-gradient(135deg,#ffffff05,transparent),rgb(40 40 47/.8);backdrop-filter:blur(20px) saturate(135%)}
 .phase .status{background:#31303e}
 .phase .dragZone.wait{padding-top:46px}
-.folder:has(.replies) .quick{display:none}
-.thread{max-height:calc(100% - 104px);overflow:auto}
+
+.thread{overflow:auto}
 @media(max-width:1190px){
-.browser .side{width:300px}.folder .replies span{display:none}.article{max-width:calc(100% - 320px)}
+
 }
 @media(max-width:1120px){
 #shell{padding:0 15px}#scene{gap:20px}.intro,.menuScene .intro{width:240px;margin:0}.menuScene .intro{width:100%;display:flex;align-items:center;justify-content:center;gap:20px;flex-wrap:wrap}.menuScene .intro h1{margin:0;font-size:24px}.menuScene .intro p{max-width:300px}.menuScene .intro .note{display:none}
-nav button{padding:0 10px}.trio{gap:16px}.article{max-width:calc(100% - 305px);padding:25px 16px}.thread{right:10px}.article h2{font-size:26px}}
+nav button{padding:0 10px}.trio{gap:16px}.thread{right:10px}}
 @media(max-width:980px){
-header{height:auto;flex-direction:column;padding:18px 0}.intro{width:min(100%,640px)}.intro h1{font-size:27px;margin:10px 0}.intro .key{display:none}.intro .panel{margin-top:10px}.browser{flex-wrap:wrap;justify-content:center}.browser .side{min-height:0}.page{min-width:min(100%,600px)}.thread{max-height:none;position:relative;top:auto;right:auto;width:auto;margin:10px}.article{max-width:100%}.ill{max-width:340px}.news span:not(.grow){display:none}.browser .side{width:300px}.comments .page{min-width:300px}
+header{height:auto;flex-direction:column;padding:18px 0}.intro{width:min(100%,640px)}.intro h1{font-size:27px;margin:10px 0}.intro .panel{margin-top:10px}.thread{max-height:none;position:relative;top:auto;right:auto;width:auto;margin:10px}.ill{max-width:340px}.news span:not(.grow){display:none}
 }
 @media(max-width:700px){
 #shell{padding:0 8px}nav{display:grid;grid-template-columns:1fr 1fr}nav button{padding:0 8px;font-size:12px}
-#scene{padding:20px 5px}.menuWrap{max-width:100%}.menuScene .intro{gap:10px}.trio{max-width:100%}.dragHead{padding:0 12px}.intro{padding:0 12px}footer{flex-wrap:wrap;justify-content:center}footer .hint{width:100%;text-align:center}.label{margin-top:8px}.comments .page{min-width:100%}.browser .side{padding:0}.phase .side{min-width:0}
+#scene{padding:20px 5px}.menuWrap{max-width:100%}.menuScene .intro{gap:10px}.trio{max-width:100%}.dragHead{padding:0 12px}.intro{padding:0 12px}footer{flex-wrap:wrap;justify-content:center}footer .hint{width:100%;text-align:center}.label{margin-top:8px}.phase .side{min-width:0}
 }
+
+/* The sidebar only carries a tint and a single point of light. */
+.signal{flex:none;width:5px;height:5px;border-radius:50%;margin-left:auto;margin-right:5px;background:#a9a2ff}
+.signal.busy,.signal.attention{box-shadow:0 0 0 2px #a9a2ff22,0 0 8px #a9a2ff70}
+.signal.attention{background:#ffbd51;box-shadow:0 0 0 2px #ffbd511a,0 0 8px #ffbd5170}
+.tinted:has(svg){filter:drop-shadow(0 0 3px #a69eff25)}
+.folder:has(.attention) .tinted,.folder:has(.busy) .tinted{animation:breathe 3.2s ease-in-out infinite}
+@keyframes breathe{50%{filter:drop-shadow(0 0 4px #a79bffae)}}
+.tile .signal{position:absolute;right:6px;bottom:6px;margin:0}
+.side [data-preview]{cursor:pointer}
+.side .fold{flex:initial}
+.folder .caret{color:var(--rv-muted);width:20px;height:22px}
+.side .pointed,.row[data-act]:hover{background:#ffffff12}
+.window{display:grid;grid-template-columns:minmax(221px,1fr) minmax(276px,1.1fr);border-radius:18px;padding:8px;background:var(--side);box-shadow:0 16px 40px #0005,inset 0 0 0 1px #ffffff21}
+.window .side{background:transparent;box-shadow:none;min-height:562px;padding:0 8px 0 0;width:100%;min-width:0}
+.canvas{isolation:isolate;position:relative;border-radius:16px;min-width:0;overflow:hidden}
+#scene.overview{padding:24px}
+.pair{display:grid;width:100%;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px}
+.pair>div{min-width:0}
+.kyoto,.guide{position:absolute;inset:0;padding:34px 20px}
+.kyoto{isolation:isolate;background:#443d62;color:#fff3de}
+.kyoto svg{position:absolute;inset:0;width:100%;height:100%;z-index:-1}
+.travel{letter-spacing:1.7px;font-size:10px;font-weight:600;opacity:.86}
+.canvas h2{font:normal 38px/1.12 Georgia,serif;letter-spacing:-1.2px;margin:12px 0}
+.kyoto h2{font-size:54px}
+.guide{background:linear-gradient(165deg,#174039,#72958d 65%,#183835);color:#fffdf2}
+.guide h2{font-size:34px}
+ .guide .ill{margin:138px -20px 24px;width:calc(100% + 40px);height:186px;object-fit:cover;border-radius:0;background:#c7d5ce}
+.guide h3{font:normal 24px Georgia,serif;margin:8px 0}
+.guide p{font-size:13px;color:#ebf2ef}
+/* Inset into the page. Keep the title at row center until a corner clamps it. */
+.slide{position:absolute;z-index:3;left:8px;width:min(260px,100% - 16px);padding:8px;transition:top 95ms ease-out;animation:enter 180ms ease-out;border-radius:10px;color:var(--ink);background:rgb(34 34 43/.86);box-shadow:0 12px 28px #09091640,0 2px 5px #09091635,inset 0 0 0 1px #ffffff0a;backdrop-filter:blur(19px) saturate(130%)}
+@keyframes enter{from{opacity:0;transform:translateX(-7px)}}
+.cardTitle{display:flex;gap:8px;align-items:start;line-height:18px}
+.cardTitle>.fav{margin:1px 1px 0}
+.cardTitle .square{margin:-2px 0 0 auto;color:var(--rv-muted)}
+.subline{font-size:11px;color:#cfced9;margin-top:1px}
+.cardTiles,.controlBar{display:flex;gap:5px;margin-top:8px}
+.controlBar button,.cardTiles button,.finish{font-size:11.5px;font-weight:500;background:#ffffff10;box-shadow:inset 0 0 0 1px #ffffff10;height:30px;flex:auto;gap:4px;padding:0 5px}
+.controlBar button:hover,.cardTiles button:hover,.finish:hover{background:#ffffff22}
+.cardTiles button{height:44px;flex:1;flex-direction:column;font-size:11px}
+.finish{margin-top:6px;width:100%;gap:7px}
+.notice{padding:8px;margin-top:8px;line-height:18px;font-size:12px;background:#ffffff0b;border-radius:7px}
+.notice .signal{margin:0 8px 0 2px}
+.waiting{background:#f5b34218;color:#ffe4b9}
+.waiting .flex{color:#ffd48e}
+.go{font-size:11px;color:#c8c2ff;font-weight:600;gap:3px;padding:1px 3px}
+.waiting .go{color:#ffd48e}
+.excerpt{text-overflow:ellipsis;overflow:hidden;white-space:nowrap;margin-bottom:4px}
+.excerpt+div{margin-top:3px}
+.comments .window{width:100%;grid-template-columns:292px minmax(0,1fr)}
+.comments .canvas{background:#f4f2ef;color:#272925}
+.comments .side{min-height:560px}
+.comments .thread{z-index:2;top:83px;max-height:calc(100% - 94px)}
+.story{width:calc(100% - 330px);padding:16px 20px}
+.story h2{font-size:29px}
+.story p{color:#585b58;font-size:13px}
+.story .ill{margin:10px 0 16px}
+.story h2{margin:7px 0}
+.story p{margin:8px 0}
+@media(min-width:1031px){
+.story .ill{height:235px;object-fit:cover}
+.story .ill g[transform^="translate(155"]{transform:translate(248px,72px) rotate(-54deg) scale(.85)}
+}
+.phase .status{margin:12px 0 0;background:#ffffff0c}
+.phase .side{min-height:317px}
+.cardTiles button{white-space:nowrap}
+.notice .go{white-space:nowrap}
+.menu .panel{padding:9px}
+.window .signal{margin-right:5px}
+
+.story h3{font:normal 23px Georgia,serif;margin:14px 0}
+.comments .slide{background:rgb(34 34 43/.93)}
+@media(max-width:1170px){
+.pair{grid-template-columns:1fr;max-width:655px}
+.comments .window{grid-template-columns:260px minmax(0,1fr)}
+}
+@media(max-width:1030px){
+.comments .thread{max-height:none;position:relative;top:auto;right:auto;width:auto;margin:10px}
+.story{width:auto}
+.story .ill{max-width:420px}
+.comments .canvas:has(.slide) .story{padding-top:258px}
+.comments .slide{top:68px!important}
+}
+@media(max-width:610px){
+#scene.overview{padding:12px 5px}
+.window,.comments .window{grid-template-columns:100%}
+.window .side{padding:0;min-height:0}
+.canvas{min-height:280px}
+.comments .canvas:has(.slide) .story{padding-top:258px}
+.guide .ill{margin-top:18px;height:150px}
+.kyoto svg{height:auto;top:auto}
+}
+@supports not (backdrop-filter:blur(1px)){.slide,.comments .slide{background:var(--glass)}}
+
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 @supports not (backdrop-filter:blur(1px)){.glass,.panel{background:var(--glass)}}
 </style>
@@ -372,7 +450,23 @@ SOFTWARE.
 <g id="i-send">
   <path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
   <path d="M21.854 2.147L10.914 13.086" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-</g><g id="i-msg"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></g></defs></svg>
+</g><g id="i-pin">
+  <path d="M12 17V22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g id="i-split-view">
+  <path d="M5 3H19A2 2 0 0 1 21 5V19A2 2 0 0 1 19 21H5A2 2 0 0 1 3 19V5A2 2 0 0 1 5 3Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M12 3V21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g id="i-pip">
+  <path d="M21 9V6A2 2 0 0 0 19 4H4A2 2 0 0 0 2 6V16A2 2 0 0 0 4 18H8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M14 13H20A2 2 0 0 1 22 15V18A2 2 0 0 1 20 20H14A2 2 0 0 1 12 18V15A2 2 0 0 1 14 13Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g id="i-bell">
+  <path d="M10.268 21A2 2 0 0 0 13.732 21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M3.262 15.326A1 1 0 0 0 4 17L20 17A1 1 0 0 0 20.74 15.327C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8C6 12.499 4.589 13.956 3.262 15.326" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g id="i-msg"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></g></defs></svg>
 <div id="shell">
 <header><div class="brand flex"><svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
   <defs>
@@ -551,7 +645,7 @@ const $=s=>document.querySelector(s)
 const icon=(id,n=16)=>`<svg class="ico" aria-hidden="true" width="${n}" height="${n}" viewBox="0 0 24 24"><use href="#i-${id}"/></svg>`
 const space='<span class="grow"></span>', rule='<div class="line"></div>'
 const act=(a,t,c='',label='')=>`<button data-act="${a}" class="${c}" ${label?`aria-label="${label}" title="${label}"`:''}>${t}</button>`
-const names={home:'Home ideas',trip:'Kyoto trip',desk:'Desk setup',mail:'Mail',head:'Head shavers',sea:'Seattle flights',music:'Music',maps:'Maps',notes:'Notes',read:'Reading list'}
+const names={home:'Home ideas',trip:'Kyoto trip',desk:'Desk setup',mail:'Gmail',head:'Head shavers',sea:'Seattle flights',music:'Music',maps:'Maps',notes:'Notes',read:'Reading list'}
 const groups={
  home:[['Kitchen lighting','p'],['Oak shelving','h']],trip:[['Hotel sign-in','b'],['Kyoto train map','g']],
  desk:[['Studio Display review','a'],['Monitor arms','r'],['Standing desks','h']],
@@ -578,73 +672,190 @@ const nav=[['sidebar','Sidebar'],['more','Sharing menu'],['arrow-right','Drag to
 let scene=Number(location.hash.slice(1))||1
 if(![1,2,3,4].includes(scene)) scene=1
 // Scene fixtures live in memory. They do not read or write browser settings.
-let on=true,grants,open,focusId,target,level,duration,moved,archived,drag,thread,done,unread,answer,tab,selected,toastTimer
+let on=true,grants,open,target,level,duration,moved,archived,drag,thread,done,unread,answer,selected,toastTimer
 const initial=(m,full=false)=>({end:Date.now()+m*60000,full,paused:false})
 function reset(){
- grants={trip:initial(47),desk:initial(24),mail:initial(12),head:initial(Infinity,true),sea:initial(Infinity,true)}
- open={desk:true,head:scene!==4,sea:true}; focusId='desk';target='home'; level=0;duration=0
- moved={};archived={};drag=0;thread=true;done=false;unread=true;answer='';tab=0;selected=''
+ grants={trip:initial(47),desk:initial(24),mail:initial(12),head:initial(60,true),sea:initial(Infinity,true)}
+ previews={personal:'trip',research:'head',comments:'head-0'}
+ open={desk:true,head:true,sea:true};target='home'; level=0;duration=0
+ moved={};archived={};drag=0;thread=true;done=false;unread=true;answer='';selected=''
 }
 function timed(id){
  const g=grants[id]
  if(!g||!on)return ''
- if(g.paused)return 'Paused'
  const s=Math.ceil((g.end-Date.now())/1000)
  return s===Infinity?'':s<60?s+'s':s>=7200?Math.ceil(s/3600)+'h':Math.ceil(s/60)+'m'
 }
-function clock(id){
- const label=timed(id)
- return label?act('manage:'+id,label,'time'+(label.endsWith('s')?' ending':''),'Manage sharing for '+names[id]):''
+const needs=id=>act('need:'+id,'<span class="dot"></span>Needs you','need','Needs you · Choose a shaver')
+const working=id=>on&&grants[id]&&!grants[id].paused&&['desk','head','sea'].includes(id)&&!(scene===4&&id==='head')
+const attention=id=>on&&(id==='trip'&&grants.trip&&!grants.trip.paused||scene===4&&id==='head'&&(unread||!done))
+function cue(id,member=false,first=true){
+ if(!on)return ''
+ const alert=first&&attention(id),busy=first&&working(id)
+ if(!alert&&!busy&&!(member&&grants[id]&&!grants[id].paused))return ''
+ return `<i class="signal ${alert?'attention':busy?'busy':''}" role="img" aria-label="${alert?'Needs you or has a new reply':busy?'Agent working':'Shared with agents'}"></i>`
 }
-const pulse='<span class="dot pulse" title="Agent working" role="img" aria-label="Agent working"></span>'
-const needs=id=>act('need:'+id,'<span class="dot"></span>Needs you','need','Needs you · '+(id==='trip'?'Sign in to your hotel':'Choose a shaver'))
-const replies=(full=false)=>act('replies',icon('msg',13)+(full?'2<span>replies</span>':'2'),'replies','2 replies')
 function row(title,k,tail='',cls='',extra=''){
- return `<div class="row ${cls}" ${extra}>${fav(k)}<span class="title">${title}</span><span class="tail">${tail}</span></div>`
+ return `<div class="row ${cls}" ${extra}>${fav(k)}<span class="title">${title}</span>${tail}</div>`
+}
+const loose={playlist:['Weekend playlist','s'],city:['City history','w']}
+function tabRow(id,index){
+ const [title,k]=loose[id]||groups[id][index]
+ const key=loose[id]?id:id+'-'+index
+ const className=loose[id]?'':'child '+(index===0&&selected===id?'active':'')
+ return row(title,k,cue(id,true,index===0),className,`data-preview="${key}" role="button" tabindex="0" data-act="preview:${key}"`)
 }
 function folder(id,opts={}){
- const g=on&&grants[id],expanded=opts.expand??open[id],working=g&&!g.paused
- const urgent=working&&(id==='trip'||(scene===4&&id==='head'&&!done))
- const busy=working&&!urgent&&['desk','head'].includes(id)
- const tint={home:'#e0af68',trip:'#7aa2f7',desk:'#bb9af7',head:'#9ece6a',sea:'#7dcfff',read:'#f7768e'}[id]
- const mark=`<span class="mark" style="color:${tint}">${icon(expanded?'folder-open':'folder',18)}${g?`<span class="spark">${icon(g.paused?'pause':'sparkle',12)}</span>`:''}</span>`
- const quick=g?`<span class="quick">${act('pause:'+id,icon(g.paused?'play':'pause',14),'',g.paused?'Resume':'Pause')}${act('stop:'+id,icon('circle-x',15),'','Stop sharing')}</span>`:''
- const badges=(urgent?needs(id):'')+(scene===4&&id==='head'&&unread?replies(true):'')+(busy?`<span class="swap">${pulse}</span>`:'')+clock(id)
- const toggle=`<button class="fold" data-act="fold:${id}" aria-expanded="${!!expanded}" title="${names[id]}${g?' · '+(g.paused?'Paused':g.full?'Full control':'Read-only'):''}">${mark}<b>${names[id]}</b>${icon(expanded?'chevron-down':'chevron-right',12)}</button>`
- let html=`<div data-item="${id}" class="folder ${opts.cls||''}">${toggle}${badges}${quick}</div>`
- if(expanded)html+=groups[id].map(([title,k],i)=>row(title,k,!working?'':i===0&&urgent?icon('warning',14):i===0&&busy?pulse:`<span class="v" title="Shared with agents">${icon('eye',14)}</span>`,'child '+(i===0&&selected===id?'active':''))).join('')
+ const g=on&&grants[id],expanded=opts.expand??open[id]
+ const tint=g?'var(--lav)':({home:'#e0af68',read:'#f7768e'}[id]||'#ceccd6')
+ const mark=`<span class="mark ${g?'tinted':''}" style="color:${tint}">${icon(expanded?'folder-open':'folder',18)}</span>`
+ const main=scene===2?'menu':g||attention(id)||['head','sea'].includes(id)?'preview':'fold'
+ let html=`<div data-item="${id}" data-preview="${id}" class="folder ${opts.cls||''}">
+ <button class="fold" data-act="${main}:${id}">${mark}<b>${names[id]}</b></button>
+ ${act('fold:'+id,icon(expanded?'chevron-down':'chevron-right',12),'caret',(expanded?'Collapse ':'Expand ')+names[id])}
+ ${cue(id)}</div>`
+ if(expanded)html+=groups[id].map((_,i)=>tabRow(id,i)).join('')
  return html
 }
 // The browser furniture is static. Only the feature under review is interactive.
-function side(content,auto=false,url='',tile=true,comments=false){
+function side(content,auto=false,url='',tile=true){
  const tileList=Object.keys(tiles).map(id=>{
- const g=on&&grants[id],badge=g?`<span class="time">${timed(id)||icon('sparkle',10)}</span>`:''
- return `<button class="tile ${g?'shared':''} ${target===id&&scene===2?'glow':''}" data-item="${id}" data-act="menu:${id}" title="${names[id]}${g?' · '+(g.paused?'Paused':'Shared with agents'):''}">${fav(tiles[id])}${badge}</button>`
+ const g=on&&grants[id]
+ return `<button class="tile ${g?'shared':''} ${target===id&&scene===2?'glow':''}" data-item="${id}" data-preview="${id}" data-act="${scene===2?'menu':'preview'}:${id}" aria-label="${names[id]}">${fav(tiles[id])}${cue(id,true)}</button>`
  }).join('')
  return `<section class="side"><div class="tools">${icon('sidebar')}${icon('chevron-left')}<span style="opacity:.35">${icon('chevron-right')}</span>${icon('refresh',15)}${space}</div>
  <div class="address">${icon('lock',13)}${url||(auto?'fieldguide.example':'studio.example/displays')}${space}${icon('copy',14)}</div>
  ${tile?`<div class="tiles">${tileList}</div>${rule}`:''}
- ${content}${space}<div class="strip">${comments&&unread?replies():''}${[0,1,2,3].map(n=>`<i class="dot ${n===(auto?3:0)?'current':''}"></i>`).join('')}</div></section>`
+ ${content}${space}<div class="strip">${[0,1,2,3].map(n=>`<i class="dot ${n===(auto?3:0)?'current':''}"></i>`).join('')}</div></section>`
 }
 const label=(auto=false)=>`<div class="label"><span class="dot ${auto?'v':'green'}"></span>${auto?'Automation':'Personal'}${space}<small>${icon('lock',12)}${auto?'Separate logins':'Personal logins'}</small></div>`
 const sep='<div class="sep">Pinned</div>',today='<div class="sep">Today</div>'
-function manage(id){
- const g=grants[id]
- if(!g)return `<div class="panel"><b>${names[id]}</b><p style="margin:10px 0">Only you can see this ${tiles[id]?'Essential':'folder'}.</p>${act('menu:'+id,'Share with agents','btn')}</div>`
- return `<div class="panel"><div class="flex" style="gap:8px">${icon(tiles[id]?'layout-grid':'folder',16)}<strong>${names[id]}</strong>${space}<small class="v">${timed(id)||'Until I turn it off'}</small></div>
- <div class="access">${icon(g.full?'sliders-horizontal':'eye',15)}${g.full?'Full control':'Read-only'} · ${g.paused?'Access paused':tiles[id]?'This Essential only':groups[id].length+' tabs'}</div>
- <div class="actions">${g.end!==Infinity?act('extend:'+id,'+15 min'):''}${act('pause:'+id,icon(g.paused?'play':'pause',12)+(g.paused?'Resume':'Pause'))}${act('stop:'+id,'Stop sharing','danger')}</div></div>`
-}
+function manage(id){return '<div class="panel">'+cardBody(id)+'</div>'}
 const intro=(number,heading,body,rest='')=>`<div class="intro"><div class="step">${number}</div><h1>${heading}</h1><p>${body}</p>${rest}</div>`
+// The two sidebars are independent windows. A preview stays inside its own page.
+let previews={},arm,leave
+const tabHosts={desk:['studio.example','reviews.example','workshop.example'],trip:['stay.example','maps.example'],head:['fieldguide.example','supply.example','reviews.example'],sea:['flights.example','alaska.example'],home:['ideas.example','workshop.example'],read:['fieldguide.example'],playlist:['music.example'],city:['history.example']}
+function titleLine(symbol,title,detail){
+ return `<div class="cardTitle">${symbol}<div><strong>${title}</strong><div class="subline">${detail}</div></div>${scene===2?'':act('dismiss',icon('close',13),'square','Close card')}</div>`
+}
+function cardBody(key){
+ const [id,i]=key.split('-'),g=grants[id],job=['head','sea'].includes(id)
+ const isTab=i!==undefined||loose[id]
+ const comment=scene===4&&id==='head'&&!done&&(!isTab||i==='0')
+ const count=g?.end===Infinity?'Until I turn it off':g?timed(id)+' left':''
+ const level=g?.full?'Full control':'Read-only'
+ const info=g?`${g.paused?'Paused':level} · <span class="${count.includes('s left')?'amber':''}">${count}</span>`:'Only you can see this'
+ const jump=act('need:'+id,'Jump to tab '+icon('arrow-up-right',12),'go')
+ const reply=`<div class="notice"><div class="excerpt">Rune: $83 with one replacement.</div><div class="flex"><small>${unread?'2 new replies':'2 replies'}</small>${space}${act('replies','Open thread '+icon('arrow-up-right',12),'go')}</div></div>`
+ if(isTab){
+  const [name,k]=loose[id]||groups[id][i]
+  const quick=[['split-view','Split'],['pip','Mini Ravel'],['pin','Pin']].map(([symbol,t])=>act('sample:'+t,icon(symbol,16)+t)).join('')
+  let extra=''
+  if(comment)extra=reply
+  else if(id==='trip'&&i==='0'&&attention(id))extra=`<div class="notice flex amber">Sign in to continue${space}${jump}</div>`
+  else if(g&&!g.paused)extra=`<div class="notice flex"><span>${info}</span>${space}${act('parent:'+id,'Manage','go')}</div>`
+  return titleLine(fav(k),name,tabHosts[id][i||0])+`<div class="cardTiles">${quick}</div>`+extra
+ }
+ const header=titleLine(tiles[id]?fav(tiles[id]):`<span class="v">${icon('folder',18)}</span>`,names[id],info)
+ const archive=job&&scene!==2?act('archive:'+id,icon('archive',14)+'Done &amp; archive','finish'):''
+ if(!g)return header+(comment?reply:'')+act('menu:'+id,'Share with agents','finish')+archive
+ const controls=`<div class="controlBar">${g.end===Infinity?'':act('extend:'+id,'+15m','','Add 15 minutes')}${act('pause:'+id,icon(g.paused?'play':'pause',12)+(g.paused?'Resume':'Pause'))}${act('stop:'+id,'Stop sharing','danger')}</div>`
+ let note=''
+ if(id==='trip'&&attention(id))note=`<div class="notice waiting"><div class="flex" style="gap:6px">${icon('bell',14)}<b>Needs you</b>${space}${jump}</div>Sign in to your hotel.</div>`
+ else if(comment)note=reply
+ else if(working(id))note=`<div class="notice flex"><i class="signal busy"></i>Rune is working${space}<small>${groups[id].length} tabs</small></div>`
+ return header+note+controls+archive
+}
+function positionCard(win){
+ const card=win.querySelector('.slide'),anchor=win.querySelector('.pointed')
+ if(!card||!anchor)return
+ const area=card.parentElement.getBoundingClientRect(),a=anchor.getBoundingClientRect()
+ // A taller card must fit even at the start of its glide.
+ const maxY=area.height-card.offsetHeight-8
+ if(card.offsetTop>maxY){
+  card.style.transition='none'
+  card.style.top=Math.max(8,maxY)+'px'
+  void card.offsetTop
+  card.style.transition=''
+ }
+ const ideal=Math.round(a.top+a.height/2-area.top-18)
+ card.style.top=Math.max(8,Math.min(ideal,maxY))+'px'
+}
+function showCard(win,key){
+ clearTimeout(arm);clearTimeout(leave)
+ const anchor=win.querySelector(`[data-preview="${key}"]`)
+ let card=win.querySelector('.slide')
+ win.querySelector('.pointed')?.classList.remove('pointed')
+ previews[win.dataset.win]=anchor?key:''
+ if(!anchor){card?.remove();return}
+ anchor.classList.add('pointed')
+ if(!card){
+  card=document.createElement('aside')
+  card.className='glass slide'
+  win.querySelector('.canvas').append(card)
+ }
+ card.dataset.for=key
+ card.innerHTML=cardBody(key)
+ card.setAttribute('aria-label',card.querySelector('strong').textContent)
+ positionCard(win)
+}
+function reveal(key){
+ const anchor=$(`[data-win] [data-preview="${key}"]`)
+ if(!anchor)return
+ const win=anchor.closest('[data-win]')
+ showCard(win,key)
+ if(win.clientWidth<520)win.querySelector('.slide').scrollIntoView({block:'nearest'})
+}
+function placeCards(){
+ document.querySelectorAll('[data-win]').forEach(win=>{
+  const key=previews[win.dataset.win]
+  if(key)showCard(win,key)
+ })
+}
+window.addEventListener('resize',()=>document.querySelectorAll('[data-win]').forEach(positionCard))
+function hover(e){
+ const win=e.target.closest('[data-win]')
+ if(!win||$('dialog').open)return
+ const anchor=e.target.closest('[data-preview]')
+ if(e.target.closest('.slide')||anchor)clearTimeout(leave)
+ if(e.target.closest('.slide')){clearTimeout(arm);return}
+ if(!anchor||anchor.contains(e.relatedTarget))return
+ clearTimeout(arm)
+ arm=setTimeout(()=>{
+  if(anchor.isConnected&&!$('dialog').open)showCard(win,anchor.dataset.preview)
+ },win.querySelector('.slide')?110:420)
+}
+document.addEventListener('pointerover',hover)
+document.addEventListener('pointerout',e=>{
+ const origin=e.target.closest('[data-preview],.slide'),win=origin?.closest('[data-win]')
+ if(!win||origin.contains(e.relatedTarget))return
+ clearTimeout(arm)
+ clearTimeout(leave)
+ leave=setTimeout(()=>{if(!win.querySelector('.slide:focus-within'))showCard(win,'')},450)
+})
+document.addEventListener('focusin',e=>{
+ const anchor=e.target.closest('[data-win] [data-preview]')
+ if(anchor&&anchor.matches(':focus-within')&&e.target.matches(':focus-visible'))showCard(anchor.closest('[data-win]'),anchor.dataset.preview)
+})
+function kyoto(){
+ return `<div class="kyoto"><div class="travel">JAPAN &nbsp; / &nbsp; TRAVEL NOTES</div><h2>Kyoto</h2><svg viewBox="0 0 300 460" preserveAspectRatio="xMidYMax slice" aria-hidden="true">
+ <defs><linearGradient id="sunset" x2="0" y2="1"><stop stop-color="#443d62"/><stop offset=".58" stop-color="#e79b83"/><stop offset="1" stop-color="#282945"/></linearGradient></defs>
+ <rect width="300" height="460" fill="url(#sunset)"/>
+ <circle cx="199" cy="164" r="53" fill="#ffe1ab"/>
+ <path fill="#7f6074" d="M0 236L76 163 111 183 123 180 162 215 231 196 300 144V460H0Z"/>
+ <path fill="#554968" d="M0 177L105 244 145 263 249 217 300 202V460H0Z"/>
+ <path fill="#38354f" d="M0 265L53 237 152 286 271 241 300 219V460H0Z"/>
+ <path fill="#1f2037" d="M0 289L126 322 151 313 211 321 300 282V460H0Z"/>
+ <g fill="#211f35" transform="translate(216 261)"><path d="M-3 -48L0 -115 3 -48M-14 0H14L23 83H-23Z"/>
+ ${[0,1,2,3].map(j=>`<path transform="translate(0 ${j*28-71}) scale(${1+j*.15})" d="M0 0 Q22 20 41 16 L26 23H-26L-41 16 Q-22 20 0 0M-19 20H19V36H-19Z"/>`).join('')}</g>
+ <path d="M0 293Q50 360 170 345T300 335V460H0" fill="#17182c"/></svg></div>`
+}
 function overview(){
- let personal=['home','trip','desk','read'].filter(id=>!moved[id]).map(id=>folder(id,{cls:id===focusId&&grants[id]?'hover':''})).join('')
- let auto=['head','sea',...Object.keys(moved)].filter(id=>!archived[id]).map(id=>folder(id)+(id==='sea'||id==='head'?act('archive:'+id,icon('archive',14)+'Done &amp; archive','archive','Done & archive · '+names[id]):'')).join('')
- const guide=intro('01 / Sidebar','Share just what<br>you choose.','Keep your folders in Pinned. Agents can see the tabs you share, while everything else in Personal stays yours.',
- `<div class="key"><div class="legend"><span class="v">${icon('sparkle',18)}</span>Shared with agents</div>
- <div class="legend"><span>${pulse}</span>Agent working</div><div class="legend"><span><i class="dot amber"></i></span>Needs you</div>
- <div class="legend"><span><span class="time">47m</span></span>Time left</div></div>${manage(focusId)}`)
- return guide+`<div>${label()}${side(sep+personal+today+row('Weekend playlist','s')+row('City history','w'))}</div>
- <div>${label(true)}${side(sep+(auto||'<p style="padding:12px">No research folders.</p>'),true,'',false)}</div>`
+ const personal=['home','trip','desk','read'].filter(id=>!moved[id]).map(id=>folder(id)).join('')
+ const research=['head','sea',...Object.keys(moved)].filter(id=>!archived[id]).map(id=>folder(id)).join('')
+ const guide=`<div class="guide"><div class="travel">FIELDGUIDE &nbsp; / &nbsp; REVIEWS</div><h2>Head shavers</h2>${illustration()}<h3>Our pick &nbsp;·&nbsp; S3</h3><p>Comfortable, easy to clean and affordable to maintain.</p></div>`
+ return `<div class="pair"><div>${label()}<div class="window" data-win="personal">${side(sep+personal+today+tabRow('playlist',0)+tabRow('city',0),false,'stay.example/kyoto')}<div class="canvas">${kyoto()}</div></div></div>
+ <div>${label(true)}<div class="window" data-win="research">${side(sep+research,true,'',false)}<div class="canvas">${guide}</div></div></div></div>`
 }
 function context(){
  const tile=!!tiles[target],auto=['head','sea'].includes(target)||moved[target],g=grants[target]
@@ -667,20 +878,20 @@ function context(){
 }
 function dragScene(){
  const inside=drag===1
- const book=(cls='',shared=false,live=false)=>row('Oak shelving','h',shared?`<span class="v">${icon('eye',14)}</span>`:'',cls,live?'data-drag draggable="true"':'')
+ const book=(cls='',shared=false,live=false)=>row('Oak shelving','h',shared?cue('desk',true,false):'',cls,live?'data-drag draggable="true"':'')
  function panel(n){
   const live=n===0,has=live&&inside
   const slot=n===1?'<div class="slot"></div>':''
-  const msg=n===2?'Access ended. Pending actions canceled.':n===1?'Drop to share · Read-only':has?'Shared · Read-only':drag===2?'Access ended. Only you can see this tab.':'Only you can see this tab.'
+  const msg=n===2?'Access ended. Pending actions canceled.':n===1?'Drop to share · Read-only':has?'Shared · Read-only · 4m left':drag===2?'Access ended. Only you can see this tab.':'Only you can see this tab.'
   const ghost=n===1?`<div class="ghost row">${fav('h')}Oak shelving${space}<span class="v">${icon('sparkle')}</span><svg class="cursor" width="22" height="25" viewBox="0 0 22 25"><path fill="white" stroke="#14131c" stroke-width="1.6" d="M2 2L20 14L12 15L8 22Z"/></svg></div>`:''
   return `<div class="phase"><div class="minihead"><span class="num">${n+1}</span>${[has?'Shared':drag===2?'Access ended':'Before sharing','Drag into the folder','Drag back out'][n]}</div>
   <div class="side"><div class="address">${icon('lock',13)}Personal${space}${icon('more',15)}</div>${sep}
   <div class="dragZone ${n===1?'glow':''}" ${live?'data-drop="in"':''}>
-  <div class="folder"><span class="mark v">${icon('folder-open',18)}<span class="spark">${icon('sparkle',12)}</span></span><b>Desk setup</b>${icon('chevron-down',12)}${space}<span class="time">4m</span></div>
-  ${row('Monitor arms','r',pulse,'child')}${has?book('child',true,true):slot}
+  <div class="folder"><span class="mark tinted v">${icon('folder-open',18)}</span><b>Desk setup</b>${icon('chevron-down',12)}${cue('desk')}</div>
+  ${row('Monitor arms','r',cue('desk',true),'child')}${has?book('child',true,true):slot}
   </div>
   <div class="dragZone ${n===1?'wait':''}" ${live?'data-drop="out"':''}>${today}${n===1||has?'':book(n===2?'hot':'active',false,live)}${row('Weekend playlist','s')}</div>
-  ${space}<div class="status">${icon(n===1?'arrow-up':has?'eye':'lock',14)}${msg}</div>${ghost}</div>
+  ${space}${ghost}</div><div class="status">${icon(n===1?'arrow-up':has?'eye':'lock',14)}${msg}</div>
   <p>${[has?'Drag Oak shelving back to Today to end access.':'Drag Oak shelving into Desk setup or use the button above.','The glow shows where the tab will land. Access starts when you drop it.','The tab stays open. The agent loses access as soon as it leaves the folder.'][n]}</p></div>`
  }
  return `<div class="dragHead flex"><div><div class="step">03 / Drag to share</div><h1>One tab in. One tab out.</h1></div>
@@ -711,25 +922,23 @@ function comments(){
  ${answer?msg(false,'Now',answer):''}
  ${rule}<div class="flex"><small>${done?'Saved in Done':'2 replies'}</small>${space}${act('done',icon(done?'rotate-ccw':'check',14)+(done?'Undo':'Mark done'),'btn')}</div>
  ${done?'':`<form class="reply"><input maxlength="120" aria-label="Reply" placeholder="Add to the thread…" required>${act('send',icon('send',14),'btn primary','Send reply')}</form>`}</div>`
- const inbox=`<div class="inbox panel"><div class="flex">${icon('msg',14)}&nbsp; <b>Comments</b>${space}<small>Head shavers</small></div>
- <div class="select">${['Open','Answered','Done'].map((s,i)=>act('tab:'+i,s,tab===i?'picked':'')).join('')}</div>
- ${tab===(done?2:0)?act('replies',`Best head shavers ${icon('arrow-up-right',13)}<small>${done?'Done':'Rune needs you · 2 replies'}</small>`,'jump'):'<div class="choice dim">No comments here</div>'}</div>`
- return `<div class="browser">${side(sep+folder('head')+folder('sea',{expand:false})+space+inbox,true,'fieldguide.example/shavers',false,true)}
- <div class="page"><div class="news"><b>Fieldguide</b><span>Reviews</span><span>Buying guides</span>${space}${icon('search',16)}</div>
- <div class="article"><div class="category">GROOMING &nbsp; / &nbsp; BUYING GUIDE</div><h2>The best head shavers</h2>
- <p>We compared the comfort, battery life and running costs of six rotary shavers.</p>
- ${illustration()}<h2 style="font-size:23px">Our pick &nbsp;·&nbsp; S3</h2><p>The S3 gives a close shave and cleans up quickly under running water.</p>
+ return `<div class="window" data-win="comments">${side(sep+folder('head')+folder('sea'),true,'fieldguide.example/shavers',false)}
+ <div class="canvas">
+<div class="news"><b>Fieldguide</b><span>Reviews</span><span>Buying guides</span>${space}${icon('search',16)}</div>
+ <div class="story"><div class="category">GROOMING &nbsp; / &nbsp; BUYING GUIDE</div><h2>The best head shavers</h2>
+ ${illustration()}<p>We compared the comfort, battery life and running costs of six rotary shavers.</p>
+ <h3>Our pick &nbsp;·&nbsp; S3</h3><p>The S3 gives a close shave and cleans up quickly under running water.</p>
  <div style="margin-top:15px"><span class="${done?'':'highlight'}">Replacement heads · $24</span>${done?'':act('replies',icon('msg',14),'pin','Open 2 replies')}</div></div>
  ${thread?card:''}</div></div>`
 }
 function off(){
  return `<div>${label()}${side(sep+['home','trip','desk','read'].filter(id=>!moved[id]).map(id=>folder(id)).join('')+today+row('Weekend playlist','s'))}</div>`
 }
-const hints=['Right-click a folder or tile. Select a timer to manage sharing.','Try both items. Change the access or duration, then share.','Try the first sidebar. The other two show where access starts and ends.','Select the reply count to open the thread. Only you can mark it done.']
+const hints=['Hover or click a folder, tab or Gmail. Use the chevron to expand a folder.','Try both items. Change the access or duration, then share.','Try the first sidebar. The other two show where access starts and ends.','Hover Head shavers or Best head shavers. Click either to open the thread.']
 // Rebuild after a state change, keeping keyboard focus on the same action.
 function render(){
  $('#brandTitle').textContent=on?'Automation Folders':'Ravel'
- const focused=document.activeElement?.dataset?.act
+ const focused=document.activeElement?.closest('.slide')?null:document.activeElement?.dataset?.act
  $('nav').innerHTML=nav.map(([i,t],n)=>`<button role="tab" aria-controls="scene" data-act="scene:${n+1}" aria-selected="${scene===n+1}">${icon(i,16)}${t}</button>`).join('')
  $('nav').style.display=on?'':'none'
  $('#scene').className=on?['overview','menuScene','dragScene','comments'][scene-1]:''
@@ -737,7 +946,8 @@ function render(){
  $('.hint').textContent=on?hints[scene-1]:'Preview controls are outside the browser.'
  $('#enabled').setAttribute('aria-pressed',on)
  $('#reset').innerHTML=icon('rotate-ccw',14)+'Reset preview'
- if(focused)$(`[data-act="${focused}"]`)?.focus({preventScroll:true})
+ placeCards()
+ if(focused&&document.activeElement===document.body)$(`[data-act="${focused}"]`)?.focus({preventScroll:true})
 }
 function toast(s){
  clearTimeout(toastTimer)
@@ -773,40 +983,46 @@ function action(a){
  }else if(key==='reset'){on=true;reset();toast('')}
  else if(!on)return
  else if(key==='scene')return go(+id)
+ else if(key==='preview'){
+  if(scene===4&&['head','head-0'].includes(id))return action('replies')
+  return reveal(id)
+ }else if(key==='parent')return reveal(id)
+ else if(key==='sample'){toast(id+' · Preview only');return}
  else if(key==='fold'){
-  open[id]=!open[id];if(g)focusId=id
+  open[id]=!open[id]
+  const win=$('[data-item="'+id+'"]')?.closest('[data-win]')
+  if(win)previews[win.dataset.win]=id
  }else if(key==='menu')return menu(id)
- else if(key==='manage'){if(scene!==1)return menu(id); focusId=id}
  else if(key==='show'){ $('.sub button')?.focus();return }
  else if(key==='level')level=+id
  else if(key==='duration')duration=+id
  else if(key==='share'){
   const item=target
   return confirmAction('Share '+names[item]+'?',`${level?'Full control':'Read-only'} · ${durations[duration]}. ${tiles[item]?'Only this Essential is shared.':'Agents can access tabs you add later, too.'} ${moved[item]||['head','sea'].includes(item)?'Automation uses separate logins.':level?'Agents can click and type as you on allowed websites.':'Agents can read signed-in pages on allowed websites.'}`,'Share with agents',()=>{
-   grants[item]=initial(times[duration],!!level);focusId=item;toast('Shared with agents')
+   grants[item]=initial(times[duration],!!level);previews[moved[item]||['head','sea'].includes(item)?'research':'personal']=item;toast('Shared with agents')
   })
  }else if(key==='move'){
+  if(working(id)){toast('Pause agents before moving this folder.');return}
   return confirmAction('Move '+names[id]+' to Automation?',`These tabs will reopen with separate logins. You may need to sign in again. Sharing will stop. Unsaved changes may be lost.`,'Move to Automation',()=>{
-   delete grants[id];moved[id]=true;scene=1;rememberScene();focusId=id;toast('Moved to Automation · Sharing is off')
+   delete grants[id];moved[id]=true;scene=1;rememberScene();previews.research=id;toast('Moved to Automation · Sharing is off')
   })
  }else if(key==='pause'&&g){
-  focusId=id;g.paused=!g.paused;toast(g.paused?(g.end===Infinity?'Access paused.':'Access paused. The timer keeps running.'):'Sharing resumed.')
+  g.paused=!g.paused;toast(g.paused?(g.end===Infinity?'Access paused.':'Access paused. The timer keeps running.'):'Sharing resumed.')
  }else if(key==='extend'&&g){g.end+=900000;toast('Added 15 minutes')}
- else if(key==='stop'){delete grants[id];focusId=id;toast('Sharing stopped. Pending actions canceled.')}
+ else if(key==='stop'){delete grants[id];toast('Sharing stopped. Pending actions canceled.')}
  else if(key==='archive'){
   return confirmAction('Archive '+names[id]+'?',`Sharing will stop and these tabs will close. Find them in Archived Tabs.`,'Done & archive',()=>{
-   delete grants[id];archived[id]=true;if(target===id)target='home';if(focusId===id)focusId='desk';toast('Saved in Archived Tabs')
+   delete grants[id];archived[id]=true;if(scene===4){scene=1;rememberScene()}if(target===id)target='home';previews.research=['head','sea'].find(n=>!archived[n]);toast('Saved in Archived Tabs')
   })
  }else if(key==='need'){
-  open[id]=true;selected=id
-  if(id==='head'){thread=true;tab=0;unread=false}
-  else{scene=1;rememberScene();focusId=id;toast('Hotel sign-in · Sign in to continue.')}
+  open[id]=true;selected=id;previews.personal='trip-0'
+  if(id==='head'){thread=true;unread=false;previews.comments=''}
+  else{scene=1;rememberScene();toast('Hotel sign-in · Sign in to continue.')}
  }else if(key==='drag'){
-  drag=drag===1?2:1;toast(drag===1?'Shared with agents · Read-only':'Access ended. Pending actions canceled.')
- }else if(key==='replies'){thread=true;unread=false;tab=done?2:0;open.head=true;selected='head'}
- else if(key==='tab')tab=+id
+  drag=drag===1?2:1;toast(drag===1?'Shared with agents · Read-only · 4m left':'Access ended. Pending actions canceled.')
+ }else if(key==='replies'){previews.comments='';thread=true;unread=false;open.head=true;selected='head'}
  else if(key==='hide')thread=false
- else if(key==='done'){done=!done;unread=false;tab=done?2:0;toast(done?'Comment marked done':'Comment reopened')}
+ else if(key==='done'){done=!done;unread=false;toast(done?'Comment marked done':'Comment reopened')}
  else if(key==='send'){
   const text=$('.reply input').value.trim()
   if(!text)return
@@ -815,20 +1031,30 @@ function action(a){
  render()
 }
 document.addEventListener('click',e=>{
- const button=e.target.closest('[data-act]')
- if(button){e.preventDefault();action(button.dataset.act)}
+ // Give the dot and the empty part of a folder row the same action as its name.
+ const button=e.target.closest('[data-act]')||e.target.closest('.folder')?.querySelector('.fold')
+ if(button){
+  e.preventDefault()
+  if(button.dataset.act==='dismiss')return showCard(button.closest('[data-win]'),'')
+  action(button.dataset.act)
+ }
 })
 document.addEventListener('contextmenu',e=>{
  const item=e.target.closest('[data-item]')
  if(item&&on){e.preventDefault();menu(item.dataset.item)}
 })
 document.addEventListener('keydown',e=>{
+ const anchor=e.target.closest('[data-win] [data-preview]')
+ if(anchor&&['Enter',' '].includes(e.key)&&anchor.matches('[role="button"]')){e.preventDefault();action(anchor.dataset.act);return}
+ if(anchor&&e.key==='ArrowRight'){e.preventDefault();reveal(anchor.dataset.preview);anchor.closest('[data-win]').querySelector('.slide button')?.focus();return}
  if(e.key==='F10'&&e.shiftKey&&on&&e.target.closest('[data-item]')){e.preventDefault();menu(e.target.closest('[data-item]').dataset.item);return}
  if(e.target.closest('nav')&&['ArrowRight','ArrowLeft'].includes(e.key)){
   go((scene+(e.key==='ArrowRight'?0:2))%4+1);$('nav [aria-selected=true]').focus()
  }
  if(e.key==='Escape'&&!$('dialog').open&&on){
-  if(scene===2)go(1)
+  const win=e.target.closest('[data-win]')
+  if(win?.querySelector('.slide'))showCard(win,'')
+  else if(scene===2)go(1)
   else if(scene===4){thread=false;render()}
  }
 })
@@ -851,13 +1077,15 @@ document.addEventListener('drop',e=>{
 })
 document.addEventListener('dragend',()=>{dragging=false;$('.over')?.classList.remove('over')})
 setInterval(()=>{
- if(!on||scene>2)return
+ if(!on||scene===3)return
  let changed=false
  for(const [id,g] of Object.entries(grants)){
   if(g.end<=Date.now()){delete grants[id];toast('Sharing ended · '+names[id]);changed=true}
   else if(g.label!==timed(id)){changed=g.label!==undefined||changed;g.label=timed(id)}
  }
- if(changed)render()
+ if(changed&&scene===1)render()
+ else if(changed&&scene===2)render()
+ else if(changed&&scene===4)placeCards()
 },1000)
 waves();reset();render()
 </script>
