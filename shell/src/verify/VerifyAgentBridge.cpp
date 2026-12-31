@@ -7581,13 +7581,24 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         return sendAutomationJson({ { "type", "read" }, { "auth", true }, { "tab_id", id } });
                     };
                     auto const missing = read(1010101010);
+                    auto indistinguishableFromMissing = [&](int id) {
+                        // The two socket responses can straddle a UTC second.
+                        // Validate both observation times and compare every other field.
+                        auto expected = missing;
+                        auto actual = read(id);
+                        auto validTime = [](QJsonObject& response) {
+                            auto const stamp = response.take("fetched_at").toString();
+                            return stamp.endsWith('Z') && QDateTime::fromString(stamp, Qt::ISODate).isValid();
+                        };
+                        return validTime(expected) && validTime(actual) && actual == expected;
+                    };
                     auto const reply = read(handle);
                     auto const stagedReply = agentBridgeService.deliveryGuard(reply);
                     auto const stagedList = agentBridgeService.deliveryGuard({ { "tabs", entries } });
                     bool const deliverable = stagedReply && stagedList && stagedReply() && stagedList();
                     auto const fresh = sendAutomationJson({ { "type", "open_tab" }, { "space", space }, { "url", agentAppUrl } });
                     reportStep("26.selective-visibility", loaded && approved && entries.size() == 1 && handle != member
-                            && reply.value("ok").toBool() && read(hidden) == missing && read(member) == missing
+                            && reply.value("ok").toBool() && indistinguishableFromMissing(hidden) && indistinguishableFromMissing(member)
                             && missing.value("message") == "This tab is unavailable." && !fresh.value("ok").toBool(),
                         QStringLiteral("loaded=%1 approved=%2 visible=%3 read=%4").arg(loaded).arg(approved)
                             .arg(entries.size()).arg(reply.value("reason").toString()));
@@ -7605,7 +7616,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     bool const regranted = tabMgr->moveTabIntoSharedFolder(member, folder,
                         tabMgr->automationSummary(target).value("generation").toULongLong());
                     waitUntil([&] { return !queuedAction.isEmpty(); }, 1000);
-                    reportStep("26.cross-window-revoke", pending && cancelled && regranted && read(handle) == missing
+                    reportStep("26.cross-window-revoke", pending && cancelled && regranted && indistinguishableFromMissing(handle)
                             && deliverable && !stagedReply() && !stagedList()
                             && lateReply->value("message") == "This tab is unavailable." && !lateReply->contains("text")
                             && queuedAction.value("message") == "This tab is unavailable." && listed().size() == 1,
@@ -7627,7 +7638,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     auto const guard = agentBridgeService.deliveryGuard(copied);
                     bool const usable = copyHandle >= 1100000000 && copied.value("ok").toBool() && guard && guard() && listed().size() == 2;
                     tabMgr->setTabGroup(copy, {});
-                    reportStep("26.restricted-drop", usable && !guard() && read(copyHandle) == missing && listed().size() == 1,
+                    reportStep("26.restricted-drop", usable && !guard() && indistinguishableFromMissing(copyHandle) && listed().size() == 1,
                         QStringLiteral("restricted=%1 admitted=%2 usable=%3").arg(restricted).arg(admitted).arg(usable));
                     tabMgr->activateTab(member);
                     tabMgr->closeTab(copy);
@@ -7679,7 +7690,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     bool const waiting = agentBridgeService.pendingOpCount() > 0;
                     bool const paused = manage("pause") && listed().isEmpty() && !agentBridgeService.pendingOpCount();
                     reportStep("26.pause-in-flight", elevated && waiting && paused && manage("resume")
-                            && stopped->value("message") == "This tab is unavailable." && read(current) == missing,
+                            && stopped->value("message") == "This tab is unavailable." && indistinguishableFromMissing(current),
                         QStringLiteral("elevated=%1 waiting=%2 paused=%3").arg(elevated).arg(waiting).arg(paused));
                     // Pause from the other window while registering the command.
                     // A fill reaching the renderer would remove the trailing '!'.
@@ -7733,7 +7744,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     auto const essentials = listed();
                     reportStep("26.named-essential", !stack.isEmpty() && granted && essentials.size() == 1
                             && essentials.at(0).toObject().value("tab_id").toInt() == tabMgr->tabById(member)->automationHandle
-                            && read(hidden) == missing, QStringLiteral("approved=%1 visible=%2").arg(granted).arg(essentials.size()));
+                            && indistinguishableFromMissing(hidden), QStringLiteral("approved=%1 visible=%2").arg(granted).arg(essentials.size()));
                     bool const essentialControl = tabMgr->manageAutomation(named, "elevate",
                         tabMgr->automationSummary(named).value("generation").toULongLong());
                     int const namedHandle = currentHandle();
