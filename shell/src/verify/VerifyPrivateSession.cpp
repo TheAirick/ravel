@@ -5,6 +5,7 @@
 #include "model/AgentSessionStore.h"
 #include "model/DownloadsManager.h"
 #include "model/TabManager.h"
+#include "verify/AgentModeBenchmark.h"
 #include "verify/LoopbackVerifyHttpServer.h"
 #include "verify/VerifyContext.h"
 #include "verify/VerifyGates.h"
@@ -68,6 +69,18 @@ bool runVerifyPrivateSession(VerifyContext& ctx)
                 if (!tabMgr || !verifyConfigSandboxDir) {
                     std::cerr << "ravel-shell: verify-private-session FAILED: missing shell components or sandbox\n";
                     QCoreApplication::exit(1);
+                    return;
+                }
+                if (qEnvironmentVariableIsSet("RAVEL_BENCH_PORT")) {
+                    auto const space = tabMgr->activeWorkspaceId();
+                    config->setAutomationEnabled(true);
+                    config->setSpaceAutomationTrust(space, "full-control");
+                    config->setSpaceAutomationAllowAuth(space, true);
+                    config->addSpaceAutomationDomain(space, "127.0.0.1");
+                    applyConfig();
+                    bool const ok = benchmarkAgentPages(*tabMgr, qEnvironmentVariableIntValue("RAVEL_BENCH_PORT"));
+                    std::cout << (ok ? "BENCH OK" : "BENCH FAILED") << std::endl;
+                    QCoreApplication::exit(ok && qmlWarnings.isEmpty() ? 0 : 1);
                     return;
                 }
                 if (!verifyPeekHttpServer.start()) {
