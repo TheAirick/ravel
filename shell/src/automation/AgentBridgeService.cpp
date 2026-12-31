@@ -1708,7 +1708,10 @@ void AgentBridgeService::syncConsoleCaptureForTab(int tabId)
     auto const* ws = m_tabManager->workspaceById(tab->workspaceId);
     QString const wsName = ws ? ws->name : tab->workspaceId;
     using Request = RavelWebViewItem::AgentRequest;
-    view->setAgentNetworkPolicy([self = QPointer(this), bound = QPointer(view), tabId, space = tab->workspaceId](QString url, Request kind, QString& pendingHost) {
+    // The view copies this policy per request. A DNS reply must still belong
+    // to the same share and document, even after a revoke and fresh grant.
+    view->setAgentNetworkPolicy([self = QPointer(this), bound = QPointer(view), tabId, space = tab->workspaceId,
+                                   admission = quint64 {}, navigation = quint64 {}](QString url, Request kind, QString& pendingHost) mutable {
         auto* tabs = self ? self->m_tabManager.data() : nullptr;
         auto const* t = tabs ? tabs->tabById(tabId) : nullptr;
         if (!t || !bound || t->webView != bound || t->workspaceId != space)
@@ -1717,29 +1720,47 @@ void AgentBridgeService::syncConsoleCaptureForTab(int tabId)
         // sign-in, still goes through the Space's normal destination checks.
         if (t->automationLoad && t->automationLoad != t->automationGeneration)
             return false;
+        bool const network = kind == Request::Network || kind == Request::MainFrame || kind == Request::Subresource;
+        bool const retry = kind == Request::NetworkRetry || kind == Request::SubresourceRetry;
+        if (retry && (admission != t->automationGeneration || navigation != bound->navigationGeneration()))
+            return false;
+        if (network) {
+            admission = t->automationGeneration;
+            navigation = bound->navigationGeneration();
+        }
         if (t->agentTakenOver)
-            return !t->automationLoad && kind == Request::Network;
+            return !t->automationLoad && network;
         if (!t->automationLoad && !t->agentActive && !t->agentOpened && !t->agentBusy && kind != Request::Screenshot)
-            return kind == Request::Network;
+            return network;
         if (tabs->automationRestricted(tabId)) {
             // A fresh folder page may load, including a deferred DNS retry.
             // Only a human Browse or Control grant admits the www counterpart.
             // No popup, upload, read-only share or new folder page inherits it.
             auto const access = liveAccess(tabs, *t, true);
-            if ((kind != Request::Network && !(kind == Request::NetworkRetry && (t->agentOpened || t->automationLoad)))
+            bool const asset = kind == Request::Subresource || kind == Request::SubresourceRetry;
+            auto const shared = tabs->sharedAutomationOrigin(tabId, t->automationGeneration);
+            if ((!network && !(retry && (t->agentOpened || t->automationLoad || (asset && !shared.isEmpty()))))
                 || access == TabManager::AutomationAccess::Denied)
                 return false;
             auto const origin = AuthReadPolicy::originFromUrl(t->url);
             auto const destination = AuthReadPolicy::originFromUrl(url);
             bool const paired = (access == TabManager::AutomationAccess::Browse || access == TabManager::AutomationAccess::Control)
-                && AuthReadPolicy::sameSharedSite(tabs->sharedAutomationOrigin(tabId, t->automationGeneration), destination);
+                && AuthReadPolicy::sameSharedSite(shared, destination);
             if (!t->researchJob && origin != destination && !paired) {
+                // liveAccess rechecks the committed document against the grant.
+                // A new folder page, an initial blank page and a popup have no
+                // authority to fetch from an unlisted origin.
+                if (asset && !shared.isEmpty() && !isBlankLoadedUrl(bound->committedUrl())) {
+                    if (shared.startsWith("https://") && !url.startsWith("https://"))
+                        return false;
+                    return AuthReadPolicy::allowSharedSubresource(self->effectiveConfig(), space, url, pendingHost);
+                }
                 // A refused redirect can finish at the original URL without
-                // an engine error. Remember the refusal until loadFinished.
-                // Subresources blocked after commit do not fail the page.
+                // an engine error. A script can navigate even after commit.
                 if (t->automationLoad) {
                     for (auto const& op : self->m_pendingOps) {
-                        if (op->tabId == tabId && op->isWakeOp && !op->committed && op->admission == t->automationLoad)
+                        if (op->tabId == tabId && op->isWakeOp && op->admission == t->automationLoad
+                            && (!op->committed || kind == Request::MainFrame))
                             op->redirectDenied = true;
                     }
                 }

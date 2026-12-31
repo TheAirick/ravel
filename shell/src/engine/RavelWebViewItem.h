@@ -622,7 +622,7 @@ public:
     void noteAgentEditOnCleanPage() { m_agentOnlyEdits = !m_userInteractedSinceLoadStart; }
     bool hasOnlyAgentEdits() const { return m_agentOnlyEdits && !m_userInteractedSinceLoadStart; }
     quint64 navigationGeneration() const { return m_navigationGeneration; }
-    enum class AgentRequest { Network, NetworkRetry, Popup, Upload, Screenshot };
+    enum class AgentRequest { Network, MainFrame, Subresource, NetworkRetry, SubresourceRetry, Popup, Upload, Screenshot };
     using AgentNetworkPolicy = std::function<bool(QString const&, AgentRequest, QString& pendingHost)>;
     void setAgentNetworkPolicy(AgentNetworkPolicy policy) { m_agentNetworkPolicy = std::move(policy); }
     bool allowsAgentRequest(QString const& url, AgentRequest kind) const

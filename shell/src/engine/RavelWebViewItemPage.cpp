@@ -698,11 +698,19 @@ void RavelWebViewItem::ensurePageView()
 
     // Clearing or replacing the page callbacks invalidates pending decisions,
     // including during a close or a handover to a different item.
-    m_pageView->on_allow_network_request = [this, binding = std::make_shared<QObject>()](URL::URL const& url, ByteString const&, Function<void(bool)> decide) {
+    m_pageView->on_allow_network_request = [this, binding = std::make_shared<QObject>()](URL::URL const& url, ByteString const& type, Function<void(bool)> decide) {
         if (!m_agentNetworkPolicy)
             return decide(true);
-        decideNetworkRequest(binding.get(), [policy = m_agentNetworkPolicy, target = qstring_from_ak_string(url.serialize())](QString& pendingHost, bool retry) {
-            return policy(target, retry ? AgentRequest::NetworkRetry : AgentRequest::Network, pendingHost);
+        // Ladybird supplies the webRequest resource type, without the method or
+        // credentials mode. Never infer an asset from timing or a URL suffix.
+        auto kind = type == "main_frame"sv ? AgentRequest::MainFrame : AgentRequest::Network;
+        if (m_pageView && m_pageView->has_committed_document && !m_pendingNavigationUnverified && !m_hasTlsOrLoadError
+            && (type == "stylesheet"sv || type == "script"sv || type == "image"sv || type == "font"sv
+                || type == "sub_frame"sv || type == "xmlhttprequest"sv))
+            kind = AgentRequest::Subresource;
+        decideNetworkRequest(binding.get(), [policy = m_agentNetworkPolicy, target = qstring_from_ak_string(url.serialize()), kind](QString& pendingHost, bool retry) {
+            auto const retryKind = kind == AgentRequest::Subresource ? AgentRequest::SubresourceRetry : AgentRequest::NetworkRetry;
+            return policy(target, retry ? retryKind : kind, pendingHost);
         }, std::move(decide));
     };
     m_pageView->on_new_web_view = [this](Web::HTML::ActivateTab activate_tab, Web::HTML::WebViewHints hints, WebView::CanonicalTraversable& traversable) -> String {

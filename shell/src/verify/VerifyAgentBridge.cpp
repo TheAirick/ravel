@@ -7725,6 +7725,36 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             QString("ready=%1 hidden=%2 grant=%3 stayed=%4 auto=%5 read=%6 woke=%7 live=%8")
                                 .arg(ready).arg(hiddenAsleep).arg(grantedPage).arg(stayed).arg(asleep.value("auto_wake").toBool())
                                 .arg(reason(wokeRead)).arg(wokeRead.value("woke").toBool()).arg(awake.value("ready").toBool()));
+                        // Read page also needs assets. Probe the installed callback while
+                        // busy, outside a wake, with no public hosts in Allowed websites.
+                        {
+                            AuthReadPolicy::setHostResolverForTesting([](QString const& host) {
+                                AuthReadPolicy::ResolvedAddress address;
+                                address.v4 = host == "cdn.rav561.example" ? 0x5db8d822u : 0x0a000001u;
+                                return std::vector<AuthReadPolicy::ResolvedAddress> { address };
+                            });
+                            tabMgr->setTabAgentBusy(id, true);
+                            auto* view = tabMgr->webViewForTab(id);
+                            auto const* page = view ? view->pageViewPtr() : nullptr;
+                            QString const asset = "https://cdn.rav561.example/widget";
+                            auto const api = askNetworkPolicy(page, asset, "xmlhttprequest");
+                            auto const local = askNetworkPolicy(page, "https://private.rav561.example/icon", "image");
+                            bool const resolved = waitUntil([&] { return api->calls && local->calls; }, 3000);
+                            bool const allowed = resolved && api->answered(true, false)
+                                && askNetworkPolicy(page, asset, "font")->answered(true, true)
+                                && askNetworkPolicy(page, asset, "sub_frame")->answered(true, true);
+                            bool const refused = local->answered(false, false)
+                                && askNetworkPolicy(page, "http://169.254.169.254/", "script")->answered(false, true)
+                                && askNetworkPolicy(page, foreignUrl, "image")->answered(false, true)
+                                && askNetworkPolicy(page, asset, "main_frame")->answered(false, true)
+                                && askNetworkPolicy(page, asset, "beacon")->answered(false, true)
+                                && askNetworkPolicy(page, asset, "")->answered(false, true);
+                            tabMgr->setTabAgentBusy(id, false);
+                            AuthReadPolicy::takeHostsAwaitingLookup();
+                            AuthReadPolicy::setHostResolverForTesting({});
+                            reportStep("26.shared-resource-policy", allowed && refused,
+                                QString("public=%1 refused=%2").arg(allowed).arg(refused));
+                        }
                         tabMgr->setTabLoaded(id, false);
                         auto const scrolled = send("scroll", { { "amount", 123 } });
                         auto const bottom = send("scroll", { { "direction", "bottom" } });
@@ -7868,13 +7898,27 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         reportStep("26.shared-keys", full && success(fullNav) && keys
                             && !success(send("navigate", { { "url", "https://other.example/" } })),
                             QString("grant=%1 nav=%2 keys=%3").arg(full).arg(reason(fullNav)).arg(keys));
+                        LoopbackVerifyHttpServer assets;
+                        bool const serving = assets.start();
+                        verifyPeekHttpServer.sharedAssetPort = assets.port();
+                        AuthReadPolicy::sharedAssetFixtureOrigin = QString("http://127.0.0.1:%1").arg(assets.port());
                         auto const challenge = navigate(baseUrl + "/shared-challenge");
                         bool repeated = success(challenge) && waitTabReady(id, "/shared-challenge");
+                        bool const initialAssets = serving && repeated && assets.sharedStyles.load() == 1 && assets.sharedScripts.load() == 1;
                         tabMgr->setTabLoaded(id, false);
+                        bool const discarded = tabMgr->isTabUnloaded(id);
                         auto const beforeFinish = tabMgr->automationSummary(key);
                         QStringList outcomes;
                         for (int attempt = 0; attempt < 9; ++attempt) {
                             auto const response = send("read");
+                            if (!attempt) {
+                                reportStep("26.shared-assets-first-read", initialAssets && discarded && response.value("woke") == true
+                                    && reason(response) == "captcha" && assets.sharedStyles.load() == 2 && assets.sharedScripts.load() == 2
+                                    && !verifyPeekHttpServer.forbiddenHits.load(),
+                                    QString("initial=%1 discarded=%2 styles=%3 scripts=%4 private=%5 reason=%6")
+                                        .arg(initialAssets).arg(discarded).arg(assets.sharedStyles.load()).arg(assets.sharedScripts.load())
+                                        .arg(verifyPeekHttpServer.forbiddenHits.load()).arg(reason(response)));
+                            }
                             repeated &= response.value("status") == "needs_attention" && reason(response) == "captcha"
                                 && response.value("attention_requested") == true && (attempt || response.value("woke") == true)
                                 && tabMgr->activeTabId() == frontId;
@@ -7905,6 +7949,23 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                                 .arg(verifyPeekHttpServer.redirectStarts.load() - starts).arg(verifyPeekHttpServer.forbiddenHits.load())
                                 .arg(QString::fromUtf8(QJsonDocument(redirect).toJson(QJsonDocument::Compact))));
                         tabMgr->closeTab(id);
+                        // Even the exact origin that served the widget cannot
+                        // receive a top-level redirect during a discarded wake.
+                        verifyPeekHttpServer.sharedAssetPort = 0;
+                        int const sleeping = tabMgr->createTab(baseUrl + "/shared-asset-redirect", false);
+                        bool const saved = waitTabReady(sleeping, "/shared-asset-redirect");
+                        tabMgr->setTabLoaded(sleeping, false);
+                        verifyPeekHttpServer.sharedAssetPort = assets.port();
+                        auto const beforeRedirect = verifyPeekHttpServer.redirectStarts.load();
+                        bool const granted = tabMgr->grantAutomation("tab:" + QString::number(sleeping), "browse_site", "5m");
+                        auto const denied = read(tabMgr->tabById(sleeping)->automationHandle);
+                        reportStep("26.shared-asset-redirect", saved && granted && !success(denied) && !denied.contains("text")
+                            && verifyPeekHttpServer.redirectStarts.load() == beforeRedirect + 1
+                            && !assets.forbiddenHits.load() && !assets.forbiddenCookies.load(),
+                            QString("grant=%1 hits=%2 reason=%3").arg(granted).arg(assets.forbiddenHits.load()).arg(reason(denied)));
+                        tabMgr->closeTab(sleeping);
+                        AuthReadPolicy::sharedAssetFixtureOrigin.clear();
+                        verifyPeekHttpServer.sharedAssetPort = 0;
                         tabMgr->closeTab(front);
                     }
                     int const hidden = tabMgr->createTab(agentAppUrl, false);

@@ -19,9 +19,9 @@ namespace Ravel {
 
 namespace {
 
-QByteArray httpHtmlResponse(QByteArray const& body, QByteArray const& extraHeaders = {})
+QByteArray httpHtmlResponse(QByteArray const& body, QByteArray const& extraHeaders = {}, QByteArray const& mime = "text/html")
 {
-    return QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n")
+    return QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: ") + mime + QByteArrayLiteral("; charset=utf-8\r\n")
         + extraHeaders
         + QByteArrayLiteral("Connection: close\r\nContent-Length: ")
         + QByteArray::number(static_cast<qulonglong>(body.size()))
@@ -658,12 +658,27 @@ document.addEventListener("click", () => { window.clicks++; ask().then(r => { wi
                     "<!doctype html><title>Article</title><button id='continue'>Continue</button>"
                     "<div style='position:fixed;inset:0;background:rgba(0,0,0,.6)'></div>"));
             } else if (req.startsWith("GET /shared-challenge ")) {
-                resp = httpHtmlResponse(QByteArrayLiteral(
-                    "<!doctype html><title>Join</title><main><form><input placeholder='Name'>Join our mailing list"
-                    "<div id='challenge'></div></form></main>"
-                    "<script>window.addEventListener('load',()=>setTimeout(()=>{"
-                    "const el=document.getElementById('challenge');el.className='g-recaptcha';"
-                    "el.style='width:0;height:0';el.textContent='Check this box';},100));</script>"));
+                auto const assets = QByteArrayLiteral("http://127.0.0.1:") + QByteArray::number(sharedAssetPort.load());
+                resp = httpHtmlResponse("<!doctype html><title>Join</title><link rel='stylesheet' href='" + assets + "/widget.css'>"
+                    "<main><form><input placeholder='Name'>Join our mailing list<div id='challenge'></div></form></main>"
+                    "<img src='http://localhost:" + QByteArray::number(m_port) + "/prewire-trap'>"
+                    "<script src='" + assets + "/widget.js'></script>", "Cache-Control: no-store\r\n");
+            } else if (req.startsWith("GET /widget.css ")) {
+                ++sharedStyles;
+                resp = httpHtmlResponse("#challenge{position:relative}", "Cache-Control: no-store\r\n", "text/css");
+            } else if (req.startsWith("GET /widget.js ")) {
+                ++sharedScripts;
+                resp = httpHtmlResponse("window.addEventListener('load',()=>setTimeout(()=>{"
+                    "const el=document.getElementById('challenge');if(getComputedStyle(el).position!=='relative')return;"
+                    "el.className='g-recaptcha';el.style='width:0;height:0';el.textContent='Check this box';},100));",
+                    "Cache-Control: no-store\r\n", "text/javascript");
+            } else if (req.startsWith("GET /shared-asset-redirect ")) {
+                if (auto const port = sharedAssetPort.load()) {
+                    ++redirectStarts;
+                    resp = httpRedirectResponse("http://127.0.0.1:" + QByteArray::number(port) + "/prewire-trap");
+                } else {
+                    resp = httpHtmlResponse("<p>Saved page</p>", "Cache-Control: no-store\r\n");
+                }
             } else if (req.startsWith("GET /shared-links ")) {
                 resp = httpHtmlResponse(QByteArrayLiteral(
                     "<!doctype html><title>Shared links</title><main>"

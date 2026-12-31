@@ -22,6 +22,9 @@ public:
     std::atomic<int> redirectStarts { 0 };
     std::atomic<int> forbiddenHits { 0 };
     std::atomic<int> forbiddenCookies { 0 };
+    std::atomic<uint16_t> sharedAssetPort { 0 };
+    std::atomic<int> sharedStyles { 0 };
+    std::atomic<int> sharedScripts { 0 };
     std::atomic<int> captionRedirects { 0 };
     std::atomic<int> foreignSecretHits { 0 };
     int requestCount() const { return m_requestCount.load(std::memory_order_acquire); }

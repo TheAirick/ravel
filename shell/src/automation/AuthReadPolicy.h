@@ -82,7 +82,10 @@ public:
 #if RAVEL_BUILD_TESTS
     // The in-process bridge and login gates use an explicitly listed local server.
     static inline QString sharedFixtureOrigin;
+    static inline QString sharedAssetFixtureOrigin;
 #endif
+    // Only for a resource of an already admitted document. Never authorizes a navigation.
+    static bool allowSharedSubresource(RavelConfig const*, QString const& spaceId, QString const& url, QString& pendingHost);
     // `LiveHostCheck::Resolve` (used for open / navigate / read / interact) also resolves the
     // host and refuses names whose answers are local or private (e.g. 127.0.0.1.nip.io).
     // `Syntactic` skips DNS for hot paths that only filter what is listed or captured.

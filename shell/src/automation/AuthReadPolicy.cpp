@@ -561,6 +561,25 @@ bool AuthReadPolicy::spaceAllowsLiveHost(RavelConfig const* config, QString cons
     return resolvePublicWebHost(cleanHost, msg) == PublicWebCheck::Ok;
 }
 
+bool AuthReadPolicy::allowSharedSubresource(RavelConfig const* config, QString const& spaceId, QString const& url, QString& pendingHost)
+{
+    QString normalized, host, message;
+#if RAVEL_BUILD_TESTS
+    // A second ephemeral port stands in for the CDN in the offline bridge gate.
+    if (!sharedAssetFixtureOrigin.isEmpty() && originFromUrl(url) == sharedAssetFixtureOrigin
+        && validateAuthHttpUrl(url, normalized, host) && host == "127.0.0.1"
+        && config && config->spaceAutomationAllowedDomains(spaceId).contains(host))
+        return true;
+#endif
+    if (checkPublicWebUrl(url, normalized, host, message) != PublicWebCheck::Ok)
+        return false;
+    bool pending = false;
+    bool const allowed = spaceAllowsLiveHost(config, spaceId, {}, host, LiveHostCheck::Resolve, &pending, LiveScope::SharedOrigin);
+    if (pending)
+        pendingHost = host;
+    return allowed;
+}
+
 bool AuthReadPolicy::hostMatchesAllowlist(QString const& host, QStringList const& allowedDomains)
 {
     if (allowedDomains.isEmpty())
