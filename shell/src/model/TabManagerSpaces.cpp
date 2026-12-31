@@ -328,7 +328,11 @@ void TabManager::replaceSandboxLogins()
     // Tabs closed with those logins go with them (RAV-281).
     forgetClosedSteps([](ClosedTabRecord const& rec) { return rec.sessionJar == "sandbox"; });
 
-    bool const automationSpaceShown = isAutomationSpaceEffectivelyEnabled();
+    // A user Sandbox reserves the only private session. Retire Automation
+    // pages at this boundary instead of recreating them into an empty view
+    // that Mini Ravel could later mistake for an already open address.
+    bool const automationCanUsePrivateSession = isAutomationSpaceEffectivelyEnabled()
+        && !hasSandboxedSpaceBesidesAutomation();
     QList<int> toUnload;
     QList<QPointer<RavelWebViewItem>> toReload;
     QSet<RavelWebViewItem const*> tabViews;
@@ -338,8 +342,8 @@ void TabManager::replaceSandboxLogins()
         // A tab whose Space changes its logins right now moves (or has yet to move) by itself.
         if (!tab.internalPage.isEmpty() || !isTabSandboxedSession(tab))
             continue;
-        bool const spaceGone = !automationSpaceShown && isAutomationWorkspace(tab.workspaceId);
-        if (tab.isLoaded ? spaceGone : tab.discardSnapshot.has_value())
+        bool const unavailable = !automationCanUsePrivateSession && isAutomationWorkspace(tab.workspaceId);
+        if (tab.isLoaded ? unavailable : tab.discardSnapshot.has_value())
             toUnload.append(tab.id);
         else if (tab.webView && tab.webView->hasLivePageView() && tab.webView->isPageViewPrivate())
             toReload.append(tab.webView);
@@ -350,7 +354,7 @@ void TabManager::replaceSandboxLogins()
         if (tabViews.contains(view) || !view->hasLivePageView() || !view->isPageViewPrivate())
             continue;
         QString const spaceId = resolvedPeekWorkspaceId();
-        if (isPeekWebView(view) && (!isWorkspaceSandboxed(spaceId) || (!automationSpaceShown && isAutomationWorkspace(spaceId))))
+        if (isPeekWebView(view) && (!isWorkspaceSandboxed(spaceId) || (!automationCanUsePrivateSession && isAutomationWorkspace(spaceId))))
             closeMiniRavelPage = true;
         else
             toReload.append(view);

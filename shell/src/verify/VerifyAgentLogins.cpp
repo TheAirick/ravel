@@ -594,6 +594,9 @@ void childMiniRavel(Child& c)
     c.config->setSpaceLoginsMode(research, QStringLiteral("sandboxed"));
     c.check(QStringLiteral("other-space"), c.waitForState(QStringLiteral("other-space"), 5000), c.store->state());
     c.check(QStringLiteral("old-page-stays-out-of-the-space"), (!old || c.tabs->adoptMiniRavelPage(old, research) == -1));
+    c.check(QStringLiteral("private-address-released"), pumpUntil([&]() {
+        return c.tabs->miniRavelWithAddress(c.site + path, kAutomation, true) < 0;
+    }, 3000));
 
     // With the AI switch off there is no Automation Space, so none of its pages either.
     c.config->setSpaceLoginsMode(research, QStringLiteral("shared"));
