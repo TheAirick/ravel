@@ -1890,8 +1890,9 @@ void testRav11VisibleCaptchaNoticeAndDomainHint()
     resNoAttn.insert(QStringLiteral("ok"), true);
     resNoAttn.insert(QStringLiteral("status"), QStringLiteral("ok"));
     AuthReadPolicy::attachVisibleCaptchaNotice(resNoAttn, false);
-    expect(!resNoAttn.contains(QStringLiteral("attention_requested")),
-        QStringLiteral("attachVisibleCaptchaNotice omits attention_requested when false"));
+    expect(resNoAttn.value("attention_requested") == false && resNoAttn.value("status") == "needs_attention"
+            && resNoAttn.value("reason") == "captcha",
+        QStringLiteral("CAPTCHA detection remains explicit when no alert was needed"));
 
     // RAV-291: only a read that found nothing at all counts as empty; one that needs the person says so already.
     QJsonObject const nothing { { QStringLiteral("ok"), true }, { QStringLiteral("status"), QStringLiteral("ok") },

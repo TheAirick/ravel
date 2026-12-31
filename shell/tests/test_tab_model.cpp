@@ -15688,6 +15688,22 @@ struct AutomationGrantTests {
         cfg.setSpaceAutomationAllowedDomains("default", { "example.com", "example.org" });
         TabManager tabs;
         tabs.setConfigForTesting(&cfg);
+        {
+            auto const group = tabs.createGroup("Usage", true);
+            int const awake = tabs.createTabInGroup(group, "about:blank", true);
+            int const frozen = tabs.createTabInGroup(group, "about:blank", false);
+            int const unloaded = tabs.createTabInGroup(group, "about:blank", false);
+            tabs.setTabLoaded(frozen, true);
+            tabs.setTabLifecycleState(frozen, LifecycleState::Frozen);
+            tabs.setTabLoaded(unloaded, false);
+            tabs.setMemoryProvider([=](int id) -> qint64 { return id == awake ? 120 : id == frozen ? 22 : 1000; });
+            auto const usage = tabs.folderUsage(group);
+            check(usage.value("count") == 3 && usage.value("bytes").toLongLong() == 142
+                    && usage.value("awake") == 1 && usage.value("sleeping") == 1 && usage.value("unloaded") == 1,
+                "RAV-560 folder totals include sleeping memory and ignore stale samples for unloaded members");
+            tabs.setMemoryProvider({});
+            tabs.closeGroup(group);
+        }
         QObject job;
         QObject otherJob;
         auto const research = tabs.createResearchFolder("default", "Research", &job, "Rune");
@@ -15814,6 +15830,8 @@ struct AutomationGrantTests {
         check(imported.mergedFolders == 1 && imported.createdTabIds.size() == 1
                 && !allowed(imported.createdTabIds.first()), "RAV-546 merging an import by name never admits it");
         int const book = imported.createdTabIds.value(0, -1);
+        QObject firstJob, secondJob;
+        tabs.noteSharedActivity(first, &firstJob);
         tabs.setTabAgentBusy(first, true);
         auto const excludedBook = tabs.tabAutomationSummary(book);
         check(tabs.automationSummary(books).value("working").toBool() && tabs.tabAutomationSummary(first).value("working").toBool()
@@ -15823,16 +15841,22 @@ struct AutomationGrantTests {
                 && excludedBook.value("level").toString().isEmpty() && excludedBook.value("remainingMs").toLongLong() == -1
                 && !excludedBook.value("generation").toULongLong(), "RAV-546 excluded tabs never inherit folder activity, level or timer");
         tabs.setTabAgentBusy(first, false);
-        auto const linger = tabs.m_grants.value(books).activityUntil.value(first) - TabManager::bootTimeMs();
-        check(linger > 6500 && linger <= 7000 && !tabs.tabById(first)->agentBusy
+        auto const linger = tabs.m_activity.value(first).value(0).until - TabManager::bootTimeMs();
+        check(linger > 24500 && linger <= 25000 && !tabs.tabById(first)->agentBusy
                 && tabs.automationSummary(books).value("working").toBool()
                 && !tabs.tabAutomationSummary(second).value("working").toBool(),
-            "RAV-559 the seven second cue belongs to the working member and never holds the busy lock");
-        tabs.m_grants[books].activityUntil[first] = TabManager::bootTimeMs() + 10;
-        tabs.setTabAgentBusy(first, true);
-        tabs.setTabAgentBusy(first, false);
-        check(tabs.m_grants.value(books).activityUntil.value(first) > TabManager::bootTimeMs() + 6500,
-            "RAV-559 each step renews the visual deadline");
+            "RAV-560 the 25 second cue belongs to the working member and never holds the busy lock");
+        if (!tabs.m_activity.value(first).isEmpty())
+            tabs.m_activity[first].first().until = TabManager::bootTimeMs() + 10;
+        tabs.noteSharedActivity(first, &firstJob);
+        check(tabs.m_activity.value(first).value(0).until > TabManager::bootTimeMs() + 24500,
+            "RAV-560 each command renews the visual deadline");
+        tabs.noteSharedActivity(first, &secondJob);
+        check(tabs.finishSharedActivity({ first }, &firstJob) == 1 && tabs.finishSharedActivity({ first }, &firstJob) == 0
+                && tabs.tabAutomationSummary(first).value("working").toBool()
+                && tabs.finishSharedActivity({ first }, &secondJob) == 1 && !tabs.automationSummary(books).value("working").toBool(),
+            "RAV-560 one caller cannot finish another caller's cue");
+        tabs.noteSharedActivity(first, &firstJob);
         tabs.setWorkspaceLastActiveTab("default", first);
         tabs.setSpaceAttention("default", "login");
         tabs.setWorkspaceLastActiveTab("default", second);
@@ -15841,6 +15865,10 @@ struct AutomationGrantTests {
                 && tabs.tabAutomationSummary(second).value("attention") == "captcha"
                 && tabs.automationSummary(books).value("waitingTabId") == second,
             "RAV-559 simultaneous requests stay on their own tabs");
+        tabs.setTabAttention(first, {});
+        check(tabs.tabAutomationSummary(first).value("waitingTabId") == -1
+                && tabs.tabAutomationSummary(second).value("waitingTabId") == second,
+            "RAV-560 viewing one member preserves the other request");
         tabs.clearSpaceAttention("default");
         auto booksGeneration = [&] { return tabs.automationSummary(books).value("generation").toULongLong(); };
         check(tabs.manageAutomation(books, "pause", booksGeneration()) && !tabs.tabAutomationSummary(book).value("paused").toBool()

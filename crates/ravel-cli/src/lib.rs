@@ -110,6 +110,13 @@ pub enum CliCommand {
         #[command(subcommand)]
         command: FolderCommand,
     },
+    /// Clear the working glow for one tab, one folder or this session. Sharing and alerts stay unchanged.
+    FinishTask {
+        #[arg(long, conflicts_with = "folder")]
+        tab: Option<String>,
+        #[arg(long)]
+        folder: Option<String>,
+    },
     /// List folders this job can use.
     Folders {
         /// Show only folders in this Space (name or ID).
@@ -1059,6 +1066,16 @@ fn folder_command(name: &str, space: Option<String>) -> Result<Command, CliError
     }))
 }
 
+fn finish_task(tab_id: Option<String>, folder_id: Option<String>) -> Result<Command, CliError> {
+    let request = ravel_ipc::FinishTaskRequest { tab_id, folder_id };
+    if !request.valid() {
+        return Err(CliError::InvalidArgument(
+            "Choose one available tab or folder.".into(),
+        ));
+    }
+    Ok(Command::FinishTask(request))
+}
+
 fn folder_open(url: &str, folder_id: &str, space: Option<String>) -> Result<Command, CliError> {
     if !ravel_ipc::valid_folder_id(folder_id) {
         return Err(CliError::InvalidArgument(
@@ -1238,6 +1255,7 @@ pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, C
             tab_id: named_once(tab_id, tab),
             space: space.clone(),
         }),
+        CliCommand::FinishTask { tab, folder } => finish_task(tab.clone(), folder.clone())?,
         CliCommand::Tabs { space } => Command::Tabs(LiveTabsRequest {
             space: space.clone(),
         }),
@@ -1497,6 +1515,7 @@ fn supports_live_shell_fallback(command: &CliCommand) -> bool {
             folder: Some(_), ..
         }
         | CliCommand::Folder { .. }
+        | CliCommand::FinishTask { .. }
         | CliCommand::Folders { .. }
         | CliCommand::OpenTab { .. }
         | CliCommand::Navigate { .. }
@@ -3028,7 +3047,7 @@ fn format_agent_response(resp: &AgentResponse) -> Result<String, CliError> {
         return Err(not_done(report));
     }
 
-    if resp.scroll_y.is_some() {
+    if resp.cleared.is_some() || resp.scroll_y.is_some() {
         return Ok(serde_json::to_string(resp)?);
     }
     let body = if let Some(ref folders) = resp.folders {

@@ -13,8 +13,12 @@ Item {
     property string label: ""
     property string valueText: ""
     property bool active: false
+    property color activeColor: Theme.workspaceAccent
     property string tooltipText: ""
     property bool keyboardFocusable: true
+    property string actionIdentity: ""
+    Accessible.role: Accessible.Button
+    Accessible.name: label
 
     default property alias customIcon: customIconSlot.data
 
@@ -28,7 +32,7 @@ Item {
     readonly property int glyphSize: tile.hasLabel ? 16 : 18
     readonly property color resolvedGlyphColor: !tile.enabled
         ? Theme.iconDisabled
-        : (tile.active ? Theme.workspaceAccent : Theme.iconPrimary)
+        : (tile.active ? tile.activeColor : Theme.iconPrimary)
 
     function pulseConfirm(): void {
         if (Motion.reducedMotion)
@@ -87,11 +91,11 @@ Item {
         anchors.fill: parent
         radius: tile.radius
         color: tile.active
-            ? Theme.withA(Theme.workspaceAccent, tile.hovered ? 0.20 : 0.14)
+            ? Theme.withA(tile.activeColor, tile.hovered ? 0.20 : 0.14)
             : (tile.hovered ? Theme.popoutTileFillHover : Theme.popoutTileFill)
         border.width: Theme.borderWidth
         border.color: tile.active
-            ? Theme.withA(Theme.workspaceAccent, 0.30)
+            ? Theme.withA(tile.activeColor, 0.30)
             : Theme.popoutTileStroke
         scale: tile.pressed ? Motion.pressScaleControl : 1.0
 
@@ -181,8 +185,11 @@ Item {
             Text {
                 visible: tile.hasLabel
                 anchors.horizontalCenter: parent.horizontalCenter
+                width: tile.width
+                horizontalAlignment: Text.AlignHCenter
+                elide: Text.ElideRight
                 text: tile.label
-                color: tile.active ? Theme.workspaceAccent : Theme.textSecondary
+                color: tile.active ? tile.activeColor : Theme.textSecondary
                 font.family: Theme.fontFamily
                 font.pixelSize: Math.max(9, Theme.fontSmall - 1)
                 font.weight: Theme.fontWeightMedium
@@ -198,7 +205,13 @@ Item {
         hoverEnabled: true
         enabled: tile.enabled
         cursorShape: tile.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-        onClicked: tile.clicked()
+        property string pressedFor: ""
+        onPressed: pressedFor = tile.actionIdentity
+        onCanceled: pressedFor = ""
+        onClicked: {
+            if (pressedFor === tile.actionIdentity)
+                tile.clicked()
+        }
         onWheel: function(event) {
             const dy = event.angleDelta.y
             if (dy !== 0) {

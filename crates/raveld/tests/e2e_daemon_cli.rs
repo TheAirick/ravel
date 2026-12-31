@@ -874,6 +874,7 @@ fn folder_commands_forward_the_verified_cli_peer_and_never_retry() {
     for (args, expected) in [
         (vec!["folder", "create", "Head shavers"], "create_folder"),
         (vec!["folders"], "list_folders"),
+        (vec!["finish-task", "--folder", &id], "finish_task"),
         (
             vec!["open", "https://example.com/", "--folder", &id],
             "open_folder_tab",
@@ -945,6 +946,9 @@ fn folder_commands_forward_the_verified_cli_peer_and_never_retry() {
         let req: serde_json::Value = serde_json::from_str(&line).unwrap();
         assert_eq!(req["parent_job"], true);
         assert_eq!(req["command"]["type"], expected);
+        if expected == "finish_task" {
+            assert_eq!(req["command"]["folder_id"], id);
+        }
         if expected == "open_folder_tab" {
             assert_eq!(req["command"]["folder_id"], id);
             drop(socket);

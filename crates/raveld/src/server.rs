@@ -644,7 +644,7 @@ impl DaemonState {
             Command::ListFolders(ref r) | Command::Tabs(ref r) => (r.space.clone(), ReadOnly),
             Command::Screenshot(ref r) => (r.space.clone(), ReadOnly),
             Command::Console(ref r) => (r.space.clone(), ReadOnly),
-            Command::Crashes(_) => (None, ReadOnly),
+            Command::Crashes(_) | Command::FinishTask(_) => (None, ReadOnly),
             Command::Click(ref r) => (r.space.clone(), FullControl),
             Command::Fill(ref r) => (r.space.clone(), FullControl),
             Command::Upload(ref r) => (r.space.clone(), FullControl),
@@ -1015,6 +1015,8 @@ impl DaemonState {
             Command::CreateFolder(_)
                 | Command::OpenFolderTab(_)
                 | Command::Navigate(_)
+                | Command::FinishTask(_)
+                | Command::OpenTab(_)
                 | Command::ListFolders(_)
                 | Command::Tabs(_)
                 | Command::Read(_)
@@ -1326,6 +1328,14 @@ impl DaemonState {
         }
 
         match &command {
+            Command::FinishTask(r) if !r.valid() => {
+                return denied(
+                    "invalid_request",
+                    "Choose one available tab or folder.".into(),
+                    None,
+                    None,
+                )
+            }
             Command::CreateFolder(r) if !ravel_ipc::valid_folder_name(&r.name) => {
                 return denied("invalid_request", "Invalid folder name.".into(), None, None)
             }

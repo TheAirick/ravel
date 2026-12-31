@@ -91,6 +91,7 @@ TabManager::TabManager(QObject* parent)
     connect(this, &TabManager::structureChanged, this, &TabManager::returnTabsFromSplits);
     connect(this, &TabManager::structureChanged, this, &TabManager::syncCollapsedKeptTabs);
     connect(this, &TabManager::structureChanged, this, &TabManager::scheduleSessionSave);
+    connect(this, &TabManager::activeTabChanged, this, [this] { setTabAttention(m_activeTabId, {}); });
     connect(this, &TabManager::activeTabChanged, this, &TabManager::scheduleSessionSave);
     // RAV-160: activeTabStateChanged fires on transient UI updates (hoveredUrl, loadProgress,
     // canGoBack/Forward, findInPage, fullscreen, zoom) that are not stored in session.json.

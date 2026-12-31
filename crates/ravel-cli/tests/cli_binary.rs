@@ -1543,6 +1543,8 @@ fn folder_cli_never_falls_back_to_a_loose_open() {
         vec!["open", "file:///etc/hosts", "--folder", &id],
         vec!["open", "https://example.org", "--folder", "group-1"],
         vec!["open", "https://example.org", "--folder", &id, "--visible"],
+        vec!["finish-task", "--tab", "3", "--folder", &id],
+        vec!["finish-task", "--tab", "private"],
         vec!["folder", "grant", &id],
     ] {
         assert!(!run(&args).status.success());
@@ -1552,6 +1554,7 @@ fn folder_cli_never_falls_back_to_a_loose_open() {
             "create_folder",
             "list_folders",
             "list_folders",
+            "finish_task",
             "open_folder_tab",
             "tabs",
         ] {
@@ -1562,6 +1565,9 @@ fn folder_cli_never_falls_back_to_a_loose_open() {
             let req: serde_json::Value = serde_json::from_str(&line).unwrap();
             assert_eq!(req["parent_job"], true);
             assert_eq!(req["command"]["type"], expected);
+            if expected == "finish_task" {
+                assert_eq!(req["command"]["tab_id"], "42");
+            }
             if expected == "create_folder" {
                 assert_eq!(req["command"]["name"], "Head shavers");
                 assert_eq!(req["command"]["space"], "automation");
@@ -1586,6 +1592,7 @@ fn folder_cli_never_falls_back_to_a_loose_open() {
         vec!["folder", "create", "Head shavers", "--space", "automation"],
         vec!["folders"],
         vec!["folder", "list"],
+        vec!["finish-task", "--tab", "42"],
         vec!["open", "https://example.org", "--folder", &id],
         vec!["tabs"],
     ] {

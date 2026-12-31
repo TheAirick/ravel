@@ -210,6 +210,7 @@ private:
         ResolvedTarget const& target,
         CompletionCallback callback,
         std::function<void(RavelWebViewItem* view, CompletionCallback wrappedCallback)> onReady, QString const& navigateTo = {});
+    QJsonObject finishTask(QJsonObject const& command);
     void markTabAgentDriven(int tabId);
     bool requestCaptchaAttentionForSpace(QString const& spaceId, int tabId);
     bool requestAttentionForSpace(QString const& spaceId, int tabId, QString const& reason);

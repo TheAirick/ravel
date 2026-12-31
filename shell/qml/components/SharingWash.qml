@@ -2,40 +2,16 @@ import QtQuick
 import QtQuick.Shapes
 import Ravel.Shell
 
-// Only the paint lingers. A pooled row or a withdrawn member drops the
-// shape immediately, even if it was partway through fading out.
+// The model owns the deadline. A finish, withdrawal or delegate change
+// must drop the old shape immediately, including during a breath.
 Loader {
     id: wash
     objectName: "sharingWash"
     required property var info
     property color tint: Theme.workspaceAccent
-    property double lastGeneration: 0
     enabled: false
-    opacity: 0
-    active: opacity > 0
-
-    onInfoChanged: {
-        const generation = info && info.shared && !info.paused ? info.generation : 0
-        if (generation && info.working) {
-            fade.stop()
-            opacity = 1
-        } else if (!generation || generation !== lastGeneration || !Motion.fadesAllowed) {
-            fade.stop()
-            opacity = 0
-        } else if (opacity > 0 && !fade.running) {
-            fade.start()
-        }
-        lastGeneration = generation
-    }
-
-    NumberAnimation {
-        id: fade
-        target: wash
-        property: "opacity"
-        to: 0
-        duration: Motion.sharingFade
-        easing.type: Easing.InOutSine
-    }
+    active: !!(info && info.working && !info.paused)
+    opacity: active ? 1 : 0
 
     sourceComponent: Shape {
         id: pill

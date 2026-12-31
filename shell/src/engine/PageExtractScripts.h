@@ -1009,14 +1009,14 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
         return false;
     }
 
-    function ravelCapHasZeroTransform(R, el, st) {
+    function ravelCapHasZeroTransform(R, el, st, noLayout) {
         const body = R.apply(R.docBody, document, []);
         const docEl = R.apply(R.docEl, document, []);
         if (!el || !st || el === body || el === docEl) return false;
         const tr = R.trim(R.css(st, 'transform'));
         if (!tr || R.test(R.re.noneRe, tr)) return false;
         const cr = R.apply(R.elGetRect, el, []);
-        if (cr && (cr.width <= 0.5 || cr.height <= 0.5)) return true;
+        if (!noLayout && cr && (cr.width <= 0.5 || cr.height <= 0.5)) return true;
         const m2 = R.exec(R.re.matrixRe, tr);
         if (m2) {
             const a = R.parseFloat(m2[1]);
@@ -1030,7 +1030,7 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
         return false;
     }
 
-    function ravelCaptchaElVisible(R, el, minSize) {
+    function ravelCaptchaElVisible(R, el, minSize, knownWidget) {
         const minPx = (typeof minSize === 'number') ? minSize : 16;
         if (!el || el === R.helperFrame || R.nodeTypeOf(el) !== 1 || !R.isConnected(el)) return false;
         const tag = R.tag(el);
@@ -1041,7 +1041,11 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
         } catch (_) {
             return false;
         }
-        if (!rect || rect.width < minPx || rect.height < minPx) return false;
+        // A background renderer can report no geometry at all. Only a
+        // recognized widget may use semantic evidence in that case. Keep
+        // checking every explicit hiding style and ancestor below.
+        const noLayout = knownWidget && rect && rect.width === 0 && rect.height === 0;
+        if (!rect || (!noLayout && (rect.width < minPx || rect.height < minPx))) return false;
 
         const body = R.apply(R.docBody, document, []);
         const docEl = R.apply(R.docEl, document, []);
@@ -1071,9 +1075,11 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
                     }
                     opacityProduct *= ravelCapFilterOpacity(R, st);
                     if (opacityProduct <= 0.05) return false;
-                    if (ravelCapIsClipped(R, cur, st) || ravelCapHasZeroTransform(R, cur, st)) return false;
+                    if (ravelCapIsClipped(R, cur, st) || ravelCapHasZeroTransform(R, cur, st, noLayout)) return false;
                     if (R.test(R.re.fixedRe, R.css(st, 'position'))) isFixed = true;
-                    if (cur !== el && cur !== body && cur !== docEl) {
+                    if (noLayout && R.test(R.re.clipOvRe, R.css(st, 'overflow'))
+                        && R.css(st, 'width') === '0px' && R.css(st, 'height') === '0px') return false;
+                    if (!noLayout && cur !== el && cur !== body && cur !== docEl) {
                         const ov = R.css(st, 'overflow');
                         const ovX = R.css(st, 'overflow-x');
                         const ovY = R.css(st, 'overflow-y');
@@ -1100,6 +1106,7 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
             cur = R.parentEl(cur);
         }
 
+        if (noLayout) return true;
         const vw = R.winNum(R.winInnerW, 'innerWidth');
         const vh = R.winNum(R.winInnerH, 'innerHeight');
         if (isFixed && vw > 0 && vh > 0) {
@@ -1338,10 +1345,10 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
             if (!f || f === R.helperFrame) continue;
             if (!ravelIsCaptchaIframe(R, f)) continue;
             if (ravelIsInvisibleChallengeEl(R, f)) continue;
-            if (!ravelCaptchaElVisible(R, f, 16)) continue;
+            if (!ravelCaptchaElVisible(R, f, 16, true)) continue;
             R.push(raw, f);
             const wrap = R.apply(R.elClosest, f, [__RAVEL_CAP_WIDGET_CLASS_SEL]);
-            if (wrap && !ravelIsInvisibleChallengeEl(R, wrap) && !ravelContainsOrdinaryFormField(R, wrap) && ravelCaptchaElVisible(R, wrap, 16)) {
+            if (wrap && !ravelIsInvisibleChallengeEl(R, wrap) && !ravelContainsOrdinaryFormField(R, wrap) && ravelCaptchaElVisible(R, wrap, 16, true)) {
                 R.push(raw, wrap);
             }
         }
@@ -1364,7 +1371,7 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
                     const sLen = R.listLength(subIframes);
                     for (let j = 0; j < sLen; ++j) {
                         const sf = R.listAt(subIframes, j);
-                        if (sf && sf !== R.helperFrame && ravelIsCaptchaIframe(R, sf) && !ravelIsInvisibleChallengeEl(R, sf) && ravelCaptchaElVisible(R, sf, 16)) {
+                        if (sf && sf !== R.helperFrame && ravelIsCaptchaIframe(R, sf) && !ravelIsInvisibleChallengeEl(R, sf) && ravelCaptchaElVisible(R, sf, 16, true)) {
                             okSitekey = true;
                             break;
                         }
@@ -1375,7 +1382,7 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
                 }
                 if (!okSitekey) continue;
             }
-            if (!ravelCaptchaElVisible(R, el, 16)) continue;
+            if (!ravelCaptchaElVisible(R, el, 16, true)) continue;
             if (!ravelContainerHasRenderedContent(R, el)) continue;
             R.push(raw, el);
         }
@@ -1546,7 +1553,7 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
         if (!ravelIsCaptchaIframe(R, el) || ravelElementForm(R, el)) return false;
         if (R.apply(R.elClosest, el, [__RAVEL_CAP_CANDIDATE_SEL + ',dialog,[role="dialog"]'])) return false;
         const rect = R.apply(R.elGetRect, el, []);
-        if (!rect || typeof R.docElsFromPoint !== 'function') return false;
+        if (!rect || !rect.width || !rect.height || typeof R.docElsFromPoint !== 'function') return false;
         // One that lets clicks through is never found at a point: it counts, unless it is put behind the page.
         const st = R.apply(R.getStyle, window, [el]);
         if (R.test(R.re.noneRe, R.css(st, 'pointer-events')) && !(R.parseFloat(R.css(st, 'z-index')) < 0)) return false;

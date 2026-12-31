@@ -36,6 +36,7 @@
 #include "ipc/ShellHandoff.h"
 #include "ipc/StuckRavelNotice.h"
 #include "lifecycle/TabLifecycleManager.h"
+#include "lifecycle/TabMemorySampler.h"
 #include "rules/RulesManager.h"
 #include "media/MediaController.h"
 #include "media/PipGeometryStore.h"
@@ -2110,8 +2111,10 @@ int main(int argc, char* argv[])
             activeAutomationSocketPath = Ravel::AutomationServer::defaultSocketPath();
         }
 
-        if (auto* tabMgr = engine.rootObjects().first()->findChild<Ravel::TabManager*>(QStringLiteral("tabManager")))
+        if (auto* tabMgr = engine.rootObjects().first()->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"))) {
             Ravel::RulesManager::instance()->bind(tabMgr, config);
+            tabMgr->setMemoryProvider([](int id) { return Ravel::TabMemorySampler::instance()->privateBytes(id); });
+        }
 
         Ravel::AuthReadService authReadService;
         authReadService.setConfig(config);

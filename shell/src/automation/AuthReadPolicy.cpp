@@ -1411,8 +1411,7 @@ void AuthReadPolicy::attachVisibleCaptchaNotice(QJsonObject& res, bool attention
     res.insert(
         QStringLiteral("message"),
         QStringLiteral("This page shows a CAPTCHA that needs the user. You can read and fill ordinary form fields, then ask the user to complete the CAPTCHA and submit."));
-    if (attentionRequested)
-        res.insert(QStringLiteral("attention_requested"), true);
+    res.insert(QStringLiteral("attention_requested"), attentionRequested);
 }
 
 QJsonObject AuthReadPolicy::buildSuccessJson(

@@ -140,30 +140,52 @@ void TabManager::setSpaceAttention(QString const& workspaceId, QString const& re
     if (workspaceId.isEmpty() || findWorkspaceIndexById(workspaceId) < 0)
         return;
     QString const cleanReason = reason.trimmed().isEmpty() ? QStringLiteral("attention") : reason.trimmed();
-    // Remember the requesting member. Later activity can move the Space's
-    // last-active pointer without moving or replacing another tab's dot.
-    int const id = workspaceById(workspaceId)->lastActiveTabId;
-    bool changed = false;
-    if (auto const* tab = tabById(id); tab && tab->workspaceId == workspaceId) {
-        auto grant = m_grants.find(automationTarget(*tab));
-        if (grant != m_grants.end() && grant->origins.contains(id) && grant->attention.value(id) != cleanReason) {
-            grant->attention.insert(id, cleanReason);
-            changed = true;
-        }
+    setTabAttention(workspaceById(workspaceId)->lastActiveTabId, cleanReason);
+    if (m_spaceAttention.value(workspaceId) != cleanReason) {
+        m_spaceAttention.insert(workspaceId, cleanReason);
+        emit spaceAttentionChanged(workspaceId);
     }
-    if (!changed && m_spaceAttention.value(workspaceId) == cleanReason)
+}
+
+void TabManager::setTabAttention(int id, QString const& reason)
+{
+    auto* tab = mutableTabById(id);
+    if (!tab)
         return;
-    m_spaceAttention.insert(workspaceId, cleanReason);
+    auto const workspaceId = tab->workspaceId;
+    auto grant = m_grants.find(automationTarget(*tab));
+    if (grant != m_grants.end() && grant->origins.contains(id)) {
+        if (grant->attention.value(id) == reason)
+            return;
+        if (reason.isEmpty())
+            grant->attention.remove(id);
+        else
+            grant->attention.insert(id, reason);
+    } else if (tab->agentOpened || isAutomationWorkspace(workspaceId)) {
+        if (tab->agentAttention == reason)
+            return;
+        tab->agentAttention = reason;
+    } else {
+        return;
+    }
     emit spaceAttentionChanged(workspaceId);
 }
 
 void TabManager::clearSpaceAttention(QString const& workspaceId)
 {
+    bool changed = false;
+    for (auto& tab : m_tabs) {
+        if (tab.workspaceId == workspaceId && !tab.agentAttention.isEmpty()) {
+            tab.agentAttention.clear();
+            changed = true;
+        }
+    }
     for (auto& grant : m_grants) {
+        changed |= grant.space == workspaceId && !grant.attention.isEmpty();
         if (grant.space == workspaceId)
             grant.attention.clear();
     }
-    if (m_spaceAttention.remove(workspaceId) > 0)
+    if (m_spaceAttention.remove(workspaceId) > 0 || changed)
         emit spaceAttentionChanged(workspaceId);
 }
 
@@ -2065,7 +2087,9 @@ bool TabManager::switchWorkspace(QString const& id)
     m_currentWorkspaceId = id;
     m_previousVisitedTabId = -1;
     dismissWorkspaceMoveUndo();
-    clearSpaceAttention(id);
+    // A visit clears the Space badge. Only viewing a particular tab clears its own request.
+    if (m_spaceAttention.remove(id))
+        emit spaceAttentionChanged(id);
     emit activeWorkspaceChanged();
     emit workspacesChanged();
     emit startPageShortcutsChanged();

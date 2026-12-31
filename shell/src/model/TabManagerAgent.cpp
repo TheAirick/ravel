@@ -80,6 +80,8 @@ bool TabManager::leaveTabForUser(int tabId, QString const& agentName)
     tab.agentPaused = false;
     tab.agentLive = false;
     tab.agentBusy = false;
+    m_activity.remove(tabId);
+    tab.agentAttention.clear();
     tab.leftForUser = true;
     if (!cleanedName.isEmpty())
         tab.leftByAgent = cleanedName;
@@ -123,6 +125,8 @@ void TabManager::resetAgentState(int row, AgentReset mode, QList<int> roles)
     bool const wasPaused = std::exchange(tab.agentPaused, false);
     bool const wasLive = std::exchange(tab.agentLive, false);
     tab.agentBusy = false;
+    m_activity.remove(tabId);
+    tab.agentAttention.clear();
     tab.agentTakenOver = mode != AgentReset::Clear;
 
     // RAV-146: disabling automation preserves tabs left for the user, including their mute state.
@@ -294,12 +298,10 @@ void TabManager::setTabAgentBusy(int tabId, bool busy)
     if (busy)
         notifyBeforeTabWake(tabId);
     m_tabs[row].agentBusy = busy;
-    if (!m_changingAuthority && m_grants.contains(automationTarget(m_tabs.at(row)))) {
-        if (busy)
-            publishSharingChange();
-        else
-            noteSharedActivity(tabId);
-    }
+    // Keep the registration notification synchronous so another window
+    // can still pause before dispatch. Completion must never relight a cue.
+    if (!m_changingAuthority && m_grants.contains(automationTarget(m_tabs.at(row))))
+        publishSharingChange();
 }
 
 void TabManager::pauseAgentOnTab(int tabId)
@@ -308,9 +310,8 @@ void TabManager::pauseAgentOnTab(int tabId)
     if (row < 0 || m_tabs[row].agentPaused)
         return;
     m_tabs[row].agentPaused = true;
-    auto grant = m_grants.find(automationTarget(m_tabs.at(row)));
-    if (grant != m_grants.end())
-        grant->activityUntil.remove(tabId);
+    if (m_activity.remove(tabId))
+        publishSharingChange();
     if (m_tabs[row].automationUserOnly)
         invalidateAutomation({ tabId });
     emitRowDataChanged(row, { AgentPausedRole });

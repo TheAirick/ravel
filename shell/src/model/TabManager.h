@@ -198,6 +198,7 @@ struct TabEntry {
     bool agentOpened { false };
     bool agentLive { false };
     bool agentBusy { false };
+    QString agentAttention; // Session only, for Space access without a grant.
     // RAV-146 / RAV-176: Agent tab marked "left for you" stays saved and asleep in its Space
     // until the user selects, pins, moves, or closes it.
     bool leftForUser { false };
@@ -759,7 +760,10 @@ public:
     bool beginSharedLoad(int id, quint64 admission);
     void endSharedLoad(int id, quint64 admission);
     void noteAutomationWake(int id);
-    void noteSharedActivity(int id);
+    void noteSharedActivity(int id, QObject* job = nullptr);
+    int finishSharedActivity(QSet<int> const& ids, QObject const* job);
+    void setMemoryProvider(std::function<qint64(int)> provider) { m_tabPrivateBytes = std::move(provider); }
+    Q_INVOKABLE QVariantMap folderUsage(QString const& groupId) const;
     // The folder backend supplies its own authenticated, lifetime-bound
     // job object. Never accept a job ID or an agent name as a credential.
     QString createResearchFolder(QString const& space, QString const& name, QObject* job, QString const& creator);
@@ -955,6 +959,7 @@ public:
     Q_INVOKABLE void previousWorkspace();
     Q_INVOKABLE QString profileKeyForWorkspace(QString const& workspaceId) const;
     Q_INVOKABLE bool spaceNeedsAttention(QString const& workspaceId) const;
+    void setTabAttention(int tabId, QString const& reason);
     void setSpaceAttention(QString const& workspaceId, QString const& reason);
     void clearSpaceAttention(QString const& workspaceId);
     void setWorkspaceLastActiveTab(QString const& workspaceId, int tabId);
@@ -1610,7 +1615,6 @@ private:
         QStringList domains;
         QString trust;
         QHash<int, QString> origins;
-        QHash<int, qint64> activityUntil;
         QHash<int, QString> attention;
         bool matchesOrigin(int id, QString const& origin) const;
         QSet<int> freshFolderPages;
@@ -1631,6 +1635,11 @@ private:
     QHash<QString, ResearchOwner> m_researchOwners;
     QHash<QString, AutomationGrant> m_grants;
     QTimer m_sharingTimer;
+    struct VisualActivity {
+        QPointer<QObject> job;
+        qint64 until;
+    };
+    QHash<int, QList<VisualActivity>> m_activity;
     QTimer m_activityTimer;
     quint64 m_sharingRevision { 0 };
     quint64 m_nextAuthorityGeneration { 0 };
@@ -1639,6 +1648,7 @@ private:
     QSet<int> m_issuedAutomationHandles;
     bool m_automationSessionFinished { false };
     CommentSummary m_commentSummary;
+    std::function<qint64(int)> m_tabPrivateBytes;
     static qint64 bootTimeMs();
     QString automationTarget(TabEntry const&) const;
     bool matchesAutomationTarget(TabEntry const&, QString const& target) const;

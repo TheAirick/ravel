@@ -123,6 +123,7 @@ public:
     QStringList viewers() const { return QStringList(m_viewers.cbegin(), m_viewers.cend()); }
     // {known, privateBytes, swapBytes, cpuPercent, cpuNotable, text ("142 MB")}
     Q_INVOKABLE QVariantMap tabMemory(int tabId) const;
+    qint64 privateBytes(int tabId) const { return static_cast<qint64>(m_result.tabs.value(tabId).privateBytes); }
     // "142 MB" / "1.4 GB" / "0 MB"
     Q_INVOKABLE static QString formatBytes(qint64 bytes);
     // Asks for a sample now if the cache is older than kCacheMs (only while someone is looking).

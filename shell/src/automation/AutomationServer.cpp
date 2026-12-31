@@ -480,13 +480,18 @@ void AutomationServer::dispatchRequestLine(PendingClient* client, QByteArray con
 
     auto const verb = cmdType.toLower();
     bool const folderCommand = verb == "list_folders" || verb == "create_folder" || verb == "open_folder_tab";
-    if ((cmdObj.contains("folder_id") && verb != "open_folder_tab")
+    if ((cmdObj.contains("folder_id") && verb != "open_folder_tab" && verb != "finish_task")
         || (obj.contains("parent_job") && !obj.value("parent_job").isBool())) {
         writeResponseAndDestroy(client, encodeErrorEnvelope(reqId, "invalid_request", "Unsupported folder request."));
         return;
     }
     QScopedValueRollback jobScope(automationJob, QPointer<QObject>(jobForPeer(client->peerPid,
-        obj.value("parent_job").toBool(), folderCommand)));
+        obj.value("parent_job").toBool(), folderCommand || verb == "finish_task" || verb == "open_tab"
+            || cmdObj.contains("tab_id") || verb == "read" || verb == "snapshot")));
+    if (verb == "finish_task" && !automationJobAlive(automationJob)) {
+        writeResponseAndDestroy(client, encodeErrorEnvelope(reqId, "invalid_request", "This session is unavailable."));
+        return;
+    }
     if (cmdType == QStringLiteral("open_visible")) {
         QString const space = cmdObj.value(QStringLiteral("space")).toString();
         QString const url = cmdObj.value(QStringLiteral("url")).toString();
@@ -520,7 +525,8 @@ void AutomationServer::dispatchRequestLine(PendingClient* client, QByteArray con
 
     auto isAgentBridgeCmd = [](QString const& t) {
         QString const l = t.trimmed().toLower();
-        return l == QStringLiteral("tabs")
+        return l == QStringLiteral("finish_task")
+            || l == QStringLiteral("tabs")
             || l == QStringLiteral("open_tab")
             || l == QStringLiteral("navigate")
             || l == QStringLiteral("close_tab")

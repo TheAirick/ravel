@@ -324,17 +324,36 @@ QString TabManager::sharedAutomationOrigin(int id, quint64 admission) const
 }
 
 // Presentation only. In-flight requests and sleep eligibility still use agentBusy.
-void TabManager::noteSharedActivity(int id)
+void TabManager::noteSharedActivity(int id, QObject* job)
 {
     auto const* tab = tabById(id);
-    if (!tab || m_changingAuthority)
+    if (!tab || m_changingAuthority || tab->agentPaused || tab->agentTakenOver)
         return;
-    auto grant = m_grants.find(automationTarget(*tab));
-    if (grant == m_grants.end() || !grant->origins.contains(id)
-        || effectiveTabAutomationPolicy(id) == AutomationAccess::Denied)
+    auto const access = effectiveTabAutomationPolicy(id, job);
+    if (access == AutomationAccess::Denied || (access == AutomationAccess::Space
+            && !(tab->agentOpened && (tab->researchJob || isAutomationWorkspace(tab->workspaceId)))))
         return;
-    grant->activityUntil.insert(id, bootTimeMs() + 7000);
+
+    auto& entries = m_activity[id];
+    entries.removeIf([job](auto const& entry) { return entry.job == job; });
+    entries.append(VisualActivity { job, bootTimeMs() + 25000 });
     publishSharingChange();
+}
+
+int TabManager::finishSharedActivity(QSet<int> const& ids, QObject const* job)
+{
+    int cleared = 0;
+    auto const now = bootTimeMs();
+    for (int id : ids) {
+        auto it = m_activity.find(id);
+        if (it != m_activity.end() && it->removeIf([&](auto const& entry) {
+                return entry.job == job && entry.until > now;
+            }))
+            ++cleared;
+    }
+    if (cleared)
+        publishSharingChange();
+    return cleared;
 }
 
 void TabManager::publishSharingChange()
@@ -342,12 +361,16 @@ void TabManager::publishSharingChange()
     // One wakeup for the earliest expiring cue, even for indefinite shares.
     auto const now = bootTimeMs();
     qint64 next = 0;
-    for (auto& grant : m_grants) {
-        grant.activityUntil.removeIf([&](auto it) { return it.value() <= now; });
-        for (auto deadline : std::as_const(grant.activityUntil)) {
-            if (!next || deadline < next)
-                next = deadline;
+    for (auto it = m_activity.begin(); it != m_activity.end();) {
+        it->removeIf([now](auto const& entry) { return entry.until <= now; });
+        for (auto const& entry : std::as_const(*it)) {
+            if (!next || entry.until < next)
+                next = entry.until;
         }
+        if (it->isEmpty())
+            it = m_activity.erase(it);
+        else
+            ++it;
     }
     if (next)
         m_activityTimer.start(int(next - now));
@@ -379,6 +402,7 @@ void TabManager::invalidateAutomation(QSet<int> const& ids)
     QScopedValueRollback barrier(m_retiringAutomation, m_retiringAutomation | ids);
     for (int id : ids) {
         if (auto* tab = mutableTabById(id)) {
+            m_activity.remove(id);
             tab->automationUserOnly = true;
             tab->researchJob.clear();
             auto const grant = m_grants.constFind(automationTarget(*tab));
@@ -459,7 +483,6 @@ void TabManager::withdrawAutomationMembers(QVector<int> const& members, bool use
         for (auto it = m_grants.begin(); it != m_grants.end(); ++it) {
             if (!it->origins.remove(id))
                 continue;
-            it->activityUntil.remove(id);
             it->attention.remove(id);
             it->freshFolderPages.remove(id);
             it->stacks.remove(id);
@@ -624,7 +647,6 @@ bool TabManager::manageAutomation(QString const& target, QString const& action, 
         it->deadline += 900000;
     } else if (action == "pause" && !it->paused) {
         it->paused = true;
-        it->activityUntil.clear();
     } else if (action == "resume" && it->paused && currentGrant(target, *it)) {
         it->paused = false;
     } else if (!level.isEmpty() && currentGrant(target, *it) && sharingBlock(it->space, level).isEmpty()
@@ -723,6 +745,39 @@ void TabManager::setCommentSummaryProvider(CommentSummary provider)
     publishSharingChange();
 }
 
+// Only an open card asks for samples. Include unshared members too: this
+// describes the owner's folder, never the set of pages returned to an agent.
+QVariantMap TabManager::folderUsage(QString const& groupId) const
+{
+    if (groupId.isEmpty() || !groupById(groupId))
+        return {};
+    int awake = 0, sleeping = 0, unloaded = 0;
+    qint64 bytes = 0;
+    for (auto const& tab : m_tabs) {
+        if (tab.groupId != groupId)
+            continue;
+        if (!tab.isLoaded || tab.lifecycleState == LifecycleState::Discarded) {
+            ++unloaded;
+            continue;
+        }
+        if (tab.lifecycleState == LifecycleState::Frozen || tab.lifecycleState == LifecycleState::Dozing)
+            ++sleeping;
+        else
+            ++awake;
+        if (m_tabPrivateBytes)
+            bytes += m_tabPrivateBytes(tab.id);
+    }
+    QStringList states;
+    if (awake)
+        states << tr("%1 awake").arg(awake);
+    if (sleeping)
+        states << tr("%1 sleeping").arg(sleeping);
+    if (unloaded)
+        states << tr("%1 unloaded").arg(unloaded);
+    return { { "count", awake + sleeping + unloaded }, { "bytes", bytes },
+        { "states", states.join(", ") }, { "awake", awake }, { "sleeping", sleeping }, { "unloaded", unloaded } };
+}
+
 QVariantMap TabManager::automationSummary(QString const& target) const
 {
     auto const space = targetWorkspace(target);
@@ -740,8 +795,13 @@ QVariantMap TabManager::automationSummary(QString const& target) const
     QString name;
     QString site;
     QString const folder = target.startsWith("folder:") ? target.mid(7) : QString();
-    if (auto const* group = groupById(folder))
+    QVariant tint;
+    if (auto const* group = groupById(folder)) {
         name = group->name;
+        if (group->color.isValid() && group->color.alpha() && group->color != Qt::black)
+            tint = group->color;
+    }
+    QString attention;
     for (auto const& tab : m_tabs) {
         if (!matchesAutomationTarget(tab, target))
             continue;
@@ -752,11 +812,13 @@ QVariantMap TabManager::automationSummary(QString const& target) const
         }
         if (shared ? it->origins.contains(tab.id) : !admittedOrigin(tab, space).isEmpty())
             ++eligible;
-        if (shared && (tab.agentBusy || it->activityUntil.contains(tab.id))
-            && effectiveTabAutomationPolicy(tab.id) != AutomationAccess::Denied)
+        if (m_activity.contains(tab.id) && effectiveTabAutomationPolicy(tab.id, tab.researchJob) != AutomationAccess::Denied)
             working = true;
-        if (shared && it->attention.contains(tab.id) && (waiting < 0 || (workspace && tab.id == workspace->lastActiveTabId)))
+        auto const reason = shared ? it->attention.value(tab.id) : tab.agentAttention;
+        if (!reason.isEmpty() && (waiting < 0 || (workspace && tab.id == workspace->lastActiveTabId))) {
             waiting = tab.id;
+            attention = reason;
+        }
     }
     auto reason = sharingBlock(space, "read-only");
     if (reason.isEmpty() && count && !eligible)
@@ -767,7 +829,7 @@ QVariantMap TabManager::automationSummary(QString const& target) const
         { "paused", shared && it->paused }, { "generation", shared ? it->generation : 0 },
         { "level", shared ? it->level : QString() }, { "agentCreated", m_researchOwners.contains(folder) },
         { "creator", m_researchOwners.value(folder).creator },
-        { "waitingTabId", waiting }, { "attention", waiting >= 0 ? it->attention.value(waiting) : QString() },
+        { "waitingTabId", waiting }, { "attention", attention }, { "folderTint", tint },
         { "remainingMs", shared && it->deadline ? qMax<qint64>(0, it->deadline - bootTimeMs()) : -1 },
         { "comments", m_commentSummary ? QVariant(m_commentSummary(profileKeyForWorkspace(space), space, folder,
               folder.isEmpty() ? target.section(':', 1).toInt() : -1)) : QVariant() } };
@@ -796,28 +858,29 @@ QVariantMap TabManager::tabAutomationSummary(int id) const
     if (!tab || !effectiveConfig() || !effectiveConfig()->automationEnabled() || jarForTab(*tab) == SessionJar::PrivateSandbox
         || (tab->isEssential && jarFor(m_currentWorkspaceId, false) == SessionJar::PrivateSandbox))
         return {};
-    auto const access = effectiveTabAutomationPolicy(id);
+    auto const access = effectiveTabAutomationPolicy(id, tab->researchJob);
     auto const target = automationTarget(*tab);
     auto const space = tab->workspaceId;
     auto const folder = tab->groupId;
     bool const shared = access == AutomationAccess::Read || access == AutomationAccess::Browse || access == AutomationAccess::Control;
     auto const grant = m_grants.constFind(target);
-    bool const working = shared && (tab->agentBusy || grant->activityUntil.contains(id));
+    bool const working = access != AutomationAccess::Denied && m_activity.contains(id);
     bool const admitted = grant != m_grants.cend() && grant->origins.contains(id);
     auto summary = automationSummary(target);
     bool const excluded = !folder.isEmpty() && summary.value("shared").toBool() && !admitted;
     summary.insert("excluded", excluded);
     summary.insert("shared", shared);
     summary.insert("working", working);
+    summary.insert("folderCollapsed", target.startsWith("folder:") && isTabInCollapsedFolder(*tab));
     if (!shared) {
         summary.insert("level", QString());
         summary.insert("remainingMs", -1);
         summary.insert("generation", 0);
         summary.insert("paused", admitted && summary.value("paused").toBool());
     }
-    bool const waiting = admitted && grant->attention.contains(id);
-    summary.insert("waitingTabId", waiting ? id : -1);
-    summary.insert("attention", waiting ? grant->attention.value(id) : QString());
+    auto const attention = admitted ? grant->attention.value(id) : tab->agentAttention;
+    summary.insert("waitingTabId", attention.isEmpty() ? -1 : id);
+    summary.insert("attention", attention);
     summary.insert("comments", m_commentSummary ? QVariant(m_commentSummary(profileKeyForWorkspace(space), space, folder, id)) : QVariant());
     return summary;
 }

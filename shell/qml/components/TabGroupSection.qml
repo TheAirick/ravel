@@ -14,7 +14,7 @@ Item {
     readonly property string detailKey: shareInfo && sharing && (shareInfo.shared || shareInfo.agentCreated
         || sharing.hasReply(shareInfo) || sharing.attention(shareInfo)) ? shareInfo.target : ""
     readonly property bool alert: !isExpanded && !!(shareInfo && sharing && sharing.attention(shareInfo))
-    readonly property bool glowing: !!(shareInfo && shareInfo.working && !shareInfo.paused)
+    readonly property bool glowing: !isExpanded && !!(shareInfo && shareInfo.working && !shareInfo.paused)
     Accessible.role: Accessible.Button
     Accessible.name: title
     Accessible.description: sharing && shareInfo ? sharing.description(shareInfo) : ""
@@ -391,7 +391,7 @@ Item {
         x: groupRow.pillX
         width: groupRow.pillWidth
         height: groupRow.height
-        info: groupRow.shareInfo
+        info: groupRow.isExpanded ? null : groupRow.shareInfo
         tint: groupRow.hasGroupColor ? groupRow.groupColor : groupRow.effectiveAccent
     }
 

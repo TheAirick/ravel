@@ -357,6 +357,12 @@ Item {
             ringBL: tile.surfaceRing
         }
 
+        SharingWash {
+            anchors.fill: parent
+            info: tile.shareInfo
+            tint: tile.tileBaseColor
+        }
+
         // Smart-spawn landing accent fade (§3.3)
         Rectangle {
             id: landingGlow

@@ -653,6 +653,17 @@ document.addEventListener("click", () => { window.clicks++; ask().then(r => { wi
                     "</script>"
                     "</body></html>");
                 resp = httpHtmlResponse(bodyBytes);
+            } else if (req.startsWith("GET /shared-backdrop ")) {
+                resp = httpHtmlResponse(QByteArrayLiteral(
+                    "<!doctype html><title>Article</title><button id='continue'>Continue</button>"
+                    "<div style='position:fixed;inset:0;background:rgba(0,0,0,.6)'></div>"));
+            } else if (req.startsWith("GET /shared-challenge ")) {
+                resp = httpHtmlResponse(QByteArrayLiteral(
+                    "<!doctype html><title>Join</title><main><form><input placeholder='Name'>Join our mailing list"
+                    "<div id='challenge'></div></form></main>"
+                    "<script>window.addEventListener('load',()=>setTimeout(()=>{"
+                    "const el=document.getElementById('challenge');el.className='g-recaptcha';"
+                    "el.style='width:0;height:0';el.textContent='Check this box';},100));</script>"));
             } else if (req.startsWith("GET /shared-links ")) {
                 resp = httpHtmlResponse(QByteArrayLiteral(
                     "<!doctype html><title>Shared links</title><main>"
@@ -1249,6 +1260,9 @@ document.addEventListener("click", () => { window.clicks++; ask().then(r => { wi
                 QByteArray const bodyBytes = QByteArrayLiteral(
                     "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Feedback form</title></head>"
                     "<body><main><h1>Send feedback</h1>"
+                    "<div hidden><div class='g-recaptcha' style='width:0;height:0'>Hidden</div></div>"
+                    "<div aria-hidden='true'><div class='h-captcha' style='width:0;height:0'>Hidden</div></div>"
+                    "<div style='visibility:hidden'><div class='cf-turnstile' style='width:0;height:0'>Hidden</div></div>"
                     "<form id=\"fb-form\">"
                     "<input id=\"fb-title\" type=\"text\" placeholder=\"Title\" value=\"\">"
                     "<div class=\"g-recaptcha\" style=\"display:none;width:304px;height:78px;\"></div>"

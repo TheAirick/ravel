@@ -27,7 +27,7 @@ Item {
     property bool agentActive: false
     property var sharing: null
     readonly property var shareInfo: sharing && !pooled && !isStack ? sharing.tab(tabId) : null
-    readonly property bool shareAlert: !!(shareInfo && sharing && sharing.attention(shareInfo))
+    readonly property bool shareAlert: !!(shareInfo && !shareInfo.folderCollapsed && sharing && sharing.attention(shareInfo))
     property bool agentPaused: false
     property bool leftForUser: false
     property string leftByAgent: ""
@@ -526,7 +526,8 @@ Item {
         x: tabRow.pillX
         width: tabRow.pillWidth
         height: tabRow.height
-        info: tabRow.shareInfo && tabRow.shareInfo.target === "tab:" + tabRow.tabId ? tabRow.shareInfo : null
+        info: tabRow.shareInfo && !tabRow.shareInfo.folderCollapsed ? tabRow.shareInfo : null
+        tint: tabRow.shareInfo && tabRow.shareInfo.folderTint || Theme.workspaceAccent
     }
 
     // Pressed fill (RAV-53 item 2). The active fill is SidebarList's shared ActiveRowPill

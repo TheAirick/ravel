@@ -125,6 +125,7 @@ pub enum Command {
     Snapshot(SnapshotRequest),
     Tabs(LiveTabsRequest),
     ListFolders(LiveTabsRequest),
+    FinishTask(FinishTaskRequest),
     CreateFolder(CreateFolderRequest),
     // A distinct verb makes older peers reject the request instead of
     // ignoring a new field and opening a loose tab.
@@ -258,6 +259,28 @@ pub struct SnapshotRequest {
 pub struct LiveTabsRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FinishTaskRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
+}
+
+impl FinishTaskRequest {
+    pub fn valid(&self) -> bool {
+        match (&self.tab_id, &self.folder_id) {
+            (Some(id), None) => {
+                id.bytes().all(|b| b.is_ascii_digit()) && id.parse::<i32>().is_ok_and(|id| id > 0)
+            }
+            (None, Some(id)) => valid_folder_id(id),
+            (None, None) => true,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -807,6 +830,10 @@ pub struct AgentResponse {
     pub folders: Option<Vec<serde_json::Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleared: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub obscured_by: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub elements: Option<Vec<serde_json::Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1666,6 +1693,10 @@ mod tests {
             assert!(!valid_folder_name(bad));
         }
         for command in [
+            Command::FinishTask(FinishTaskRequest {
+                tab_id: None,
+                folder_id: Some(id.clone()),
+            }),
             Command::ListFolders(LiveTabsRequest::default()),
             Command::CreateFolder(CreateFolderRequest {
                 name: "Head shavers".into(),

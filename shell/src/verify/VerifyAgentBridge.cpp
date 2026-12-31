@@ -4827,11 +4827,18 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     int const codeTab = openInAutomation(QStringLiteral("/rav130-enter-code"));
                     bool const codeRead = needsPerson(QStringLiteral("read"), codeTab);
                     bool const codeSnapshot = needsPerson(QStringLiteral("snapshot"), codeTab);
-                    // While the person is looking at the Space there is nothing to call them for.
+                    // Only the exact tab the person is viewing is quiet.
                     tabMgr->clearSpaceAttention(autoId);
                     tabMgr->switchWorkspace(autoId);
+                    tabMgr->activateTab(codeTab);
                     tabMgr->resumeAgentOnTab(wallTab);
-                    bool const quietWhenThere = !ask(QStringLiteral("read"), wallTab).value(QStringLiteral("attention_requested")).toBool(false)
+                    auto const sameSpace = ask(QStringLiteral("read"), wallTab);
+                    reportStep("19b.same-space-sign-in", sameSpace.value("attention_requested") == true && tabMgr->activeTabId() == codeTab
+                        && tabMgr->tabAutomationSummary(wallTab).value("attention") == "login", {});
+                    tabMgr->activateTab(wallTab);
+                    tabMgr->resumeAgentOnTab(wallTab);
+                    bool const quietWhenThere = tabMgr->tabAutomationSummary(wallTab).value("waitingTabId") == -1
+                        && !ask(QStringLiteral("read"), wallTab).value(QStringLiteral("attention_requested")).toBool(false)
                         && !tabMgr->spaceNeedsAttention(autoId);
                     tabMgr->switchWorkspace(personalId);
                     reportStep(QStringLiteral("19b.rav130-sign-in-needs-the-person"),
@@ -7480,6 +7487,10 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         }
                         QJsonArray const newPageUserFiles = evalUploadEvents(upTabId, QStringLiteral("user"));
                         navProbeOk = navCancelled && secondLoaded && newPageUserDialogOpened && newPageUserFiles.isEmpty();
+                        if (!navProbeOk)
+                            std::cerr << "verify-agent-bridge upload navigation: reason=" << navRes.value("reason").toString().toStdString()
+                                      << " cancelled=" << navCancelled << " loaded=" << secondLoaded
+                                      << " dialog=" << newPageUserDialogOpened << " files=" << newPageUserFiles.size() << '\n';
                     }
 
                     QStringList badRefusals;
@@ -7801,6 +7812,13 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             QString("landing=%1 denied=%2 followed=%3 url=%4").arg(reason(landing)).arg(refused)
                                 .arg(reason(followed), followed.value("url").toString()));
                         bool const full = change("full_control");
+                        auto const backdrop = navigate(baseUrl + "/shared-backdrop");
+                        auto const obscured = click("#continue");
+                        auto const overlay = obscured.value("obscured_by").toObject();
+                        reportStep("26.full-page-overlay", success(backdrop) && reason(obscured) == "element_obscured"
+                            && overlay.value("tag") == "div" && overlay.value("overlay") == true
+                            && obscured.value("message").toString().contains("full-page overlay"),
+                            QString::fromUtf8(QJsonDocument(obscured).toJson(QJsonDocument::Compact)));
                         auto const search = navigate(links);
                         auto const covered = click("#covered");
                         auto const hit = covered.value("obscured_by").toObject();
@@ -7826,6 +7844,9 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         reportStep("26.mini-ravel-handoff", completed && arrived(*routed, links)
                             && routed->value("opened_in_mini_ravel") == true && routed->value("outside_shared_scope") == true
                             && !routed->contains("text") && !routed->contains("mini_ravel_tab_id") && listed().size() == 1, reason(*routed));
+                        // This direct call has a separate, in-process identity. End its
+                        // cue here so the later socket client can finish its own work.
+                        tabMgr->finishSharedActivity({ id }, nullptr);
                         auto const fill = send("fill", { { "selector", "#query" }, { "value", "ravel" } });
                         auto const submit = send("key", { { "key", "Enter" } });
                         bool const submitted = waitTabReady(id, "/shared-results?q=ravel");
@@ -7847,6 +7868,33 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         reportStep("26.shared-keys", full && success(fullNav) && keys
                             && !success(send("navigate", { { "url", "https://other.example/" } })),
                             QString("grant=%1 nav=%2 keys=%3").arg(full).arg(reason(fullNav)).arg(keys));
+                        auto const challenge = navigate(baseUrl + "/shared-challenge");
+                        bool repeated = success(challenge) && waitTabReady(id, "/shared-challenge");
+                        tabMgr->setTabLoaded(id, false);
+                        auto const beforeFinish = tabMgr->automationSummary(key);
+                        QStringList outcomes;
+                        for (int attempt = 0; attempt < 9; ++attempt) {
+                            auto const response = send("read");
+                            repeated &= response.value("status") == "needs_attention" && reason(response) == "captcha"
+                                && response.value("attention_requested") == true && (attempt || response.value("woke") == true)
+                                && tabMgr->activeTabId() == frontId;
+                            outcomes << response.value("status").toString() + "/" + reason(response);
+                        }
+                        auto const cue = tabMgr->tabAutomationSummary(id);
+                        auto const finished = send("finish_task");
+                        auto const after = tabMgr->tabAutomationSummary(id);
+                        reportStep("26.wake-and-repeat-captcha", repeated && cue.value("attention") == "captcha", outcomes.join(", "));
+                        reportStep("26.finish-keeps-alert", cue.value("working").toBool() && finished.value("cleared") == 1
+                            && !after.value("working").toBool() && after.value("waitingTabId") == id
+                            && after.value("shared").toBool() && after.value("generation") == beforeFinish.value("generation")
+                            && after.value("remainingMs").toLongLong() <= beforeFinish.value("remainingMs").toLongLong()
+                            && tabMgr->activeTabId() == frontId, QString::fromUtf8(QJsonDocument(finished).toJson(QJsonDocument::Compact)));
+                        tabMgr->activateTab(id);
+                        auto const focused = send("read");
+                        reportStep("26.view-clears-dot", tabMgr->tabAutomationSummary(id).value("waitingTabId") == -1
+                            && focused.value("status") == "needs_attention" && reason(focused) == "captcha"
+                            && focused.value("attention_requested") == false, reason(focused));
+                        tabMgr->activateTab(front);
                         auto const starts = verifyPeekHttpServer.redirectStarts.load();
                         bool const reapproved = tabMgr->grantAutomation(key, "browse_site", "5m");
                         auto const redirect = send("navigate", { { "url", baseUrl + "/prewire-redirect" } });
@@ -7904,6 +7952,18 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     auto const entries = listed();
                     int const handle = entries.at(0).toObject().value("tab_id").toInt(-1);
                     auto const reply = read(handle);
+                    auto const finishHidden = sendAutomationJson({ { "type", "finish_task" }, { "tab_id", hidden } });
+                    auto const finishFolder = sendAutomationJson({ { "type", "finish_task" }, { "folder_id", folderId } });
+                    bool const ended = !tabMgr->tabAutomationSummary(member).value("working").toBool();
+                    auto const nextRead = read(handle);
+                    auto const finishSession = sendAutomationJson({ { "type", "finish_task" } });
+                    auto const idle = sendAutomationJson({ { "type", "finish_task" } });
+                    reportStep("26.finish-folder-and-session", finishHidden.value("reason") == "tab_not_found"
+                        && finishFolder.value("cleared") == 1 && ended && nextRead.value("ok").toBool()
+                        && finishSession.value("cleared").toInt() >= 1 && idle.value("cleared") == 0
+                        && !tabMgr->tabAutomationSummary(member).value("working").toBool(),
+                        QString("hidden=%1 folder=%2 session=%3").arg(finishHidden.value("reason").toString())
+                            .arg(finishFolder.value("cleared").toInt(-1)).arg(finishSession.value("cleared").toInt(-1)));
                     auto const stagedReply = agentBridgeService.deliveryGuard(reply);
                     auto const stagedList = agentBridgeService.deliveryGuard({ { "tabs", entries } });
                     bool const deliverable = stagedReply && stagedList && stagedReply() && stagedList();

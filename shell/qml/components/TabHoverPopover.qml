@@ -21,6 +21,12 @@ GlassPopup {
     property var sharing: null
     readonly property var actionsViewport: shareLoader.item
     property string detailKey: ""
+    readonly property bool folderDetails: detailKey.startsWith("folder:")
+    property int usageRevision: 0
+    readonly property var usage: {
+        usageRevision
+        return visible && folderDetails && tabManager ? tabManager.folderUsage(detailKey.slice(7)) : ({})
+    }
     signal archiveRequested(string key)
     readonly property bool details: detailKey.length > 0
     readonly property var info: !sharing ? null : details ? sharing.summary(detailKey)
@@ -756,7 +762,12 @@ GlassPopup {
 
     Connections {
         target: hoverCard.visible ? TabMemorySampler : null
-        function onSampled() { hoverCard.meterMemory = TabMemorySampler.tabMemory(hoverCard.tabId) }
+        function onSampled() {
+            if (hoverCard.folderDetails)
+                hoverCard.usageRevision++
+            else
+                hoverCard.meterMemory = TabMemorySampler.tabMemory(hoverCard.tabId)
+        }
     }
 
     // A saved rules.toml can change this tab's level or the rule named for it.
@@ -769,11 +780,17 @@ GlassPopup {
         target: hoverCard.visible ? hoverCard.tabManager : null
         ignoreUnknownSignals: true
         function onTabLifecycleStateChanged(changedTabId, state) {
+            if (hoverCard.folderDetails)
+                hoverCard.usageRevision++
             if (changedTabId === hoverCard.tabId)
                 hoverCard.refreshMeter()
         }
         function onSleepLevelsChanged() { hoverCard.refreshMeter() }
-        function onStructureChanged() { hoverCard.refreshSplitInfo() }
+        function onStructureChanged() {
+            if (hoverCard.folderDetails)
+                hoverCard.usageRevision++
+            hoverCard.refreshSplitInfo()
+        }
         function onSplitRatiosChanged() { hoverCard.refreshSplitInfo() }
         function onTabUnloaded(changedTabId) {
             if (changedTabId === hoverCard.tabId)
@@ -1029,7 +1046,7 @@ GlassPopup {
                 readonly property bool full: hoverCard.details
                 readonly property bool showReply: hoverCard.reply && (full || !hoverCard.waiting)
                 function focusFirst() {
-                    const first = [jump, thread, manage, extend, pause, stop, archive].find(b => b.visible)
+                    const first = [jump, thread, manage, levels.itemAt(0), extend, pause, stop, archive].find(b => b && b.visible)
                     if (first) first.forceActiveFocus(Qt.TabFocusReason)
                 }
                 Keys.onEscapePressed: hoverCard.dismiss(true)
@@ -1042,9 +1059,10 @@ GlassPopup {
                         width: parent.width
                         spacing: Theme.hoverCardPad
                         WonderIcon {
-                            name: hoverCard.detailKey.startsWith("folder:") ? "folder" : "layout-grid"
+                            objectName: "sharingIcon"
+                            name: hoverCard.folderDetails ? "folder" : "layout-grid"
                             opticalSize: Theme.favicon
-                            color: Theme.sharingViolet
+                            color: hoverCard.folderDetails ? scroll.dataMap.folderTint || Theme.workspaceAccent : Theme.sharingViolet
                         }
                         ShareText {
                             objectName: "sharingTitle"
@@ -1056,6 +1074,71 @@ GlassPopup {
                         }
                     }
                     ShareText {
+                        objectName: "sharingSubtitle"
+                        visible: hoverCard.folderDetails || scroll.full && !!scroll.dataMap.shared
+                        wrapMode: Text.Wrap
+                        readonly property int count: hoverCard.usage.count || 0
+                        text: !visible || !hoverCard.sharing ? "" : (hoverCard.folderDetails
+                            ? (count === 1 ? qsTr("1 tab") : qsTr("%1 tabs").arg(count))
+                            : hoverCard.sharing.count(scroll.dataMap))
+                            + " · " + (scroll.dataMap.logins === "shared" ? qsTr("Personal logins") : qsTr("Sandboxed logins"))
+                    }
+                    ShareText {
+                        visible: scroll.full && !!scroll.dataMap.agentCreated
+                        text: qsTr("Started by %1").arg(scroll.dataMap.creator || "")
+                    }
+                    Row {
+                        id: accessTiles
+                        visible: scroll.full && !!scroll.dataMap.shared
+                        width: parent.width
+                        spacing: Theme.glassPadPanel
+                        Repeater {
+                            id: levels
+                            model: ["read-only", "browse_site", "full-control"]
+                            delegate: PopoutTile {
+                                required property string modelData
+                                required property int index
+                                objectName: "sharingLevel_" + modelData
+                                width: Math.floor((accessTiles.width - 2 * accessTiles.spacing) / 3)
+                                radius: Theme.hoverTileRadius
+                                label: hoverCard.sharing ? hoverCard.sharing.access(modelData) : ""
+                                iconName: ["eye", "globe", "sliders-horizontal"][index]
+                                active: scroll.dataMap.level === modelData
+                                activeColor: Theme.sharingViolet
+                                enabled: index !== 2 || !scroll.dataMap.fullControlBlocked
+                                tooltipText: enabled ? label : scroll.dataMap.fullControlBlocked || ""
+                                actionIdentity: hoverCard.actionIdentity + modelData
+                                onActiveFocusChanged: if (activeFocus) scroll.contentY = 0
+                                onClicked: if (hoverCard.visible && hoverCard.sharing)
+                                    hoverCard.sharing.manage(scroll.dataMap, modelData)
+                            }
+                        }
+                    }
+                    Row {
+                        visible: hoverCard.folderDetails
+                        width: parent.width
+                        spacing: Theme.hoverCardPad
+                        Item {
+                            width: Theme.favicon
+                            height: Theme.hoverMeterH
+                            WonderIcon {
+                                anchors.centerIn: parent
+                                opticalSize: Theme.sleepGlyph
+                                name: hoverCard.usage.awake ? IconSet.awake : hoverCard.usage.sleeping ? IconSet.asleep : IconSet.unload
+                                color: Theme.textTertiary
+                            }
+                        }
+                        ShareText {
+                            objectName: "sharingMemory"
+                            width: Math.max(0, parent.width - Theme.favicon - Theme.hoverCardPad)
+                            text: TabMemorySampler.formatBytes(Number(hoverCard.usage.bytes || 0)) + (hoverCard.usage.states ? " · " + hoverCard.usage.states : "")
+                            font.pixelSize: Theme.fontSmall
+                            font.features: ({ "tnum": 1 })
+                            color: Theme.textSecondary
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                    ShareText {
                         objectName: "sharingTime"
                         visible: !!scroll.dataMap.shared && (scroll.full || !hoverCard.waiting && !scroll.showReply)
                         text: hoverCard.sharing ? hoverCard.sharing.status(scroll.dataMap) : ""
@@ -1064,23 +1147,52 @@ GlassPopup {
                         wrapMode: Text.Wrap
                     }
                     ShareText {
-                        visible: scroll.full && !!scroll.dataMap.shared
-                        wrapMode: Text.Wrap
-                        text: !visible || !hoverCard.sharing ? "" : hoverCard.sharing.count(scroll.dataMap)
-                            + " · " + (scroll.dataMap.logins === "shared" ? qsTr("Personal logins") : qsTr("Separate logins"))
-                    }
-                    ShareText {
                         visible: !scroll.full && !!scroll.dataMap.excluded && !scroll.showReply
                         text: qsTr("Only you can see this tab.")
                     }
-                    ShareText {
-                        visible: scroll.full && !!scroll.dataMap.agentCreated
-                        text: qsTr("Started by %1").arg(scroll.dataMap.creator || "")
+                    Flow {
+                        id: controls
+                        readonly property real extra: Math.floor(Math.max(0, width - pause.implicitWidth
+                            - stop.implicitWidth - spacing - (extend.visible ? extend.implicitWidth + spacing : 0))
+                            / (extend.visible ? 3 : 2))
+                        visible: scroll.full && !!scroll.dataMap.shared
+                        width: parent.width
+                        spacing: Theme.glassPad
+                        ShareAction {
+                            id: extend
+                            width: Math.min(parent.width, implicitWidth + controls.extra)
+                            card: hoverCard
+                            objectName: "sharingExtend"
+                            visible: scroll.dataMap.remainingMs > 0
+                            text: qsTr("+15m")
+                            onChosen: hoverCard.sharing.manage(scroll.dataMap, "extend")
+                        }
+                        ShareAction {
+                            id: pause
+                            width: Math.min(parent.width, implicitWidth + controls.extra)
+                            card: hoverCard
+                            objectName: "sharingPause"
+                            text: scroll.dataMap.paused ? qsTr("Resume") : qsTr("Pause")
+                            onChosen: hoverCard.sharing.manage(scroll.dataMap, scroll.dataMap.paused ? "resume" : "pause")
+                        }
+                        ShareAction {
+                            id: stop
+                            width: Math.min(parent.width, implicitWidth + controls.extra)
+                            card: hoverCard
+                            objectName: "sharingStop"
+                            text: qsTr("Stop sharing")
+                            palette.buttonText: Theme.danger
+                            onChosen: hoverCard.sharing.manage(scroll.dataMap, "stop")
+                        }
                     }
-                    ShareText {
-                        visible: scroll.full && !!scroll.dataMap.working && !hoverCard.waiting
-                        text: qsTr("Agent working")
-                        color: Theme.sharingViolet
+                    ShareAction {
+                        id: archive
+                        card: hoverCard
+                        objectName: "sharingArchive"
+                        visible: scroll.full && !!scroll.dataMap.agentCreated
+                        width: parent.width
+                        text: qsTr("Done & archive")
+                        onChosen: hoverCard.archiveRequested(hoverCard.detailKey)
                     }
                     Rectangle {
                         visible: hoverCard.waiting
@@ -1102,6 +1214,7 @@ GlassPopup {
                             ShareText {
                                 objectName: "sharingAttention"
                                 text: scroll.dataMap.attention === "login" ? qsTr("Sign in to continue.")
+                                    : scroll.dataMap.attention === "captcha" ? qsTr("Complete the CAPTCHA to continue.")
                                     : scroll.dataMap.attention === "switch" ? qsTr("Open this tab to continue.")
                                     : scroll.dataMap.attention === "attention" ? qsTr("Check this tab to continue.")
                                     : String(scroll.dataMap.attention || "").slice(0, 160)
@@ -1160,67 +1273,6 @@ GlassPopup {
                         visible: !scroll.full && !!scroll.dataMap.shared && !hoverCard.waiting && !scroll.showReply
                         text: qsTr("Manage")
                         onChosen: hoverCard.detailKey = scroll.dataMap.target
-                    }
-                    Flow {
-                        visible: scroll.full && !!scroll.dataMap.shared
-                        width: parent.width
-                        spacing: Theme.glassPad
-                        Repeater {
-                            model: scroll.dataMap.fullControlBlocked ? ["read-only", "browse_site"]
-                                : ["read-only", "browse_site", "full-control"]
-                            delegate: ShareAction {
-                                required property string modelData
-                                objectName: "sharingLevel_" + modelData
-                                card: hoverCard
-                                text: (scroll.dataMap.level === modelData ? "✓ " : "")
-                                    + (hoverCard.sharing ? hoverCard.sharing.access(modelData) : "")
-                                onChosen: hoverCard.sharing.manage(scroll.dataMap, modelData)
-                            }
-                        }
-                    }
-                    Flow {
-                        id: controls
-                        readonly property real extra: Math.floor(Math.max(0, width - pause.implicitWidth
-                            - stop.implicitWidth - spacing - (extend.visible ? extend.implicitWidth + spacing : 0))
-                            / (extend.visible ? 3 : 2))
-                        visible: scroll.full && !!scroll.dataMap.shared
-                        width: parent.width
-                        spacing: Theme.glassPad
-                        ShareAction {
-                            id: extend
-                            width: Math.min(parent.width, implicitWidth + controls.extra)
-                            card: hoverCard
-                            objectName: "sharingExtend"
-                            visible: scroll.dataMap.remainingMs > 0
-                            text: qsTr("+15m")
-                            onChosen: hoverCard.sharing.manage(scroll.dataMap, "extend")
-                        }
-                        ShareAction {
-                            id: pause
-                            width: Math.min(parent.width, implicitWidth + controls.extra)
-                            card: hoverCard
-                            objectName: "sharingPause"
-                            text: scroll.dataMap.paused ? qsTr("Resume") : qsTr("Pause")
-                            onChosen: hoverCard.sharing.manage(scroll.dataMap, scroll.dataMap.paused ? "resume" : "pause")
-                        }
-                        ShareAction {
-                            id: stop
-                            width: Math.min(parent.width, implicitWidth + controls.extra)
-                            card: hoverCard
-                            objectName: "sharingStop"
-                            text: qsTr("Stop sharing")
-                            palette.buttonText: Theme.danger
-                            onChosen: hoverCard.sharing.manage(scroll.dataMap, "stop")
-                        }
-                    }
-                    ShareAction {
-                        id: archive
-                        card: hoverCard
-                        objectName: "sharingArchive"
-                        visible: scroll.full && !!scroll.dataMap.agentCreated
-                        width: parent.width
-                        text: qsTr("Done & archive")
-                        onChosen: hoverCard.archiveRequested(hoverCard.detailKey)
                     }
                 }
             }
