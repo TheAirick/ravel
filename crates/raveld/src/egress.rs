@@ -58,6 +58,7 @@ fn debug_test_allow_list() -> Vec<SocketAddr> {
 #[derive(Clone)]
 pub struct EgressPolicy {
     resolver: Resolver,
+    interactive_host: Option<String>,
     /// Exact socket addresses treated as public (tests only; empty in release builds).
     test_allow: Vec<SocketAddr>,
 }
@@ -83,6 +84,7 @@ impl EgressPolicy {
         Self {
             resolver: Arc::new(system_resolve),
             test_allow: debug_test_allow_list(),
+            interactive_host: None,
         }
     }
 
@@ -92,10 +94,20 @@ impl EgressPolicy {
         Self {
             resolver,
             test_allow: Vec::new(),
+            interactive_host: None,
+        }
+    }
+
+    /// Isolated public hydration may contact only its approved HTTPS site.
+    pub(crate) fn interactive(host: String) -> Self {
+        Self {
+            interactive_host: Some(host),
+            ..Self::with_resolver(Arc::new(system_resolve))
         }
     }
 
     /// Test hook: also treat these exact socket addresses as public.
+    #[cfg(test)]
     #[must_use]
     pub fn allowing_for_tests(mut self, addrs: &[SocketAddr]) -> Self {
         self.test_allow.extend_from_slice(addrs);
@@ -807,6 +819,15 @@ fn handle_client(mut client: TcpStream, policy: &EgressPolicy, shared: &Arc<Shar
             None,
         );
         return;
+    }
+    if let Some(site) = &policy.interactive_host {
+        if !matches!(target, Target::Connect { .. })
+            || port != 443
+            || !host.eq_ignore_ascii_case(site)
+        {
+            respond(&mut client, "403 Forbidden", "Request refused", None);
+            return;
+        }
     }
     // Resolve ONCE and keep the vetted addresses: we only ever connect to these.
     let vetted = match policy.vet(&host, port) {

@@ -391,8 +391,28 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
         view->on_request_file_picker = [page](auto const&, auto) { page->file_picker_closed({}); };
         view->on_request_select_dropdown = [page](auto, auto, auto const&) { page->select_dropdown_closed({}); };
         view->on_request_passkey_choice = [](auto, auto const&, auto const&, auto onChoice) { onChoice({}); };
-        view->on_allow_network_request = [](URL::URL const&, ByteString const&, Function<void(bool)> decide) { decide(true); };
         auto const target_url = *parsed_url;
+        bool fixture = false;
+#if RAVEL_BUILD_TESTS
+        // Exercise the same extraction and dependency filter on a single
+        // loopback URL. Never relax the public-read admission path.
+        int const port = qEnvironmentVariableIntValue("RAVEL_BENCH_PORT");
+        fixture = mode == HeadlessMode::Read && port > 0 && port <= 65535
+            && qgetenv("QT_QPA_PLATFORM") == "offscreen" && qgetenv("DBUS_SESSION_BUS_ADDRESS") == "disabled:"
+            && rawUrl == QString("http://127.0.0.1:%1/hydrate").arg(port);
+#endif
+        bool const interactive = fixture || (public_web && qgetenv("RAVEL_PUBLIC_INTERACTIVE") == "1");
+        if (interactive && (!isolated || (!fixture && target_url.scheme() != "https"sv) || target_url.includes_credentials()))
+            return 1;
+        view->on_allow_network_request = [interactive, target_url](URL::URL const& url, ByteString const& type, Function<void(bool)> decide) {
+            if (!interactive)
+                return decide(true);
+            if (url.includes_credentials() || !target_url.origin().is_same_origin(url.origin()))
+                return decide(false);
+            if (type == "main_frame"sv)
+                return decide(url.equals(target_url, URL::ExcludeFragment::Yes));
+            decide(type == "stylesheet"sv || type == "script"sv || type == "xmlhttprequest"sv || type == "sub_frame"sv);
+        };
         bool const target_is_blank = target_url.equals(URL::about_blank(), URL::ExcludeFragment::Yes);
         bool finished = false;
         bool load_requested = false;
@@ -573,6 +593,8 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
             if (!finished)
                 run_extraction();
         });
+        Optional<AK::String> previous;
+        int probes = 0;
         // A script or meta refresh after a 200 starts a new top-level load.
         // Discard late answers and track its status independently of subframes.
         u64 generation = 0;
@@ -580,6 +602,7 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
             if (finished || !load_requested)
                 return;
             ++generation;
+            previous.clear();
             eval_requested = false;
             look_again_timer->stop();
             if (document.http_status.has_value() && !document.is_redirect()) {
@@ -604,6 +627,18 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
         auto on_script_result = [&](Optional<AK::String> value) {
             if (finished || !eval_requested)
                 return;
+            if (interactive && value.has_value() && probes++ < 6 && (!previous.has_value() || *previous != *value || shows_nothing_yet(value))) {
+                previous = value;
+                look_again_timer->start();
+                return;
+            }
+            if (interactive && (!value.has_value() || !previous.has_value() || *previous != *value || shows_nothing_yet(value))) {
+                finished = true;
+                timeout_timer->stop();
+                print_error_json("Page not ready"sv);
+                Core::EventLoop::current().quit(1);
+                return;
+            }
             if (empty_looks_left > 0 && shows_nothing_yet(value)) {
                 --empty_looks_left;
                 look_again_timer->start();
@@ -640,6 +675,10 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
 
             JsonObject obj;
             obj.set("ok"sv, true);
+            if (interactive) {
+                obj.set("interactive"sv, true);
+                obj.set("visible_text"sv, strip_control_chars(extracted.get_string("text"sv).value_or(AK::String {}), true));
+            }
             obj.set("url"sv, safe_headless_url(final_url_str));
             obj.set("title"sv, title);
 
@@ -731,7 +770,12 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
                 return;
             }
 
-            view->run_javascript_isolated(script_or_error.release_value(), "ravel-agent-internal"sv,
+            auto script = script_or_error.release_value();
+            if (interactive) {
+                script = MUST(AK::String::formatted("(() => {{ {} return ravelWithCaptchaContext((R,c) => c.state === 'none' && !document.querySelector('input[type=password]') ? ({}) : null, ''); }})()",
+                    kRavelCaptchaDetectHelperJs, script));
+            }
+            view->run_javascript_isolated(move(script), "ravel-agent-internal"sv,
                 [&, expected = generation](Optional<AK::String> result) {
                     if (generation == expected)
                         on_script_result(std::move(result));

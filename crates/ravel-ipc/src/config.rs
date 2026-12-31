@@ -793,6 +793,7 @@ const KNOWN_SECTION_FIELDS: &[(&str, &[&str])] = &[
 ];
 
 const KNOWN_SPACE_AUTOMATION_FIELDS: &[&str] = &[
+    "agent_mode",
     "trust",
     "allow_agent_auth",
     "allow_silent_upload",
@@ -2415,6 +2416,8 @@ impl Default for AutomationConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct SpaceAutomationConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_mode: Option<AgentMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trust: Option<AutomationTrust>,
     #[serde(default)]
     pub allow_agent_auth: bool,
@@ -2429,6 +2432,16 @@ pub struct SpaceAutomationConfig {
     /// Which websites agents may open in this Space (`"allowed-only"` default, or `"public"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web: Option<AutomationWeb>,
+}
+
+/// Rendering preference only. Never participates in access decisions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentMode {
+    Smart,
+    Lightweight,
+    Interactive,
+    Visual,
 }
 
 /// Per-Space agent web access (`[automation.spaces.<id>] web`).
@@ -2582,6 +2595,21 @@ pub enum ConfigError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rendering_choice_cannot_enable_access() {
+        for value in ["smart", "lightweight", "interactive", "visual"] {
+            let raw = format!("[automation.spaces.work]\nagent_mode = '{value}'");
+            let cfg = RavelConfig::from_toml_str(&raw).unwrap();
+            assert_eq!(
+                cfg.effective_space_automation("work").trust,
+                AutomationTrust::Off
+            );
+        }
+        assert!(
+            RavelConfig::from_toml_str("[automation.spaces.work]\nagent_mode = 'control'").is_err()
+        );
+    }
 
     #[test]
     fn selective_visibility_is_independent_of_access_level() {
@@ -4277,6 +4305,7 @@ mod tests {
         full.automation.spaces.insert(
             "automation".to_owned(),
             SpaceAutomationConfig {
+                agent_mode: Some(AgentMode::Smart),
                 trust: Some(AutomationTrust::FullControl),
                 allow_agent_auth: true,
                 allow_silent_upload: false,

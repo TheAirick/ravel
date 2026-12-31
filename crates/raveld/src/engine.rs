@@ -364,6 +364,30 @@ impl ShellEngineBridge {
         }
     }
 
+    pub(crate) fn interactive(host: String, timeout: Duration) -> Self {
+        Self {
+            egress_policy: EgressPolicy::interactive(host),
+            ..Self::new(None, timeout)
+        }
+    }
+
+    pub(crate) fn hydrate(&self, url: &str) -> Option<String> {
+        let (reply, _) = self
+            .run_headless_json_with_env(
+                "--headless-public-read",
+                url,
+                &[
+                    ("QT_QPA_PLATFORM", "offscreen"),
+                    ("RAVEL_PUBLIC_INTERACTIVE", "1"),
+                ],
+            )
+            .ok()?;
+        if reply["interactive"] != true || reply["ok"] != true || reply["http_status"] != 200 {
+            return None;
+        }
+        reply["visible_text"].as_str().map(str::to_owned)
+    }
+
     /// Resolves the `ravel-shell` binary path without any hard-coded user paths.
     pub fn resolve_shell_binary(&self) -> Result<PathBuf, EngineError> {
         if let Some(ref explicit) = self.shell_bin_override {

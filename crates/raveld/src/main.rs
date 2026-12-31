@@ -15,6 +15,13 @@ fn main() -> ExitCode {
         eprintln!("Could not disable daemon core dumps");
         return ExitCode::FAILURE;
     }
+    if std::env::var_os("RAVEL_DOCUMENT_PIPE").is_some() {
+        return if raveld::lightweight::parser_child() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     let version: &'static str = Box::leak(ravel_ipc::cli_version().into_boxed_str());
     let matches = DaemonArgs::command().version(version).get_matches();
     let args = DaemonArgs::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
