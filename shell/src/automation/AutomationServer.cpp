@@ -60,6 +60,35 @@ int callerPid(int fd)
     return peer.pid;
 }
 
+// raveld binds a random private name and hard-links it to "socket".
+// The kernel retains the bind name. Compare it with the actual listener
+// reached through the published socket, and require the same forwarding PID.
+bool fromDaemon(int forwarder, int received)
+{
+    auto const path = QFileInfo(AutomationServer::defaultSocketPath()).dir().filePath("socket");
+    auto const bytes = QFile::encodeName(path);
+    sockaddr_un address {};
+    struct stat st {};
+    if (!UnixSocket::checkSocketDir(bytes, false, nullptr) || !UnixSocket::makeAddress(path, address, nullptr)
+        || ::lstat(bytes.constData(), &st) || !UnixSocket::isOwnedSocket(st) || (st.st_mode & 07777) != 0600)
+        return false;
+    int const probe = UnixSocket::openSocket();
+    if (probe < 0)
+        return false;
+    auto closeProbe = qScopeGuard([probe] { ::close(probe); });
+    sockaddr_un bound {};
+    sockaddr_un actual {};
+    socklen_t boundLength = sizeof(bound);
+    socklen_t actualLength = sizeof(actual);
+    return !::connect(probe, reinterpret_cast<sockaddr*>(&address), sizeof(address))
+        && callerPid(probe) == callerPid(forwarder)
+        && !::getpeername(probe, reinterpret_cast<sockaddr*>(&bound), &boundLength)
+        && !::getsockname(received, reinterpret_cast<sockaddr*>(&actual), &actualLength)
+        && boundLength == actualLength && boundLength <= sizeof(bound)
+        && bound.sun_family == AF_UNIX && bound.sun_path[0] == '/'
+        && !std::memcmp(&actual, &bound, boundLength);
+}
+
 int forwardedPid(int fd)
 {
     char marker {};
@@ -79,13 +108,8 @@ int forwardedPid(int fd)
         for (size_t i = 0; CMSG_LEN((i + 1) * sizeof(int)) <= h->cmsg_len; ++i) {
             int received;
             std::memcpy(&received, CMSG_DATA(h) + i * sizeof(int), sizeof(int));
-            sockaddr_un address {};
-            socklen_t length = sizeof(address);
             if (h->cmsg_len == CMSG_LEN(sizeof(int)) && !(message.msg_flags & MSG_CTRUNC)
-                && !::getsockname(received, reinterpret_cast<sockaddr*>(&address), &length)
-                && address.sun_family == AF_UNIX && length <= sizeof(address)
-                && QByteArray(address.sun_path, strnlen(address.sun_path, sizeof(address.sun_path)))
-                    == QFile::encodeName(QFileInfo(AutomationServer::defaultSocketPath()).dir().filePath("socket")))
+                && fromDaemon(fd, received))
                 pid = callerPid(received);
             ::close(received);
         }
