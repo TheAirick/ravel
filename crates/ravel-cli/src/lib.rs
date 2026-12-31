@@ -66,14 +66,17 @@ pub struct CliArgs {
 
 #[derive(Debug, Clone, Subcommand, PartialEq, Eq)]
 pub enum FolderCommand {
-    /// List authorized folders.
+    /// List shared folders and this job’s research folders.
     List {
+        /// Show only folders in this Space (name or ID).
         #[arg(long)]
         space: Option<String>,
     },
-    /// Create a pinned folder for this job. Defaults to Automation.
+    /// Create a pinned research folder for this job.
     Create {
+        /// Plain folder name (up to 120 characters).
         name: String,
+        /// Target Space name or ID (default: Automation).
         #[arg(long)]
         space: Option<String>,
     },
@@ -109,10 +112,11 @@ pub enum CliCommand {
     },
     /// List folders this job can use.
     Folders {
+        /// Show only folders in this Space (name or ID).
         #[arg(long)]
         space: Option<String>,
     },
-    /// Open a URL in `raveld` (offscreen by default, or `--visible` for a live window).
+    /// Open a URL offscreen by default, in a window with --visible, or in a live folder with --folder.
     Open {
         /// Target URL to open (e.g. https://ravelbrowser.com or data:text/html,...).
         url: String,
@@ -125,8 +129,8 @@ pub enum CliCommand {
         #[arg(long, conflicts_with = "visible")]
         offscreen: bool,
 
-        /// Open a background tab directly in this authorized folder.
-        #[arg(long, conflicts_with_all = ["visible", "offscreen", "workspace"])]
+        /// Open an allowed link in a background tab using a folder ID from `ravel folders`.
+        #[arg(long, value_name = "FOLDER_ID", conflicts_with_all = ["visible", "offscreen", "workspace"])]
         folder: Option<String>,
 
         /// Target Workspace name (legacy alias).
@@ -2995,13 +2999,14 @@ fn format_agent_response(resp: &AgentResponse) -> Result<String, CliError> {
                 .map(|f| {
                     let field =
                         |key: &str| sanitize_terminal_single_line(f[key].as_str().unwrap_or(""));
+                    let count = f["tab_count"].as_u64().unwrap_or_default();
+                    let unit = if count == 1 { "tab" } else { "tabs" };
                     format!(
-                        "{}  ({})  {}  [{} · {} tabs]",
+                        "{}  ({})  {}  [{} · {count} {unit}]",
                         field("folder_id"),
                         field("space"),
                         field("name"),
                         field("access"),
-                        f["tab_count"].as_u64().unwrap_or_default()
                     )
                 })
                 .collect::<Vec<_>>()
@@ -4976,6 +4981,19 @@ mod tests {
         assert_eq!(unavailable_json["ok"], false);
         assert_eq!(unavailable_json["status"], "error");
         assert_eq!(unavailable_json["reason"], "shell_not_running");
+    }
+
+    #[test]
+    fn folder_list_uses_singular_only_for_one_tab() {
+        for (count, expected) in [(0, "0 tabs"), (1, "1 tab"), (2, "2 tabs")] {
+            let reply = AgentResponse {
+                ok: true,
+                folders: Some(vec![serde_json::json!({"tab_count": count})]),
+                ..AgentResponse::default()
+            };
+            let line = format_agent_response(&reply).unwrap();
+            assert!(line.ends_with(&format!("· {expected}]")), "{line}");
+        }
     }
 
     #[test]

@@ -1495,6 +1495,33 @@ fn bind_mock_socket(path: &std::path::Path) -> std::io::Result<UnixListener> {
 }
 
 #[test]
+fn folder_help_explains_how_to_target_a_live_folder() {
+    let dir = private_runtime();
+    for (args, expected) in [
+        (vec!["--help"], vec!["--folder"]),
+        (
+            vec!["folder", "list", "--help"],
+            vec!["--space", "name or ID"],
+        ),
+        (
+            vec!["folder", "create", "--help"],
+            vec!["120 characters", "default: Automation"],
+        ),
+        (
+            vec!["open", "--help"],
+            vec!["--folder <FOLDER_ID>", "ravel folders", "background tab"],
+        ),
+    ] {
+        let output = cli_in(&dir).args(args).output().unwrap();
+        assert!(output.status.success());
+        let help = String::from_utf8(output.stdout).unwrap();
+        for hint in expected {
+            assert!(help.contains(hint), "{help}");
+        }
+    }
+}
+
+#[test]
 fn folder_cli_never_falls_back_to_a_loose_open() {
     let dir = private_runtime();
     let config = dir.path().join("config.toml");
