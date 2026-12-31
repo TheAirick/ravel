@@ -63,9 +63,12 @@ int callerPid(int fd)
 // raveld binds a random private name and hard-links it to "socket".
 // The kernel retains the bind name. Compare it with the actual listener
 // reached through the published socket, and require the same forwarding PID.
-bool fromDaemon(int forwarder, int received)
+bool fromDaemon(int forwarder, int received, QString const& listener)
 {
-    auto const path = QFileInfo(AutomationServer::defaultSocketPath()).dir().filePath("socket");
+    // Check the daemon beside this listener, even in an isolated profile.
+    if (!QDir::isAbsolutePath(listener))
+        return false;
+    auto const path = QFileInfo(listener).dir().filePath("socket");
     auto const bytes = QFile::encodeName(path);
     sockaddr_un address {};
     struct stat st {};
@@ -89,7 +92,7 @@ bool fromDaemon(int forwarder, int received)
         && !std::memcmp(&actual, &bound, boundLength);
 }
 
-int forwardedPid(int fd)
+int forwardedPid(int fd, QString const& listener)
 {
     char marker {};
     iovec byte { &marker, 1 };
@@ -109,7 +112,7 @@ int forwardedPid(int fd)
             int received;
             std::memcpy(&received, CMSG_DATA(h) + i * sizeof(int), sizeof(int));
             if (h->cmsg_len == CMSG_LEN(sizeof(int)) && !(message.msg_flags & MSG_CTRUNC)
-                && fromDaemon(fd, received))
+                && fromDaemon(fd, received, listener))
                 pid = callerPid(received);
             ::close(received);
         }
@@ -360,7 +363,7 @@ void AutomationServer::handleClientReadable(PendingClient* client)
             destroyClient(client);
             return;
         }
-        client->peerPid = first == '\t' ? forwardedPid(client->fd) : callerPid(client->fd);
+        client->peerPid = first == '\t' ? forwardedPid(client->fd, socketPath()) : callerPid(client->fd);
         if (client->peerPid <= 0) {
             destroyClient(client);
             return;
