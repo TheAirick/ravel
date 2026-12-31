@@ -511,6 +511,8 @@ GlassPopup {
             return 9
         if (m.header || m.caption)
             return 22
+        if (m.subtitle)
+            return Theme.glassRowH + Theme.fontSmall + Theme.glassPad
         if (m.swatches || m.chips)
             return 30
         return Theme.glassRowH
@@ -559,6 +561,8 @@ GlassPopup {
                         rightPad = Math.max(rightPad, 30)
                 }
                 rowW = leftX + lblW + rightPad
+                if (m.subtitle)
+                    rowW = Math.max(rowW, leftX + measureTextWidth(shortcutMetrics, m.subtitle) + rightPad)
             }
             if (rowW > maxRowW)
                 maxRowW = rowW
@@ -919,7 +923,9 @@ GlassPopup {
         card.activeSubmenuId = rowData.id ? String(rowData.id) : ""
 
         var margin = card.margins
-        var subMaxW = Math.min(card.cardMaxWidth, Math.max(156, targetParent.width - 2 * margin))
+        var maxWidth = rowData.submenu.some(item => item.subtitle)
+            ? Math.max(card.cardMaxWidth, Theme.glassRowH * 14) : card.cardMaxWidth
+        var subMaxW = Math.min(maxWidth, Math.max(156, targetParent.width - 2 * margin))
         var subMeasuredW = card.estimatedItemsWidth(rowData.submenu) + submenuPopup.leftPadding + submenuPopup.rightPadding
         var subW = Math.max(156, Math.min(subMaxW, subMeasuredW))
         // Lay out wrapped captions at the final width before clamping the flyout.

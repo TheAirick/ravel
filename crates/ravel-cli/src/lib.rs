@@ -21,10 +21,10 @@ use ravel_ipc::{
     LiveTabsRequest, NavigateRequest, OpenRequest, OpenTabRequest, OpenVisibleRequest,
     OpenVisibleResponse, PaletteExecRequest, PaletteItem, PaletteItemKind, PaletteListRequest,
     PathError, ProtocolVersionError, RavelConfig, ReadFormat, ReadRequest, RequestEnvelope,
-    ResponseEnvelope, ResponsePayload, ResponseResult, ScreenshotRequest, SleepTabRequest,
-    SnapshotElement, SnapshotRequest, SplitRequest, SwitchSpaceRequest, TabMode, TypeRequest,
-    UntrustedContent, UploadRequest, UrlValidationError, WaitRequest, AUTOMATION_SOCKET_FILE_NAME,
-    MAX_FRAME_BYTES, PALETTE_SOCKET_FILE_NAME, PROTOCOL_VERSION,
+    ResponseEnvelope, ResponsePayload, ResponseResult, ScreenshotRequest, ScrollRequest,
+    SleepTabRequest, SnapshotElement, SnapshotRequest, SplitRequest, SwitchSpaceRequest, TabMode,
+    TypeRequest, UntrustedContent, UploadRequest, UrlValidationError, WaitRequest,
+    AUTOMATION_SOCKET_FILE_NAME, MAX_FRAME_BYTES, PALETTE_SOCKET_FILE_NAME, PROTOCOL_VERSION,
 };
 use serde::Serialize;
 use std::fs;
@@ -368,7 +368,24 @@ pub enum CliCommand {
         tab: Option<String>,
     },
 
-    /// Send an allow-listed key press (`Enter`, `Tab`, `Escape`, `Backspace`, `Arrow*`, `Space`).
+    /// Scroll the page and report its position and viewport size.
+    Scroll {
+        #[arg(long)]
+        tab: Option<String>,
+        #[arg(long)]
+        space: Option<String>,
+        /// Down (default), up, left, right, top or bottom.
+        #[arg(long)]
+        direction: Option<String>,
+        /// Distance in pixels (1 to 20000).
+        #[arg(long, conflicts_with = "pages")]
+        amount: Option<u32>,
+        /// Distance in viewports (0.1 to 20, default 0.85).
+        #[arg(long)]
+        pages: Option<serde_json::Number>,
+    },
+
+    /// Send a page navigation key or a standard text editing shortcut.
     Key {
         /// Safe allow-listed key name.
         key: String,
@@ -1312,10 +1329,30 @@ pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, C
             space: space.clone(),
             text: named_once(words, text),
         }),
+        CliCommand::Scroll {
+            tab,
+            space,
+            direction,
+            amount,
+            pages,
+        } => {
+            let req = ScrollRequest {
+                tab_id: tab.clone(),
+                space: space.clone(),
+                direction: direction.clone(),
+                amount: *amount,
+                pages: pages.clone(),
+            };
+            if !req.valid() {
+                return Err(CliError::InvalidArgument("Choose down, up, left, right, top or bottom and use 1–20000 pixels or 0.1–20 pages.".into()));
+            }
+            Command::Scroll(req)
+        }
         CliCommand::Key { key, space, tab } => {
             if !is_allowed_automation_key(key.trim()) {
                 return Err(CliError::InvalidArgument(format!(
-                    "key '{key}' is not in the safe allow-list (Enter, Tab, Escape, Backspace, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Space)"
+                    "key '{key}' is not in the safe allow-list ({})",
+                    ravel_ipc::protocol::AUTOMATION_KEYS.join(", ")
                 )));
             }
             Command::Key(KeyRequest {
@@ -1469,6 +1506,7 @@ fn supports_live_shell_fallback(command: &CliCommand) -> bool {
         | CliCommand::Fill { .. }
         | CliCommand::Upload { .. }
         | CliCommand::Type { .. }
+        | CliCommand::Scroll { .. }
         | CliCommand::Key { .. }
         | CliCommand::Screenshot { .. }
         | CliCommand::Wait { .. }
@@ -2990,6 +3028,9 @@ fn format_agent_response(resp: &AgentResponse) -> Result<String, CliError> {
         return Err(not_done(report));
     }
 
+    if resp.scroll_y.is_some() {
+        return Ok(serde_json::to_string(resp)?);
+    }
     let body = if let Some(ref folders) = resp.folders {
         if folders.is_empty() {
             "(no folders available)".to_owned()
@@ -3038,7 +3079,15 @@ fn format_agent_response(resp: &AgentResponse) -> Result<String, CliError> {
                         .as_str()
                         .map(|id| format!(" [folder {}]", sanitize_terminal_single_line(id)))
                         .unwrap_or_default();
-                    format!("{active} {tid}{left_tag}{folder}  ({space})  {title} — {url}")
+                    let readiness = match (t["ready"].as_bool(), t["auto_wake"].as_bool()) {
+                        (Some(true), _) => " [ready]",
+                        (_, Some(true)) => " [wakes automatically]",
+                        (Some(false), _) => " [not ready]",
+                        _ => "",
+                    };
+                    format!(
+                        "{active} {tid}{left_tag}{folder}{readiness}  ({space})  {title} — {url}"
+                    )
                 })
                 .collect();
             lines.join("\n")
@@ -4199,6 +4248,23 @@ mod tests {
         let bad_key = CliArgs::try_parse_from(["ravel", "key", "Alt+F4"]).expect("parse key");
         assert!(build_request_envelope(&bad_key.command).is_err());
 
+        let scroll = CliArgs::try_parse_from([
+            "ravel",
+            "scroll",
+            "--tab",
+            "2",
+            "--direction",
+            "up",
+            "--pages",
+            "0.5",
+        ])
+        .unwrap();
+        assert!(matches!(
+            build_request_envelope(&scroll.command).unwrap().command,
+            Command::Scroll(r) if r.valid() && r.tab_id.as_deref() == Some("2")
+        ));
+        let bad = CliArgs::try_parse_from(["ravel", "scroll", "--amount", "20001"]).unwrap();
+        assert!(build_request_envelope(&bad.command).is_err());
         let ok_key = CliArgs::try_parse_from(["ravel", "key", "Enter"]).expect("parse Enter");
         assert!(matches!(
             build_request_envelope(&ok_key.command).expect("build key").command,

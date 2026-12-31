@@ -525,6 +525,7 @@ void AutomationServer::dispatchRequestLine(PendingClient* client, QByteArray con
             || l == QStringLiteral("navigate")
             || l == QStringLiteral("close_tab")
             || l == QStringLiteral("snapshot")
+            || l == QStringLiteral("scroll")
             || l == QStringLiteral("screenshot")
             || l == QStringLiteral("console")
             || l == QStringLiteral("crashes")

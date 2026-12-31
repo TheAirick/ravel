@@ -188,6 +188,10 @@ struct TabEntry {
     QPointer<QObject> researchJob; // Live only. Never serialized or inferred from placement.
     quint64 automationGeneration { 0 };
     int automationHandle { -1 };
+    int pausedAutomationHandle { -1 }; // Only for explaining a pause, never grants access.
+    quint64 automationLoad { 0 }; // Bound to the admission that started this background load.
+    quint64 automationDocument { 0 };
+    bool automationWoke { false };
     bool agentActive { false };
     bool agentPaused { false };
     bool agentTakenOver { false };
@@ -749,9 +753,12 @@ public:
     Q_SIGNAL void commentThreadRequested(QString threadId, int tabId);
     using CommentSummary = std::function<QVariantMap(QString const&, QString const&, QString const&, int)>;
     void setCommentSummaryProvider(CommentSummary provider);
-    enum class AutomationAccess { Denied, Space, Read, Control };
+    enum class AutomationAccess { Denied, Space, Read, Browse, Control };
     QString sharedAutomationOrigin(int tabId, quint64 admission) const;
-    AutomationAccess effectiveTabAutomationPolicy(int tabId, QObject const* job = nullptr, bool initialNetwork = false) const;
+    AutomationAccess effectiveTabAutomationPolicy(int tabId, QObject const* job = nullptr, bool initialNetwork = false, bool* paused = nullptr) const;
+    bool beginSharedLoad(int id, quint64 admission);
+    void endSharedLoad(int id, quint64 admission);
+    void noteAutomationWake(int id);
     // The folder backend supplies its own authenticated, lifetime-bound
     // job object. Never accept a job ID or an agent name as a credential.
     QString createResearchFolder(QString const& space, QString const& name, QObject* job, QString const& creator);

@@ -1405,7 +1405,7 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                     rightClick(singleRow());
                     waitMs(300);
                     bool const options = pressed("menuRow_sharing") && pressed("menuChip_share-1h")
-                        && pressed("menuChip_share-full-control");
+                        && pressed("submenuRow_share-full-control");
                     capture("tab-menu");
                     bool const chose = pressed("submenuRow_share-confirm");
                     waitMs(560);
@@ -1464,13 +1464,15 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                     auto tile = [&] { return itemFor(grid, "tileForStack", stack); };
                     rightClick(tile());
                     bool const picked = pressed("menuRow_sharing") && pressed("submenuRow_share-member:" + QString::number(named))
-                        && pressed("submenuRow_share-confirm");
+                        && pressed("submenuRow_share-browse_site");
+                    capture("essential-menu");
+                    bool const confirmed = pressed("submenuRow_share-confirm");
                     waitMs(560);
                     pressed("sharingAccept");
                     tabMgr->activateTab(front);
                     waitMs(120);
                     auto const namedKey = "essential:" + QString::number(named);
-                    bool const one = tabMgr->automationSummary(namedKey).value("shared").toBool()
+                    bool const one = confirmed && tabMgr->automationSummary(namedKey).value("level") == "browse_site"
                         && !tabMgr->automationSummary("essential:" + QString::number(front)).value("shared").toBool();
                     bool const exact = loaded && tabMgr->activeTabId() == front && show(tile()) && hover->property("detailKey") == namedKey && label("sharingTitle") == "Named member";
                     capture("stack");

@@ -653,6 +653,8 @@ document.addEventListener("click", () => { window.clicks++; ask().then(r => { wi
                     "</script>"
                     "</body></html>");
                 resp = httpHtmlResponse(bodyBytes);
+            } else if (req.startsWith("GET /shared-scroll ")) {
+                resp = httpHtmlResponse(QByteArrayLiteral("<!doctype html><title>Reading</title><main style='height:6000px'>A long shared page</main>"));
             } else if (req.contains("/agent-app?step=2")) {
                 QByteArray const bodyBytes = QByteArrayLiteral(
                     "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Agent Bridge Step 2</title>"

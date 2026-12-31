@@ -638,6 +638,7 @@ impl DaemonState {
             }
 
             Command::Snapshot(ref r) => (r.space.clone(), ReadOnly),
+            Command::Scroll(ref r) => (r.space.clone(), ReadOnly),
             Command::CreateFolder(ref r) => (r.space.clone(), FullOutsideAutomation),
             Command::OpenFolderTab(ref r) => (r.space.clone(), FullOutsideAutomation),
             Command::ListFolders(ref r) | Command::Tabs(ref r) => (r.space.clone(), ReadOnly),
@@ -1021,6 +1022,8 @@ impl DaemonState {
                 | Command::Click(_)
                 | Command::Fill(_)
                 | Command::Type(_)
+                | Command::Scroll(_)
+                | Command::SleepTab(_)
                 | Command::Key(_)
                 | Command::Wait(_)
         ) {
@@ -1347,7 +1350,25 @@ impl DaemonState {
             command,
             Command::OpenFolderTab(_) | Command::CreateFolder(_)
         );
+        // The shell alone can resolve an opaque share handle. It checks both the
+        // current grant and the actual Space before any page action or request.
+        let share_handle = match &command {
+            Command::Wait(r) => r.tab_id.as_deref(),
+            Command::SleepTab(r) => Some(r.tab_id.as_str()),
+            Command::Navigate(r) => Some(r.tab_id.as_str()),
+            _ => None,
+        }
+        .and_then(|id| id.parse::<u32>().ok())
+        .is_some_and(|id| (1_100_000_000..2_100_000_000).contains(&id));
         let url_info = match &mut command {
+            Command::Scroll(r) if !r.valid() => {
+                return denied(
+                    "invalid_request",
+                    "Invalid scroll direction or distance.".into(),
+                    space,
+                    None,
+                );
+            }
             Command::Key(r) if !is_allowed_automation_key(r.key.trim()) => {
                 return denied(
                     "invalid_key",
@@ -1405,7 +1426,10 @@ impl DaemonState {
                         None,
                     );
                 }
-                if require_full_control && eff.trust != AutomationTrust::FullControl {
+                if !share_handle
+                    && require_full_control
+                    && eff.trust != AutomationTrust::FullControl
+                {
                     return denied(
                         "read_only_violation",
                         plain_read_only_msg(space_name),
@@ -1417,7 +1441,7 @@ impl DaemonState {
                     let allowlisted = validate_auth_http_url(norm_url).is_ok()
                         && host_matches_automation_allowlist(&host, &eff.allowed_domains);
                     let public_allowed = space_allows_public_live_url(&eff, norm_url);
-                    if !allowlisted && !public_allowed {
+                    if !share_handle && !allowlisted && !public_allowed {
                         return denied(
                             "domain_not_allowed",
                             plain_live_domain_denied_msg(&eff, space_name, &host),

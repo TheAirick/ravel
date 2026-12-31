@@ -860,11 +860,12 @@ void testRav11bLiveTabPolicyAndAgentBridgeDispatch()
     for (QString const& okKey : QStringList {
              QStringLiteral("Enter"), QStringLiteral("Tab"), QStringLiteral("Escape"),
              QStringLiteral("Backspace"), QStringLiteral("ArrowUp"), QStringLiteral("ArrowDown"),
-             QStringLiteral("ArrowLeft"), QStringLiteral("ArrowRight"), QStringLiteral("Space") }) {
+             QStringLiteral("ArrowLeft"), QStringLiteral("ArrowRight"), QStringLiteral("Space"),
+             "PageUp", "PageDown", "Home", "End", "Delete", "Shift+Tab", "Ctrl+A", "Ctrl+C", "Ctrl+V", "Ctrl+X", "Ctrl+Z", "Ctrl+Shift+Z" }) {
         expect(AuthReadPolicy::isAllowedAutomationKey(okKey),
             QStringLiteral("allow-listed key '%1' accepted").arg(okKey));
     }
-    for (QString const& badKey : QStringList { QStringLiteral("Alt+F4"), QStringLiteral("Ctrl+W"), QStringLiteral("F12"), QStringLiteral("") }) {
+    for (QString const& badKey : QStringList { QStringLiteral("Alt+F4"), QStringLiteral("Ctrl+W"), "Ctrl+Q", "Ctrl+L", "Ctrl+T", "Ctrl+N", "Ctrl+Shift+I", "Meta+A", "F1", QStringLiteral("F12"), QStringLiteral("") }) {
         expect(!AuthReadPolicy::isAllowedAutomationKey(badKey),
             QStringLiteral("disallowed key '%1' rejected").arg(badKey));
     }

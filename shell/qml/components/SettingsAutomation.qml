@@ -312,7 +312,8 @@ SettingsAutomationRows {
                                             const s = entry.info
                                             if (!s.target) return ""
                                             const scope = s.site || (s.eligible === 1 ? qsTr("1 tab") : qsTr("%1 tabs").arg(s.eligible))
-                                            const level = s.level === "full-control" ? qsTr("Full control") : qsTr("Read-only")
+                                            const level = s.level === "full-control" ? qsTr("Full control")
+                                                : s.level === "browse_site" ? qsTr("Browse site") : qsTr("Read page")
                                             const time = s.remainingMs < 0 ? qsTr("Forever")
                                                 : s.remainingMs < 60000 ? qsTr("%1s left").arg(Math.ceil(s.remainingMs / 1000))
                                                 : qsTr("%1m left").arg(Math.ceil(s.remainingMs / 60000))

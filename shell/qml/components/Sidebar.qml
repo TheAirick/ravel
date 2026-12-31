@@ -1156,7 +1156,7 @@ Item {
             dragState.reset()
             if (!matched)
                 return
-            if (!stable || info.level === "full-control") {
+            if (!stable || info.level !== "read-only") {
                 consent.review(info.target, "drop", id)
                 return
             }
@@ -1877,7 +1877,8 @@ Item {
             return parts.join(" · ")
         }
         function access(value) {
-            return value === "full-control" ? qsTr("Full control") : qsTr("Read-only")
+            return value === "full-control" ? qsTr("Full control")
+                : value === "browse_site" ? qsTr("Browse site") : qsTr("Read page")
         }
         function status(info) {
             if (!info.shared)
@@ -1897,6 +1898,7 @@ Item {
                 return qsTr("Automation uses separate logins.")
             return value === "full-control"
                 ? qsTr("Uses your personal logins. Agents can click and type as you on shared sites.")
+                : value === "browse_site" ? qsTr("Agents can follow links on shared sites using your logins.")
                 : qsTr("Uses your personal logins. Agents can read signed-in pages on shared sites.")
         }
         function count(info) {
@@ -1982,11 +1984,13 @@ Item {
             } else {
                 result.push({caption: count(info), wrap: true},
                     {header: qsTr("Access")},
-                    {id: "share-access", keepOpen: true, chips: [
-                        {id: "share-read-only", label: access("read-only"), checked: level === "read-only"},
-                        {id: "share-full-control", label: access("full-control"), enabled: !info.fullControlBlocked,
-                            checked: level === "full-control"}
-                    ]})
+                    {id: "share-read-only", label: access("read-only"), checked: level === "read-only",
+                        keepOpen: true, checkGroup: "access", subtitle: qsTr("Scroll and read open pages — never leaves")},
+                    {id: "share-browse_site", label: access("browse_site"), checked: level === "browse_site",
+                        keepOpen: true, checkGroup: "access", subtitle: qsTr("Follow links on the same site — no typing or forms")},
+                    {id: "share-full-control", label: access("full-control"), checked: level === "full-control",
+                        enabled: !info.fullControlBlocked, keepOpen: true, checkGroup: "access",
+                        subtitle: qsTr("Click, type, fill forms, and navigate")})
                 if (info.fullControlBlocked && !info.blocked)
                     result.push({caption: info.fullControlBlocked, wrap: true})
                 result.push({header: qsTr("How long")},
@@ -2025,7 +2029,7 @@ Item {
                     choice = "essential:" + key.slice(7)
                 } else if (durations.includes(key))
                     duration = key
-                else if (key === "read-only" || key === "full-control")
+                else if (key === "read-only" || key === "browse_site" || key === "full-control")
                     level = key
                 host.replaceSubmenu("sharing", rows())
             }

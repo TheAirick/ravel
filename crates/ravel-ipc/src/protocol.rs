@@ -134,6 +134,7 @@ pub enum Command {
     Upload(UploadRequest),
     Type(TypeRequest),
     Key(KeyRequest),
+    Scroll(ScrollRequest),
     Screenshot(ScreenshotRequest),
     Wait(WaitRequest),
     Console(ConsoleRequest),
@@ -339,6 +340,37 @@ pub struct TypeRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space: Option<String>,
     pub text: String,
+}
+
+/// Scroll only the top-level viewport. Distances are mutually exclusive.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScrollRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pages: Option<serde_json::Number>,
+}
+
+impl ScrollRequest {
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        matches!(
+            self.direction.as_deref(),
+            None | Some("up" | "down" | "left" | "right" | "top" | "bottom")
+        ) && !matches!((&self.amount, &self.pages), (Some(_), Some(_)))
+            && self.amount.is_none_or(|n| (1..=20000).contains(&n))
+            && self
+                .pages
+                .as_ref()
+                .is_none_or(|n| n.as_f64().is_some_and(|v| (0.1..=20.0).contains(&v)))
+    }
 }
 
 /// Parameters for dispatching a safe allow-listed key press.
@@ -740,6 +772,22 @@ pub struct AgentResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waited_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scroll_x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scroll_y: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scroll_width: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scroll_height: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewport_width: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewport_height: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_top: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_bottom: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split_group_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lifecycle_state: Option<String>,
@@ -836,21 +884,33 @@ impl AgentResponse {
     }
 }
 
-/// Returns `true` if `key` is in the safe allow-list for `ravel key`.
+pub const AUTOMATION_KEYS: &[&str] = &[
+    "Enter",
+    "Tab",
+    "Escape",
+    "Backspace",
+    "ArrowUp",
+    "ArrowDown",
+    "ArrowLeft",
+    "ArrowRight",
+    "Space",
+    "PageUp",
+    "PageDown",
+    "Home",
+    "End",
+    "Delete",
+    "Shift+Tab",
+    "Ctrl+A",
+    "Ctrl+C",
+    "Ctrl+V",
+    "Ctrl+X",
+    "Ctrl+Z",
+    "Ctrl+Shift+Z",
+];
+
 #[must_use]
 pub fn is_allowed_automation_key(key: &str) -> bool {
-    matches!(
-        key,
-        "Enter"
-            | "Tab"
-            | "Escape"
-            | "Backspace"
-            | "ArrowUp"
-            | "ArrowDown"
-            | "ArrowLeft"
-            | "ArrowRight"
-            | "Space"
-    )
+    AUTOMATION_KEYS.contains(&key)
 }
 
 /// Returns `true` if `action` is a mutating browser command that must be blocked in `read-only` Spaces.
@@ -1312,6 +1372,66 @@ pub fn validate_visible_url(raw: &str) -> Result<String, UrlValidationError> {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn agent_response_retains_viewport_and_tab_readiness() {
+        let wire = serde_json::json!({"ok":true,"status":"ok","scroll_x":0.0,"scroll_y":82.5,
+            "scroll_width":100.0,"scroll_height":200.0,"viewport_width":100.0,"viewport_height":90.0,
+            "at_top":false,"at_bottom":false,"tabs":[{"access":"browse_site","ready":false,"auto_wake":true}]});
+        let response: AgentResponse = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(response).unwrap(), wire);
+    }
+
+    #[test]
+    fn scroll_bounds_and_page_keys() {
+        for (params, valid) in [
+            ("{}", true),
+            (r#"{"direction":"up","pages":0.1}"#, true),
+            (r#"{"amount":20000}"#, true),
+            (r#"{"amount":20001}"#, false),
+            (r#"{"amount":1,"pages":1}"#, false),
+            (r#"{"pages":0.09}"#, false),
+            (r#"{"direction":"next"}"#, false),
+        ] {
+            let req: ScrollRequest = serde_json::from_str(params).unwrap();
+            assert_eq!(req.valid(), valid);
+            let command = Command::Scroll(req);
+            assert_eq!(
+                serde_json::from_value::<Command>(serde_json::to_value(&command).unwrap()).unwrap(),
+                command
+            );
+        }
+        for key in [
+            "PageUp",
+            "PageDown",
+            "Home",
+            "End",
+            "Delete",
+            "Shift+Tab",
+            "Ctrl+A",
+            "Ctrl+C",
+            "Ctrl+V",
+            "Ctrl+X",
+            "Ctrl+Z",
+            "Ctrl+Shift+Z",
+        ] {
+            assert!(is_allowed_automation_key(key));
+        }
+        for key in [
+            "Alt+F4",
+            "Ctrl+W",
+            "Ctrl+Q",
+            "Ctrl+L",
+            "Ctrl+T",
+            "Ctrl+N",
+            "Ctrl+Shift+I",
+            "Meta+A",
+            "F1",
+            "F12",
+        ] {
+            assert!(!is_allowed_automation_key(key));
+        }
+    }
 
     #[test]
     fn round_trips_request_envelopes() {

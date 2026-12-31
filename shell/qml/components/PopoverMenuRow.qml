@@ -383,6 +383,7 @@ Item {
         Text {
             id: actionLabel
             anchors.verticalCenter: parent.verticalCenter
+            anchors.verticalCenterOffset: subtitle.visible ? -subtitle.implicitHeight / 2 : 0
             x: {
                 if (groupDot.visible)
                     return groupDot.x + groupDot.width + 7
@@ -405,6 +406,21 @@ Item {
                 ? Theme.fontWeightSemiBold
                 : Theme.fontWeightMedium
             font.hintingPreference: Font.PreferNoHinting
+            elide: Text.ElideRight
+        }
+
+        Text {
+            id: subtitle
+            visible: text.length > 0
+            anchors.top: actionLabel.bottom
+            x: actionLabel.x
+            width: actionLabel.width
+            text: row.isAction && row.modelData.subtitle ? String(row.modelData.subtitle) : ""
+            textFormat: Text.PlainText
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSmall
+            font.hintingPreference: Font.PreferNoHinting
+            color: row.isEnabled ? Theme.textSecondary : Theme.textDisabled
             elide: Text.ElideRight
         }
 

@@ -95,7 +95,7 @@ public:
             return AuthReadPolicy::buildDeniedOrErrorJson(
                 QStringLiteral("denied"),
                 QStringLiteral("invalid_key"),
-                QStringLiteral("Key '%1' is not in the safe allow-list (Enter, Tab, Escape, Backspace, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Space).").arg(keyName),
+                QStringLiteral("Key '%1' is not in the safe allow-list.").arg(keyName),
                 spaceName);
         }
         if (AuthReadPolicy::isLoginOrSsoUrl(tabUrl))
@@ -133,6 +133,7 @@ private:
         int member { -1 };
         bool needsControl { false };
         quint64 generation { 0 };
+        quint64 document { 0 };
         int policyRevision { 0 };
     };
     // A live-tab policy check that may have to wait for a DNS answer.
@@ -200,7 +201,7 @@ private:
     // Single shared wake entry point for all agent wakes (RAV-146 + RAV-151).
     // Caller must run all Access, Essentials, paused/taken-over, and auth checks BEFORE calling.
     // Enforces awake caps (8 per Space, 12 total) by sleeping the agent's LRU idle awake tab first.
-    bool wakeTabForAgentOp(int tabId, QString const& spaceId, QString const& spaceName, WakeOutcome& outOutcome, QJsonObject& outErrorJson);
+    bool wakeTabForAgentOp(ResolvedTarget const& target, WakeOutcome& outOutcome, QJsonObject& outErrorJson);
     bool enforceAwakeCapsBeforeWake(int wakingTabId, QString const& wakingSpaceId, QString const& wakingSpaceName, QJsonObject& outErrorJson);
     std::optional<QJsonObject> checkAgentOpenCaps(QString const& spaceId, QString const& spaceName) const;
     void touchAgentTabUsage(int tabId);
@@ -208,7 +209,7 @@ private:
     void ensureTabReadyForOp(
         ResolvedTarget const& target,
         CompletionCallback callback,
-        std::function<void(RavelWebViewItem* view, CompletionCallback wrappedCallback)> onReady);
+        std::function<void(RavelWebViewItem* view, CompletionCallback wrappedCallback)> onReady, QString const& navigateTo = {});
     void markTabAgentDriven(int tabId);
     bool requestCaptchaAttentionForSpace(QString const& spaceId, int tabId);
     bool requestAttentionForSpace(QString const& spaceId, int tabId, QString const& reason);
@@ -267,6 +268,7 @@ private:
     void handleFill(QJsonObject const& cmdObj, CompletionCallback callback);
     void handleUpload(QJsonObject const& cmdObj, CompletionCallback callback);
     void handleType(QJsonObject const& cmdObj, CompletionCallback callback);
+    void handleScroll(QJsonObject const& cmdObj, CompletionCallback callback);
     void handleKey(QJsonObject const& cmdObj, CompletionCallback callback);
     void handleWait(QJsonObject const& cmdObj, CompletionCallback callback);
     void handleSplit(QJsonObject const& cmdObj, CompletionCallback callback);

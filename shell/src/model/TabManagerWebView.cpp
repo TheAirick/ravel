@@ -239,6 +239,11 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
     });
 
     connectProp(&RavelWebViewItem::userInteracted, [this, tabId]() {
+        if (auto* current = mutableTabById(tabId)) {
+            current->automationWoke = false;
+            if (current->automationLoad)
+                invalidateAutomation({ tabId });
+        }
         if (isTabAgentActive(tabId))
             pauseAgentOnTab(tabId);
         if (auto const* tab = tabById(tabId); tab && tab->isDraftTab)
@@ -253,9 +258,22 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
             exitReaderMode(tabId, QStringLiteral("navigation"));
     });
 
+    connectProp(&RavelWebViewItem::loadFinished, [this, tabId](QString const& url) {
+        if (!url.isEmpty() && url != "about:blank") {
+            if (auto* current = mutableTabById(tabId))
+                current->automationLoad = 0;
+        }
+    });
+
     connectProp(&RavelWebViewItem::pageViewUnloaded, [this, tabId]() {
-        if (auto const* current = tabById(tabId))
+        if (auto* current = mutableTabById(tabId)) {
+            current->automationWoke = false;
+            if (current->isLoaded)
+                current->automationLoad = 0;
             automationPageChanging(tabId, current->url);
+        }
+        if (auto* current = mutableTabById(tabId))
+            current->automationLoad = 0;
         auto const* tab = tabById(tabId);
         if (tab && tab->readerState != QStringLiteral("off"))
             exitReaderMode(tabId, QStringLiteral("unloaded"));

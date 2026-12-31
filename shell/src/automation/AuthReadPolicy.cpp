@@ -535,8 +535,16 @@ bool AuthReadPolicy::spaceAllowsLiveHost(RavelConfig const* config, QString cons
     } else if (!public_live_host(config, spaceId, host, cleanHost)) {
         return false;
     }
-    if (check == LiveHostCheck::Syntactic)
+    if (check == LiveHostCheck::Syntactic) {
+        // A private answer already learned by a command also hides the
+        // shared tab from listings and stale handles. Never start a lookup
+        // for an unknown name just to list tabs.
+        if (scope == LiveScope::SharedOrigin) {
+            QString message;
+            return cachedPublicWebHost(cleanHost, message) != PublicWebCheck::NotPublic;
+        }
         return true;
+    }
     // RAV-49: a public-looking name that resolves to loopback/LAN (127.0.0.1.nip.io) is
     // refused; failed lookups fail closed. The GUI thread never waits on DNS: it uses the
     // cache, and a miss is refused while a background lookup fills it.
@@ -692,6 +700,9 @@ bool AuthReadPolicy::isAllowedAutomationKey(QString const& keyName)
         QStringLiteral("ArrowLeft"),
         QStringLiteral("ArrowRight"),
         QStringLiteral("Space"),
+        QStringLiteral("PageUp"), QStringLiteral("PageDown"), QStringLiteral("Home"), QStringLiteral("End"), QStringLiteral("Delete"),
+        QStringLiteral("Shift+Tab"), QStringLiteral("Ctrl+A"), QStringLiteral("Ctrl+C"), QStringLiteral("Ctrl+V"),
+        QStringLiteral("Ctrl+X"), QStringLiteral("Ctrl+Z"), QStringLiteral("Ctrl+Shift+Z"),
     };
     return kKeys.contains(keyName);
 }
@@ -762,7 +773,9 @@ PolicyDecision AuthReadPolicy::evaluateLiveTabPolicy(
             || !validateLiveTabUrl(config, spaceId, spaceName, currentTabUrl, dec.normalizedUrl, dec.host, scope)) {
             dec.status = QStringLiteral("denied");
             dec.reason = QStringLiteral("domain_not_allowed");
-            if (config->spacePublicWebEffective(spaceId) && (is_logged_out_agent_session(config, spaceId) || config->spaceKeepsLogins(spaceId))) {
+            if (!sharedOrigin.isEmpty()) {
+                dec.message = QStringLiteral("This tab can only open public links on the site that was shared.");
+            } else if (config->spacePublicWebEffective(spaceId) && (is_logged_out_agent_session(config, spaceId) || config->spaceKeepsLogins(spaceId))) {
                 dec.message = QStringLiteral("Public websites are allowed in %1, but local, private, and internal addresses (such as localhost, LAN IPs, file:, and ravel:) are always blocked.").arg(displaySpace);
             } else if (effectiveLogins == QStringLiteral("off") && !isAutoSpace) {
                 dec.message = QStringLiteral("Logins is set to Off for %1, so live tab automation requires a valid https:// URL (or http:// for localhost/127.0.0.1) without userinfo. To browse public websites signed out there, turn on Settings > Automation > %1 > \"Let agents browse public websites\" and set %1 > Logins to Sandboxed (no logins) (or use the Automation Space).").arg(displaySpace);

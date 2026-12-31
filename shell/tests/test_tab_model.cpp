@@ -15719,6 +15719,11 @@ struct AutomationGrantTests {
         auto const twin = tabs.createTab(unlisted, false);
         auto const tabKey = "tab:" + QString::number(single);
         auto generation = [&](QString const& key) { return tabs.automationSummary(key).value("generation").toULongLong(); };
+        for (auto const& [level, access] : { std::pair { "read_only", Access::Read }, { "read_page", Access::Read },
+                 { "browse_site", Access::Browse }, { "full_control", Access::Control } }) {
+            check(tabs.grantAutomation(tabKey, level, "5m") && tabs.effectiveTabAutomationPolicy(single) == access
+                    && tabs.manageAutomation(tabKey, "stop", generation(tabKey)), "RAV-555 share levels and aliases");
+        }
         check(tabs.grantAutomation(tabKey, "read-only", "5m") && allowed(single) && !allowed(twin)
                 && cfg.spaceAutomationMatchingDomain("default", unlisted).isEmpty()
                 && tabs.automationShares("default").size() == 1,
@@ -15908,7 +15913,14 @@ struct AutomationGrantTests {
         restarted.setTabGroup(sibling, {});
         check(restarted.effectiveTabAutomationPolicy(sibling) == Access::Denied,
             "RAV-546 moving the restored member out revokes its grant");
+        cfg.setSpaceAutomationTrust("default", "full-control");
+        check(restarted.grantAutomation(target, "browse_site", "indefinite")
+                && restarted.grantAutomation(essential, "full_control", "indefinite"), "RAV-555 prepare persistent shares");
         restarted.finishAutomationSession();
+        TabManager restoredLevels;
+        check(restore(restoredLevels) && restoredLevels.effectiveTabAutomationPolicy(member) == Access::Browse
+                && restoredLevels.effectiveTabAutomationPolicy(named) == Access::Control, "RAV-555 restored Browse site and Full control");
+        restoredLevels.finishAutomationSession();
         QFile damage(path);
         check(damage.open(QIODevice::WriteOnly | QIODevice::Truncate), "RAV-546 damage primary");
         damage.write("{");

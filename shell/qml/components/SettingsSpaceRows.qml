@@ -173,7 +173,7 @@ Item {
             return RavelConfig.spaceSharedOnly(spaceCard.workspaceId)
         }
         title: qsTr("Only what I share")
-        subtitle: qsTr("Limit agents to the tabs, Pinned folders and Essentials you share.")
+        subtitle: qsTr("Choose Read page, Browse site or Full control when sharing tabs, Pinned folders and Essentials.")
         stacked: spaceCard.host.stacked
         clickableRow: true
         rowEnabled: spaceCard.spaceInteractive

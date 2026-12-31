@@ -50,9 +50,10 @@ pub use protocol::{
     OpenRequest, OpenTabRequest, OpenVisibleRequest, OpenVisibleResponse, PaletteExecRequest,
     PaletteItem, PaletteItemKind, PaletteListRequest, ProtocolVersionError, ReadFormat,
     ReadRequest, RequestEnvelope, ResponseEnvelope, ResponsePayload, ResponseResult,
-    ScreenshotRequest, SleepTabRequest, SnapshotElement, SnapshotRequest, SpaceActionRequest,
-    SplitRequest, SwitchSpaceRequest, TabInfo, TabMode, TypeRequest, UntrustedContent,
-    UploadRequest, UrlValidationError, WaitRequest, MAX_FRAME_BYTES, PROTOCOL_VERSION,
+    ScreenshotRequest, ScrollRequest, SleepTabRequest, SnapshotElement, SnapshotRequest,
+    SpaceActionRequest, SplitRequest, SwitchSpaceRequest, TabInfo, TabMode, TypeRequest,
+    UntrustedContent, UploadRequest, UrlValidationError, WaitRequest, MAX_FRAME_BYTES,
+    PROTOCOL_VERSION,
 };
 pub use public_web::{
     check_public_web_url, check_resolved_addresses, is_public_ip, is_public_ipv4, is_public_ipv6,

@@ -7603,11 +7603,173 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         }, 2000);
                         reportStep("26.exact-public-origin", pending && resolved && decide(page, origin).allowed
                             && !decide(page, {}).allowed && !decide(local, local).allowed
+                            && !AuthReadPolicy::spaceAllowsLiveHost(config, space, space, "private.example",
+                                AuthReadPolicy::LiveHostCheck::Syntactic, nullptr, AuthReadPolicy::LiveScope::SharedOrigin)
                             && !decide("http://unlisted.example:8080", origin).allowed
                             && !decide("https://unlisted.example", origin).allowed
                             && !decide(agentAppUrl, origin).allowed, {});
                         AuthReadPolicy::takeHostsAwaitingLookup();
                         AuthReadPolicy::setHostResolverForTesting({});
+                    }
+                    auto listed = [&] {
+                        return sendAutomationJson({ { "type", "tabs" }, { "space", space } }).value("tabs").toArray();
+                    };
+                    auto read = [&](int id) {
+                        return sendAutomationJson({ { "type", "read" }, { "auth", true }, { "tab_id", id } });
+                    };
+                    auto const missing = read(1010101010);
+                    auto indistinguishableFromMissing = [&](int id) {
+                        // The two socket responses can straddle a UTC second.
+                        // Validate both observation times and compare every other field.
+                        auto expected = missing;
+                        auto actual = read(id);
+                        auto validTime = [](QJsonObject& response) {
+                            auto const stamp = response.take("fetched_at").toString();
+                            return stamp.endsWith('Z') && QDateTime::fromString(stamp, Qt::ISODate).isValid();
+                        };
+                        return validTime(expected) && validTime(actual) && actual == expected;
+                    };
+                    {
+                        // As in 22d, a visible document sharing the renderer
+                        // would keep even a freeze-eligible tab running.
+                        int const front = tabMgr->createTab("data:text/html,<title>In front</title>", true);
+                        bool const frontReady = waitTabReady(front, "data:text/html");
+                        QVector<int> previous;
+                        for (auto const& other : tabMgr->tabs()) {
+                            if (other.isLoaded && other.id != front && other.url.startsWith(baseUrl))
+                                previous.append(other.id);
+                        }
+                        for (int other : previous)
+                            tabMgr->setTabLoaded(other, false);
+                        auto const longPage = baseUrl + "/shared-scroll";
+                        int const id = tabMgr->createTab(longPage, false);
+                        auto const key = "tab:" + QString::number(id);
+                        auto const frontId = tabMgr->activeTabId();
+                        auto handleFor = [&] { return tabMgr->tabById(id)->automationHandle; };
+                        auto send = [&](QString const& verb, QJsonObject args = {}) {
+                            args.insert("type", verb);
+                            args.insert("tab_id", handleFor());
+                            return sendAutomationJson(args, 20000);
+                        };
+                        auto change = [&](QString const& verb) {
+                            return tabMgr->manageAutomation(key, verb, tabMgr->automationSummary(key).value("generation").toULongLong());
+                        };
+                        auto state = [&] {
+                            for (auto const& entry : listed()) {
+                                if (entry.toObject().value("tab_id").toInt() == handleFor())
+                                    return entry.toObject();
+                            }
+                            return QJsonObject();
+                        };
+                        auto reason = [](QJsonObject const& r) { return r.value("reason").toString(r.value("_transport_error").toString()); };
+                        auto success = [](QJsonObject const& r) { return r.value("ok").toBool(); };
+                        bool const ready = waitTabReady(id, "/shared-scroll");
+                        tabMgr->setTabLoaded(id, false);
+                        bool const hiddenAsleep = indistinguishableFromMissing(id) && tabMgr->isTabUnloaded(id);
+                        bool const grantedPage = tabMgr->grantAutomation(key, "read_page", "5m");
+                        auto asleep = state();
+                        auto const deniedNav = send("navigate", { { "url", agentAppUrl } });
+                        bool const stayed = reason(deniedNav) == "read_only_violation"
+                            && reason(send("key", { { "key", "End" } })) == "read_only_violation"
+                            && reason(send("click")) == "read_only_violation" && tabMgr->isTabUnloaded(id);
+                        auto const wokeRead = send("read");
+                        auto const awake = state();
+                        reportStep("26.sleeping-share", frontReady && ready && hiddenAsleep && grantedPage && stayed
+                            && asleep.value("ready") == false && asleep.value("auto_wake") == true
+                            && success(wokeRead) && wokeRead.value("woke") == true && awake.value("ready") == true
+                            && awake.value("auto_wake") == false && tabMgr->activeTabId() == frontId,
+                            QString("ready=%1 hidden=%2 grant=%3 stayed=%4 auto=%5 read=%6 woke=%7 live=%8")
+                                .arg(ready).arg(hiddenAsleep).arg(grantedPage).arg(stayed).arg(asleep.value("auto_wake").toBool())
+                                .arg(reason(wokeRead)).arg(wokeRead.value("woke").toBool()).arg(awake.value("ready").toBool()));
+                        tabMgr->setTabLoaded(id, false);
+                        auto const scrolled = send("scroll", { { "amount", 123 } });
+                        auto const bottom = send("scroll", { { "direction", "bottom" } });
+                        auto const top = send("scroll", { { "direction", "top" } });
+                        reportStep("26.scroll-viewport", success(scrolled) && scrolled.value("woke") == true
+                            && scrolled.value("scroll_y").toInt() == 123 && scrolled.value("scroll_x").toInt(-1) == 0
+                            && scrolled.value("scroll_width").toInt() >= scrolled.value("viewport_width").toInt()
+                            && scrolled.value("viewport_height").toInt() > 0 && scrolled.value("at_top") == false
+                            && bottom.value("at_bottom") == true && bottom.value("scroll_y").toInt() > 123
+                            && top.value("at_top") == true && top.value("at_bottom") == false
+                            && reason(send("scroll", { { "direction", "elsewhere" } })) == "invalid_request"
+                            && reason(send("scroll", { { "pages", 21 } })) == "invalid_request",
+                            QString::fromUtf8(QJsonDocument(scrolled).toJson(QJsonDocument::Compact)));
+                        auto const condition = send("wait", { { "selector", "main" } });
+                        auto const delay = send("wait", { { "ms", 10 } });
+                        reportStep("26.shared-read-wait", success(condition) && success(delay),
+                            reason(condition) + "/" + reason(delay));
+                        auto* freezer = TabLifecycleManager::instance();
+                        bool const frozen = freezer && freezer->freezeAvailable() && freezer->freezeTabNow(id)
+                            && waitUntil([&] { return freezer->freezer().isTabFrozen(id); }, 4000);
+                        auto const snap = send("snapshot");
+                        tabMgr->setTabLifecycleState(id, LifecycleState::Dozing);
+                        auto const doze = send("scroll");
+                        auto const slept = send("sleep_tab");
+                        reportStep("26.shared-thaw", frozen && success(snap) && snap.value("woke") == true
+                            && success(doze) && doze.value("woke") == true && success(slept) && tabMgr->activeTabId() == frontId,
+                            QString("frozen=%1 snap=%2 woke=%3 doze=%4 sleep=%5").arg(frozen).arg(reason(snap))
+                                .arg(snap.value("woke").toBool()).arg(reason(doze)).arg(reason(slept)));
+                        tabMgr->setTabLoaded(id, false);
+                        int const before = handleFor();
+                        bool const pausedPage = change("pause") && reason(read(before)) == "share_paused" && tabMgr->isTabUnloaded(id);
+                        bool const resumedPage = change("resume") && indistinguishableFromMissing(before);
+                        auto const wakeSnap = send("snapshot");
+                        reportStep("26.shared-pause", pausedPage && resumedPage && success(wakeSnap) && wakeSnap.value("woke") == true,
+                            QString("paused=%1 resume=%2 snap=%3").arg(pausedPage).arg(resumedPage).arg(reason(wakeSnap)));
+                        for (auto const& end : { QStringLiteral("pause"), QStringLiteral("stop") }) {
+                            tabMgr->setTabLoaded(id, false);
+                            auto late = std::make_shared<QJsonObject>();
+                            agentBridgeService.handleCommand("read", { { "tab_id", handleFor() } },
+                                [late](auto const& result) { *late = result; });
+                            bool const pendingWake = agentBridgeService.pendingOpCount() > 0;
+                            bool const ended = change(end);
+                            auto const immediate = *late;
+                            bool const settled = waitUntil([&] { return tabMgr->isTabUnloaded(id); }, 2000)
+                                && tabMgr->tabById(id)->url == longPage;
+                            reportStep("26.mid-wake-" + end, pendingWake && ended && settled && !immediate.isEmpty() && !success(immediate)
+                                && reason(immediate) == (end == "pause" ? "share_paused" : "tab_not_found")
+                                && !immediate.contains("text") && *late == immediate && !agentBridgeService.pendingOpCount(),
+                                QString("pending=%1 ended=%2 settled=%3 result=%4").arg(pendingWake).arg(ended).arg(settled).arg(reason(*late)));
+                            if (end == "pause")
+                                change("resume");
+                        }
+                        bool const browse = tabMgr->grantAutomation(key, "browse_site", "5m");
+                        bool noInput = true;
+                        for (auto verb : { "click", "fill", "type", "key", "screenshot", "upload" })
+                            noInput &= reason(send(verb)) == "read_only_violation";
+                        tabMgr->setTabLoaded(id, false);
+                        auto const foreign = send("navigate", { { "url", "https://other.example/path" } });
+                        bool const stillSleeping = tabMgr->isTabUnloaded(id);
+                        auto const nav = send("navigate", { { "url", agentAppUrl } });
+                        auto const browseRead = send("read");
+                        auto const browseScroll = send("scroll", { { "pages", 0.5 } });
+                        reportStep("26.browse-site", browse && noInput && stillSleeping && reason(foreign) == "domain_not_allowed"
+                            && success(nav) && nav.value("woke") == true && success(browseRead) && success(browseScroll)
+                            && state().value("access") == "browse_site" && tabMgr->activeTabId() == frontId,
+                            QString("grant=%1 input=%2 foreign=%3 nav=%4 woke=%5 read=%6 scroll=%7")
+                                .arg(browse).arg(noInput).arg(reason(foreign)).arg(reason(nav)).arg(nav.value("woke").toBool())
+                                .arg(reason(browseRead)).arg(reason(browseScroll)));
+                        bool const full = tabMgr->grantAutomation(key, "full_control", "5m");
+                        auto const fullNav = send("navigate", { { "url", agentAppUrl + "?step=2" } });
+                        bool keys = true;
+                        for (auto name : { "PageDown", "Home", "End", "Ctrl+A", "Shift+Tab" })
+                            keys &= success(send("key", { { "key", name } }));
+                        for (auto name : { "Alt+F4", "Ctrl+W", "Ctrl+Q", "F1" })
+                            keys &= reason(send("key", { { "key", name } })) == "invalid_key";
+                        reportStep("26.shared-keys", full && success(fullNav) && keys
+                            && !success(send("navigate", { { "url", "https://other.example/" } })),
+                            QString("grant=%1 nav=%2 keys=%3").arg(full).arg(reason(fullNav)).arg(keys));
+                        auto const starts = verifyPeekHttpServer.redirectStarts.load();
+                        bool const reapproved = tabMgr->grantAutomation(key, "browse_site", "5m");
+                        auto const redirect = send("navigate", { { "url", baseUrl + "/prewire-redirect" } });
+                        reportStep("26.browse-redirect", reapproved && !success(redirect) && redirect.contains("reason")
+                            && verifyPeekHttpServer.redirectStarts.load() > starts && !verifyPeekHttpServer.forbiddenHits.load()
+                            && !verifyPeekHttpServer.forbiddenCookies.load(),
+                            QString("grant=%1 starts=%2 hits=%3 result=%4").arg(reapproved)
+                                .arg(verifyPeekHttpServer.redirectStarts.load() - starts).arg(verifyPeekHttpServer.forbiddenHits.load())
+                                .arg(QString::fromUtf8(QJsonDocument(redirect).toJson(QJsonDocument::Compact))));
+                        tabMgr->closeTab(id);
+                        tabMgr->closeTab(front);
                     }
                     int const hidden = tabMgr->createTab(agentAppUrl, false);
                     int const member = tabMgr->createTab(agentAppUrl, true);
@@ -7615,9 +7777,6 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     auto const target = "folder:" + folder;
                     bool const loaded = waitTabReady(member, "/agent-app");
                     bool const approved = tabMgr->grantAutomation(target, "read-only", "5m");
-                    auto listed = [&] {
-                        return sendAutomationJson({ { "type", "tabs" }, { "space", space } }).value("tabs").toArray();
-                    };
                     {
                         auto const single = tabMgr->createTab("about:blank", false);
                         tabMgr->setTabLoaded(single, false);
@@ -7656,21 +7815,6 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     tabMgr->closeTab(excluded);
                     auto const entries = listed();
                     int const handle = entries.at(0).toObject().value("tab_id").toInt(-1);
-                    auto read = [&](int id) {
-                        return sendAutomationJson({ { "type", "read" }, { "auth", true }, { "tab_id", id } });
-                    };
-                    auto const missing = read(1010101010);
-                    auto indistinguishableFromMissing = [&](int id) {
-                        // The two socket responses can straddle a UTC second.
-                        // Validate both observation times and compare every other field.
-                        auto expected = missing;
-                        auto actual = read(id);
-                        auto validTime = [](QJsonObject& response) {
-                            auto const stamp = response.take("fetched_at").toString();
-                            return stamp.endsWith('Z') && QDateTime::fromString(stamp, Qt::ISODate).isValid();
-                        };
-                        return validTime(expected) && validTime(actual) && actual == expected;
-                    };
                     auto const reply = read(handle);
                     auto const stagedReply = agentBridgeService.deliveryGuard(reply);
                     auto const stagedList = agentBridgeService.deliveryGuard({ { "tabs", entries } });
@@ -7737,16 +7881,25 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         }
                         return sendAutomationJson(cmd);
                     };
-                    auto denied = [&](int id, QString const& verb) {
+                    auto denied = [&](int id, QString const& verb, QString const& expected = "tab_not_found") {
                         auto const result = action(id, verb);
-                        return !result.value("ok").toBool() && result.value("message") == "This tab is unavailable.";
+                        return !result.value("ok").toBool() && result.value("reason") == expected
+                            && (expected != "tab_not_found" || result.value("message") == "This tab is unavailable.");
                     };
-                    auto blocked = [&](int id) {
-                        return denied(id, "click") && denied(id, "fill") && denied(id, "type") && denied(id, "key");
+                    auto blocked = [&](int id, QString const& expected = "tab_not_found") {
+                        return denied(id, "click", expected) && denied(id, "fill", expected)
+                            && denied(id, "type", expected) && denied(id, "key", expected);
                     };
-                    reportStep("26.read-only-actions", blocked(currentHandle()) && blocked(hidden), {});
+                    reportStep("26.read-only-actions", blocked(currentHandle(), "read_only_violation") && blocked(hidden), {});
                     bool const elevated = manage("elevate");
                     auto const current = currentHandle();
+                    bool edited = action(current, "fill").value("filled").toBool();
+                    for (auto key : { "Ctrl+A", "Ctrl+C", "Ctrl+X", "Ctrl+V", "Ctrl+Z", "Ctrl+Shift+Z", "Home", "Delete", "End", "Ctrl+V" })
+                        edited &= sendAutomationJson({ { "type", "key" }, { "tab_id", current }, { "key", key } }).value("ok").toBool();
+                    auto const savedEdit = action(current, "click");
+                    auto const editedText = read(current).value("text").toString();
+                    reportStep("26.edit-shortcuts", edited && savedEdit.value("ok").toBool() && editedText.contains("saved:avelRavel"),
+                        QString("keys=%1 page=%2").arg(edited).arg(editedText.left(120)));
                     auto const filled = action(current, "fill");
                     auto const typed = action(current, "type");
                     auto const clicked = action(current, "click");
@@ -7760,8 +7913,8 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             .arg(filled.value("ok").toBool()).arg(typed.value("ok").toBool()).arg(clicked.value("ok").toBool())
                             .arg(keyed.value("ok").toBool()).arg(page.contains("saved:Ravel!")).arg(page.contains("key:Enter")));
                     reportStep("26.control-stays-on-page", denied(current, "upload") && denied(current, "screenshot")
-                            && denied(current, "navigate") && denied(current, "close_tab") && denied(current, "console")
-                            && denied(current, "split") && denied(current, "open_tab") && denied(current, "sleep_tab")
+                            && denied(current, "close_tab") && denied(current, "console")
+                            && denied(current, "split") && denied(current, "open_tab") && action(current, "sleep_tab").value("reason") == "user_active_tab"
                             && denied(current, "leave_for_user") && blocked(member), {});
                     auto stopped = std::make_shared<QJsonObject>();
                     agentBridgeService.handleCommand("wait", { { "tab_id", current }, { "ms", 5000 } },
@@ -7771,7 +7924,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     reportStep("26.folder-paused", paused && folders().isEmpty() && folderOpenDenied(folderId)
                         && stagedFolder && !stagedFolder(), {});
                     reportStep("26.pause-in-flight", elevated && waiting && paused && manage("resume")
-                            && stopped->value("message") == "This tab is unavailable." && indistinguishableFromMissing(current),
+                            && stopped->value("reason") == "share_paused" && indistinguishableFromMissing(current),
                         QStringLiteral("elevated=%1 waiting=%2 paused=%3").arg(elevated).arg(waiting).arg(paused));
                     // Pause from the other window while registering the command.
                     // A fill reaching the renderer would remove the trailing '!'.
@@ -7783,9 +7936,9 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             manage("pause");
                         }
                     });
-                    bool const refused = denied(beforePause, "fill");
+                    bool const refused = denied(beforePause, "fill", "share_paused");
                     QObject::disconnect(pauseBeforeSend);
-                    bool const pauseBlocked = intercepted && refused && blocked(beforePause) && manage("resume");
+                    bool const pauseBlocked = intercepted && refused && blocked(beforePause, "share_paused") && manage("resume");
                     int const resumed = currentHandle();
                     auto const afterPause = action(resumed, "click");
                     auto const afterText = read(resumed).value("text").toString();

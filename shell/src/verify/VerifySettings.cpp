@@ -1639,6 +1639,7 @@ bool runVerifySettings(VerifyContext& ctx)
                             && defaultDomainsRow->isVisible()
                             && defaultDomains->isEnabled();
                         config->setSpaceSharedOnly("default", true);
+                        config->setSpaceAutomationTrust("default", "full-control");
                         auto const folder = tabMgr->createGroup("Desk setup", true);
                         auto const key = "folder:" + folder;
                         int const member = tabMgr->createTabInGroup(folder, "about:blank", false);
@@ -1647,6 +1648,16 @@ bool runVerifySettings(VerifyContext& ctx)
                         tabMgr->setTabPresentationForTesting(member, "Example desk", {});
                         bool const shared = config->spaceAutomationAllowedDomains("default").isEmpty()
                             && tabMgr->grantAutomation(key, "read-only", "5m");
+                        auto sharePage = [&](QString const& title, QString const& level) {
+                            int const id = tabMgr->createTab("about:blank", false);
+                            tabMgr->setTabLoaded(id, false);
+                            tabMgr->setTabUrlForTesting(id, "https://example.com/guide");
+                            tabMgr->setTabPresentationForTesting(id, title, {});
+                            tabMgr->grantAutomation("tab:" + QString::number(id), level, "1h");
+                            return id;
+                        };
+                        int const guide = sharePage("Travel guide", "browse_site");
+                        int const notes = sharePage("Trip notes", "full_control");
                         pumpMs(160);
                         auto* stop = findQuickItem(defaultCard, "sharingStop_" + key);
                         auto* status = findQuickItem(defaultCard, "sharingStatus_" + key);
@@ -1664,8 +1675,12 @@ bool runVerifySettings(VerifyContext& ctx)
                             rootWindow->grabWindow().save(dir + "/settings.png");
                         }
                         bool const shown = shared && status && status->isVisible() && stop && stop->isVisible()
-                            && status->property("text").toString() == "1 tab · Read-only · 5m left";
+                            && status->property("text").toString() == "1 tab · Read page · 5m left"
+                            && tabMgr->automationShares("default").size() == 3;
                         clickItem(stop);
+                        tabMgr->closeTab(guide);
+                        tabMgr->closeTab(notes);
+                        config->setSpaceAutomationTrust("default", "read-only");
                         reportStep("13a.live-shares", shown && tabMgr->automationShares("default").isEmpty()
                             && !tabMgr->tabAutomationSummary(member).value("shared").toBool(),
                             QString("shared=%1 shown=%2").arg(shared).arg(shown));

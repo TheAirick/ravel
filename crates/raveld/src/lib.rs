@@ -1710,6 +1710,20 @@ mod tests {
             other => panic!("expected read_only_violation, got {other:?}"),
         }
 
+        let scroll = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                32,
+                Command::Scroll(ravel_ipc::ScrollRequest {
+                    amount: Some(20001),
+                    ..Default::default()
+                }),
+            ),
+        );
+        assert!(
+            matches!(scroll.result, ResponseResult::Ok { payload: ResponsePayload::Agent(ar) } if ar.reason.as_deref()==Some("invalid_request"))
+        );
+
         // 3. Disallowed key rejected with invalid_key
         let bad_key = send_ipc(
             &daemon_sock,

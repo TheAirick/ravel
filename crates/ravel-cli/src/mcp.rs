@@ -5,8 +5,8 @@ use ravel_ipc::{
     validate_auth_http_url, validate_url, AgentResponse, ClickRequest, CloseTabRequest, Command,
     ConsoleRequest, CrashesRequest, FillRequest, KeyRequest, LeaveForUserRequest, LiveTabsRequest,
     NavigateRequest, OpenTabRequest, OpenVisibleRequest, RavelConfig, ReadFormat, ReadRequest,
-    RequestEnvelope, ResponsePayload, ScreenshotRequest, SleepTabRequest, SnapshotRequest,
-    TypeRequest, UntrustedContent, UploadRequest, WaitRequest, MAX_FRAME_BYTES,
+    RequestEnvelope, ResponsePayload, ScreenshotRequest, ScrollRequest, SleepTabRequest,
+    SnapshotRequest, TypeRequest, UntrustedContent, UploadRequest, WaitRequest, MAX_FRAME_BYTES,
 };
 use serde_json::{json, Value};
 use std::io::{self, BufRead, ErrorKind, Read, Write};
@@ -637,6 +637,7 @@ fn check_tool_arguments(tool_name: &str, args: &Value) -> Result<Value, String> 
             || match wanted {
                 "string" => value.is_string() || (key == "tab_id" && value.is_u64()),
                 "integer" => value.is_u64(),
+                "number" => value.is_number(),
                 "boolean" => value.is_boolean(),
                 "array" => value.is_array(),
                 _ => true,
@@ -675,6 +676,7 @@ fn check_tool_arguments(tool_name: &str, args: &Value) -> Result<Value, String> 
             let kind = match wanted {
                 "string" => "text",
                 "integer" => "a whole number",
+                "number" => "a number",
                 "boolean" => "true or false",
                 _ => "a list",
             };
@@ -682,6 +684,17 @@ fn check_tool_arguments(tool_name: &str, args: &Value) -> Result<Value, String> 
                 "{name} needs '{key}' to be {kind}. Nothing was done."
             ));
         }
+    }
+    if name == "ravel_scroll"
+        && (given.values().any(Value::is_null)
+            || (given.contains_key("amount") && given.contains_key("pages"))
+            || given.get("amount").and_then(Value::as_u64) == Some(0)
+            || given
+                .get("pages")
+                .and_then(Value::as_f64)
+                .is_some_and(|n| !(0.1..=20.0).contains(&n)))
+    {
+        return Err("Choose one distance, either 1–20000 pixels or 0.1–20 pages.".into());
     }
     let blank = |key: &str| {
         given
@@ -921,6 +934,7 @@ fn execute_mcp_tool(
                     | "ravel_fill"
                     | "ravel_type"
                     | "ravel_upload"
+                    | "ravel_scroll"
                     | "ravel_key"
                     | "ravel_navigate"
                     | "ravel_open_tab"
@@ -1390,6 +1404,27 @@ fn build_mcp_command(tool_name: &str, args: &Value) -> Result<Command, Box<Agent
                 text,
             }))
         }
+        "ravel_scroll" => {
+            let req = ScrollRequest {
+                tab_id: opt_str(args, "tab_id"),
+                space: opt_str(args, "space"),
+                direction: opt_str(args, "direction"),
+                amount: args
+                    .get("amount")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| n.try_into().ok()),
+                pages: args.get("pages").and_then(Value::as_number).cloned(),
+            };
+            if !req.valid() {
+                return Err(Box::new(AgentResponse::error(
+                    "invalid_request",
+                    "Invalid scroll direction or distance.",
+                    req.space,
+                    None,
+                )));
+            }
+            Ok(Command::Scroll(req))
+        }
         "ravel_key" => {
             let key = opt_str(args, "key").ok_or_else(|| {
                 Box::new(AgentResponse::error(
@@ -1493,7 +1528,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "ravel_tabs",
-            "description": "List open tabs in automation-enabled Spaces (never exposes internal ravel:// settings or passwords).",
+            "description": "List open tabs with ready and auto_wake flags in automation-enabled Spaces (never exposes internal ravel:// settings or passwords).",
             "annotations": {
                 "readOnlyHint": true,
                 "destructiveHint": false,
@@ -1612,8 +1647,19 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "ravel_scroll",
+            "description": "Scroll an admitted page, waking it if necessary. Use pixels or viewport multiples (default 0.85). Returns scroll_x, scroll_y, scroll_width, scroll_height, viewport_width, viewport_height, at_top and at_bottom.",
+            "annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":false,"openWorldHint":true},
+            "inputSchema": {"type":"object","properties":{
+                "tab_id":{"type":"string"}, "space":{"type":"string"},
+                "direction":{"type":"string","enum":["down","up","left","right","top","bottom"],"default":"down"},
+                "amount":{"type":"integer","minimum":1,"maximum":20000},
+                "pages":{"type":"number","minimum":0.1,"maximum":20}
+            },"not":{"required":["amount","pages"]}}
+        }),
+        json!({
             "name": "ravel_key",
-            "description": "Send an allow-listed key press (Enter, Tab, Escape, Backspace, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Space) in a full-control Space tab. Activation and navigation keys into embedded frames are refused. While a visible CAPTCHA is shown, pressing Enter to submit the form or activation keys (Enter, Space) on submit controls are refused with ok: false, status: \"needs_attention\", reason: \"captcha\"; other keys in ordinary fields return ok: true with status: \"needs_attention\" and reason: \"captcha\".",
+            "description": "Send an allow-listed key press or editing shortcut in a Full control tab. Copy, cut and paste use only this page’s temporary clipboard. Activation and navigation keys into embedded frames are refused. While a visible CAPTCHA is shown, pressing Enter to submit the form or activation keys (Enter, Space) on submit controls are refused with ok: false, status: \"needs_attention\", reason: \"captcha\"; other keys in ordinary fields return ok: true with status: \"needs_attention\" and reason: \"captcha\".",
             "annotations": {
                 "readOnlyHint": false,
                 "destructiveHint": true,
@@ -1625,7 +1671,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                 "properties": {
                     "tab_id": { "type": "string" },
                     "space": { "type": "string" },
-                    "key": { "type": "string", "enum": ["Enter","Tab","Escape","Backspace","ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Space"] }
+                    "key": { "type": "string", "enum": ravel_ipc::protocol::AUTOMATION_KEYS }
                 },
                 "required": ["key"]
             }
@@ -1649,7 +1695,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "ravel_wait",
-            "description": "Wait (bounded <= 15000ms) for a CSS selector, text, or delay. Allowed on the agent's own tabs in a Read-only Automation Space (or any allowed tab in a Full access Space).",
+            "description": "Wait (bounded <= 15000ms) for a CSS selector, text, or delay. Allowed on shared tabs and the agent's own tabs in a Read-only Automation Space (or any allowed tab in a Full access Space).",
             "annotations": {
                 "readOnlyHint": true,
                 "destructiveHint": false,
@@ -1688,7 +1734,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "ravel_sleep_tab",
-            "description": "Freeze or unload a full-control Space tab back to 0% CPU / ~0 MB RAM after automation. Refused for the tab the person is looking at. Runs in the background; never switches the user's Space or takes their focus.",
+            "description": "Put a shared tab or a tab in a Full control Space to sleep after automation. Refused for the tab the person is looking at. Runs in the background; never switches the user's Space or takes their focus.",
             "annotations": {
                 "readOnlyHint": false,
                 "destructiveHint": false,
@@ -1760,7 +1806,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "ravel_navigate",
-            "description": "Open another address in a tab that is already open: a tab you opened, or with Full access a tab in a Space the person is not using. A tab that belongs to the person in the Space they are using is refused (reason user_visible_tab), also with Full access, though ravel_click works there: open the address in your own tab in the background with ravel_open_tab instead. Also refused (reason unsaved_changes) when the person typed something there and has not sent it. In the Automation Space, Read-only access allows navigating tabs you opened yourself (clicking and typing still require Full access). When \"Let agents browse public websites\" is on and Logins is Sandboxed (or, in the Automation Space, anything but Share saved logins), any public http:// or https:// website works with no Allowed websites entry needed (local/private addresses are always blocked, by name and DNS). Runs in the background; never switches the user's Space or takes their focus.",
+            "description": "With Browse site or Full control on a shared tab, navigate within its site. Otherwise open another address in a tab that is already open: a tab you opened, or with Full access a tab in a Space the person is not using. An unshared tab that belongs to the person in the Space they are using is refused (reason user_visible_tab), also with Full access, though ravel_click works there: open the address in your own tab in the background with ravel_open_tab instead. Also refused (reason unsaved_changes) when the person typed something there and has not sent it. In the Automation Space, Read-only access allows navigating tabs you opened yourself (clicking and typing still require Full access). When \"Let agents browse public websites\" is on and Logins is Sandboxed (or, in the Automation Space, anything but Share saved logins), any public http:// or https:// website works with no Allowed websites entry needed (local/private addresses are always blocked, by name and DNS). Runs in the background; never switches the user's Space or takes their focus.",
             "annotations": {
                 "readOnlyHint": false,
                 "destructiveHint": false,
@@ -1989,7 +2035,7 @@ mod tests {
         );
         assert_eq!(result["isError"], true);
         assert_eq!(fenced_json(&json!({"result":result}))[""], "");
-        assert_eq!(MCP_TOOLS.len(), 22);
+        assert_eq!(MCP_TOOLS.len(), 23);
         for tool in MCP_TOOLS.iter() {
             let desc = tool["description"].as_str().unwrap();
             assert!(desc.contains("untrusted") && desc.contains("user authorization"));
@@ -2018,6 +2064,10 @@ mod tests {
             "form > button#save.primary[aria-label='Save now']"
         ));
         for (tool, args) in [
+            ("ravel_scroll", json!({"pages": 20.1})),
+            ("ravel_scroll", json!({"amount": 0})),
+            ("ravel_scroll", json!({"pages": 1, "amount": 2})),
+            ("ravel_scroll", json!({"direction":"forward"})),
             ("ravel_key", json!({"key":"F1"})),
             ("ravel_wait", json!({"ms":1,"timeout_ms":15001})),
             ("ravel_snapshot", json!({"max_elements":2001})),
@@ -2174,6 +2224,7 @@ mod tests {
             "ravel_upload",
             "ravel_type",
             "ravel_key",
+            "ravel_scroll",
             "ravel_screenshot",
             "ravel_wait",
             "ravel_open_visible",
@@ -2392,9 +2443,36 @@ mod tests {
     }
 
     #[test]
+    fn scroll_schema_and_keys_match_the_wire() {
+        let scroll = MCP_TOOLS
+            .iter()
+            .find(|t| t["name"] == "ravel_scroll")
+            .unwrap();
+        assert_eq!(scroll["annotations"]["readOnlyHint"], true);
+        assert_eq!(scroll["annotations"]["idempotentHint"], false);
+        assert_eq!(scroll["annotations"]["destructiveHint"], false);
+        let args = check_tool_arguments(
+            "ravel_scroll",
+            &json!({"tab":1234567890,"direction":"left","pages":0.25}),
+        )
+        .unwrap();
+        let command = build_mcp_command("ravel_scroll", &args).unwrap();
+        assert_eq!(
+            json!(command),
+            json!({"type":"scroll","tab_id":"1234567890","direction":"left","pages":0.25})
+        );
+        for key in ravel_ipc::protocol::AUTOMATION_KEYS {
+            assert!(check_tool_arguments("ravel_key", &json!({"key":key})).is_ok());
+        }
+        for key in ["Alt+F4", "Ctrl+W", "Ctrl+Q", "F1"] {
+            assert!(check_tool_arguments("ravel_key", &json!({"key":key})).is_err());
+        }
+    }
+
+    #[test]
     fn mcp_tools_list_includes_annotations_on_every_tool() {
         let tools = mcp_tool_definitions();
-        assert_eq!(tools.len(), 22);
+        assert_eq!(tools.len(), 23);
         for tool in &tools {
             let name = tool["name"].as_str().expect("name");
             let ann = tool

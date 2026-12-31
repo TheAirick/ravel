@@ -1,6 +1,6 @@
 ---
 kind: new
 ---
-Share tabs, Pinned folders or Essentials for a set time and let agents create research folders.
+Share tabs, Pinned folders and Essentials with agents for as long as you choose.
 
-Right-click to share a public site without adding it to Allowed websites, or share an empty folder and drag tabs in or out. See what’s shared and stop access in Settings → Automation.
+Choose Read page to allow scrolling and reading, Browse site to also follow links on that site, or Full control for clicks, typing and keys like Page Down and Delete. Sleeping tabs wake in the background when needed, and you can stop sharing in Settings → Automation.
