@@ -1,6 +1,8 @@
 #include "automation/AuthReadService.h"
 #include "config/RavelConfig.h"
 #include "engine/PrivateSessionKeeper.h"
+#include "engine/PrivateSessionOwner.h"
+#include "engine/RavelWebApplication.h"
 #include "engine/RavelWebViewItem.h"
 #include "model/AgentSessionStore.h"
 #include "model/DownloadsManager.h"
@@ -200,6 +202,20 @@ bool runVerifyPrivateSession(VerifyContext& ctx)
                     config->setSpaceAutomationTrust(privateId, "full-control");
                     config->setSpaceAutomationAllowAuth(privateId, true);
                     config->addSpaceAutomationDomain(privateId, "127.0.0.1");
+                    // Simulate a read before the store has published the reservation.
+                    // Hold the same fresh jar across denial and the person's claim.
+                    {
+                        RavelWebApplication::the().reset_private_browsing_session();
+                        auto session = WebView::Application::session_for_new_view(WebView::IsPrivate::Yes);
+                        PrivateSessionOwner::reserveForPerson(false);
+                        int const requests = verifyPeekHttpServer.requestCount();
+                        auto const result = authRead(autoId, whoUrl);
+                        PrivateSessionOwner::reserveForPerson(true);
+                        auto const owner = PrivateSessionOwner::claim(privateId);
+                        reportStep("2.denied-read-leaves-owner-free", result.value("reason") == "session_unavailable"
+                                && owner.ptr() == session.ptr() && requests == verifyPeekHttpServer.requestCount(),
+                            QString("denied=%1 sameSession=%2").arg(result.value("reason").toString()).arg(owner.ptr() == session.ptr()));
+                    }
                     int const id = tabMgr->createTabInWorkspace(privateId, whoUrl, false);
                     auto const group = tabMgr->addTabToNewGroup(id, "Private");
                     reportStep("2.private-sharing-refused", !group.isEmpty() && tabMgr->isWorkspaceSandboxed(privateId)

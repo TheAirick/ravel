@@ -742,9 +742,12 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
         return;
     }
 
-    auto const owner = separateLogins ? PrivateSessionOwner::claim(spaceId) : nullptr;
-    if (separateLogins && (!owner || (m_tabManager && m_tabManager->isAutomationWorkspace(spaceId)
-            && m_tabManager->hasSandboxedSpaceBesidesAutomation()))) {
+    // The store's reservation can lag behind a Space change. A refused read
+    // must never claim an as-yet unowned private session for Automation.
+    bool const conflict = separateLogins && m_tabManager && m_tabManager->isAutomationWorkspace(spaceId)
+        && m_tabManager->hasSandboxedSpaceBesidesAutomation();
+    auto const owner = separateLogins && !conflict ? PrivateSessionOwner::claim(spaceId) : nullptr;
+    if (separateLogins && !owner) {
         callback(AuthReadPolicy::buildDeniedOrErrorJson("denied", "session_unavailable",
             tr("Another Space is using private logins."), spaceName, decision.normalizedUrl));
         return;
