@@ -1,5 +1,4 @@
 #include "model/SafeStateFile.h"
-#include "automation/AuthReadPolicy.h"
 #include "model/UrlDisplayParts.h"
 #include "engine/RavelWebApplication.h"
 #include "model/DownloadGuard.h"
@@ -1268,7 +1267,8 @@ bool TabManager::forgetOrigin(QString const& address)
     if (origin.isEmpty())
         return false;
     for (auto const& key : m_grants.keys()) {
-        if (m_grants.value(key).origins.values().contains(AuthReadPolicy::originFromUrl(url.toString())))
+        auto const origins = m_grants.value(key).origins;
+        if (std::any_of(origins.cbegin(), origins.cend(), [&](auto const& saved) { return canonical_origin_key(saved) == origin; }))
             revokeAutomationTarget(key);
     }
     if (!RavelWebApplication::the().forgetOrigin(origin))

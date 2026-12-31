@@ -100,6 +100,7 @@ bool TabManager::automationRestricted(int id) const
     auto const* tab = tabById(id);
     auto* cfg = effectiveConfig();
     return !tab || !cfg || tab->automationUserOnly || cfg->spaceSharedOnly(tab->workspaceId)
+        || m_researchOwners.contains(tab->groupId)
         || m_grants.contains(automationTarget(*tab));
 }
 
@@ -178,7 +179,8 @@ TabManager::AutomationAccess TabManager::effectiveTabAutomationPolicy(int id, QO
         || it->stacks.value(id) != tab->stackId)
         return AutomationAccess::Denied;
     if (tab->webView && tab->webView->hasLivePageView()
-        && AuthReadPolicy::originFromUrl(tab->webView->url()) != it->origins.value(id))
+        && (AuthReadPolicy::originFromUrl(tab->webView->url()) != it->origins.value(id)
+            || AuthReadPolicy::originFromUrl(tab->webView->committedUrl()) != it->origins.value(id)))
         return AutomationAccess::Denied;
     if (tab->isEssential && m_currentWorkspaceId != space) {
         if (jarFor(m_currentWorkspaceId, false) != SessionJar::Shared
@@ -212,9 +214,8 @@ void TabManager::invalidateAutomation(QSet<int> const& ids)
             // that counter, or reuse a handle from an earlier admission.
             do {
                 tab->automationHandle = QRandomGenerator::system()->bounded(1100000000, 2100000000);
-            } while (std::any_of(m_tabs.cbegin(), m_tabs.cend(), [tab](auto const& other) {
-                return &other != tab && other.automationHandle == tab->automationHandle;
-            }));
+            } while (m_issuedAutomationHandles.contains(tab->automationHandle));
+            m_issuedAutomationHandles.insert(tab->automationHandle);
         }
     }
     for (int id : ids)
@@ -273,21 +274,34 @@ void TabManager::revokeAutomationShares(QString const& spaceId)
 
 void TabManager::withdrawAutomation(int id, bool userOnly)
 {
-    auto const* tab = tabById(id);
-    QScopedValueRollback guard(m_changingAuthority, true);
-    for (auto it = m_grants.begin(); it != m_grants.end(); ++it) {
-        if (!it->origins.remove(id))
-            continue;
-        it->stacks.remove(id);
-        it->generation = ++m_nextAuthorityGeneration;
-        if (it.key().startsWith("essential:"))
-            m_grants.erase(it);
-        invalidateAutomation({ id });
-        publishSharingChange();
+    withdrawAutomationMembers({ id }, userOnly);
+}
+
+void TabManager::withdrawAutomationMembers(QVector<int> const& members, bool userOnly)
+{
+    if (!userOnly && m_grants.isEmpty())
         return;
+    QScopedValueRollback guard(m_changingAuthority, true);
+    QSet<int> affected;
+    for (int id : members) {
+        auto const* tab = tabById(id);
+        if (userOnly && tab && !tab->automationUserOnly)
+            affected.insert(id);
+        for (auto it = m_grants.begin(); it != m_grants.end(); ++it) {
+            if (!it->origins.remove(id))
+                continue;
+            it->stacks.remove(id);
+            it->generation = ++m_nextAuthorityGeneration;
+            if (it.key().startsWith("essential:"))
+                m_grants.erase(it);
+            affected.insert(id);
+            break;
+        }
     }
-    if (userOnly && tab && !tab->automationUserOnly)
-        invalidateAutomation({ id });
+    if (!affected.isEmpty()) {
+        invalidateAutomation(affected);
+        publishSharingChange();
+    }
 }
 
 void TabManager::automationPageChanging(int id, QString const& nextUrl)
@@ -483,9 +497,12 @@ QVariantMap TabManager::automationSummary(QString const& target) const
             name = tab.title.left(300);
         if (shared ? it->origins.contains(tab.id) : !admittedOrigin(tab, space).isEmpty())
             ++eligible;
-        if (shared && tab.agentBusy && effectiveTabAutomationPolicy(tab.id) != AutomationAccess::Denied)
+        if (shared && (tab.agentBusy || tab.agentActive) && effectiveTabAutomationPolicy(tab.id) != AutomationAccess::Denied)
             working = true;
     }
+    auto const* workspace = workspaceById(space);
+    int const waiting = shared && workspace && it->origins.contains(workspace->lastActiveTabId)
+            && spaceNeedsAttention(space) ? workspace->lastActiveTabId : -1;
     auto reason = sharingBlock(space, "read-only");
     if (reason.isEmpty() && count && !eligible)
         reason = tr("This website isn’t allowed.");
@@ -495,6 +512,7 @@ QVariantMap TabManager::automationSummary(QString const& target) const
         { "paused", shared && it->paused }, { "generation", shared ? it->generation : 0 },
         { "level", shared ? it->level : QString() }, { "agentCreated", m_researchOwners.contains(folder) },
         { "creator", m_researchOwners.value(folder).creator },
+        { "waitingTabId", waiting }, { "attention", waiting >= 0 ? m_spaceAttention.value(space) : QString() },
         { "remainingMs", shared && it->deadline ? qMax<qint64>(0, it->deadline - bootTimeMs()) : -1 },
         { "comments", m_commentSummary ? QVariant(m_commentSummary(profileKeyForWorkspace(space), space, folder,
               folder.isEmpty() ? target.mid(10).toInt() : -1)) : QVariant() } };

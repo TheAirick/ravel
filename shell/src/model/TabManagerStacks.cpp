@@ -25,11 +25,10 @@ void TabManager::removeTabFromStackInternal(int tabId, bool insertBesideInEssent
     if (stackId.isEmpty())
         return;
 
-    if (auto const* stack = stackById(stackId); stack && stack->isEssential) {
-        auto const members = stack->memberTabIds;
-        for (int member : members)
-            withdrawAutomation(member);
-    }
+    if (auto const* stack = stackById(stackId); stack && (stack->isEssential || stack->memberTabIds.size() == 2))
+        withdrawAutomationMembers(stack->memberTabIds);
+    else
+        withdrawAutomation(tabId);
     int const stackIdx = findStackIndexById(stackId);
     m_tabs[tabRow].stackId.clear();
     emitRowDataChanged(tabRow, { StackIdRole });
@@ -298,6 +297,13 @@ QString TabManager::stackTabs(int targetTabId, int draggedTabId)
     if (existingCount + static_cast<int>(incomingIds.size()) > kMaxStackMembers)
         return {};
 
+    auto affected = incomingIds;
+    if (auto const* stack = stackById(existingTargetStackId))
+        affected.append(stack->memberTabIds);
+    else
+        affected.append(targetTabId);
+    withdrawAutomationMembers(affected);
+
     // Detach dragged stack (if any) and clean its slot entry.
     if (!oldDraggedStackId.isEmpty()) {
         if (bothEssential)
@@ -418,6 +424,7 @@ bool TabManager::unstackAll(QString const& stackId)
         return false;
 
     TabStackEntry const stack = m_stacks.at(stackIdx);
+    withdrawAutomationMembers(stack.memberTabIds);
     m_stacks.remove(stackIdx, this);
 
     if (stack.isEssential) {

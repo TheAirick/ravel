@@ -82,6 +82,7 @@ public:
     void setAgentIdleTimeoutMsForTesting(int timeoutMs);
 
     void handleCommand(QString const& cmdType, QJsonObject const& cmdObj, CompletionCallback callback) override;
+    std::function<bool()> deliveryGuard(QJsonObject const&) const override;
     void cancelAll() override;
     int pendingOpCount() const { return static_cast<int>(m_pendingOps.size()); }
     int busyTabCount() const { return static_cast<int>(m_busyTabs.size()); }

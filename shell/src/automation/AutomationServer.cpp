@@ -38,6 +38,7 @@ struct AutomationServer::PendingClient : UnixSocket::Client {
     qint64 reqId { 0 };
     QSocketNotifier* writeNotifier { nullptr };
     QByteArray writeBuffer;
+    std::function<bool()> canDeliver;
     qsizetype writeOffset { 0 };
     bool inFlight { false };
     bool writing { false };
@@ -406,6 +407,8 @@ void AutomationServer::dispatchRequestLine(PendingClient* client, QByteArray con
             if (!safeThis)
                 return;
             QJsonObject payload = result;
+            if (auto* pending = safeThis->findClientById(targetClientId); pending && safeThis->m_agentBridgeService)
+                pending->canDeliver = safeThis->m_agentBridgeService->deliveryGuard(result);
             if (!payload.contains(QStringLiteral("type")))
                 payload.insert(QStringLiteral("type"), QStringLiteral("agent"));
             safeThis->respondToClientId(targetClientId, encodeOkEnvelope(reqId, payload));
@@ -488,6 +491,8 @@ void AutomationServer::dispatchRequestLine(PendingClient* client, QByteArray con
                     if (!safeThis)
                         return;
                     QJsonObject payload = result;
+                    if (auto* pending = safeThis->findClientById(targetClientId); pending && safeThis->m_agentBridgeService)
+                        pending->canDeliver = safeThis->m_agentBridgeService->deliveryGuard(result);
                     payload.insert(QStringLiteral("type"), QStringLiteral("auth_read"));
                     safeThis->respondToClientId(targetClientId, encodeOkEnvelope(reqId, payload));
                 });
@@ -587,7 +592,8 @@ void AutomationServer::writeResponseAndDestroy(PendingClient* client, QByteArray
     // During synchronous server stop(), do a single best-effort non-blocking send and close immediately.
     if (m_stopping) {
         client->writing = true;
-        UnixSocket::sendNow(client->fd, responseJsonLine);
+        if (!client->canDeliver || client->canDeliver())
+            UnixSocket::sendNow(client->fd, responseJsonLine);
         destroyClient(client);
         return;
     }
@@ -613,6 +619,10 @@ void AutomationServer::flushClientWrite(PendingClient* client)
     }
 
     while (client->writeOffset < client->writeBuffer.size()) {
+        if (client->canDeliver && !client->canDeliver()) {
+            destroyClient(client);
+            return;
+        }
         ssize_t const n = ::send(
             client->fd,
             client->writeBuffer.constData() + client->writeOffset,

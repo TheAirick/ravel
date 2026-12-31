@@ -7569,6 +7569,9 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     };
                     auto const missing = read(1010101010);
                     auto const reply = read(handle);
+                    auto const stagedReply = agentBridgeService.deliveryGuard(reply);
+                    auto const stagedList = agentBridgeService.deliveryGuard({ { "tabs", entries } });
+                    bool const deliverable = stagedReply && stagedList && stagedReply() && stagedList();
                     auto const fresh = sendAutomationJson({ { "type", "open_tab" }, { "space", space }, { "url", agentAppUrl } });
                     reportStep("26.selective-visibility", loaded && approved && entries.size() == 1 && handle != member
                             && reply.value("ok").toBool() && read(hidden) == missing && read(member) == missing
@@ -7582,17 +7585,34 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     bool const pending = agentBridgeService.pendingOpCount() > 0;
                     QJsonObject queuedAction;
                     QTimer::singleShot(0, &secondWindow, [&] {
-                        queuedAction = callDirect("click", { { "tab_id", handle }, { "selector", "button" } });
+                        queuedAction = callDirect("snapshot", { { "tab_id", handle } });
                     });
-                    tabMgr->setTabGroup(member, {});
+                    QMetaObject::invokeMethod(rootWindow, [&] { tabMgr->setTabGroup(member, {}); }, Qt::DirectConnection);
                     bool const cancelled = !agentBridgeService.pendingOpCount() && !agentBridgeService.busyTabCount();
                     bool const regranted = tabMgr->moveTabIntoSharedFolder(member, folder,
                         tabMgr->automationSummary(target).value("generation").toULongLong());
                     waitUntil([&] { return !queuedAction.isEmpty(); }, 1000);
                     reportStep("26.cross-window-revoke", pending && cancelled && regranted && read(handle) == missing
+                            && deliverable && !stagedReply() && !stagedList()
                             && lateReply->value("message") == "This tab is unavailable." && !lateReply->contains("text")
                             && queuedAction.value("message") == "This tab is unavailable." && listed().size() == 1,
                         QStringLiteral("pending=%1 cancelled=%2 regranted=%3").arg(pending).arg(cancelled).arg(regranted));
+                    auto manage = [&](QString const& action) {
+                        return tabMgr->manageAutomation(target, action, tabMgr->automationSummary(target).value("generation").toULongLong());
+                    };
+                    bool const elevated = manage("elevate");
+                    auto const current = listed().at(0).toObject().value("tab_id").toInt(-1);
+                    auto stopped = std::make_shared<QJsonObject>();
+                    agentBridgeService.handleCommand("wait", { { "tab_id", current }, { "ms", 5000 } },
+                        [stopped](auto const& result) { *stopped = result; });
+                    bool const waiting = agentBridgeService.pendingOpCount() > 0;
+                    bool const paused = manage("pause") && listed().isEmpty() && !agentBridgeService.pendingOpCount();
+                    reportStep("26.pause-in-flight", elevated && waiting && paused && manage("resume")
+                            && stopped->value("message") == "This tab is unavailable." && read(current) == missing,
+                        QStringLiteral("elevated=%1 waiting=%2 paused=%3").arg(elevated).arg(waiting).arg(paused));
+                    bool const forgot = tabMgr->forgetOrigin(agentAppUrl) && listed().isEmpty()
+                        && !tabMgr->automationSummary(target).value("shared").toBool();
+                    reportStep("26.forget-site", forgot, {});
                     tabMgr->setTabEssential(member, true);
                     tabMgr->setTabEssential(hidden, true);
                     auto const stack = tabMgr->stackTabs(member, hidden);
@@ -7603,6 +7623,13 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     reportStep("26.named-essential", !stack.isEmpty() && granted && essentials.size() == 1
                             && essentials.at(0).toObject().value("tab_id").toInt() == tabMgr->tabById(member)->automationHandle
                             && read(hidden) == missing, QStringLiteral("approved=%1 visible=%2").arg(granted).arg(essentials.size()));
+                    bool finished = false;
+                    auto connection = QObject::connect(tabMgr, &TabManager::browsingDataClearFinished, tabMgr,
+                        [&](bool success) { finished = success; });
+                    bool const cleared = tabMgr->clearBrowsingData() && waitUntil([&] { return finished; }, 6000)
+                        && listed().isEmpty() && !tabMgr->automationSummary(named).value("shared").toBool();
+                    QObject::disconnect(connection);
+                    reportStep("26.clear-browsing", cleared, {});
                     tabMgr->closeTab(hidden);
                     tabMgr->closeTab(member);
                     tabMgr->switchWorkspace(personalId);

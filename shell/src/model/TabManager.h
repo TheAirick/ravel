@@ -1606,6 +1606,7 @@ private:
     quint64 m_nextAuthorityGeneration { 0 };
     bool m_changingAuthority { false };
     QSet<int> m_retiringAutomation;
+    QSet<int> m_issuedAutomationHandles;
     bool m_automationSessionFinished { false };
     CommentSummary m_commentSummary;
     static qint64 bootTimeMs();
@@ -1617,6 +1618,7 @@ private:
     void refreshAutomationShares();
     void invalidateAutomation(QSet<int> const& ids);
     void withdrawAutomation(int tabId, bool userOnly = false);
+    void withdrawAutomationMembers(QVector<int> const& members, bool userOnly = false);
     void revokeAutomationTarget(QString const& target, bool expired = false);
     void automationPageChanging(int tabId, QString const& nextUrl);
     void publishSharingChange();

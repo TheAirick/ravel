@@ -746,8 +746,10 @@ bool TabManager::setSplitGroupPinned(QString const& splitGroupId, bool pinned)
 
     if (clearGroup) {
         auto const ids = sg->paneTabIds;
-        for (int id : ids)
-            withdrawAutomation(id);
+        withdrawAutomationMembers(ids);
+        sg = mutableSplitGroupById(splitGroupId);
+        if (!sg || sg->paneTabIds != ids)
+            return false;
     }
     sg->isPinned = pinned;
     if (clearGroup)
@@ -789,8 +791,10 @@ bool TabManager::setSplitGroupFolder(QString const& splitGroupId, QString const&
 
     if (sg->groupId != groupId) {
         auto const ids = sg->paneTabIds;
-        for (int id : ids)
-            withdrawAutomation(id);
+        withdrawAutomationMembers(ids, m_grants.contains("folder:" + groupId));
+        sg = mutableSplitGroupById(splitGroupId);
+        if (!sg || sg->paneTabIds != ids)
+            return false;
     }
     sg->groupId = groupId;
     sg->isPinned = nextPinned;
@@ -831,8 +835,10 @@ bool TabManager::reorderSplitGroupRelative(QString const& draggedSplitGroupId, i
 
     if (sg->groupId != targetCopy.groupId) {
         auto const ids = sg->paneTabIds;
-        for (int id : ids)
-            withdrawAutomation(id);
+        withdrawAutomationMembers(ids, m_grants.contains("folder:" + targetCopy.groupId));
+        sg = mutableSplitGroupById(draggedSplitGroupId);
+        if (!sg || sg->paneTabIds != ids)
+            return false;
     }
     sg->isPinned = targetCopy.isPinned;
     sg->groupId = targetCopy.groupId;

@@ -15731,6 +15731,30 @@ struct AutomationGrantTests {
                 "RAV-546 suspend past deadline before timer signal cannot resume or extend");
         }
         check(ended == 3, "RAV-546 one expiry notification per share");
+
+        auto const grouped = tabs.createGroup("Books", true);
+        auto const books = "folder:" + grouped;
+        int const first = tabs.createTabInGroup(grouped, url, false);
+        int const second = tabs.createTabInGroup(grouped, url, false);
+        auto const bookStack = tabs.stackTabs(first, second);
+        check(!bookStack.isEmpty() && tabs.grantAutomation(books, "read-only", "1h") && allowed(first) && allowed(second),
+            "RAV-546 sharing an existing stack checks both members");
+        auto const imported = tabs.applyImportPlan("default", true, { { "books", "Books", {} } },
+            { { "https://example.com/imported", "Imported", "books", false } });
+        check(imported.mergedFolders == 1 && imported.createdTabIds.size() == 1
+                && !allowed(imported.createdTabIds.first()), "RAV-546 merging an import by name never admits it");
+        bool batchRetired = false;
+        auto const batchCheck = QObject::connect(&tabs, &TabManager::automationAccessEnded, &tabs, [&](int id) {
+            if (id == first || id == second)
+                batchRetired = !allowed(first) && !allowed(second) && tabs.tabById(first)->groupId == grouped
+                    && tabs.tabById(second)->groupId == grouped;
+        });
+        check(tabs.moveStackIntoGroup(bookStack, folder) && batchRetired,
+            "RAV-546 the entire moving stack is retired before callback or placement");
+        QObject::disconnect(batchCheck);
+        check(tabs.manageAutomation(books, "stop", tabs.automationSummary(books).value("generation").toULongLong()),
+            "RAV-546 stop an empty share");
+
         check(tabs.grantAutomation(target, "read-only", "indefinite") && !change("extend")
                 && change("elevate") && tabs.effectiveTabAutomationPolicy(member) == Access::Control,
             "RAV-546 indefinite explicit elevation within Space ceiling");

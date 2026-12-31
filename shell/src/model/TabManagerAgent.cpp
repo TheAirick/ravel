@@ -294,6 +294,8 @@ void TabManager::setTabAgentBusy(int tabId, bool busy)
     if (busy)
         notifyBeforeTabWake(tabId);
     m_tabs[row].agentBusy = busy;
+    if (m_grants.contains(automationTarget(m_tabs.at(row))) && !m_changingAuthority)
+        publishSharingChange();
 }
 
 void TabManager::pauseAgentOnTab(int tabId)

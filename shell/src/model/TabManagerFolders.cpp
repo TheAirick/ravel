@@ -99,7 +99,14 @@ void TabManager::setTabGroup(int tabId, QString const& groupId)
     }
 
     if (m_tabs.at(row).groupId != groupId) {
-        withdrawAutomation(tabId, m_grants.contains("folder:" + groupId));
+        auto const* stack = stackById(m_tabs.at(row).stackId);
+        auto const* split = splitGroupById(m_tabs.at(row).splitGroupId);
+        auto const members = stack && !stack->isEssential && (!grp || grp->isPinned) ? stack->memberTabIds
+            : split ? split->paneTabIds : QVector<int> { tabId };
+        withdrawAutomationMembers(members, m_grants.contains("folder:" + groupId));
+        grp = groupById(groupId);
+        if (!grp && !groupId.isEmpty())
+            return;
         row = findIndexById(tabId);
         if (row < 0)
             return;
@@ -307,7 +314,10 @@ bool TabManager::moveStackIntoGroup(QString const& stackId, QString const& group
     if (!st || st->isEssential || !grp || !grp->isPinned || st->workspaceId != grp->workspaceId)
         return false;
 
-    for (int memberId : st->memberTabIds) {
+    auto const members = st->memberTabIds;
+    if (!members.isEmpty() && tabById(members.first()) && tabById(members.first())->groupId != groupId)
+        withdrawAutomationMembers(members, m_grants.contains("folder:" + groupId));
+    for (int memberId : members) {
         int const row = findIndexById(memberId);
         if (row < 0)
             continue;
@@ -340,6 +350,8 @@ bool TabManager::reorderStackRelative(QString const& draggedStackId, int targetT
     QVector<int> const memberIds = st->memberTabIds;
     QString const targetGroupId = targetCopy.groupId;
 
+    if (tabById(memberIds.first()) && tabById(memberIds.first())->groupId != targetGroupId)
+        withdrawAutomationMembers(memberIds, m_grants.contains("folder:" + targetGroupId));
     // Align groupId across all stack members so the whole stack moves cleanly as one unit.
     for (int memberId : memberIds) {
         int const row = findIndexById(memberId);

@@ -1299,6 +1299,7 @@ void testSpaceLoginsConfig()
     cfg.setPersistenceEnabled(true);
 
     cfg.setSpaceAutomationTrust(QStringLiteral("automation"), QStringLiteral("full-control"));
+    cfg.setSpaceSharedOnly("automation", true);
     cfg.setSpaceLoginsMode(QStringLiteral("automation"), QStringLiteral("sandboxed"));
     cfg.flushPendingWrites();
 
@@ -1308,6 +1309,7 @@ void testSpaceLoginsConfig()
     RavelConfig reloaded(false);
     reloaded.loadFromPaths(cfgPath, themePath, false);
     expect(reloaded.lastConfigValid(), QStringLiteral("persisted logins config reloads validly"));
+    expect(reloaded.spaceSharedOnly("automation"), "Explicit sharing mode round-trips through disk");
     expect(reloaded.spaceLoginsMode(QStringLiteral("automation")) == QStringLiteral("sandboxed"),
         QStringLiteral("logins = sandboxed round-trips from disk"));
 
@@ -1319,6 +1321,9 @@ void testSpaceLoginsConfig()
     expect(cfg.spaceEffectiveLoginsMode(QStringLiteral("automation")) == QStringLiteral("own"),
         QStringLiteral("old Space key reverts to its default after migration"));
 
+    expect(cfg.spaceSharedOnly("agent_space") && !cfg.spaceSharedOnly("automation"), "Migration moves the visibility restriction");
+    cfg.resetKey("automation.spaces.agent_space", "shared_only");
+    expect(!cfg.spaceSharedOnly("agent_space"), "Reset removes the visibility restriction");
     cfg.resetKey(QStringLiteral("automation.spaces.agent_space"), QStringLiteral("logins"));
     expect(cfg.spaceLoginsMode(QStringLiteral("agent_space")) == QStringLiteral("shared"),
         QStringLiteral("resetKey resets logins to shared"));

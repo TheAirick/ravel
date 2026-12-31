@@ -59,6 +59,9 @@ public:
     using CompletionCallback = std::function<void(QJsonObject const& result)>;
     virtual ~AgentBridgeBackend() = default;
 
+    // Revalidate a staged response before each nonblocking socket write.
+    virtual std::function<bool()> deliveryGuard(QJsonObject const&) const { return {}; }
+
     virtual void handleCommand(QString const& cmdType, QJsonObject const& cmdObj, CompletionCallback callback) = 0;
     virtual void cancelAll() = 0;
 };
