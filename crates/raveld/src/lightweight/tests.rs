@@ -256,6 +256,103 @@ fn css_and_html5_parser_differential_regressions() {
     .unwrap();
     assert_eq!(not_print.page.markdown, "ok");
     assert_eq!(not_print.page.untrusted_content.hidden_text_filtered, 1);
+
+    // R2-B1: Quoted HTML attributes on start/end/SVG tags must never hijack comment/raw scanning.
+    for (label, html) in [
+        (
+            "meta_comment",
+            r#"<meta name="a" content="<!--"><style>.secret{display:none}</style><meta name="b" content="-->"><p class="secret">INJECTED_META</p><p>ok</p>"#,
+        ),
+        (
+            "div_script_attr",
+            r#"<div title="<script>"></div><style>.secret{display:none}</style><div title="</script>"></div><p class="secret">INJECTED_ATTR_SCRIPT</p><p>ok</p>"#,
+        ),
+        (
+            "endtag_attr",
+            r#"<div></div></div title="<!--"><style>.secret{display:none}</style><div title="-->"></div><p class="secret">INJECTED_ENDTAG</p><p>ok</p>"#,
+        ),
+        (
+            "svg_attr_comment",
+            r#"<svg><g data-a="<!--"></g><style>.secret{display:none}</style><g data-b="-->"></g></svg><p class="secret">INJECTED_SVG_ATTR</p><p>ok</p>"#,
+        ),
+    ] {
+        let doc = page(html).unwrap();
+        assert_eq!(doc.page.markdown, "ok", "{label}");
+        assert!(
+            doc.page.untrusted_content.hidden_text_filtered >= 1,
+            "{label}"
+        );
+    }
+
+    // R2-B1: HTML5 RCDATA/RAWTEXT elements must not start HTML comments that swallow <style>.
+    for raw_tag in [
+        "textarea", "title", "iframe", "noscript", "xmp", "noembed", "noframes",
+    ] {
+        let html = format!(
+            "<{raw_tag}><!--</{raw_tag}><style>.secret{{display:none}}</style><{raw_tag}>--></{raw_tag}><p class='secret'>INJECTED_{raw_tag}</p><p>ok</p>"
+        );
+        let doc = page(&html).unwrap();
+        assert_eq!(doc.page.markdown, "ok", "{raw_tag}");
+        assert!(
+            doc.page.untrusted_content.hidden_text_filtered >= 1,
+            "{raw_tag}"
+        );
+    }
+
+    // R2-B2: HTML5 `--!>` comment-end bang terminator (top-level, minimal, and inside <svg>).
+    for (label, html) in [
+        (
+            "bang_comment",
+            r#"<!-- x --!><style>.secret{display:none}</style><!-- --><p class="secret">INJECTED_BANG</p><p>ok</p>"#,
+        ),
+        (
+            "bang_minimal",
+            r#"<!----!><style>.secret{display:none}</style><!-- --><p class="secret">INJECTED_BANG_MIN</p><p>ok</p>"#,
+        ),
+        (
+            "svg_bang",
+            r#"<svg><!-- x --!><style>.secret{display:none}</style><!-- --></svg><p class="secret">INJECTED_SVG_BANG</p><p>ok</p>"#,
+        ),
+    ] {
+        let doc = page(html).unwrap();
+        assert_eq!(doc.page.markdown, "ok", "{label}");
+        assert!(
+            doc.page.untrusted_content.hidden_text_filtered >= 1,
+            "{label}"
+        );
+    }
+
+    // R2-B3: HTML5-stateful scan_tag & strict self_closing rules.
+    for (label, html) in [
+        (
+            "svg_unquoted_slash",
+            r#"<svg style="display:none" data-x=a/><text>INJECTED_SVG_TEXT</text></svg><p>ok</p>"#,
+        ),
+        (
+            "svg_space_slash",
+            r#"<svg style="display:none" / ><text>INJECTED_SVG_SPACE</text></svg><p>ok</p>"#,
+        ),
+        (
+            "style_unquoted_quote",
+            r#"<style title=a"b>.secret{display:none}</style><x a=b"c></style><p class="secret">INJECTED_UNQUOTED_QUOTE</p><p>ok</p>"#,
+        ),
+    ] {
+        let doc = page(html).unwrap();
+        assert_eq!(doc.page.markdown, "ok", "{label}");
+        assert!(
+            doc.page.untrusted_content.hidden_text_filtered >= 1,
+            "{label}"
+        );
+    }
+
+    // Hardening note: `<svg><foreignObject>` switches back to HTML namespace where `<style/>`
+    // does not self-close.
+    let fo = page(
+        r#"<svg><foreignObject><style/>.secret{display:none}</style></foreignObject></svg><p class="secret">INJECTED_FO</p><p>ok</p>"#,
+    )
+    .unwrap();
+    assert_eq!(fo.page.markdown, "ok");
+    assert!(fo.page.untrusted_content.hidden_text_filtered >= 2);
 }
 
 #[test]
