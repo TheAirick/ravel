@@ -1815,6 +1815,7 @@ Item {
         property int refresh: 0
         property var menu: null
         property string choice: ""
+        property string modeTarget: ""
         property double menuGeneration: 0
         property string level: "read-only"
         property string duration: "5m"
@@ -1822,10 +1823,15 @@ Item {
         readonly property var durations: ["5m", "1h", "1d", "indefinite"]
         readonly property var labels: [qsTr("5 minutes"), qsTr("1 hour"), qsTr("1 day"), qsTr("Until I turn it off")]
         readonly property var current: choice ? summary(choice) : ({})
+        readonly property var currentModeInfo: modeTarget ? agentModeInfo(modeTarget) : ({})
         readonly property string menuTime: status(current)
         readonly property string menuDetail: {
-            if (!current.shared)
+            if (!current.shared) {
+                if (currentModeInfo && currentModeInfo.canChooseMode
+                        && (current.agentCreated || currentModeInfo.isAutomationSpace))
+                    return modeLabel(currentModeInfo.resolved)
                 return ""
+            }
             if (current.paused)
                 return qsTr("Paused")
             const mode = current.level === "full-control" ? qsTr("Control")
@@ -1836,6 +1842,89 @@ Item {
             return mode + " · " + time
         }
         readonly property string warning: notice(current, current.shared ? current.level : level)
+
+        function modeLabel(value) {
+            if (value === "lightweight")
+                return qsTr("Lightweight")
+            if (value === "interactive")
+                return qsTr("Interactive")
+            if (value === "visual")
+                return qsTr("Visual")
+            return qsTr("Smart")
+        }
+        function modeHint(value) {
+            if (value === "lightweight")
+                return qsTr("Read text and links only.")
+            if (value === "interactive")
+                return qsTr("Use forms and buttons in the background.")
+            if (value === "visual")
+                return qsTr("Show the whole page.")
+            return qsTr("Start with text. Use more when the page needs it.")
+        }
+        function modeIcon(value) {
+            if (value === "lightweight")
+                return "lightning-bolt"
+            if (value === "interactive")
+                return "sliders-horizontal"
+            if (value === "visual")
+                return "eye"
+            return "sparkle"
+        }
+        function agentModeInfo(target) {
+            if (!sidebar.sharingUi || !target)
+                return {}
+            refresh
+            manager.sharingRevision
+            RavelConfig.automationRevision
+            if (target.startsWith("folder:"))
+                return manager.folderAgentModeInfo(target.slice(7))
+            if (target.startsWith("tab:"))
+                return manager.tabAgentModeInfo(Number(target.slice(4)))
+            return {}
+        }
+        function applyMode(target, nextMode) {
+            if (!sidebar.sharingUi || !target)
+                return { ok: false }
+            let res = { ok: false }
+            if (target.startsWith("folder:"))
+                res = manager.setFolderAgentModeChoice(target.slice(7), nextMode)
+            else if (target.startsWith("tab:"))
+                res = manager.setTabAgentModeChoice(Number(target.slice(4)), nextMode)
+            refresh++
+            if (!res || !res.ok)
+                sidebar.toastRequested((res && res.message) ? String(res.message) : qsTr("Couldn't save this choice."), false)
+            else if (res.appliesNextPage)
+                sidebar.toastRequested(res.message ? String(res.message) : qsTr("Applies on the next page."), true)
+            return res
+        }
+        function modeMenuRows(target) {
+            const m = agentModeInfo(target)
+            if (!m || !m.canChooseMode)
+                return []
+            const inheritLabel = target.startsWith("folder:")
+                ? qsTr("Use Space setting (%1)").arg(modeLabel(m.inherited))
+                : (m.inheritedFrom === "folder"
+                    ? qsTr("Use folder setting (%1)").arg(modeLabel(m.inherited))
+                    : qsTr("Use Space setting (%1)").arg(modeLabel(m.inherited)))
+            const list = [
+                { header: qsTr("Agent mode") },
+                { id: "share-mode:" + target + ":", label: inheritLabel,
+                    checked: !m.override, checkGroup: "agent-mode", confirmClose: true }
+            ]
+            for (const value of ["smart", "lightweight", "interactive", "visual"]) {
+                list.push({
+                    id: "share-mode:" + target + ":" + value,
+                    label: modeLabel(value),
+                    subtitle: modeHint(value),
+                    checked: m.override === value,
+                    inherited: !m.override && m.resolved === value,
+                    checkGroup: "agent-mode",
+                    confirmClose: true
+                })
+            }
+            list.push({ caption: qsTr("Access stays the same."), wrap: true })
+            return list
+        }
 
         function summary(target) {
             if (!sidebar.sharingUi || !target)
@@ -1930,6 +2019,7 @@ Item {
             }
             menu = null
             choice = ""
+            modeTarget = ""
             stack = ""
             if (consent.visible)
                 consent.close()
@@ -1959,19 +2049,23 @@ Item {
                 : action === "pause" ? (info.remainingMs < 0 ? qsTr("Access paused.")
                     : qsTr("Access paused. The timer keeps running.")) : qsTr("Access changed to %1").arg(access(action)), true)
         }
-        function addRows(items, host, target, stackId) {
+        function addRows(items, host, target, stackId, explicitModeTarget) {
             if (!sidebar.sharingUi)
                 return
             const info = stackId ? essential(-1, stackId) : summary(target)
-            if (!stackId && !info.target)
+            const mTarget = explicitModeTarget || (!stackId ? target : "")
+            const mInfo = mTarget ? agentModeInfo(mTarget) : ({})
+            const canMode = Boolean(mInfo && mInfo.canChooseMode)
+            if (!stackId && !info.target && !canMode)
                 return
             menu = host
             stack = stackId || ""
             level = "read-only"
             duration = "5m"
             choice = stackId && !info.shared ? "" : info.target || ""
+            modeTarget = mTarget
             menuGeneration = info.generation || 0
-            if (!info.agentCreated)
+            if (!info.agentCreated || canMode)
                 items.push({ id: "sharing", icon: "sparkle",
                     label: qsTr("Agents"), detail: menuDetail, liveDetail: shareUi, submenu: rows() })
         }
@@ -1986,6 +2080,9 @@ Item {
                 return members
             }
             const info = current
+            const mInfo = modeTarget ? agentModeInfo(modeTarget) : ({})
+            if (mInfo && mInfo.canChooseMode && (info.agentCreated || mInfo.isAutomationSpace))
+                return modeMenuRows(modeTarget)
             const result = [{header: info.name || qsTr("Untitled tab")}]
             if (info.shared)
                 result.push({caption: menuTime, liveTime: shareUi})
@@ -2010,6 +2107,12 @@ Item {
                 result.push({id: info.paused ? "share-resume" : "share-pause",
                     label: info.paused ? qsTr("Resume") : qsTr("Pause")},
                     {id: "share-stop", label: qsTr("Stop sharing"), destructive: true})
+                if (mInfo && mInfo.canChooseMode) {
+                    result.push({separator: true})
+                    const mRows = modeMenuRows(modeTarget)
+                    for (let i = 0; i < mRows.length; ++i)
+                        result.push(mRows[i])
+                }
             } else {
                 result.push({header: qsTr("How long")},
                     {id: "share-duration", keepOpen: true, chips: durations.map(value => ({
@@ -2030,6 +2133,17 @@ Item {
                 return false
             if (menu !== host || !sidebar.sharingUi)
                 return true
+            if (action.startsWith("share-mode:")) {
+                const payload = action.slice(11)
+                const sep = payload.lastIndexOf(":")
+                if (sep > 0) {
+                    const mTarget = payload.slice(0, sep)
+                    const mValue = payload.slice(sep + 1)
+                    if (mTarget === modeTarget)
+                        applyMode(mTarget, mValue)
+                }
+                return true
+            }
             if (choice && (!current.target || current.generation !== menuGeneration)) {
                 clear()
                 return true

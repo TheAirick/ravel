@@ -10,6 +10,8 @@ Item {
     function componentFor(id) {
         if (id === "space_trust_" + workspaceId)
             return trust
+        if (id === "space_agent_mode_" + workspaceId)
+            return RavelConfig.automationEnabled ? agentMode : null
         if (id === "space_shared_only_" + workspaceId)
             return RavelConfig.automationEnabled && !isAutomation && currentLogins !== "sandboxed" ? sharedOnly : null
         if (id === "space_public_web_" + workspaceId)
@@ -27,6 +29,9 @@ Item {
     required property bool isAutomation
 
     property string currentTrust: "off"
+    property string currentAgentMode: isAutomation ? "smart" : "visual"
+    property string agentModeError: ""
+    property string agentModeNotice: ""
     property bool currentAllowAuth: false
     property string currentLogins: "shared"
     property string pendingLogins: ""
@@ -54,6 +59,7 @@ Item {
 
     function refreshPolicy() {
         currentTrust = RavelConfig.spaceAutomationTrust(workspaceId)
+        currentAgentMode = RavelConfig.spaceAgentMode(workspaceId)
         currentAllowAuth = RavelConfig.spaceAutomationAllowAuth(workspaceId)
         currentLogins = RavelConfig.spaceLoginsMode(workspaceId)
         effectiveLoginsValue = RavelConfig.spaceEffectiveLoginsMode(workspaceId)
@@ -61,6 +67,26 @@ Item {
         currentDomains = RavelConfig.spaceAutomationAllowedDomains(workspaceId)
         if (pendingLogins === effectiveLoginsValue)
             pendingLogins = ""
+    }
+
+    function applyAgentModeChoice(nextMode) {
+        agentModeError = ""
+        agentModeNotice = ""
+        if (spaceCard.host && spaceCard.host.tabManager) {
+            var res = spaceCard.host.tabManager.setSpaceAgentModeChoice(workspaceId, nextMode)
+            if (!res || !res.ok) {
+                agentModeError = (res && res.message) ? String(res.message) : qsTr("Couldn't save this choice.")
+                currentAgentMode = RavelConfig.spaceAgentMode(workspaceId)
+                return
+            }
+            if (res.appliesNextPage)
+                agentModeNotice = res.message ? String(res.message) : qsTr("Applies on the next page.")
+            return
+        }
+        if (!RavelConfig.setSpaceAgentModeName(workspaceId, nextMode)) {
+            agentModeError = qsTr("Couldn't save this choice.")
+            currentAgentMode = RavelConfig.spaceAgentMode(workspaceId)
+        }
     }
 
     function applyLoginsChoice(nextMode) {
@@ -161,6 +187,45 @@ Item {
             ]
             onActivated: function(v) {
                 RavelConfig.setSpaceAutomationTrust(spaceCard.workspaceId, String(v))
+            }
+        }
+    }
+
+    readonly property Component agentMode: SettingsRow {
+        objectName: "settingsRow_space_agent_mode_" + spaceCard.workspaceId
+        showHelpInSearch: true
+        visible: RavelConfig.automationEnabled && (spaceCard.isAutomation || spaceCard.spaceAccessActive)
+        Accessible.ignored: !visible
+        title: qsTr("Agent mode")
+        subtitle: (spaceCard.currentAgentMode === "lightweight"
+            ? qsTr("Read text and links only.")
+            : spaceCard.currentAgentMode === "interactive"
+                ? qsTr("Use forms and buttons in the background.")
+                : spaceCard.currentAgentMode === "visual"
+                    ? qsTr("Show the whole page.")
+                    : qsTr("Start with text. Use more when the page needs it."))
+            + " " + qsTr("Access stays the same.")
+        caption: spaceCard.agentModeError.length > 0 ? spaceCard.agentModeError : spaceCard.agentModeNotice
+        captionDanger: spaceCard.agentModeError.length > 0
+        stacked: spaceCard.host.stacked
+        rowEnabled: spaceCard.spaceInteractive && visible
+
+        SettingsDropdown {
+            objectName: "settingsControl_space_agent_mode_" + spaceCard.workspaceId
+            clampContainer: spaceCard.host.clampContainer
+            currentValue: spaceCard.currentAgentMode
+            popupMinWidth: 300
+            detailLines: 2
+            Accessible.name: qsTr("Agent mode")
+            Accessible.ignored: !RavelConfig.automationEnabled || !visible
+            model: [
+                { value: "smart", label: qsTr("Smart"), detail: qsTr("Start with text. Use more when the page needs it.") },
+                { value: "lightweight", label: qsTr("Lightweight"), detail: qsTr("Read text and links only.") },
+                { value: "interactive", label: qsTr("Interactive"), detail: qsTr("Use forms and buttons in the background.") },
+                { value: "visual", label: qsTr("Visual"), detail: qsTr("Show the whole page.") }
+            ]
+            onActivated: function(v) {
+                spaceCard.applyAgentModeChoice(String(v))
             }
         }
     }

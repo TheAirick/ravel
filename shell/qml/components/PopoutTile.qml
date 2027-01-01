@@ -185,7 +185,7 @@ Item {
             Text {
                 visible: tile.hasLabel
                 anchors.horizontalCenter: parent.horizontalCenter
-                width: tile.width
+                width: Math.max(0, tile.width - 6)
                 horizontalAlignment: Text.AlignHCenter
                 elide: Text.ElideRight
                 text: tile.label

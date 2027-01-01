@@ -1801,8 +1801,37 @@ Window {
         suppressVisual: Boolean(root.chromeHost && root.chromeHost.organizerConfirming)
         property string pendingPrimaryAction: ""
         property string pendingSecondaryAction: ""
+        property string pendingPicksFolderId: ""
+        property int pendingPicksTabId: -1
         z: 206
+        function revealVisualPicks() {
+            if (!RavelConfig.automationEnabled || !tabManager)
+                return
+            var fid = pendingPicksFolderId
+            var tid = pendingPicksTabId
+            pendingPrimaryAction = ""
+            pendingSecondaryAction = ""
+            pendingPicksFolderId = ""
+            pendingPicksTabId = -1
+            var targetWs = tid >= 0 ? String(tabManager.workspaceIdForTab(tid) || "") : ""
+            if (targetWs.length === 0 && fid.length > 0)
+                targetWs = String(tabManager.groupWorkspaceId(fid) || "")
+            if (targetWs.length > 0)
+                tabManager.switchWorkspace(targetWs)
+            if (fid.length > 0)
+                tabManager.setGroupExpanded(fid, true)
+            if (tid >= 0)
+                tabManager.activateTab(tid)
+        }
         onShowingChanged: {
+            if (!showing) {
+                clickableBody = false
+                if (pendingPrimaryAction === "open-visual-picks") {
+                    pendingPrimaryAction = ""
+                    pendingPicksFolderId = ""
+                    pendingPicksTabId = -1
+                }
+            }
             if (!showing && pendingPrimaryAction === "undo-space-move") {
                 pendingPrimaryAction = ""
                 pendingSecondaryAction = ""
@@ -1810,8 +1839,15 @@ Window {
                     tabManager.dismissWorkspaceMoveUndo()
             }
         }
+        onBodyClicked: {
+            if (pendingPrimaryAction === "open-visual-picks")
+                revealVisualPicks()
+        }
         onPrimaryActionClicked: {
-            if (pendingPrimaryAction.indexOf("open-boost:") === 0) {
+            if (pendingPrimaryAction === "open-visual-picks") {
+                revealVisualPicks()
+                actionToast.dismiss()
+            } else if (pendingPrimaryAction.indexOf("open-boost:") === 0) {
                 var boostDomain = pendingPrimaryAction.slice("open-boost:".length)
                 pendingPrimaryAction = ""
                 BoostsManager.openBoostFile(boostDomain)
@@ -1844,6 +1880,36 @@ Window {
                     if (leadTid >= 0)
                         tabManager.openTabInSpace(leadTid)
                 }
+                actionToast.dismiss()
+            }
+        }
+    }
+
+    Connections {
+        target: tabManager
+        function onVisualPicksNoticeReady(count, folderId, folderName, firstTabId) {
+            if (!RavelConfig.automationEnabled || count <= 0)
+                return
+            var base = count === 3 ? qsTr("Three picks ready")
+                : (count === 2 ? qsTr("2 picks ready") : qsTr("1 pick ready"))
+            var cleanFolder = String(folderName || "").trim()
+            var msg = cleanFolder.length > 0 ? (base + " \u00B7 " + cleanFolder) : base
+            actionToast.pendingPrimaryAction = "open-visual-picks"
+            actionToast.pendingSecondaryAction = ""
+            actionToast.pendingPicksFolderId = String(folderId || "")
+            actionToast.pendingPicksTabId = Number(firstTabId)
+            actionToast.showToast(msg, true, qsTr("Show"), "", "sparkle", 8000)
+            actionToast.clickableBody = true
+        }
+    }
+
+    Connections {
+        target: RavelConfig
+        function onConfigChanged() {
+            if (!RavelConfig.automationEnabled && actionToast.pendingPrimaryAction === "open-visual-picks") {
+                actionToast.pendingPrimaryAction = ""
+                actionToast.pendingPicksFolderId = ""
+                actionToast.pendingPicksTabId = -1
                 actionToast.dismiss()
             }
         }

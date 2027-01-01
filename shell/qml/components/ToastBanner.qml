@@ -16,10 +16,12 @@ Item {
     property string iconName: ""
     property string primaryActionLabel: ""
     property string secondaryActionLabel: ""
+    property bool clickableBody: false
     readonly property alias glassBackground: toastGlassBg
 
     signal primaryActionClicked()
     signal secondaryActionClicked()
+    signal bodyClicked()
 
     function showMessage(text) {
         showToast(text, false, "", "", "", 6000)
@@ -33,6 +35,7 @@ Item {
         iconName = icon ? String(icon) : ""
         primaryActionLabel = primaryLabel ? String(primaryLabel) : ""
         secondaryActionLabel = secondaryLabel ? String(secondaryLabel) : ""
+        clickableBody = false
         message = text
         showing = true
         autoDismissTimer.interval = forMs || 6000
@@ -112,6 +115,18 @@ Item {
 
         Item {
             anchors.fill: parent
+
+            MouseArea {
+                id: toastBodyMouse
+                objectName: "toastBodyClickArea"
+                anchors.fill: parent
+                enabled: toastRoot.clickableBody && toastRoot.showing
+                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                onClicked: {
+                    toastRoot.bodyClicked()
+                    toastRoot.dismiss()
+                }
+            }
 
             RowLayout {
                 id: cardRow

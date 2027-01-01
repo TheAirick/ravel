@@ -188,6 +188,11 @@ SettingsAutomationRows {
                 Repeater { model: 1; delegate: spaceCard.trust }
 
                 Repeater {
+                    model: RavelConfig.automationEnabled ? 1 : 0
+                    delegate: spaceCard.agentMode
+                }
+
+                Repeater {
                     model: RavelConfig.automationEnabled && !spaceCard.isAutomation
                         && spaceCard.currentLogins !== "sandboxed" ? 1 : 0
                     delegate: spaceCard.sharedOnly
