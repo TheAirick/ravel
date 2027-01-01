@@ -690,8 +690,13 @@ void ResearchCall::readPublic()
                 if (reply.contains("check")) {
                     QString const checkUrl = reply.value("check").toString();
                     permit &= publicTarget(checkUrl);
-                    if (forTab)
-                        permit &= !isSignedInAllowedDomain(cfg, space, checkUrl);
+                    if (forTab) {
+                        auto const* tab = member(current().binding);
+                        permit &= tab && !tab->isLoaded && tab->agentPage
+                            && tab->agentPage->backing == AgentMode::Lightweight
+                            && !tab->agentPaused && !tab->agentTakenOver
+                            && !isSignedInAllowedDomain(cfg, space, checkUrl);
+                    }
                 } else {
                     permit &= !forTab && service->m_research.reserve(job, space, 1, ResearchStore::now());
                 }
@@ -980,7 +985,8 @@ void ResearchCall::frame()
     auto* view = tabs->webViewForTab(b.tab);
     if (view && view->crashed())
         return complete({ { "ok", false }, { "status", "not_ready" } });
-    if (!view || !view->hasLivePageView() || view->hasTlsOrLoadError() || view->committedUrl().isEmpty()) {
+    if (!view || !view->hasLivePageView() || view->hasTlsOrLoadError()
+        || view->committedUrl().isEmpty() || view->committedUrl() == QStringLiteral("about:blank")) {
         if (timer.remainingTime() < 150)
             return complete({ { "ok", false }, { "status", "not_ready" } });
         QTimer::singleShot(80, itemScope, [this] { frame(); });
@@ -1083,6 +1089,7 @@ void ResearchCall::frame()
             || !result.value("ok").toBool() || result.value("status") != "ok"
             || !tab->webView || tab->webView->crashed() || tab->webView->hasTlsOrLoadError()
             || tab->webView->committedUrl().isEmpty()
+            || tab->webView->committedUrl() == QStringLiteral("about:blank")
             || (!cur.domSettled && tab->webView->isLoading())
             || !AuthReadPolicy::evaluateOpenVisiblePolicy(
                 self->cfg, true, self->space, self->name, tab->webView->committedUrl(),
