@@ -27,7 +27,7 @@ Item {
     property bool agentActive: false
     property var sharing: null
     readonly property var shareInfo: sharing && !pooled && !isStack ? sharing.tab(tabId) : null
-    readonly property bool shareAlert: !!(shareInfo && sharing && sharing.attention(shareInfo))
+    readonly property bool shareAlert: !!(shareInfo && !shareInfo.folderCollapsed && sharing && sharing.attention(shareInfo))
     property bool agentPaused: false
     property bool agentTakenOver: false
     property bool isAudible: false
@@ -158,7 +158,8 @@ Item {
     Accessible.name: title.length > 0 ? title : RavelConfig.displayHostForUrl(url)
     Accessible.description: [folderName.length > 0 ? qsTr("In folder %1").arg(folderName) : "",
         sharing && shareInfo ? sharing.description(shareInfo) : ""].filter(Boolean).join(" · ")
-    Keys.onRightPressed: if (sharing && shareInfo && (shareInfo.shared || shareAlert)) sharing.show(tile, true)
+    Keys.onRightPressed: if (sharing && shareInfo && (shareInfo.shared || shareAlert || shareInfo.working
+        || (shareInfo.agentMode && shareInfo.agentMode.agentManaged))) sharing.show(tile, true)
 
     // RAV-53 item 8: hidden while a TravelGhost flies to this tile (fades in under Reduced).
     property int travelHiddenTabId: -1
@@ -359,7 +360,7 @@ Item {
 
         SharingWash {
             anchors.fill: parent
-            info: tile.shareInfo
+            info: tile.shareInfo && !tile.shareInfo.folderCollapsed ? tile.shareInfo : null
             tint: tile.tileBaseColor
         }
 
@@ -567,8 +568,8 @@ Item {
             Rectangle {
                 id: agentDot
                 objectName: "folderTileAgentDot_" + tile.tabId
-                visible: !!(tile.shareInfo && (tile.shareAlert || tile.shareInfo.shared
-                    || (tile.agentActive && !tile.shareInfo.excluded && !tile.shareInfo.paused)))
+                visible: !!(tile.shareInfo && !tile.shareInfo.folderCollapsed && (tile.shareAlert || tile.shareInfo.shared
+                    || ((tile.agentActive || tile.shareInfo.working) && !tile.shareInfo.excluded && !tile.shareInfo.paused)))
                 width: Theme.sharingDot
                 height: width
                 radius: width / 2
@@ -577,7 +578,7 @@ Item {
                 anchors.rightMargin: -Theme.glassPad / 2
                 anchors.topMargin: -Theme.glassPad / 2
                 color: tile.shareAlert ? Theme.agentAttention : Theme.sharingViolet
-                opacity: tile.agentPaused ? 0.50 : 0.95
+                opacity: (tile.agentPaused || (tile.shareInfo && tile.shareInfo.paused)) ? 0.50 : 0.95
                 Rectangle {
                     visible: parent.visible && !!(tile.shareAlert || tile.shareInfo && tile.shareInfo.working)
                     anchors.fill: parent

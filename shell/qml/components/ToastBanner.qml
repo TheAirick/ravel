@@ -19,6 +19,9 @@ Item {
     property bool clickableBody: false
     readonly property alias glassBackground: toastGlassBg
 
+    Accessible.role: Accessible.AlertMessage
+    Accessible.name: toastRoot.message
+
     signal primaryActionClicked()
     signal secondaryActionClicked()
     signal bodyClicked()
@@ -140,7 +143,7 @@ Item {
                 WonderIcon {
                     objectName: "toastBannerIcon"
                     visible: toastRoot.iconName.length > 0
-                    name: toastRoot.iconName.length > 0 ? toastRoot.iconName : "check"
+                    name: toastRoot.iconName.length > 0 ? toastRoot.iconName : IconSet.check
                     opticalSize: 16
                     color: toastRoot.isInfo ? toastRoot.actionAccent : Theme.danger
                     Layout.alignment: Qt.AlignVCenter
@@ -173,6 +176,10 @@ Item {
                     id: primaryActionBtn
                     objectName: "toastPrimaryActionButton"
                     visible: toastRoot.primaryActionLabel.length > 0
+                    activeFocusOnTab: visible && toastRoot.showing
+                    Accessible.role: Accessible.Button
+                    Accessible.name: toastRoot.primaryActionLabel
+                    Accessible.onPressAction: primaryActionBtn.trigger()
                     Layout.preferredWidth: primaryActionText.implicitWidth + 14
                     Layout.preferredHeight: 24
                     Layout.alignment: Qt.AlignVCenter
@@ -180,6 +187,18 @@ Item {
                     color: primaryActionMouse.containsMouse
                         ? Theme.withA(toastRoot.actionAccent, 0.24)
                         : Theme.withA(toastRoot.actionAccent, 0.14)
+                    border.width: primaryActionBtn.activeFocus ? 2 : 0
+                    border.color: Theme.focusRing
+
+                    function trigger() {
+                        toastRoot.primaryActionClicked()
+                        toastRoot.dismiss()
+                    }
+
+                    Keys.onReturnPressed: function(event) { if (!event.isAutoRepeat) { trigger(); event.accepted = true } }
+                    Keys.onEnterPressed: function(event) { if (!event.isAutoRepeat) { trigger(); event.accepted = true } }
+                    Keys.onSpacePressed: function(event) { if (!event.isAutoRepeat) { trigger(); event.accepted = true } }
+                    Keys.onEscapePressed: function(event) { toastRoot.dismiss(); event.accepted = true }
 
                     Text {
                         id: primaryActionText
@@ -198,10 +217,7 @@ Item {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            toastRoot.primaryActionClicked()
-                            toastRoot.dismiss()
-                        }
+                        onClicked: primaryActionBtn.trigger()
                     }
                 }
 
@@ -209,11 +225,27 @@ Item {
                     id: secondaryActionBtn
                     objectName: "toastSecondaryActionButton"
                     visible: toastRoot.secondaryActionLabel.length > 0
+                    activeFocusOnTab: visible && toastRoot.showing
+                    Accessible.role: Accessible.Button
+                    Accessible.name: toastRoot.secondaryActionLabel
+                    Accessible.onPressAction: secondaryActionBtn.trigger()
                     Layout.preferredWidth: secondaryActionText.implicitWidth + 14
                     Layout.preferredHeight: 24
                     Layout.alignment: Qt.AlignVCenter
                     radius: Theme.radiusClose + 1
                     color: secondaryActionMouse.containsMouse ? Theme.fillStrong : Theme.fillMuted
+                    border.width: secondaryActionBtn.activeFocus ? 2 : 0
+                    border.color: Theme.focusRing
+
+                    function trigger() {
+                        toastRoot.secondaryActionClicked()
+                        toastRoot.dismiss()
+                    }
+
+                    Keys.onReturnPressed: function(event) { if (!event.isAutoRepeat) { trigger(); event.accepted = true } }
+                    Keys.onEnterPressed: function(event) { if (!event.isAutoRepeat) { trigger(); event.accepted = true } }
+                    Keys.onSpacePressed: function(event) { if (!event.isAutoRepeat) { trigger(); event.accepted = true } }
+                    Keys.onEscapePressed: function(event) { toastRoot.dismiss(); event.accepted = true }
 
                     Text {
                         id: secondaryActionText
@@ -232,25 +264,33 @@ Item {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            toastRoot.secondaryActionClicked()
-                            toastRoot.dismiss()
-                        }
+                        onClicked: secondaryActionBtn.trigger()
                     }
                 }
 
                 Rectangle {
                     id: closeButton
                     objectName: "chromeToastCloseButton"
+                    activeFocusOnTab: visible && toastRoot.showing
+                    Accessible.role: Accessible.Button
+                    Accessible.name: qsTr("Dismiss notification")
+                    Accessible.onPressAction: toastRoot.dismiss()
                     Layout.preferredWidth: 22
                     Layout.preferredHeight: 22
                     Layout.alignment: Qt.AlignVCenter
                     radius: Theme.radiusClose
                     color: closeMouse.containsMouse ? Theme.fillButtonHover : "transparent"
+                    border.width: closeButton.activeFocus ? 2 : 0
+                    border.color: Theme.focusRing
+
+                    Keys.onReturnPressed: function(event) { if (!event.isAutoRepeat) { toastRoot.dismiss(); event.accepted = true } }
+                    Keys.onEnterPressed: function(event) { if (!event.isAutoRepeat) { toastRoot.dismiss(); event.accepted = true } }
+                    Keys.onSpacePressed: function(event) { if (!event.isAutoRepeat) { toastRoot.dismiss(); event.accepted = true } }
+                    Keys.onEscapePressed: function(event) { toastRoot.dismiss(); event.accepted = true }
 
                     WonderIcon {
                         anchors.centerIn: parent
-                        name: "close"
+                        name: IconSet.close
                         opticalSize: 16
                         color: closeMouse.containsMouse ? Theme.iconPrimary : Theme.iconSecondary
                     }

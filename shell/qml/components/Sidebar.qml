@@ -1863,12 +1863,12 @@ Item {
         }
         function modeIcon(value) {
             if (value === "lightweight")
-                return "lightning-bolt"
+                return IconSet.action
             if (value === "interactive")
-                return "sliders-horizontal"
+                return IconSet.interactive
             if (value === "visual")
-                return "eye"
-            return "sparkle"
+                return IconSet.backgroundReads
+            return IconSet.assistant
         }
         function agentModeInfo(target) {
             if (!sidebar.sharingUi || !target)
@@ -2066,7 +2066,7 @@ Item {
             modeTarget = mTarget
             menuGeneration = info.generation || 0
             if (!info.agentCreated || canMode)
-                items.push({ id: "sharing", icon: "sparkle",
+                items.push({ id: "sharing", icon: IconSet.assistant,
                     label: qsTr("Agents"), detail: menuDetail, liveDetail: shareUi, submenu: rows() })
         }
         function rows() {

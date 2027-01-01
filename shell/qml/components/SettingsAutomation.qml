@@ -188,7 +188,7 @@ SettingsAutomationRows {
                 Repeater { model: 1; delegate: spaceCard.trust }
 
                 Repeater {
-                    model: RavelConfig.automationEnabled ? 1 : 0
+                    model: RavelConfig.automationEnabled && spaceCard.isAutomation ? 1 : 0
                     delegate: spaceCard.agentMode
                 }
 

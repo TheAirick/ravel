@@ -838,25 +838,29 @@ Window {
             return true
         if (tabManager.activeHtmlFullscreen)
             return true
+        if (chromeHost) {
+            if (chromeHost.zeroChromeBarOpen)
+                return true
+            if (chromeHost.sidebarSiteControlsOpen)
+                return true
+            if (chromeHost.sidebarDragActive)
+                return true
+            if (chromeHost.organizerHasOpenOverlay)
+                return true
+            if (chromeHost.organizerOpen)
+                return true
+            if (tabManager.activeReaderOn
+                    && !chromeHost.sidebarUrlBarFocused
+                    && root.isItemInside(root.activeFocusItem, webCanvas))
+                return true
+            if (!root.isZeroChrome && root.sidebarCollapsed && root.sidebarPeeking
+                    && !chromeHost.sidebarUrlBarFocused && !chromeHost.sidebarHasOpenOverlay)
+                return true
+        }
+        if (actionToast.showing)
+            return true
         if (!chromeHost)
             return false
-        if (chromeHost.zeroChromeBarOpen)
-            return true
-        if (chromeHost.sidebarSiteControlsOpen)
-            return true
-        if (chromeHost.sidebarDragActive)
-            return true
-        if (chromeHost.organizerHasOpenOverlay)
-            return true
-        if (chromeHost.organizerOpen)
-            return true
-        if (tabManager.activeReaderOn
-                && !chromeHost.sidebarUrlBarFocused
-                && root.isItemInside(root.activeFocusItem, webCanvas))
-            return true
-        if (!root.isZeroChrome && root.sidebarCollapsed && root.sidebarPeeking
-                && !chromeHost.sidebarUrlBarFocused && !chromeHost.sidebarHasOpenOverlay)
-            return true
         return !root.isZeroChrome
             && !chromeHost.sidebarUrlBarFocused
             && !chromeHost.sidebarInteractiveOverlay
@@ -931,31 +935,40 @@ Window {
             tabManager.exitActiveHtmlFullscreen()
             return
         }
+        if (chromeHost) {
+            if (chromeHost.zeroChromeBarOpen) {
+                chromeHost.closeZeroChromeCommandBar()
+                return
+            }
+            if (chromeHost.sidebarSiteControlsOpen && chromeHost.sidebarItem && chromeHost.sidebarItem.dismissSiteControlsOnEscape) {
+                chromeHost.sidebarItem.dismissSiteControlsOnEscape()
+                return
+            }
+            if (chromeHost.sidebarDragActive) {
+                chromeHost.cancelActiveSidebarDrag()
+                return
+            }
+            if (tabManager.activeReaderOn
+                    && !chromeHost.sidebarUrlBarFocused
+                    && root.isItemInside(root.activeFocusItem, webCanvas)) {
+                tabManager.exitReaderMode(tabManager.activeTabId)
+                return
+            }
+            if (root.sidebarCollapsed && root.sidebarPeeking) {
+                root.dismissSidebarPeek()
+                root.restoreFocusAfterOverlayClosed()
+                return
+            }
+        }
+        if (actionToast.showing) {
+            var toastFocused = root.isItemInside(root.activeFocusItem, actionToast)
+            actionToast.dismiss()
+            if (toastFocused)
+                root.restoreFocusAfterOverlayClosed()
+            return
+        }
         if (!chromeHost)
             return
-        if (chromeHost.zeroChromeBarOpen) {
-            chromeHost.closeZeroChromeCommandBar()
-            return
-        }
-        if (chromeHost.sidebarSiteControlsOpen && chromeHost.sidebarItem && chromeHost.sidebarItem.dismissSiteControlsOnEscape) {
-            chromeHost.sidebarItem.dismissSiteControlsOnEscape()
-            return
-        }
-        if (chromeHost.sidebarDragActive) {
-            chromeHost.cancelActiveSidebarDrag()
-            return
-        }
-        if (tabManager.activeReaderOn
-                && !chromeHost.sidebarUrlBarFocused
-                && root.isItemInside(root.activeFocusItem, webCanvas)) {
-            tabManager.exitReaderMode(tabManager.activeTabId)
-            return
-        }
-        if (root.sidebarCollapsed && root.sidebarPeeking) {
-            root.dismissSidebarPeek()
-            root.restoreFocusAfterOverlayClosed()
-            return
-        }
         if (root.isFocusInSidebar() && !root.isTextInputFocused()
                 && (tabManager.activeTabId >= 0 || tabManager.startPageState !== "none")) {
             root.restoreFocusAfterOverlayClosed()
@@ -1898,7 +1911,7 @@ Window {
             actionToast.pendingSecondaryAction = ""
             actionToast.pendingPicksFolderId = String(folderId || "")
             actionToast.pendingPicksTabId = Number(firstTabId)
-            actionToast.showToast(msg, true, qsTr("Show"), "", "sparkle", 8000)
+            actionToast.showToast(msg, true, qsTr("Show"), "", IconSet.assistant, 8000)
             actionToast.clickableBody = true
         }
     }

@@ -622,8 +622,10 @@ function expandTemplates(ctx) {
     for (i = 0; i < spaces.length; ++i) {
         var sid = String(spaces[i].id || "")
         var sname = String(spaces[i].name || sid)
-        out.push({ id: "space_trust_" + sid, page: "automation", card: sname, title: "Access for " + sname,
-                   desc: "", keywords: ["automation", "agent", "read-only", "control site"], key: "automation.spaces." + sid + ".trust", kind: "segmented" })
+        var autoOn = spaces[i].automationOn !== false
+        if (autoOn)
+            out.push({ id: "space_trust_" + sid, page: "automation", card: sname, title: "Access for " + sname,
+                       desc: "", keywords: ["automation", "agent", "read-only", "control site"], key: "automation.spaces." + sid + ".trust", kind: "segmented" })
         if (spaces[i].hasAgentMode)
             out.push({ id: "space_agent_mode_" + sid, page: "automation", card: sname, title: "Agent mode for " + sname,
                        desc: "Choose Smart, Lightweight, Interactive, or Visual. Access stays the same.",
@@ -633,15 +635,17 @@ function expandTemplates(ctx) {
             out.push({ id: "space_shared_only_" + sid, page: "automation", card: sname, title: "Only what I share in " + sname,
                        desc: "Limit agents to shared folders and Essentials.", keywords: ["automation", "agent", "sharing", "pinned"],
                        key: "automation.spaces." + sid + ".shared_only", kind: "toggle" })
-        out.push({ id: "space_public_web_" + sid, page: "automation", card: sname, title: "Let agents browse public websites in " + sname,
-                   desc: "", keywords: ["automation", "internet"], key: "automation.spaces." + sid + ".web", kind: "toggle" })
+        if (autoOn)
+            out.push({ id: "space_public_web_" + sid, page: "automation", card: sname, title: "Let agents browse public websites in " + sname,
+                       desc: "", keywords: ["automation", "internet"], key: "automation.spaces." + sid + ".web", kind: "toggle" })
         out.push({ id: "space_logins_" + sid, page: "automation", card: sname, title: "Logins for " + sname,
                    desc: sid === "automation" ? "Its own, kept, Private, or Share saved logins." : "Off, Sandboxed (no logins), or Share saved logins.",
                    keywords: ["automation", "agent", "logins", "signed in", "signed out", "stay signed in", "sandbox", "sandboxed", "private", "cookies", "share saved logins"],
                    key: "automation.spaces." + sid + ".logins", kind: "segmented" })
-        out.push({ id: "space_domains_" + sid, page: "automation", card: sname, title: "Allowed websites in " + sname,
-                   desc: "", keywords: ["automation", "agent", "domains"], key: "automation.spaces." + sid + ".domains", kind: "chips" })
-        if (sid === "automation")
+        if (autoOn)
+            out.push({ id: "space_domains_" + sid, page: "automation", card: sname, title: "Allowed websites in " + sname,
+                       desc: "", keywords: ["automation", "agent", "domains"], key: "automation.spaces." + sid + ".domains", kind: "chips" })
+        if (autoOn && sid === "automation")
             out.push({ id: "space_sign_out_" + sid, page: "automation", card: sname, title: "Sign out agents",
                        desc: "Signs agents out of every website and deletes their saved logins.",
                        keywords: ["automation", "agent", "logins", "log out", "logout", "cookies", "wipe", "clear"],

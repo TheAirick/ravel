@@ -39,8 +39,18 @@ QtObject {
     readonly property string passwords: _pick("passwords", "key-round")
     readonly property string sandboxed: _pick("sandboxed", "lock")
     readonly property string backgroundReads: _pick("background-reads", "eye")
+    readonly property string interactive: _pick("interactive", "sliders-horizontal")
     readonly property string sendTo: _pick("send-to", "send")
     readonly property string assistant: _pick("assistant", "sparkle")
+    readonly property string play: _pick("play", "play")
+    readonly property string pause: _pick("pause", "pause")
+    readonly property string close: _pick("close", "close")
+    readonly property string reply: _pick("reply", "message-square")
+    readonly property string folder: _pick("folder", "folder")
+    readonly property string layoutGrid: _pick("layout-grid", "layout-grid")
+    readonly property string check: _pick("check", "check")
+    readonly property string sound: _pick("sound", "sound")
+    readonly property string soundMuted: _pick("sound-muted", "sound-muted")
     readonly property string zoom: _pick("zoom", "zoom-in")
     readonly property string leftForYou: _pick("LeftForYou", "inbox")
     readonly property string clear: _pick("clear", "circle-x")
@@ -78,8 +88,18 @@ QtObject {
         "passwords": passwords,
         "sandboxed": sandboxed,
         "background-reads": backgroundReads,
+        "interactive": interactive,
         "send-to": sendTo,
         "assistant": assistant,
+        "play": play,
+        "pause": pause,
+        "close": close,
+        "reply": reply,
+        "folder": folder,
+        "layout-grid": layoutGrid,
+        "check": check,
+        "sound": sound,
+        "sound-muted": soundMuted,
         "zoom": zoom,
         "LeftForYou": leftForYou,
         "clear": clear,

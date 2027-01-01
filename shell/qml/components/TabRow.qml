@@ -7,7 +7,8 @@ Item {
     id: tabRow
 
     property int tabId: -1
-    activeFocusOnTab: !!shareInfo && !!(shareInfo.shared || shareAlert)
+    activeFocusOnTab: !!shareInfo && !!(shareInfo.shared || shareAlert || shareInfo.working
+        || (shareInfo.agentMode && shareInfo.agentMode.agentManaged))
     Accessible.description: sharing && shareInfo ? sharing.description(shareInfo) : ""
     Keys.onRightPressed: if (sharing && activeFocusOnTab) sharing.show(tabRow, true)
 
@@ -716,8 +717,8 @@ Item {
         Rectangle {
             id: agentActiveDot
             objectName: "tabAgentDot_" + tabRow.tabId
-            visible: !!(tabRow.shareInfo && (tabRow.shareAlert || tabRow.shareInfo.shared
-                || (tabRow.agentActive && !tabRow.shareInfo.excluded && !tabRow.shareInfo.paused)))
+            visible: !!(tabRow.shareInfo && !tabRow.shareInfo.folderCollapsed && (tabRow.shareAlert || tabRow.shareInfo.shared
+                || ((tabRow.agentActive || tabRow.shareInfo.working) && !tabRow.shareInfo.excluded && !tabRow.shareInfo.paused)))
             width: Theme.sharingDot
             height: width
             radius: width / 2
@@ -726,7 +727,7 @@ Item {
             anchors.rightMargin: -Theme.glassPad / 2
             anchors.topMargin: -Theme.glassPad / 2
             color: tabRow.shareAlert ? Theme.agentAttention : Theme.sharingViolet
-            opacity: tabRow.agentPaused ? 0.50 : 0.95
+            opacity: (tabRow.agentPaused || (tabRow.shareInfo && tabRow.shareInfo.paused)) ? 0.50 : 0.95
         }
     }
 
@@ -787,7 +788,7 @@ Item {
                             text: String(clusterChip.index + 1)
                             color: Theme.textSecondary
                             font.family: Theme.fontFamily
-                            font.pixelSize: 9
+                            font.pixelSize: Math.max(9, Theme.fontSmall - 2)
                             font.weight: Theme.fontWeightSemiBold
                             font.hintingPreference: Font.PreferNoHinting
                         }

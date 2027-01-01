@@ -336,8 +336,8 @@ Rectangle {
             var o = spaceList.objectAt(i)
             if (o)
                 spaces.push({ id: o.workspaceId, name: o.name,
-                    hasAgentMode: RavelConfig.automationEnabled
-                        && (o.workspaceId === "automation" || RavelConfig.spaceAutomationTrust(o.workspaceId) !== "off"),
+                    automationOn: RavelConfig.automationEnabled,
+                    hasAgentMode: RavelConfig.automationEnabled && o.workspaceId === "automation",
                     canShare: RavelConfig.automationEnabled && o.workspaceId !== "automation"
                         && RavelConfig.spaceLoginsMode(o.workspaceId) !== "sandboxed" })
         }
@@ -1525,7 +1525,7 @@ Rectangle {
                                 color: Theme.textPrimary
                                 selectionColor: Theme.withA(Theme.workspaceAccent, 0.35)
                                 font.family: Theme.fontFamily
-                                font.pixelSize: 13
+                                font.pixelSize: Theme.fontBody
                                 selectByMouse: true
                                 onTextEdited: settingsPage.setSearchText(text)
                                 Keys.onPressed: function(event) { settingsPage.handleSearchKey(event) }
@@ -1749,7 +1749,7 @@ Rectangle {
                                 text: settingsPage.pageIntro
                                 color: Theme.textSecondary
                                 font.family: Theme.fontFamily
-                                font.pixelSize: 12
+                                font.pixelSize: Theme.fontSmall + 1
                                 font.hintingPreference: Font.PreferNoHinting
                                 wrapMode: Text.WordWrap
                                 maximumLineCount: 2

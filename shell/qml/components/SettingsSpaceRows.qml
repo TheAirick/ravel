@@ -9,17 +9,17 @@ Item {
 
     function componentFor(id) {
         if (id === "space_trust_" + workspaceId)
-            return trust
+            return RavelConfig.automationEnabled ? trust : null
         if (id === "space_agent_mode_" + workspaceId)
-            return RavelConfig.automationEnabled ? agentMode : null
+            return RavelConfig.automationEnabled && isAutomation ? agentMode : null
         if (id === "space_shared_only_" + workspaceId)
             return RavelConfig.automationEnabled && !isAutomation && currentLogins !== "sandboxed" ? sharedOnly : null
         if (id === "space_public_web_" + workspaceId)
-            return publicWeb
+            return RavelConfig.automationEnabled ? publicWeb : null
         if (id === "space_logins_" + workspaceId)
             return logins
         if (id === "space_domains_" + workspaceId)
-            return domains
+            return RavelConfig.automationEnabled ? domains : null
         return null
     }
 
@@ -194,7 +194,7 @@ Item {
     readonly property Component agentMode: SettingsRow {
         objectName: "settingsRow_space_agent_mode_" + spaceCard.workspaceId
         showHelpInSearch: true
-        visible: RavelConfig.automationEnabled && (spaceCard.isAutomation || spaceCard.spaceAccessActive)
+        visible: RavelConfig.automationEnabled && spaceCard.isAutomation
         Accessible.ignored: !visible
         title: qsTr("Agent mode")
         subtitle: (spaceCard.currentAgentMode === "lightweight"

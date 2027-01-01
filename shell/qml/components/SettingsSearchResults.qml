@@ -287,7 +287,7 @@ Column {
                     text: groupCol.title
                     color: Theme.textTertiary
                     font.family: Theme.fontFamily
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.fontSmall + 1
                     font.weight: Theme.fontWeightSemiBold
                     font.hintingPreference: Font.PreferNoHinting
                 }
@@ -299,7 +299,7 @@ Column {
                     text: String(groupCol.rowsData.length)
                     color: Theme.textTertiary
                     font.family: Theme.fontFamily
-                    font.pixelSize: 11
+                    font.pixelSize: Theme.fontSmall
                     font.weight: Theme.fontWeightMedium
                     font.features: { "tnum": 1 }
                     font.hintingPreference: Font.PreferNoHinting
@@ -399,7 +399,7 @@ Column {
                                     textFormat: Text.RichText
                                     color: Theme.textPrimary
                                     font.family: Theme.fontFamily
-                                    font.pixelSize: 13
+                                    font.pixelSize: Theme.fontBody
                                     font.hintingPreference: Font.PreferNoHinting
                                     wrapMode: Text.Wrap
                                 }
@@ -411,7 +411,7 @@ Column {
                                     textFormat: Text.PlainText
                                     color: Theme.textTertiary
                                     font.family: Theme.fontFamily
-                                    font.pixelSize: 11
+                                    font.pixelSize: Theme.fontSmall
                                     font.hintingPreference: Font.PreferNoHinting
                                     wrapMode: Text.Wrap
                                 }
