@@ -17,6 +17,8 @@
 #include <QByteArray>
 #include <QDesktopServices>
 #include <QDir>
+#include <QCoreApplication>
+#include <QFileInfo>
 #include <QFile>
 #include <QList>
 #include <QProcess>
@@ -413,6 +415,40 @@ inline void restoreHostLimitsForDetachedAppInChild() noexcept
     restoreFileLimitInChild();
     restoreTerminalSignalsInChild();
 }
+
+// Only launch the packaged worker. Never use a caller-supplied executable.
+class SignedOutWorker final : public QProcess {
+public:
+    explicit SignedOutWorker(QObject* owner)
+        : QProcess(owner)
+    {
+        auto const wrapper = qEnvironmentVariable("RAVEL_LAUNCH_WRAPPER");
+        auto const dir = wrapper.startsWith('/') ? QFileInfo(wrapper).absolutePath() : QCoreApplication::applicationDirPath();
+        QString program = dir + "/raveld";
+#ifdef RAVEL_BUILD_TESTS
+        if (!QFileInfo::exists(program)) {
+            auto const cli = qEnvironmentVariable("RAVEL_CLI_BIN");
+            if (cli.startsWith('/')) {
+                QString const sibling = QFileInfo(cli).absolutePath() + "/raveld";
+                if (QFileInfo::exists(sibling))
+                    program = sibling;
+            }
+        }
+#endif
+        setProgram(program);
+        setArguments({ "--signed-out-worker" });
+        setChildProcessModifier(restoreFileLimitInChild);
+        auto const host = forHostPrograms();
+        QProcessEnvironment env;
+        for (auto const& name : { "PATH", "SSL_CERT_FILE", "http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY" }) {
+            if (host.contains(name))
+                env.insert(name, host.value(name));
+        }
+        env.insert("RAVEL_SHELL_BIN", QCoreApplication::applicationFilePath());
+        setProcessEnvironment(env);
+        setStandardErrorFile(nullDevice());
+    }
+};
 
 // QProcess::startDetached(program, args, workDir) with the host environment.
 // The child gets the user's open-file and core-dump limits back (restoreHostLimitsInChild).

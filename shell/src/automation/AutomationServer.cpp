@@ -42,6 +42,7 @@ struct AutomationServer::PendingClient : UnixSocket::Client {
     QSocketNotifier* writeNotifier { nullptr };
     QByteArray writeBuffer;
     std::function<bool()> canDeliver;
+    std::function<void()> afterWrite;
     qsizetype writeOffset { 0 };
     bool inFlight { false };
     bool writing { false };
@@ -209,6 +210,8 @@ AutomationServer::~AutomationServer()
 
 int AutomationServer::clientTimeoutMsFor(QString const& cmdType, QJsonObject const& cmdObj)
 {
+    if (cmdType == "agent_mode_v1")
+        return 33000;
     // Live-tab reads only take timeout_ms; other agent commands also accept wait's `ms`.
     int const fallback = cmdType.trimmed().compare(QStringLiteral("read"), Qt::CaseInsensitive) == 0
         ? 15000
@@ -440,8 +443,33 @@ void AutomationServer::dispatchRequestLine(PendingClient* client, QByteArray con
         return;
     }
 
-    QJsonObject const cmdObj = cmdVal.toObject();
-    QString const cmdType = cmdObj.value(QStringLiteral("type")).toString().trimmed();
+    QJsonObject cmdObj = cmdVal.toObject();
+    QString cmdType = cmdObj.value(QStringLiteral("type")).toString().trimmed();
+    if (cmdObj.contains("_indexed") || cmdObj.contains("_mode") || cmdObj.contains("_follow")) {
+        writeResponseAndDestroy(client, encodeErrorEnvelope(reqId, "invalid_request", "Unsupported option."));
+        return;
+    }
+    // Accept the flat public spellings as well as the downgrade-safe verb.
+    if (cmdType == "read_batch" || cmdType == "present" || cmdType == "follow"
+        || (cmdType == "navigate" && (cmdObj.contains("read_id") || cmdObj.contains("index")))
+        || (cmdType == "read" && (cmdObj.contains("indexed") || cmdObj.contains("since") || cmdObj.contains("mode")))
+        || (cmdType == "open_folder_tab" && cmdObj.contains("mode"))) {
+        if (cmdObj.contains("operation")) {
+            writeResponseAndDestroy(client, encodeErrorEnvelope(reqId, "invalid_request", "Ambiguous operation."));
+            return;
+        }
+        cmdObj.remove("type");
+        if (cmdType == "read") {
+            auto const space = cmdObj.take("space");
+            cmdObj = { { "item", cmdObj } };
+            if (!space.isUndefined())
+                cmdObj.insert("space", space);
+        }
+        cmdObj.insert("operation", cmdType == "navigate" ? QString("follow") : cmdType == "open_folder_tab" ? QString("open") : cmdType);
+        cmdType = "agent_mode_v1";
+        cmdObj.insert("type", cmdType);
+    }
+    QScopedValueRollback requestScope(automationEnvelopeId, reqId);
     RavelConfig* cfg = m_config ? m_config.data() : RavelConfig::instance();
 
     if (cmdType == QStringLiteral("ping") || cmdType == QStringLiteral("status")) {
@@ -451,6 +479,7 @@ void AutomationServer::dispatchRequestLine(PendingClient* client, QByteArray con
         payload.insert(QStringLiteral("automation_enabled"), cfg ? cfg->automationEnabled() : false);
         payload.insert(QStringLiteral("automation_space_enabled"), cfg ? cfg->automationSpaceEnabled() : false);
         payload.insert(QStringLiteral("shell_connected"), true);
+        payload.insert("agent_mode_v1", m_agentBridgeService != nullptr);
         if (cfg) {
             QJsonObject spaces;
             for (QString const& key : cfg->configuredAutomationSpaceKeys()) {
@@ -480,13 +509,13 @@ void AutomationServer::dispatchRequestLine(PendingClient* client, QByteArray con
 
     auto const verb = cmdType.toLower();
     bool const folderCommand = verb == "list_folders" || verb == "create_folder" || verb == "open_folder_tab";
-    if ((cmdObj.contains("folder_id") && verb != "open_folder_tab" && verb != "finish_task")
+    if ((cmdObj.contains("folder_id") && verb != "open_folder_tab" && verb != "finish_task" && verb != "agent_mode_v1")
         || (obj.contains("parent_job") && !obj.value("parent_job").isBool())) {
         writeResponseAndDestroy(client, encodeErrorEnvelope(reqId, "invalid_request", "Unsupported folder request."));
         return;
     }
     QScopedValueRollback jobScope(automationJob, QPointer<QObject>(jobForPeer(client->peerPid,
-        obj.value("parent_job").toBool(), folderCommand || verb == "finish_task" || verb == "open_tab"
+        obj.value("parent_job").toBool(), folderCommand || verb == "agent_mode_v1" || verb == "finish_task" || verb == "open_tab"
             || cmdObj.contains("tab_id") || verb == "read" || verb == "snapshot")));
     if (verb == "finish_task" && !automationJobAlive(automationJob)) {
         writeResponseAndDestroy(client, encodeErrorEnvelope(reqId, "invalid_request", "This session is unavailable."));
@@ -557,7 +586,7 @@ void AutomationServer::dispatchRequestLine(PendingClient* client, QByteArray con
         return;
     }
 
-    if (m_agentBridgeService && (folderCommand || isAgentBridgeCmd(cmdType))) {
+    if (m_agentBridgeService && (folderCommand || cmdType == "agent_mode_v1" || isAgentBridgeCmd(cmdType))) {
         client->inFlight = true;
         client->reqId = reqId;
         if (client->timeoutTimer) {
@@ -566,12 +595,16 @@ void AutomationServer::dispatchRequestLine(PendingClient* client, QByteArray con
 
         quint64 const targetClientId = client->clientId;
         QPointer<AutomationServer> safeThis(this);
-        m_agentBridgeService->handleCommand(cmdType, cmdObj, [safeThis, targetClientId, reqId](QJsonObject const& result) {
+        QPointer<QObject> const callJob = automationJob;
+        m_agentBridgeService->handleCommand(cmdType, cmdObj, [safeThis, targetClientId, reqId, callJob](QJsonObject const& result) {
             if (!safeThis)
                 return;
             QJsonObject payload = result;
-            if (auto* pending = safeThis->findClientById(targetClientId); pending && safeThis->m_agentBridgeService)
+            if (auto* pending = safeThis->findClientById(targetClientId); pending && safeThis->m_agentBridgeService) {
+                QScopedValueRollback jobScope(automationJob, automationJob ? automationJob : callJob);
                 pending->canDeliver = safeThis->m_agentBridgeService->deliveryGuard(result);
+                pending->afterWrite = automationAfterWrite;
+            }
             if (!payload.contains(QStringLiteral("type")))
                 payload.insert(QStringLiteral("type"), QStringLiteral("agent"));
             safeThis->respondToClientId(targetClientId, encodeOkEnvelope(reqId, payload));
@@ -812,7 +845,10 @@ void AutomationServer::flushClientWrite(PendingClient* client)
         return;
     }
 
+    auto const delivered = std::move(client->afterWrite);
     destroyClient(client);
+    if (delivered)
+        delivered();
 }
 
 void AutomationServer::destroyClient(PendingClient* client)

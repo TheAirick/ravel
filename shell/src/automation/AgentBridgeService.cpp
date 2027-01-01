@@ -3003,8 +3003,11 @@ void AgentBridgeService::ensureTabReadyForOp(
             return;
         timer->start(wakeTimeoutMs);
         if (!navigateTo.isEmpty()) {
-            if (!safeView || !m_tabManager || m_tabManager->webViewForTab(target.tabId) != safeView
-                || !m_tabManager->beginSharedLoad(target.tabId, target.admission)) {
+            auto const* current = m_tabManager ? m_tabManager->tabById(target.tabId) : nullptr;
+            bool const shared = current && !m_tabManager->sharedAutomationOrigin(target.tabId, target.admission).isEmpty();
+            if (!safeView || !current || current->webView != safeView
+                || !currentAdmission(m_tabManager, target.tabId, target.admission, false)
+                || (shared && !m_tabManager->beginSharedLoad(target.tabId, target.admission))) {
                 finishOpById(opId, unavailableTab());
                 return;
             }
@@ -3285,10 +3288,22 @@ std::function<bool()> AgentBridgeService::deliveryGuard(QJsonObject const& resul
 {
     QHash<int, quint64> handles;
     QSet<QString> folders;
-    auto include = [&](QJsonObject const& item) {
+    QHash<int, QPair<quint64, quint64>> ordinary;
+    bool negotiated = result.value("type") == "agent_mode_v1";
+    std::function<void(QJsonObject const&)> include = [&](QJsonObject const& item) {
+        if (item.value("type") == "agent_mode_v1")
+            negotiated = true;
+        for (auto const& child : item.value("items").toArray())
+            include(child.toObject());
+        if (item.value("ok") == false)
+            return;
         if (item.contains("folder_id"))
             folders.insert(item.value("folder_id").toString());
         int const handle = item.value("tab_id").toInt(-1);
+        if (handle > 0 && handle < 1100000000 && m_tabManager) {
+            if (auto* tab = m_tabManager->tabById(handle); tab && (negotiated || tab->agentOpened))
+                ordinary.insert(handle, { tab->automationGeneration, tab->automationDocument });
+        }
         if (handle >= 1100000000 && m_tabManager) {
             handles.insert(handle, 0);
             for (auto const& tab : m_tabManager->tabs()) {
@@ -3304,15 +3319,26 @@ std::function<bool()> AgentBridgeService::deliveryGuard(QJsonObject const& resul
         include(item.toObject());
     for (auto const& item : result.value("folders").toArray())
         include(item.toObject());
-    if (handles.isEmpty() && folders.isEmpty())
+    if (handles.isEmpty() && ordinary.isEmpty() && folders.isEmpty() && !negotiated)
         return {};
 
     // Explicit background reloads and navigation retain their grant handle.
     // A queued reply from the preceding document must still be retired.
     return [tabs = m_tabManager, job = automationJob, handles = std::move(handles), folders = std::move(folders),
+               ordinary = std::move(ordinary), negotiated, cfg = m_config, revision = m_config ? m_config->automationRevision() : -1,
                opening = result.contains("folder_id") && result.contains("tab_id"), listed = result.value("folders").toArray()] {
         if (!tabs)
             return false;
+        if (!cfg || !cfg->automationEnabled() || cfg->automationRevision() != revision
+            || (negotiated && !automationJobAlive(job)))
+            return false;
+        for (auto it = ordinary.cbegin(); it != ordinary.cend(); ++it) {
+            auto const* t = tabs->tabById(it.key());
+            if (!t || t->agentPaused || t->agentTakenOver || t->automationDocument != it->second
+                || t->automationGeneration != it->first || tabs->automationRestricted(t->id)
+                || tabs->effectiveTabAutomationPolicy(t->id, job) == TabManager::AutomationAccess::Denied)
+                return false;
+        }
         QHash<QString, int> counts;
         if (!folders.isEmpty()) {
             if (job && !automationJobAlive(job))
@@ -3334,6 +3360,8 @@ std::function<bool()> AgentBridgeService::deliveryGuard(QJsonObject const& resul
                     ++counts[id];
             }
             if (handles.contains(tab.automationHandle) && handles.value(tab.automationHandle) == tab.automationDocument
+                && (!negotiated || !tab.researchJob || tab.researchJob == job)
+                && !tab.agentPaused && !tab.agentTakenOver
                 && liveAccess(tabs, tab, opening) != TabManager::AutomationAccess::Denied)
                 ++current;
         }
@@ -3408,6 +3436,10 @@ void AgentBridgeService::handleCommand(QString const& cmdType, QJsonObject const
         return;
     }
     auto const method = cmdType.trimmed().toLower();
+    if (method == "agent_mode_v1") {
+        handleResearch(cmdObj, std::move(callback));
+        return;
+    }
     if (method == "finish_task") {
         callback(finishTask(cmdObj));
         return;
@@ -3417,7 +3449,7 @@ void AgentBridgeService::handleCommand(QString const& cmdType, QJsonObject const
         if (method == "create_folder")
             allowed.insert("name");
         if (method == "open_folder_tab")
-            allowed.unite({ "url", "folder_id" });
+            allowed.unite({ "url", "folder_id", "_mode" });
         bool valid = automationJobAlive(automationJob) && m_tabManager;
         for (auto it = cmdObj.begin(); it != cmdObj.end(); ++it)
             valid &= allowed.contains(it.key()) && it.value().isString();
@@ -3726,6 +3758,7 @@ void AgentBridgeService::dispatchCommand(QString const& cmdType, QJsonObject con
 
 void AgentBridgeService::cancelAll()
 {
+    m_research.clear();
     auto waits = std::move(m_hostWaits);
     m_hostWaits.clear();
     for (auto it = waits.begin(); it != waits.end(); ++it) {
@@ -4069,8 +4102,13 @@ void AgentBridgeService::handleOpenTab(QJsonObject const& cmdObj, CompletionCall
         return;
     }
 
+    auto const mode = parseAgentMode(cmdObj.value("_mode").toString());
+    if (mode && (!isAutoSpace || !m_tabManager->ownsResearchFolder(groupId, automationJob))) {
+        callback(unavailableFolder());
+        return;
+    }
     int const tabId = folder.isEmpty() ? m_tabManager->createAgentTab(spaceId, dec.normalizedUrl)
-        : m_tabManager->createAgentFolderTab(groupId, folder, automationJob, dec.normalizedUrl);
+        : m_tabManager->createAgentFolderTab(groupId, folder, automationJob, dec.normalizedUrl, mode);
     if (tabId < 0) {
         callback(AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("error"),
@@ -4080,7 +4118,14 @@ void AgentBridgeService::handleOpenTab(QJsonObject const& cmdObj, CompletionCall
         return;
     }
 
-    markTabAgentDriven(tabId);
+    if (mode && (*mode == AgentMode::Interactive || *mode == AgentMode::Visual)) {
+        if (m_tabManager->advanceAgentPage(tabId, automationJob, AgentPage::Signal::Read) == AgentPage::Decision::Stop) {
+            callback(unavailableTab());
+            return;
+        }
+    }
+    if (!mode || *mode == AgentMode::Interactive || *mode == AgentMode::Visual)
+        markTabAgentDriven(tabId);
     m_tabManager->noteSharedActivity(tabId, automationJob);
     QJsonObject res;
     res.insert(QStringLiteral("ok"), true);
@@ -4212,7 +4257,9 @@ void AgentBridgeService::handleNavigate(QJsonObject const& cmdObj, CompletionCal
     }
     bool const ownResearch = target.admission && tab->researchJob && tab->stackId.isEmpty() && tab->splitGroupId.isEmpty()
         && m_tabManager->ownsResearchFolder(tab->groupId, automationJob);
-    if (!shared && ((protectedLayout(*tab) && !ownResearch) || (tab->workspaceId == m_tabManager->activeWorkspaceId()
+    bool const watchingOwnResearch = ownResearch && tab->agentPage && !tab->agentPaused && !tab->agentTakenOver;
+    if (!shared && ((protectedLayout(*tab) && !ownResearch) || (!watchingOwnResearch
+        && tab->workspaceId == m_tabManager->activeWorkspaceId()
         && (tab->isActive || m_tabManager->activeTabId() == tab->id || m_tabManager->isTabInActiveSplit(tab->id))))) {
         callback(buildEssentialTabDeniedJson());
         return;
@@ -4224,7 +4271,7 @@ void AgentBridgeService::handleNavigate(QJsonObject const& cmdObj, CompletionCal
 
     QPointer<AgentBridgeService> safeThis(this);
     QString const normUrl = targetDec.normalizedUrl;
-    ensureTabReadyForOp(target, std::move(callback), [safeThis, target, normUrl, ownResearch, shared](RavelWebViewItem* view, CompletionCallback wrappedCb) {
+    ensureTabReadyForOp(target, std::move(callback), [safeThis, target, normUrl, ownResearch, shared, indexed = cmdObj.value("_follow").toBool()](RavelWebViewItem* view, CompletionCallback wrappedCb) {
         if (!safeThis || !view)
             return;
         if (!safeThis->isTabAuthAllowed(target.tabId, target.spaceId)) {
@@ -4271,6 +4318,24 @@ void AgentBridgeService::handleNavigate(QJsonObject const& cmdObj, CompletionCal
             wrappedCb(buildUnsavedChangesJson(target.spaceName));
             return;
         }
+        if (indexed && !shared) {
+            bool const watchingLiveResearch = ownResearch && liveTab && liveTab->agentPage && liveTab->researchJob == automationJob
+                && !liveTab->agentPaused && !liveTab->agentTakenOver && liveTab->splitGroupId.isEmpty();
+            if (!liveTab || liveTab->webView != view || (liveTab->isActive && !watchingLiveResearch) || view->isLoading()
+                || view->crashed() || (protectedLayout(*liveTab) && !ownResearch)) {
+                wrappedCb(unavailableTab());
+                return;
+            }
+            safeThis->ensureTabReadyForOp(target, std::move(wrappedCb),
+                [target](RavelWebViewItem* loaded, CompletionCallback done) {
+                    if (loaded->hasTlsOrLoadError() || loaded->committedUrl() != loaded->url()) {
+                        done(unavailableTab());
+                        return;
+                    }
+                    done({ { "ok", true }, { "status", "ok" }, { "tab_id", target.tabId } });
+                }, normUrl);
+            return;
+        }
         if (shared) {
             // A reload may have redirected. Check again before the second load,
             // then wait for its actual committed address before replying.
@@ -4296,9 +4361,12 @@ void AgentBridgeService::handleNavigate(QJsonObject const& cmdObj, CompletionCal
         if (ownResearch) {
             auto* tabs = safeThis->m_tabManager.data();
             auto const* current = tabs ? tabs->tabById(target.tabId) : nullptr;
+            bool const watchingCurrent = current && current->agentPage && current->researchJob == automationJob
+                && !current->agentPaused && !current->agentTakenOver;
             if (!current || current->webView != view || !current->researchJob
                 || !currentAdmission(tabs, target.tabId, target.admission, target.needsControl)
-                || !current->stackId.isEmpty() || !current->splitGroupId.isEmpty() || current->isActive) {
+                || !current->stackId.isEmpty() || !current->splitGroupId.isEmpty()
+                || (current->isActive && !watchingCurrent)) {
                 wrappedCb(unavailableTab());
                 return;
             }
@@ -4582,6 +4650,7 @@ void AgentBridgeService::readLiveTab(QJsonObject const& cmdObj, CompletionCallba
     }
 
     bool const includeEmbedded = cmdObj.value(QStringLiteral("include_embedded")).toBool(false);
+    bool const indexed = cmdObj.value("_indexed").toBool();
     int const requestedMaxChars = cmdObj.value(QStringLiteral("max_chars")).toInt(0);
     constexpr int kMaxLiveReadChars = 512 * 1024;
     int const effectiveLimit = (requestedMaxChars > 0)
@@ -4596,7 +4665,7 @@ void AgentBridgeService::readLiveTab(QJsonObject const& cmdObj, CompletionCallba
             if (cb)
                 cb(res);
         },
-        [safeThis, target, includeEmbedded, effectiveLimit](
+        [safeThis, target, includeEmbedded, effectiveLimit, indexed](
             RavelWebViewItem* view,
             CompletionCallback wrappedCb) {
             if (!safeThis || !view)
@@ -4618,11 +4687,11 @@ void AgentBridgeService::readLiveTab(QJsonObject const& cmdObj, CompletionCallba
             if (!safeThis->findOpById(opId))
                 return;
 
-            QString const script = AuthReadService::buildAuthReadExtractScript(includeEmbedded);
+            QString const script = AuthReadService::buildAuthReadExtractScript(includeEmbedded, indexed);
             bool const opWoke = safeThis->currentOpWoke();
             view->evaluateJavaScriptIsolated(
                 script,
-                [safeThis, opId, target, navGenBefore, includeEmbedded, effectiveLimit, opWoke](
+                [safeThis, opId, target, navGenBefore, includeEmbedded, effectiveLimit, opWoke, indexed](
                     QString const& rawJson) {
                     if (!safeThis || !safeThis->findOpById(opId))
                         return;
@@ -4688,7 +4757,7 @@ void AgentBridgeService::readLiveTab(QJsonObject const& cmdObj, CompletionCallba
                     // an expired one), wait for it off the GUI thread and then re-check.
                     safeThis->checkLiveTabPolicy(
                         safeThis->liveTabCheckFor(target, liveHref.isEmpty() ? target.tabUrl : liveHref, /*requireFullControl=*/false, opId, /*checkPaused=*/true),
-                        [safeThis, opId, target, includeEmbedded, effectiveLimit, obj](PolicyDecision const& recheck) {
+                        [safeThis, opId, target, includeEmbedded, effectiveLimit, obj, indexed](PolicyDecision const& recheck) {
                     if (!safeThis || !safeThis->findOpById(opId))
                         return;
                     auto const* curTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr;
@@ -4765,6 +4834,8 @@ void AgentBridgeService::readLiveTab(QJsonObject const& cmdObj, CompletionCallba
                         includeEmbedded,
                         truncated,
                         hiddenFiltered);
+                    if (indexed)
+                        res.insert("_index", QJsonObject { { "anchors", obj.value("anchors") }, { "omitted", obj.value("omitted") }, { "href", obj.value("href") } });
                     res.insert(QStringLiteral("tab_id"), target.tabId);
                     res.insert(QStringLiteral("source"), QStringLiteral("live_tab"));
                     res.insert(QStringLiteral("logins"), loginsNow);

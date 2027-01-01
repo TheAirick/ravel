@@ -757,6 +757,8 @@ qt_add_executable(ravel-shell
     src/verify/VerifySmoke.cpp
     src/automation/AgentBridgeService.h
     src/automation/AgentBridgeService.cpp
+    src/automation/ResearchStore.cpp
+    src/automation/ResearchCall.cpp
     src/automation/AuthReadPolicy.h
     src/automation/AuthReadPolicy.cpp
     src/automation/UploadPolicy.h

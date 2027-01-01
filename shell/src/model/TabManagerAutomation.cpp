@@ -205,7 +205,7 @@ QString TabManager::automationFolderHandle(QString const& id, QObject const* job
     return grant->folderHandle;
 }
 
-int TabManager::createAgentFolderTab(QString const& id, QString const& handle, QObject* job, QString const& url)
+int TabManager::createAgentFolderTab(QString const& id, QString const& handle, QObject* job, QString const& url, std::optional<AgentMode> mode)
 {
     if (!job || handle.isEmpty() || url.isEmpty() || isInternalUrl(url))
         return -1;
@@ -219,6 +219,7 @@ int TabManager::createAgentFolderTab(QString const& id, QString const& handle, Q
     opts.workspaceId = groupWorkspaceId(id);
     opts.groupId = id;
     opts.folderJob = job;
+    opts.requestedMode = mode;
     opts.folderHandle = handle;
     return createTabInternal(opts);
 }
@@ -529,8 +530,10 @@ void TabManager::automationPageChanging(int id, QString const& nextUrl)
     if (!tab)
         return;
     auto grant = m_grants.find(automationTarget(*tab));
-    if (grant == m_grants.end() || !grant->origins.contains(id))
+    if (grant == m_grants.end() || !grant->origins.contains(id)) {
+        ++tab->automationDocument;
         return;
+    }
     auto const nextOrigin = AuthReadPolicy::originFromUrl(nextUrl);
     if (!grant->matchesOrigin(id, nextOrigin)) {
         withdrawAutomation(id);

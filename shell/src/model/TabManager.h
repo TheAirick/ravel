@@ -780,7 +780,10 @@ public:
     bool setTabAgentMode(int tabId, std::optional<AgentMode>);
     bool setFolderAgentMode(QString const&, std::optional<AgentMode>);
     AgentPage::Decision advanceAgentPage(int tabId, QObject* job, AgentPage::Signal);
-    int createAgentFolderTab(QString const& groupId, QString const& handle, QObject* job, QString const& url);
+    int createAgentFolderTab(QString const& groupId, QString const& handle, QObject* job, QString const& url,
+        std::optional<AgentMode> mode = {});
+    bool prepareAgentMode(int id, QObject* job, std::optional<AgentMode>);
+    bool handOffResearchTab(int id, QObject* job, quint64 grant, quint64 document);
     bool automationRestricted(int tabId) const;
     void finishAutomationSession();
     void revokeAutomationShares(QString const& spaceId = {});
@@ -1138,6 +1141,7 @@ public:
     RavelConfig* effectiveConfig() const;
 
 signals:
+    void visualPicksReady(int count);
     void countChanged();
     void activeTabChanged();
     void activeTabStateChanged();
@@ -1250,6 +1254,7 @@ private:
         bool isDraftTab { false };
         bool automationUserOnly { false };
         QPointer<QObject> folderJob;
+        std::optional<AgentMode> requestedMode;
         QString folderHandle;
         bool agentOpened { false };
         bool leftForUser { false };

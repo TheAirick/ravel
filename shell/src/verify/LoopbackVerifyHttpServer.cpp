@@ -898,6 +898,13 @@ document.addEventListener("click", () => { window.clicks++; ask().then(r => { wi
                     "});"
                     "</script></main></body></html>");
                 resp = httpHtmlResponse(bodyBytes);
+            } else if (req.contains("/research-index")) {
+                resp = httpHtmlResponse(QByteArrayLiteral(
+                    "<!doctype html><html><head><base href='/routes/'><title>Local guide</title></head>"
+                    "<body><main><h1>Two routes</h1><a href='../agent-split?chosen=1#times'>Express</a>"
+                    "<a href='../agent-split?chosen=1#times'>Duplicate</a>"
+                    "<a hidden href='/forbidden'>Hidden</a><a download href='/download'>Download</a>"
+                    "<a href='../agent-split?chosen=2'>Express</a></main></body></html>"));
             } else if (req.contains("/agent-split")) {
                 QByteArray const bodyBytes = QByteArrayLiteral(
                     "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Split Pane Target</title></head>"

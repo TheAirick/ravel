@@ -11,7 +11,7 @@ AgentMode TabManager::resolvedAgentMode(int id) const
 {
     auto const* tab = tabById(id);
     auto* cfg = effectiveConfig();
-    if (!m_agentModesEnabled || !tab || !cfg || !cfg->automationEnabled())
+    if (!tab || (!m_agentModesEnabled && !tab->agentPage) || !cfg || !cfg->automationEnabled())
         return AgentMode::Visual;
     if (tab->agentModeOverride)
         return *tab->agentModeOverride;
@@ -25,7 +25,7 @@ AgentMode TabManager::resolvedAgentMode(int id) const
 bool TabManager::setTabAgentMode(int id, std::optional<AgentMode> choice)
 {
     auto* tab = mutableTabById(id);
-    if (!tab || !m_agentModesEnabled || (choice && agentModeName(*choice).isEmpty()))
+    if (!tab || (!m_agentModesEnabled && !tab->agentPage) || (choice && agentModeName(*choice).isEmpty()))
         return false;
     tab->agentModeOverride = choice;
     return true;
@@ -41,12 +41,61 @@ bool TabManager::setFolderAgentMode(QString const& id, std::optional<AgentMode> 
     return true;
 }
 
+bool TabManager::prepareAgentMode(int id, QObject* job, std::optional<AgentMode> mode)
+{
+    auto* tab = mutableTabById(id);
+    if (!job || !tab || tab->researchJob != job || !tab->agentOpened || tab->agentBusy
+        || !isAutomationWorkspace(tab->workspaceId) || !ownsResearchFolder(tab->groupId, job)
+        || effectiveTabAutomationPolicy(id, job) != AutomationAccess::Space)
+        return false;
+    if (!tab->agentPage) {
+        tab->agentPage.emplace();
+        if (tab->isLoaded)
+            tab->agentPage->backing = AgentMode::Visual;
+    }
+    if (mode) {
+        if (resolvedAgentMode(id) == AgentMode::Lightweight && *mode != AgentMode::Lightweight)
+            return false;
+        tab->agentModeOverride = mode;
+    }
+    return !tab->agentPage->stopped;
+}
+
+bool TabManager::handOffResearchTab(int id, QObject* job, quint64 grant, quint64 document)
+{
+    auto* tab = mutableTabById(id);
+    if (!tab || !job || tab->researchJob != job || !tab->agentOpened || tab->isActive || tab->agentBusy
+        || tab->automationGeneration != grant || tab->automationDocument != document
+        || !tab->agentPage || tab->agentPage->backing != AgentMode::Visual || !tab->webView
+        || !tab->webView->hasLivePageView() || !tab->agentAttention.isEmpty()
+        || effectiveTabAutomationPolicy(id, job) != AutomationAccess::Space)
+        return false;
+    // Retire one admission without activation or changes to other grants.
+    tab->automationUserOnly = true;
+    tab->agentTakenOver = true;
+    tab->researchJob.clear();
+    tab->agentPage.reset();
+    tab->automationHandle = -1;
+    ++tab->automationGeneration;
+    tab->agentOpened = false;
+    m_activity.remove(id);
+    setTabAgentActive(id, false);
+    setTabAgentLive(id, false);
+    int const row = findIndexById(id);
+    if (row >= 0)
+        emitRowDataChanged(row, { AgentOpenedRole });
+    emit tabAgentTakenOver(id);
+    emit structureChanged();
+    scheduleSessionSave();
+    return true;
+}
+
 AgentPage::Decision TabManager::advanceAgentPage(int id, QObject* job, AgentPage::Signal signal)
 {
     using Signal = AgentPage::Signal;
     using Decision = AgentPage::Decision;
     auto* tab = mutableTabById(id);
-    if (!m_agentModesEnabled || !job || !tab || !tab->agentPage || tab->researchJob != job
+    if (!job || !tab || !tab->agentPage || tab->researchJob != job
         || !tab->agentOpened || tab->agentPaused || tab->agentTakenOver || tab->agentBusy
         || effectiveTabAutomationPolicy(id, job) != AutomationAccess::Space)
         return Decision::Stop;
@@ -395,6 +444,7 @@ void TabManager::pauseAgentOnTab(int tabId)
     int const row = findIndexById(tabId);
     if (row < 0 || m_tabs[row].agentPaused)
         return;
+    ++m_tabs[row].automationDocument;
     m_tabs[row].agentPaused = true;
     if (m_activity.remove(tabId))
         publishSharingChange();

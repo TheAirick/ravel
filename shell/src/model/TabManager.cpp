@@ -974,7 +974,8 @@ int TabManager::createTabInternal(CreateTabOptions const& opts)
 
     if (!opts.folderHandle.isEmpty() && !admitNewFolderTab(entry, opts))
         return -1;
-    if (m_agentModesEnabled && entry.researchJob && isAutomationWorkspace(entry.workspaceId)) {
+    if ((opts.requestedMode || m_agentModesEnabled) && entry.researchJob && isAutomationWorkspace(entry.workspaceId)) {
+        entry.agentModeOverride = opts.requestedMode;
         // Reserve before publication. The shell cannot use a signed-out
         // snapshot as a credential-bearing page. No implicit engine wake.
         entry.agentPage.emplace();
@@ -2327,6 +2328,8 @@ void TabManager::navigateActive(QString const& rawUrl)
     }
     if (auto const* active = tabById(m_activeTabId); active && active->isDraftTab)
         promoteDraftTab(m_activeTabId);
+    if (auto const* active = tabById(m_activeTabId); active && (active->agentActive || (active->agentPage && active->researchJob)))
+        pauseAgentOnTab(m_activeTabId);
     // Only Ravel's own address bars, palette and Reader come here, never a page.
     RavelWebViewItem::expectLoadAskedByPerson(m_activeTabId);
     int const activeRow = activeIndex();

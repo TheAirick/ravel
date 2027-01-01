@@ -28,6 +28,7 @@
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
+#include <QScopedValueRollback>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
@@ -323,6 +324,189 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             && v->committedUrl().contains(expectedSubstr);
                     }, 8000);
                 };
+                auto verifyResearch = [&] {
+                    using Store = ResearchStore;
+                    Store store;
+                    QObject first, second, third;
+                    bool rates = true;
+                    for (int i = 0; i < 6; ++i)
+                        rates &= store.reserve(&first, "A", 4, 0) && store.reserve(&second, "A", 4, 0);
+                    for (int i = 0; i < 3; ++i)
+                        rates &= store.reserve(&third, "A", 4, 0);
+                    Store::Lease a, b, c, d, e;
+                    reportStep("28.budgets", rates && !store.reserve(&first, "B", 1, 59000)
+                        && !store.reserve(&third, "A", 1, 59999) && store.reserve(&third, "A", 1, 60000)
+                        && store.start(&a, &first, "a") && !store.start(&b, &second, "a")
+                        && store.start(&b, &first, "b") && !store.start(&c, &first, "c")
+                        && store.start(&c, &second, "c") && store.start(&d, &third, "d")
+                        && !store.start(&e, &third, "e"), {});
+                    Store::Binding binding;
+                    binding.job = &first;
+                    binding.space = "A";
+                    binding.source = "x";
+                    auto publish = [&](QString const& line, QString const& since, qint64 time) {
+                        return store.publish(binding, "page", { "private" },
+                            { { "markdown", QString(500, 'x') + "\n" + line }, { "ok", true } }, since, "live", time);
+                    };
+                    auto const original = publish("before", {}, 1);
+                    auto const cursor = original.value("cursor").toString();
+                    auto const readId = original.value("read_id").toString();
+                    auto const unchanged = publish("before", cursor, 2);
+                    auto const diff = publish("after", cursor, 3);
+                    auto const retired = store.lookup(&first, readId, 4);
+                    auto const edit = diff.value("edits").toArray().at(0).toObject();
+                    Store::Binding otherBinding = binding;
+                    otherBinding.job = &second;
+                    auto const foreignReset = store.publish(otherBinding, "page", { "private" },
+                        { { "markdown", QStringLiteral("other") }, { "ok", true } }, cursor, "live", 6);
+                    auto const oversized = store.publish(binding, "page", {},
+                        { { "markdown", QString(2200000, 'z') }, { "ok", true } }, cursor, "live", 7);
+                    reportStep("28.snapshot-changes", cursor.size() == 32 && cursor != readId && readId.size() == 32
+                        && unchanged.value("change") == "unchanged" && !unchanged.contains("markdown")
+                        && diff.value("change") == "diff" && edit.value("start") == 1 && edit.value("delete") == 1
+                        && edit.value("insert").toArray().at(0) == "after"
+                        && retired && !retired->current && !store.lookup(&second, readId, 5)
+                        && foreignReset.value("change") == "full" && foreignReset.value("reset").toBool()
+                        && oversized.value("incremental_available") == false && oversized.value("reset").toBool()
+                        && publish("after", cursor, 300001).value("reset").toBool(), {});
+                    auto const priorSpace = tabMgr->activeWorkspaceId();
+                    auto const prior = tabMgr->activeTabId();
+                    config->setAutomationSpaceEnabled(true);
+                    auto const space = tabMgr->ensureAutomationSpace();
+                    config->setSpaceSharedOnly(space, false);
+                    config->setSpaceAutomationTrust(space, "full-control");
+                    config->setSpaceLoginsMode(space, "own");
+                    config->setSpaceAutomationAllowedDomains(space, { "127.0.0.1" });
+                    config->flushPendingWrites();
+                    ctx.authReadService->resetOpenVisibleRateLimitForTesting();
+                    agentBridgeService.resetFolderCapForTesting();
+                    auto const call = [&](QJsonObject cmd) { return sendAutomationJson(cmd, 33000); };
+                    auto const detail = [](QJsonObject const& obj) { return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)).left(600); };
+                    auto const caps = call({ { "type", "agent_mode_v1" }, { "operation", "capabilities" } });
+                    auto const folder = call({ { "type", "create_folder" }, { "name", "Routes" }, { "space", space } }).value("folder_id");
+                    auto open = [&](QString const& path, QString const& mode) {
+                        return call({ { "type", "open_folder_tab" }, { "url", baseUrl + path },
+                            { "folder_id", folder }, { "mode", mode } });
+                    };
+                    auto find = [&](int handle) {
+                        for (auto const& t : tabMgr->tabs()) {
+                            if (handle > 0 && t.automationHandle == handle)
+                                return t.id;
+                        }
+                        return -1;
+                    };
+                    auto const opened = open("/research-index?day=2#top", "interactive");
+                    auto const handle = opened.value("tab_id").toInt(-1);
+                    auto const id = find(handle);
+                    auto const ref = QString::number(handle);
+                    bool const ready = id > 0 && waitTabReady(id, "/research-index");
+                    reportStep("28.capability-and-open", caps.value("agent_mode_v1").toBool() && ready
+                        && opened.value("mode") == "interactive" && prior == tabMgr->activeTabId(), detail(opened));
+                    auto const indexed = call({ { "type", "read" }, { "tab_id", ref }, { "indexed", true } });
+                    auto const table = indexed.value("read_id").toString();
+                    auto const since = indexed.value("cursor").toString();
+                    auto const batch = call({ { "type", "read_batch" }, { "space", space }, { "items", QJsonArray {
+                        QJsonObject { { "tab_id", ref }, { "since", since } },
+                        QJsonObject { { "tab_id", "999999998" } },
+                        QJsonObject { { "read_id", QString(32, 'b') }, { "index", 1 } } } } });
+                    reportStep("28.indexed", indexed.value("links").toArray().size() == 2 && table.size() == 32
+                        && indexed.value("markdown").toString().contains("[2] Express")
+                        && !detail(indexed).contains("chosen="), detail(indexed));
+                    reportStep("28.ordered-batch", batch.value("status") == "partial"
+                        && batch.value("items").toArray().size() == 3
+                        && batch.value("items").toArray().at(0).toObject().value("change") == "unchanged"
+                        && batch.value("items").toArray().at(1).toObject().value("reason") == "unavailable"
+                        && batch.value("items").toArray().at(2).toObject().value("reason") == "unavailable", detail(batch));
+                    auto follow = [&](QString const& key, int n) {
+                        return call({ { "type", "follow" }, { "tab_id", ref }, { "read_id", key }, { "index", n } });
+                    };
+                    auto const fake = follow(QString(32, 'a'), 1);
+                    auto const moved = follow(table, 2);
+                    auto const stale = follow(table, 1);
+                    reportStep("28.follow", fake.value("reason") == "unavailable" && moved.value("navigated").toBool()
+                        && waitTabReady(id, "chosen=2") && stale.value("reason") == "stale_read",
+                        detail(fake) + detail(moved) + detail(stale));
+                    int picksSignalCount = 0;
+                    auto picksConn = QObject::connect(tabMgr, &TabManager::visualPicksReady, [&](int count) { picksSignalCount = count; });
+                    QJsonArray picks { ref };
+                    QList<int> ids { id };
+                    for (int i = 0; i < 2; ++i) {
+                        auto const other = open("/agent-split?pick=" + QString::number(i), "lightweight");
+                        int const key = other.value("tab_id").toInt(-1);
+                        ids.append(find(key));
+                        picks.append(QString::number(key));
+                    }
+                    auto const refusedPrior = call({ { "type", "present" }, { "tab_ids", QJsonArray { QString::number(prior) } } });
+                    auto const refusedUrl = call({ { "type", "present" }, { "tab_ids", QJsonArray { baseUrl + "/agent-split" } } });
+                    auto const shown = call({ { "type", "present" }, { "tab_ids", picks } });
+                    QObject::disconnect(picksConn);
+                    reportStep("28.quiet-picks", !refusedPrior.value("ok").toBool() && !refusedUrl.value("ok").toBool()
+                        && shown.value("notice") == "Three picks ready" && picksSignalCount == 3
+                        && priorSpace == tabMgr->activeWorkspaceId() && prior == tabMgr->activeTabId()
+                        && !call({ { "type", "present" }, { "tab_ids", picks } }).value("ok").toBool(), detail(shown));
+                    auto const watched = open("/research-index?watch=1#top", "interactive");
+                    auto const watchHandle = watched.value("tab_id").toInt(-1);
+                    auto const watch = find(watchHandle);
+                    auto const watchRef = QString::number(watchHandle);
+                    ids.append(watch);
+                    bool const loaded = watch > 0 && waitTabReady(watch, "/research-index");
+                    QPointer<RavelWebViewItem> view = tabMgr->webViewForTab(watch);
+                    auto const generation = view ? view->navigationGeneration() : 0;
+                    auto const post = verifyPeekHttpServer.rav151PostHits();
+                    std::function<bool()> nested;
+                    {
+                        QPointer<QObject> const watchJob = (watch > 0 && tabMgr->tabById(watch)) ? tabMgr->tabById(watch)->researchJob : nullptr;
+                        QScopedValueRollback jobScope(automationJob, watchJob);
+                        nested = agentBridgeService.deliveryGuard({ { "items", QJsonArray {
+                            QJsonObject { { "items", QJsonArray { watched } } } } } });
+                    }
+                    bool const valid = nested && nested();
+                    if (loaded)
+                        tabMgr->activateTab(watch);
+                    auto const* t = tabMgr->tabById(watch);
+                    bool const watching = loaded && view && t && t->webView == view && t->agentPage
+                        && t->agentPage->backing == AgentMode::Visual && t->researchJob && !t->agentPaused
+                        && view->url().contains("?watch=1#top") && view->navigationGeneration() == generation;
+                    // While watching (before userInteracted/Pause), Rune can still read and follow live.
+                    auto const watchRead = call({ { "type", "read" }, { "tab_id", watchRef }, { "indexed", true } });
+                    auto const watchFollow = call({ { "type", "follow" }, { "tab_id", watchRef },
+                        { "read_id", watchRead.value("read_id").toString() }, { "index", 1 } });
+                    bool const workedWhileWatching = watchRead.value("ok").toBool() && watchFollow.value("navigated").toBool()
+                        && waitTabReady(watch, "chosen=1");
+                    if (view)
+                        emit view->userInteracted();
+                    auto const afterInteract = call({ { "type", "read" }, { "tab_id", watchRef }, { "indexed", true } });
+                    // Lightweight tab promoted to Visual on click keeps Rune unpaused until manual navigation.
+                    auto const lightOpen = open("/research-index?light=1#end", "lightweight");
+                    auto const lightId = find(lightOpen.value("tab_id").toInt(-1));
+                    ids.append(lightId);
+                    bool const lightStartsParked = lightId > 0 && tabMgr->isTabUnloaded(lightId);
+                    if (lightId > 0)
+                        tabMgr->activateTab(lightId);
+                    bool const lightPromoted = lightId > 0 && waitTabReady(lightId, "/research-index?light=1#end")
+                        && tabMgr->tabById(lightId) && tabMgr->tabById(lightId)->agentPage
+                        && tabMgr->tabById(lightId)->agentPage->backing == AgentMode::Visual
+                        && !tabMgr->isTabAgentPaused(lightId);
+                    if (lightPromoted)
+                        tabMgr->navigateActive(baseUrl + "/agent-split?manual=1");
+                    bool const pausedByNav = lightPromoted && tabMgr->isTabAgentPaused(lightId);
+                    reportStep("28.watch-and-revoke", watching && workedWhileWatching && valid && !nested()
+                        && tabMgr->isTabAgentPaused(watch) && !afterInteract.value("ok").toBool()
+                        && verifyPeekHttpServer.rav151PostHits() == post
+                        && lightStartsParked && lightPromoted && pausedByNav,
+                        detail(watched) + detail(watchFollow) + detail(afterInteract));
+                    for (auto tid : ids) {
+                        if (tid > 0)
+                            tabMgr->closeTab(tid);
+                    }
+                    tabMgr->switchWorkspace(priorSpace);
+                };
+                if (qEnvironmentVariableIsSet("RAVEL_TEST_RESEARCH_ONLY")) {
+                    verifyResearch();
+                    config->setAutomationEnabled(false);
+                    QCoreApplication::exit(abFailures ? 1 : 0);
+                    return;
+                }
                 {
                     QString const redirect = baseUrl + QStringLiteral("/prewire-redirect");
                     auto const result = sendAutomationJson(QJsonObject {
@@ -8464,6 +8648,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     tabMgr->switchWorkspace(personalId);
                 }
 
+                verifyResearch();
                 // Check 7: Disable automation -> socket unlinked, 0 QML warnings, 0 pending/busy ops, real XDG/runtime untouched
                 config->setAutomationEnabled(false);
                 config->flushPendingWrites();
