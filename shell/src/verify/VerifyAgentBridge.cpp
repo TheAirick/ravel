@@ -893,9 +893,11 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         // Click Show full page -> Visual while Rune stays live -> userInteracted -> standard [Pin | Essential | Split] restored + You're in control
                         bool showFullAndTakeoverOk = false;
                         if (hoverCard && interS3Id > 0) {
+                            // RAV-580 H3: already-loaded Interactive tab promoted to Visual never gets stuck on "Opening full page..."
                             bool const promoted = tabMgr->showFullPageForTab(interS3Id)
                                 && tabMgr->tabById(interS3Id) && tabMgr->tabById(interS3Id)->agentPage
                                 && tabMgr->tabById(interS3Id)->agentPage->backing == AgentMode::Visual
+                                && !tabMgr->tabAgentModeInfo(interS3Id).value(QStringLiteral("openingFullPage")).toBool()
                                 && !tabMgr->isTabAgentPaused(interS3Id) && !tabMgr->isTabAgentTakenOver(interS3Id);
                             if (auto* v = tabMgr->webViewForTab(interS3Id))
                                 emit v->userInteracted();
@@ -1715,6 +1717,277 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             if (tid > 0 && tabMgr->tabById(tid))
                                 tabMgr->closeTab(tid);
                         }
+                    }
+
+                    // ---- RAV-580: UI Craft, Keyboard A11y, Activity & State-Machine Polish ----
+                    {
+                        QString const shotDir = qEnvironmentVariable("RAVEL_SLICE3_SHOT_DIR");
+                        if (!shotDir.isEmpty())
+                            QDir().mkpath(shotDir);
+                        auto* qwin = qobject_cast<QQuickWindow*>(rootWindow);
+                        auto* winContent = qwin ? qwin->contentItem() : nullptr;
+                        auto saveShot = [&](QString const& file) {
+                            if (shotDir.isEmpty() || !qwin)
+                                return;
+                            waitUntil([] { return false; }, 160);
+                            qwin->grabWindow().save(QDir(shotDir).filePath(file));
+                        };
+                        auto findObject = [](QObject* root, QString const& name) -> QObject* {
+                            return root ? root->findChild<QObject*>(name) : nullptr;
+                        };
+                        auto itemProp = [](QObject* obj, char const* prop) -> QQuickItem* {
+                            return obj ? qobject_cast<QQuickItem*>(obj->property(prop).value<QObject*>()) : nullptr;
+                        };
+                        auto* hoverCard = findObject(rootWindow, QStringLiteral("tabHoverPopover"));
+                        auto* sidebarListObj = findVisualItem(winContent, QStringLiteral("sidebarList"));
+                        auto findRowForTab = [&](int tid) -> QQuickItem* {
+                            if (!sidebarListObj)
+                                return nullptr;
+                            QVariant out;
+                            QMetaObject::invokeMethod(sidebarListObj, "rowItemForTab",
+                                Q_RETURN_ARG(QVariant, out), Q_ARG(QVariant, tid));
+                            return qobject_cast<QQuickItem*>(out.value<QObject*>());
+                        };
+                        auto findRowForGroup = [&](QString const& gid) -> QQuickItem* {
+                            if (!sidebarListObj)
+                                return nullptr;
+                            QVariant out;
+                            QMetaObject::invokeMethod(sidebarListObj, "rowItemForGroup",
+                                Q_RETURN_ARG(QVariant, out), Q_ARG(QVariant, gid));
+                            return qobject_cast<QQuickItem*>(out.value<QObject*>());
+                        };
+
+                        // H5: create_folder supports agent_name and unnamed fallback is "Assistant" (never "Ravel client")
+                        auto const namedFolderResp = call({ { "type", "create_folder" }, { "name", "RAV-580 Named" },
+                            { "space", space }, { "agent_name", "Rune" } });
+                        auto const anonFolderResp = call({ { "type", "create_folder" }, { "name", "RAV-580 Anon" },
+                            { "space", space } });
+                        QString namedGroupId, anonGroupId;
+                        for (auto const& grp : tabMgr->groups()) {
+                            if (grp.workspaceId == space && grp.name == QStringLiteral("RAV-580 Named"))
+                                namedGroupId = grp.id;
+                            else if (grp.workspaceId == space && grp.name == QStringLiteral("RAV-580 Anon"))
+                                anonGroupId = grp.id;
+                        }
+                        QString const namedCreator = tabMgr->folderAgentModeInfo(namedGroupId).value("creator").toString();
+                        QString const anonCreator = tabMgr->folderAgentModeInfo(anonGroupId).value("creator").toString();
+                        bool const h5Ok = namedFolderResp.value("ok").toBool()
+                            && anonFolderResp.value("ok").toBool()
+                            && namedCreator == QStringLiteral("Rune")
+                            && anonCreator == QStringLiteral("Assistant");
+
+                        // Open a 0-MB Lightweight tab in namedGroupId
+                        auto const craftTabResp = call({ { "type", "open_folder_tab" },
+                            { "folder_id", namedFolderResp.value("folder_id").toString() },
+                            { "url", baseUrl + QStringLiteral("/research-index?rav580=1") },
+                            { "mode", "lightweight" } });
+                        int const craftTabId = find(craftTabResp.value("tab_id").toInt(-1));
+                        int const restTabId = tabMgr->createTabInWorkspace(space, baseUrl + QStringLiteral("/agent-split?rav580-rest=1"), true);
+                        waitTabReady(restTabId, QStringLiteral("rav580-rest=1"));
+                        tabMgr->switchWorkspace(space);
+                        tabMgr->activateTab(restTabId);
+                        tabMgr->setGroupExpanded(namedGroupId, true);
+                        if (craftTabId > 0) {
+                            tabMgr->setTabPresentationForTesting(craftTabId, QStringLiteral("Flight options"), {});
+                            tabMgr->setTabAgentActivityStatus(craftTabId, QStringLiteral("Rune is reading"));
+                            tabMgr->noteSharedActivity(craftTabId, tabMgr->tabById(craftTabId)->researchJob);
+                        }
+                        QQuickItem* craftRow = nullptr;
+                        QQuickItem* namedFolderRow = nullptr;
+                        waitUntil([&] {
+                            craftRow = findRowForTab(craftTabId);
+                            namedFolderRow = findRowForGroup(namedGroupId);
+                            return craftRow && craftRow->property("tabId").toInt() == craftTabId
+                                && namedFolderRow && namedFolderRow->property("groupId").toString() == namedGroupId;
+                        }, 2000);
+
+                        // M1 + M2: Expanded 0-MB child shows dot; collapsed folder hides child dot
+                        auto* expandedDot = findVisualItem(craftRow, QStringLiteral("tabAgentDot_%1").arg(craftTabId));
+                        bool const m1DotVisible = expandedDot && expandedDot->isVisible();
+                        tabMgr->setGroupExpanded(namedGroupId, false);
+                        waitUntil([] { return false; }, 140);
+                        auto* peekRow = findRowForTab(craftTabId);
+                        auto* peekDot = peekRow ? findVisualItem(peekRow, QStringLiteral("tabAgentDot_%1").arg(craftTabId)) : nullptr;
+                        bool const m2NoCollapsedChildDot = !peekDot || !peekDot->isVisible();
+                        tabMgr->setGroupExpanded(namedGroupId, true);
+                        waitUntil([&] {
+                            craftRow = findRowForTab(craftTabId);
+                            namedFolderRow = findRowForGroup(namedGroupId);
+                            return craftRow && craftRow->property("tabId").toInt() == craftTabId
+                                && namedFolderRow && namedFolderRow->property("groupId").toString() == namedGroupId;
+                        }, 2000);
+
+                        // H8: Automation tab row focusable + enterDetails focuses Show full page on 0-MB Lightweight tab + Escape restores focus
+                        bool h8Ok = false;
+                        if (hoverCard && craftRow && qwin) {
+                            bool const rowFocusable = craftRow->property("activeFocusOnTab").toBool();
+                            QMetaObject::invokeMethod(hoverCard, "openForRow",
+                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(craftRow))));
+                            waitUntil([] { return false; }, 120);
+                            saveShot(QStringLiteral("rav580-auto-tab-normal.png"));
+                            QMetaObject::invokeMethod(hoverCard, "enterDetails");
+                            waitUntil([] { return false; }, 60);
+                            auto* hc = itemProp(hoverCard, "contentItem");
+                            auto* showFull = findVisualItem(hc, QStringLiteral("tabHoverTile_showFullPage"));
+                            bool const tileFocused = showFull && showFull->hasActiveFocus();
+                            QKeyEvent escP(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+                            QKeyEvent escR(QEvent::KeyRelease, Qt::Key_Escape, Qt::NoModifier);
+                            QCoreApplication::sendEvent(qwin, &escP);
+                            QCoreApplication::sendEvent(qwin, &escR);
+                            waitUntil([] { return false; }, 80);
+                            bool const escRestored = !hoverCard->property("visible").toBool() && craftRow->hasActiveFocus();
+                            h8Ok = rowFocusable && tileFocused && escRestored;
+                        }
+
+                        // H4 + M9: Single Needs you box (no duplicate status row), plain CAPTCHA copy & safe fallback
+                        bool h4Ok = false;
+                        bool m9Ok = false;
+                        if (hoverCard && craftRow && craftTabId > 0) {
+                            tabMgr->setTabAttention(craftTabId, QStringLiteral("captcha"));
+                            tabMgr->pauseAgentForAttention(craftTabId);
+                            QMetaObject::invokeMethod(hoverCard, "openForRow",
+                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(craftRow))));
+                            waitUntil([] { return false; }, 120);
+                            auto* hc = itemProp(hoverCard, "contentItem");
+                            auto* statusRow = findVisualItem(hc, QStringLiteral("tabHoverAgentStatusRow"));
+                            auto* attentionLbl = findVisualItem(hc, QStringLiteral("sharingAttention"));
+                            auto* ctrlTile = findVisualItem(hc, QStringLiteral("tabHoverTile_agentControl"));
+                            h4Ok = (!statusRow || !statusRow->isVisible())
+                                && attentionLbl && attentionLbl->isVisible()
+                                && ctrlTile && ctrlTile->property("label").toString() == QStringLiteral("Close");
+                            bool const captchaPlain = attentionLbl
+                                && attentionLbl->property("text").toString() == QStringLiteral("Complete the security check to continue.");
+                            saveShot(QStringLiteral("rav580-auto-tab-needs-you.png"));
+
+                            tabMgr->setTabAttention(craftTabId, QStringLiteral("raw_unknown_protocol_token"));
+                            waitUntil([] { return false; }, 60);
+                            bool const fallbackSafe = attentionLbl
+                                && attentionLbl->property("text").toString() == QStringLiteral("Check this tab to continue.");
+                            m9Ok = captchaPlain && fallbackSafe;
+                            QMetaObject::invokeMethod(hoverCard, "dismiss", Q_ARG(bool, true));
+                            tabMgr->setTabAttention(craftTabId, {});
+                            tabMgr->resumeAgentOnTab(craftTabId);
+                            waitUntil([] { return false; }, 60);
+                        }
+
+                        // M4: Short 560px window with inline Agent mode picker open -> zero overlap with headerArea
+                        bool m4Ok = false;
+                        if (hoverCard && craftRow && qwin) {
+                            QSize const origSize = qwin->size();
+                            qwin->resize(origSize.width(), 560);
+                            waitUntil([] { return false; }, 120);
+                            QMetaObject::invokeMethod(hoverCard, "openForRow",
+                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(craftRow))));
+                            waitUntil([] { return false; }, 100);
+                            hoverCard->setProperty("modePickerOpen", true);
+                            waitUntil([] { return false; }, 140);
+                            auto* hc = itemProp(hoverCard, "contentItem");
+                            auto* titleItem = findVisualItem(hc, QStringLiteral("tabHoverTitle"));
+                            auto* agentTiles = findVisualItem(hc, QStringLiteral("tabHoverAgentTiles"));
+                            if (titleItem && agentTiles) {
+                                QRectF const titleRect = titleItem->mapRectToScene(titleItem->boundingRect());
+                                QRectF const tilesRect = agentTiles->mapRectToScene(agentTiles->boundingRect());
+                                m4Ok = tilesRect.top() >= titleRect.bottom() + 4.0;
+                            }
+                            saveShot(QStringLiteral("rav580-auto-tab-short560-picker.png"));
+                            QMetaObject::invokeMethod(hoverCard, "dismiss", Q_ARG(bool, true));
+                            qwin->resize(origSize);
+                            waitUntil([] { return false; }, 120);
+                        }
+
+                        // M5 + M6: Automation folder hover card shows PopoutTiles & "Agent logins"
+                        bool m5m6Ok = false;
+                        if (hoverCard && namedFolderRow) {
+                            QMetaObject::invokeMethod(hoverCard, "openForRow",
+                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(namedFolderRow))));
+                            waitUntil([] { return false; }, 140);
+                            auto* hc = itemProp(hoverCard, "contentItem");
+                            auto* tilesRow = findVisualItem(hc, QStringLiteral("folderHoverAgentTiles"));
+                            auto* modeTile = findVisualItem(hc, QStringLiteral("folderHoverAgentMode"));
+                            auto* archiveTile = findVisualItem(hc, QStringLiteral("sharingArchive"));
+                            auto* subtitle = findVisualItem(hc, QStringLiteral("sharingSubtitle"));
+                            m5m6Ok = tilesRow && tilesRow->isVisible()
+                                && modeTile && modeTile->isVisible()
+                                && archiveTile && archiveTile->isVisible()
+                                && subtitle && subtitle->property("text").toString().contains(QStringLiteral("Agent logins"));
+                            saveShot(QStringLiteral("rav580-auto-folder-hover.png"));
+                            QMetaObject::invokeMethod(hoverCard, "dismiss", Q_ARG(bool, true));
+                            waitUntil([] { return false; }, 80);
+                        }
+
+                        // H2 Visual: Shared Personal folder & tab hover cards show NO Agent mode picker
+                        bool h2PersonalUiOk = false;
+                        {
+                            config->setSpaceAutomationTrust(priorSpace, QStringLiteral("read-only"));
+                            config->setSpaceAutomationAllowAuth(priorSpace, true);
+                            config->setSpaceSharedOnly(priorSpace, true);
+                            config->setSpaceAutomationAllowedDomains(priorSpace, { QStringLiteral("127.0.0.1") });
+                            config->flushPendingWrites();
+                            tabMgr->switchWorkspace(priorSpace);
+                            int const pTab = tabMgr->createTabInWorkspace(priorSpace, baseUrl + QStringLiteral("/agent-split?rav580-personal=1"), true);
+                            waitTabReady(pTab, QStringLiteral("rav580-personal=1"));
+                            QString const pFolder = tabMgr->createGroup(QStringLiteral("Personal Shared"), true);
+                            tabMgr->setTabGroup(pTab, pFolder);
+                            bool const pGranted = tabMgr->grantAutomation(QStringLiteral("folder:") + pFolder, QStringLiteral("read-only"), QStringLiteral("5m"));
+                            waitUntil([] { return false; }, 140);
+                            auto* pFolderRow = findRowForGroup(pFolder);
+                            auto* pTabRow = findRowForTab(pTab);
+                            bool folderNoMode = false;
+                            bool tabNoMode = false;
+                            if (hoverCard && pFolderRow && pGranted) {
+                                QMetaObject::invokeMethod(hoverCard, "openForRow",
+                                    Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(pFolderRow))));
+                                waitUntil([] { return false; }, 140);
+                                auto* hc = itemProp(hoverCard, "contentItem");
+                                auto* folderMode = findVisualItem(hc, QStringLiteral("folderHoverAgentMode"));
+                                auto* subtitle = findVisualItem(hc, QStringLiteral("sharingSubtitle"));
+                                folderNoMode = (!folderMode || !folderMode->isVisible())
+                                    && subtitle && subtitle->property("text").toString().contains(QStringLiteral("Personal logins"));
+                                saveShot(QStringLiteral("rav580-personal-shared-folder-hover.png"));
+                                QMetaObject::invokeMethod(hoverCard, "dismiss", Q_ARG(bool, true));
+                                waitUntil([] { return false; }, 80);
+                            }
+                            if (hoverCard && pTabRow && pGranted) {
+                                QMetaObject::invokeMethod(hoverCard, "openForRow",
+                                    Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(pTabRow))));
+                                waitUntil([] { return false; }, 140);
+                                auto* hc = itemProp(hoverCard, "contentItem");
+                                auto* modeTile = findVisualItem(hc, QStringLiteral("tabHoverTile_agentMode"));
+                                tabNoMode = !modeTile || !modeTile->isVisible();
+                                saveShot(QStringLiteral("rav580-personal-shared-tab-hover.png"));
+                                QMetaObject::invokeMethod(hoverCard, "dismiss", Q_ARG(bool, true));
+                                waitUntil([] { return false; }, 80);
+                            }
+                            // Also capture Settings Automation vs Personal Space screenshot when shotDir is set
+                            if (!shotDir.isEmpty()) {
+                                int const stTab = tabMgr->openSettings(QStringLiteral("automation"));
+                                waitUntil([] { return false; }, 350);
+                                saveShot(QStringLiteral("rav580-settings-spaces.png"));
+                                if (stTab > 0)
+                                    tabMgr->closeTab(stTab);
+                            }
+                            h2PersonalUiOk = pGranted && folderNoMode && tabNoMode;
+                            tabMgr->closeGroup(pFolder);
+                            config->setSpaceAutomationTrust(priorSpace, QStringLiteral("off"));
+                            config->setSpaceSharedOnly(priorSpace, false);
+                            config->flushPendingWrites();
+                        }
+
+                        reportStep("32.rav580-ux-craft-and-a11y",
+                            h5Ok && m1DotVisible && m2NoCollapsedChildDot && h8Ok && h4Ok && m9Ok && m4Ok && m5m6Ok && h2PersonalUiOk,
+                            QStringLiteral("h5=%1(n=%2,a=%3) m1=%4 m2=%5 h8=%6 h4=%7 m9=%8 m4=%9 m5m6=%10 h2p=%11")
+                                .arg(h5Ok).arg(namedCreator, anonCreator)
+                                .arg(m1DotVisible).arg(m2NoCollapsedChildDot).arg(h8Ok)
+                                .arg(h4Ok).arg(m9Ok).arg(m4Ok).arg(m5m6Ok).arg(h2PersonalUiOk));
+
+                        for (int tid : { craftTabId, restTabId }) {
+                            if (tid > 0 && tabMgr->tabById(tid))
+                                tabMgr->closeTab(tid);
+                        }
+                        if (!namedGroupId.isEmpty())
+                            tabMgr->closeGroup(namedGroupId);
+                        if (!anonGroupId.isEmpty())
+                            tabMgr->closeGroup(anonGroupId);
                     }
 
                     for (auto tid : ids) {

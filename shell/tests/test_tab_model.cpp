@@ -16684,6 +16684,113 @@ static void testResourceLimits()
         "RAV-506 host recency survives a restart");
 }
 
+void test_rav580_ux_craft_and_state_machine()
+{
+    using namespace Ravel;
+    std::cout << "Running test_rav580_ux_craft_and_state_machine...\n";
+    RavelConfig cfg(false);
+    cfg.setAutomationEnabled(true);
+    cfg.setAutomationSpaceEnabled(true);
+    cfg.setSpaceAutomationTrust(QStringLiteral("automation"), QStringLiteral("full-control"));
+    cfg.setSpaceWebMode(QStringLiteral("automation"), QStringLiteral("public"));
+    cfg.setSpaceAutomationAllowedDomains(QStringLiteral("automation"), { QStringLiteral("example.com") });
+    cfg.setSpaceAutomationTrust(QStringLiteral("default"), QStringLiteral("full-control"));
+    cfg.setSpaceAutomationAllowAuth(QStringLiteral("default"), true);
+    cfg.setSpaceAutomationAllowedDomains(QStringLiteral("default"), { QStringLiteral("example.com") });
+    cfg.setSpaceSharedOnly(QStringLiteral("default"), true);
+
+    TabManager tabs;
+    tabs.setConfigForTesting(&cfg);
+    tabs.ensureAutomationSpace();
+    QString const autoWs = QStringLiteral("automation");
+    QString const personalWs = QStringLiteral("default");
+
+    // H1: pauseAgentForAttention vs explicit pauseAgentOnTab
+    QObject job;
+    QString const researchGroup = tabs.createResearchFolder(autoWs, QStringLiteral("Trips"), &job, QStringLiteral("Rune"));
+    QString const handle = tabs.automationFolderHandle(researchGroup, &job);
+    int const autoTab = tabs.createAgentFolderTab(researchGroup, handle, &job, QStringLiteral("https://example.com/trip"), AgentMode::Smart);
+    check(autoTab > 0, "RAV-580 H1: created Automation folder tab");
+    tabs.setTabAttention(autoTab, QStringLiteral("login"));
+    tabs.pauseAgentForAttention(autoTab);
+    auto const attSummary = tabs.tabAutomationSummary(autoTab);
+    auto const attMode = tabs.tabAgentModeInfo(autoTab);
+    check(tabs.isTabAgentPaused(autoTab)
+            && !attSummary.value(QStringLiteral("paused")).toBool()
+            && attSummary.value(QStringLiteral("waitingTabId")).toInt() == autoTab
+            && attMode.value(QStringLiteral("needsAttention")).toBool()
+            && !attMode.value(QStringLiteral("paused")).toBool(),
+        "RAV-580 H1: background attention pause stays Needs you without contradictory Paused UI");
+
+    tabs.pauseAgentOnTab(autoTab);
+    auto const userPausedSummary = tabs.tabAutomationSummary(autoTab);
+    auto const userPausedMode = tabs.tabAgentModeInfo(autoTab);
+    auto const folderPausedSummary = tabs.automationSummary(QStringLiteral("folder:") + researchGroup);
+    check(userPausedSummary.value(QStringLiteral("paused")).toBool()
+            && userPausedMode.value(QStringLiteral("paused")).toBool()
+            && !userPausedMode.value(QStringLiteral("needsAttention")).toBool()
+            && userPausedMode.value(QStringLiteral("statusText")).toString() == QStringLiteral("Paused")
+            && folderPausedSummary.value(QStringLiteral("waitingTabId")).toInt() == -1,
+        "RAV-580 H1: explicit user Pause suppresses Needs you consistently on tab and folder");
+
+    // M3: Paused takes precedence over agentModeAppliesNextPage
+    tabs.resumeAgentOnTab(autoTab);
+    tabs.setTabAttention(autoTab, {});
+    tabs.switchWorkspace(autoWs);
+    tabs.showFullPageForTab(autoTab);
+    tabs.setTabLoaded(autoTab, true);
+    tabs.pauseAgentOnTab(autoTab);
+    auto const modeRes = tabs.setTabAgentModeChoice(autoTab, QStringLiteral("lightweight"));
+    check(modeRes.value(QStringLiteral("ok")).toBool() && modeRes.value(QStringLiteral("appliesNextPage")).toBool(),
+        "RAV-580 M3: downgrading a loaded tab marks Applies on the next page");
+    check(tabs.tabAgentModeInfo(autoTab).value(QStringLiteral("statusText")).toString() == QStringLiteral("Paused"),
+        "RAV-580 M3: Paused status takes precedence over Applies on the next page");
+    tabs.resumeAgentOnTab(autoTab);
+    check(tabs.tabAgentModeInfo(autoTab).value(QStringLiteral("statusText")).toString() == QStringLiteral("Applies on the next page."),
+        "RAV-580 M3: resuming restores Applies on the next page when still pending");
+    tabs.switchWorkspace(personalWs);
+
+    // H2: Shared Personal tabs and folders never expose Agent mode choices
+    int const pTab = tabs.createTabInWorkspace(personalWs, QStringLiteral("https://example.com/news"), true);
+    QString const pFolder = tabs.createGroup(QStringLiteral("News"), true);
+    tabs.setTabGroup(pTab, pFolder);
+    check(tabs.grantAutomation(QStringLiteral("folder:") + pFolder, QStringLiteral("read-only"), QStringLiteral("5m")),
+        "RAV-580 H2: shared Personal folder granted");
+    check(!tabs.folderAgentModeInfo(pFolder).value(QStringLiteral("canChooseMode")).toBool()
+            && !tabs.tabAgentModeInfo(pTab).value(QStringLiteral("canChooseMode")).toBool()
+            && tabs.folderAgentModeInfo(researchGroup).value(QStringLiteral("canChooseMode")).toBool()
+            && tabs.tabAgentModeInfo(autoTab).value(QStringLiteral("canChooseMode")).toBool(),
+        "RAV-580 H2: Agent mode choice restricted to Automation Space only");
+
+    // H6 + M1: Space-level Personal reads trigger noteSharedActivity & WorkspacesModel agentBusy + trimSharedActivity
+    cfg.setSpaceSharedOnly(personalWs, false);
+    int const openPTab = tabs.createTabInWorkspace(personalWs, QStringLiteral("https://example.com/cnn"), false);
+    tabs.noteSharedActivity(openPTab, &job);
+    check(tabs.tabAutomationSummary(openPTab).value(QStringLiteral("working")).toBool()
+            && tabs.hasActiveSharedActivity(personalWs),
+        "RAV-580 H6: Space-level Personal read lights up shared activity");
+    WorkspacesModel wsModel;
+    wsModel.setTabManager(&tabs);
+    int const pRow = wsModel.indexOfWorkspace(personalWs);
+    check(pRow >= 0 && wsModel.data(wsModel.index(pRow, 0), WorkspacesModel::AgentBusyRole).toBool(),
+        "RAV-580 M1: WorkspacesModel reflects active shared activity in agentBusy");
+    tabs.trimSharedActivity(openPTab, &job, 0);
+    check(!tabs.hasActiveSharedActivity(personalWs)
+            && !wsModel.data(wsModel.index(pRow, 0), WorkspacesModel::AgentBusyRole).toBool(),
+        "RAV-580 M1: trimSharedActivity decays and clears agentBusy cleanly");
+
+    // H7: Unpinned folders in Automation Space retain targetWorkspace and automationSummary
+    tabs.switchWorkspace(autoWs);
+    int const unpinnedTab = tabs.createTabInWorkspace(autoWs, QStringLiteral("https://example.com/unpinned"), false);
+    QString const unpinnedGroup = tabs.createGroup(QStringLiteral("Scratch"), false);
+    tabs.setTabGroup(unpinnedTab, unpinnedGroup);
+    check(!tabs.groupById(unpinnedGroup)->isPinned, "RAV-580 H7: Automation folder is unpinned");
+    auto const unpinnedSummary = tabs.automationSummary(QStringLiteral("folder:") + unpinnedGroup);
+    check(!unpinnedSummary.isEmpty() && unpinnedSummary.value(QStringLiteral("isAutomationSpace")).toBool()
+            && unpinnedSummary.value(QStringLiteral("target")).toString() == QStringLiteral("folder:") + unpinnedGroup,
+        "RAV-580 H7: unpinned Automation Space folder gets automationSummary");
+}
+
 int main(int argc, char* argv[])
 {
     QTemporaryDir trustHome;
@@ -16784,6 +16891,7 @@ int main(int argc, char* argv[])
     test_rav160_transient_active_state_does_not_save_session();
     test_rav464_bulk_close_thaw_reader_and_stale_refs();
     test_rav464_automation_space_sandboxed_seeding_and_transitions();
+    test_rav580_ux_craft_and_state_machine();
 
     if (failures > 0) {
         std::cerr << failures << " tabmodel/config test(s) failed\n";

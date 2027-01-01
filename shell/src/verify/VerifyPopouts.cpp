@@ -1210,14 +1210,93 @@ bool runVerifyPopouts(VerifyContext& ctx)
                     waitUntil([&]() { return !siteControls->property("visible").toBool(); }, 1000);
                 }
 
-                // Step 29: Hygiene (0 QML warnings + sandboxed config only + styled tooltip host active)
+                // Step 29: RAV-580 H9 (ToastBanner keyboard & Escape a11y) & H10 (isRowHovered duck-type)
+                {
+                    auto* toast = quickWin ? findVisualItem(quickWin->contentItem(), QStringLiteral("actionToastBanner")) : nullptr;
+                    bool toastPrimaryKb = false;
+                    bool toastCloseKb = false;
+                    bool toastEscDismiss = false;
+                    if (toast) {
+                        auto* primaryBtn = findVisualItem(toast, QStringLiteral("toastPrimaryActionButton"));
+                        auto* closeBtn = findVisualItem(toast, QStringLiteral("chromeToastCloseButton"));
+                        QMetaObject::invokeMethod(toast, "showToast",
+                            Q_ARG(QVariant, QStringLiteral("Three picks ready")),
+                            Q_ARG(QVariant, true),
+                            Q_ARG(QVariant, QStringLiteral("Show")),
+                            Q_ARG(QVariant, QString()),
+                            Q_ARG(QVariant, QStringLiteral("sparkle")),
+                            Q_ARG(QVariant, 8000));
+                        waitUntil([&]() { return toast->property("showing").toBool(); }, 500);
+                        bool const focusable = primaryBtn && primaryBtn->property("activeFocusOnTab").toBool()
+                            && closeBtn && closeBtn->property("activeFocusOnTab").toBool();
+                        if (primaryBtn) {
+                            primaryBtn->forceActiveFocus();
+                            waitMs(30);
+                            QKeyEvent press(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+                            QKeyEvent release(QEvent::KeyRelease, Qt::Key_Return, Qt::NoModifier);
+                            QCoreApplication::sendEvent(rootWindow, &press);
+                            QCoreApplication::sendEvent(rootWindow, &release);
+                            toastPrimaryKb = focusable && waitUntil([&]() { return !toast->property("showing").toBool(); }, 500);
+                        }
+
+                        QMetaObject::invokeMethod(toast, "showToast",
+                            Q_ARG(QVariant, QStringLiteral("Three picks ready")),
+                            Q_ARG(QVariant, true),
+                            Q_ARG(QVariant, QStringLiteral("Show")),
+                            Q_ARG(QVariant, QString()),
+                            Q_ARG(QVariant, QStringLiteral("sparkle")),
+                            Q_ARG(QVariant, 8000));
+                        waitUntil([&]() { return toast->property("showing").toBool(); }, 500);
+                        if (closeBtn) {
+                            closeBtn->forceActiveFocus();
+                            waitMs(30);
+                            QKeyEvent press(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier);
+                            QKeyEvent release(QEvent::KeyRelease, Qt::Key_Space, Qt::NoModifier);
+                            QCoreApplication::sendEvent(rootWindow, &press);
+                            QCoreApplication::sendEvent(rootWindow, &release);
+                            toastCloseKb = waitUntil([&]() { return !toast->property("showing").toBool(); }, 500);
+                        }
+
+                        QMetaObject::invokeMethod(toast, "showToast",
+                            Q_ARG(QVariant, QStringLiteral("Three picks ready")),
+                            Q_ARG(QVariant, true),
+                            Q_ARG(QVariant, QStringLiteral("Show")),
+                            Q_ARG(QVariant, QString()),
+                            Q_ARG(QVariant, QStringLiteral("sparkle")),
+                            Q_ARG(QVariant, 8000));
+                        waitUntil([&]() { return toast->property("showing").toBool(); }, 500);
+                        QVariant hasEscVar;
+                        QMetaObject::invokeMethod(rootWindow, "hasEscapeAction", Q_RETURN_ARG(QVariant, hasEscVar));
+                        QMetaObject::invokeMethod(rootWindow, "handleEscapeAction");
+                        toastEscDismiss = hasEscVar.toBool() && waitUntil([&]() { return !toast->property("showing").toBool(); }, 500);
+                    }
+
+                    // H10: tabHoverCard.isRowHovered works for both rowHovered (TabRow) and isHovered (EssentialTile)
+                    bool hoverHelperOk = false;
+                    if (tabHoverCard) {
+                        QVariantMap rowLike { { QStringLiteral("rowHovered"), true } };
+                        QVariantMap tileLike { { QStringLiteral("isHovered"), true } };
+                        QVariantMap neither { { QStringLiteral("rowHovered"), false }, { QStringLiteral("isHovered"), false } };
+                        QVariant r1, r2, r3;
+                        QMetaObject::invokeMethod(tabHoverCard, "isRowHovered", Q_RETURN_ARG(QVariant, r1), Q_ARG(QVariant, QVariant(rowLike)));
+                        QMetaObject::invokeMethod(tabHoverCard, "isRowHovered", Q_RETURN_ARG(QVariant, r2), Q_ARG(QVariant, QVariant(tileLike)));
+                        QMetaObject::invokeMethod(tabHoverCard, "isRowHovered", Q_RETURN_ARG(QVariant, r3), Q_ARG(QVariant, QVariant(neither)));
+                        hoverHelperOk = r1.toBool() && r2.toBool() && !r3.toBool();
+                    }
+                    reportStep(QStringLiteral("29.rav580-toast-a11y-and-hover-helper"),
+                        toastPrimaryKb && toastCloseKb && toastEscDismiss && hoverHelperOk,
+                        QStringLiteral("primaryKb=%1 closeKb=%2 esc=%3 hoverHelper=%4")
+                            .arg(toastPrimaryKb).arg(toastCloseKb).arg(toastEscDismiss).arg(hoverHelperOk));
+                }
+
+                // Step 30: Hygiene (0 QML warnings + sandboxed config only + styled tooltip host active)
                 boostsMgr->clearTestingOverrides();
                 actionsMgr->clearTestingOverrides();
                 bool const tooltipHostActive = rootWindow->findChild<QObject*>(QStringLiteral("ravelToolTipHost")) != nullptr;
-                bool const step29Ok = qmlWarnings.isEmpty()
+                bool const step30Ok = qmlWarnings.isEmpty()
                     && config->configFilePath().startsWith(sandboxRoot)
                     && tooltipHostActive;
-                reportStep(QStringLiteral("29.hygiene-warnings-sandbox"), step29Ok,
+                reportStep(QStringLiteral("30.hygiene-warnings-sandbox"), step30Ok,
                     QStringLiteral("warnings=%1 tooltipHost=%2 cfg='%3'")
                         .arg(qmlWarnings.size())
                         .arg(tooltipHostActive)
@@ -1227,7 +1306,7 @@ bool runVerifyPopouts(VerifyContext& ctx)
                     std::cerr << "ravel-shell: verify-popouts FAILED (" << popFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-popouts OK (29/29 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-popouts OK (30/30 checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
     });

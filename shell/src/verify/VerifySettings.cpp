@@ -4392,40 +4392,58 @@ bool runVerifySettings(VerifyContext& ctx)
                                 }
                             }
 
-                            //    (e) Automation OFF Space access jumps cleanly to the master switch (Must-Fix #1).
+                            //    (e) RAV-580 M7: Automation OFF hides per-Space Automation rows from search
+                            //        while keeping master automation_enabled and space_logins_* searchable;
+                            //        turning Automation ON restores per-Space rows and H2 gates Agent mode
+                            //        to Automation Space only (never Personal Space).
                             {
                                 config->setAutomationEnabled(false);
                                 config->flushPendingWrites();
                                 pumpMs(60);
-                                QStringList const accIds = openSearch(QStringLiteral("access"));
-                                QString spaceTrustId;
-                                for (QString const& id : accIds) {
-                                    if (id.startsWith(QStringLiteral("space_trust_"))) {
-                                        spaceTrustId = id;
-                                        break;
+                                QStringList const accIdsOff = openSearch(QStringLiteral("access"));
+                                QStringList const webIdsOff = openSearch(QStringLiteral("public websites"));
+                                QStringList const domIdsOff = openSearch(QStringLiteral("allowed websites"));
+                                QStringList const signOutOff = openSearch(QStringLiteral("sign out agents"));
+                                QStringList const loginsOff = openSearch(QStringLiteral("logins"));
+                                QStringList const masterOff = openSearch(QStringLiteral("local scripts"));
+                                auto hasPrefix = [](QStringList const& list, QString const& prefix) {
+                                    for (QString const& id : list) {
+                                        if (id.startsWith(prefix))
+                                            return true;
                                     }
+                                    return false;
+                                };
+                                if (hasPrefix(accIdsOff, QStringLiteral("space_trust_"))
+                                    || hasPrefix(webIdsOff, QStringLiteral("space_public_web_"))
+                                    || hasPrefix(domIdsOff, QStringLiteral("space_domains_"))
+                                    || hasPrefix(signOutOff, QStringLiteral("space_sign_out_"))) {
+                                    fail19(QStringLiteral("RAV-580 M7 leaked Automation rows while OFF (acc=%1 web=%2 dom=%3 so=%4)")
+                                               .arg(accIdsOff.join(QLatin1Char(',')), webIdsOff.join(QLatin1Char(',')),
+                                                    domIdsOff.join(QLatin1Char(',')), signOutOff.join(QLatin1Char(','))));
                                 }
-                                if (spaceTrustId.isEmpty()) {
-                                    fail19(QStringLiteral("RAV-84 missing space_trust_* result for 'access' (got %1)")
-                                               .arg(accIds.join(QLatin1Char(','))));
-                                } else {
-                                    auto* stRow = findQuickItem(page, QStringLiteral("settingsSearchResult_") + spaceTrustId);
-                                    QString const joined = stRow ? collectVisibleTexts(stRow).join(QStringLiteral(" | ")) : QString();
-                                    if (!joined.contains(QStringLiteral("Shown when Allow local scripts & assistants is on")))
-                                        fail19(QStringLiteral("RAV-84 space_trust hint missing: '%1'").arg(joined));
-                                    QHoverEvent awaySp(QEvent::HoverMove, QPointF(4.0, 4.0), QPointF(4.0, 4.0), lastHoverPt, Qt::NoModifier);
-                                    QCoreApplication::sendEvent(rootWindow, &awaySp);
-                                    lastHoverPt = QPointF(4.0, 4.0);
-                                    clickSearchRow(stRow);
-                                    verifyLanded(QStringLiteral("space-trust-automation-off"),
-                                                 QStringLiteral("automation"),
-                                                 QStringLiteral("automation_enabled"),
-                                                 QStringLiteral("settingsControl_automation_enabled"));
-                                    auto* landed = qobject_cast<QQuickItem*>(page->property("lastLandedRow").value<QObject*>());
-                                    if (!landed || landed->objectName() != QStringLiteral("settingsRow_automation_enabled"))
-                                        fail19(QStringLiteral("RAV-84 space_trust landed on '%1', want settingsRow_automation_enabled")
-                                                   .arg(landed ? landed->objectName() : QStringLiteral("null")));
+                                if (!hasPrefix(loginsOff, QStringLiteral("space_logins_"))
+                                    || !masterOff.contains(QStringLiteral("automation_enabled"))) {
+                                    fail19(QStringLiteral("RAV-580 M7 hid logins or master toggle while OFF (logins=%1 master=%2)")
+                                               .arg(loginsOff.join(QLatin1Char(',')), masterOff.join(QLatin1Char(','))));
                                 }
+
+                                // Turn Automation ON and verify H2: Agent mode searchable for Automation Space only
+                                config->setAutomationEnabled(true);
+                                config->setAutomationSpaceEnabled(true);
+                                tabMgr->ensureAutomationSpace();
+                                config->setSpaceAutomationTrust(QStringLiteral("default"), QStringLiteral("read-only"));
+                                config->flushPendingWrites();
+                                pumpMs(80);
+                                QStringList const modeIdsOn = openSearch(QStringLiteral("agent mode"));
+                                if (!modeIdsOn.contains(QStringLiteral("space_agent_mode_automation"))
+                                    || modeIdsOn.contains(QStringLiteral("space_agent_mode_default"))) {
+                                    fail19(QStringLiteral("RAV-580 H2 wrong agent mode search results: '%1'")
+                                               .arg(modeIdsOn.join(QLatin1Char(','))));
+                                }
+                                config->setSpaceAutomationTrust(QStringLiteral("default"), QStringLiteral("off"));
+                                config->setAutomationEnabled(false);
+                                config->flushPendingWrites();
+                                pumpMs(60);
                             }
 
                             //    (f) Every-entry sweep (Must-Fix #4a): walk every static entry (except kind:where)
@@ -4469,11 +4487,6 @@ bool runVerifySettings(VerifyContext& ctx)
                                             .arg(focused)
                                             .arg(page->property("currentPath").toString());
                                     }
-                                    if (!automationOn && (id.startsWith(QStringLiteral("space_trust_"))
-                                                          || id.startsWith(QStringLiteral("space_public_web_")))) {
-                                        if (landed->objectName() != QStringLiteral("settingsRow_automation_enabled"))
-                                            return QStringLiteral("%1(autoOff landed=%2)").arg(id, landed->objectName());
-                                    }
                                     if (automationOn && id.startsWith(QStringLiteral("space_trust_"))) {
                                         if (landed->objectName() != QStringLiteral("settingsRow_") + id)
                                             return QStringLiteral("%1(autoOn landed=%2)").arg(id, landed->objectName());
@@ -4485,32 +4498,38 @@ bool runVerifySettings(VerifyContext& ctx)
                                     return QString();
                                 };
 
-                                QVariantList const allEntries = callPage("allSearchableEntries").toList();
+                                QVariantList const allEntriesOff = callPage("allSearchableEntries").toList();
                                 QStringList sweepBad;
-                                int spaceCount = 0;
-                                for (QVariant const& v : allEntries) {
+                                int spaceCountOff = 0;
+                                for (QVariant const& v : allEntriesOff) {
                                     QVariantMap const e = v.toMap();
                                     if (e.value(QStringLiteral("id")).toString().startsWith(QStringLiteral("space_")))
-                                        ++spaceCount;
+                                        ++spaceCountOff;
                                     QString const err = runSweepEntry(e, false);
                                     if (!err.isEmpty())
                                         sweepBad.append(err);
                                 }
-                                if (spaceCount == 0)
-                                    sweepBad.append(QStringLiteral("no live space_* entries in sweep"));
+                                if (spaceCountOff == 0)
+                                    sweepBad.append(QStringLiteral("no live space_logins_* entries in OFF sweep"));
 
                                 config->setAutomationEnabled(true);
                                 config->flushPendingWrites();
                                 pumpMs(60);
-                                for (QVariant const& v : allEntries) {
+                                QVariantList const allEntriesOn = callPage("allSearchableEntries").toList();
+                                int spaceCountOn = 0;
+                                for (QVariant const& v : allEntriesOn) {
                                     QVariantMap const e = v.toMap();
                                     if (!e.value(QStringLiteral("id")).toString().startsWith(QStringLiteral("space_")))
                                         continue;
+                                    ++spaceCountOn;
                                     QString const err = runSweepEntry(e, true);
                                     if (!err.isEmpty())
                                         sweepBad.append(err);
                                 }
-                                std::cout << "  step19: RAV-84 sweep checked " << allEntries.size() << " entries (space=" << spaceCount << " off+on)\n";
+                                if (spaceCountOn <= spaceCountOff)
+                                    sweepBad.append(QStringLiteral("automation ON did not expose space automation rows"));
+                                std::cout << "  step19: RAV-84 sweep checked " << allEntriesOff.size() << " entries (space off="
+                                          << spaceCountOff << " on=" << spaceCountOn << ")\n";
                                 if (!sweepBad.isEmpty())
                                     fail19(QStringLiteral("RAV-84 sweep failed: %1").arg(sweepBad.mid(0, 12).join(QStringLiteral(", "))));
                                 config->setMotionMode(QStringLiteral("full"));
