@@ -21,6 +21,7 @@
 #include <QTimer>
 
 #include <algorithm>
+#include <memory>
 #include <utility>
 
 namespace Ravel {
@@ -299,15 +300,20 @@ void RavelWebViewItem::requestExternalAppConfirmation(
     QString const& handlerId,
     std::function<void(bool)> onComplete)
 {
-    Function<void(bool)> cb;
-    if (onComplete) {
-        auto holder = std::make_shared<std::function<void(bool)>>(std::move(onComplete));
-        cb = [holder = std::move(holder)](bool allow) {
+    if (!onComplete) {
+        handleExternalUrlConfirmationInternal(targetUrl, initiatorOrigin, appName, handlerId, {});
+        return;
+    }
+    auto holder = std::make_shared<std::function<void(bool)>>(std::move(onComplete));
+    handleExternalUrlConfirmationInternal(
+        targetUrl,
+        initiatorOrigin,
+        appName,
+        handlerId,
+        Function<void(bool)>([holder = std::move(holder)](bool allow) {
             if (holder && *holder)
                 (*holder)(allow);
-        };
-    }
-    handleExternalUrlConfirmationInternal(targetUrl, initiatorOrigin, appName, handlerId, move(cb));
+        }));
 }
 
 #ifdef RAVEL_UNIT_TESTS

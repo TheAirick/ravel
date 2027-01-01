@@ -13,6 +13,7 @@
 #include <QPointer>
 #include <QTimer>
 
+#include <memory>
 #include <unordered_map>
 
 namespace Ravel {
@@ -433,13 +434,20 @@ void RavelWebViewItem::requestClosePreflight(std::function<void(bool)> onComplet
         m_visibilityBoostedForCloseCheck = true;
         m_pageView->set_system_visibility_state(Web::HTML::VisibilityState::Visible);
     }
-    QPointer<RavelWebViewItem> safeThis(this);
-    m_pageView->request_close_preflight([safeThis, cb = std::move(onComplete)](bool approved) mutable {
-        if (!safeThis)
+    struct ClosePreflightState {
+        QPointer<RavelWebViewItem> safeThis;
+        std::function<void(bool)> onComplete;
+    };
+    auto state = std::make_shared<ClosePreflightState>(ClosePreflightState {
+        QPointer<RavelWebViewItem>(this),
+        std::move(onComplete),
+    });
+    m_pageView->request_close_preflight([state = std::move(state)](bool approved) {
+        if (!state || !state->safeThis)
             return;
-        safeThis->m_closeBeforeUnloadInFlight = false;
-        safeThis->restoreVisibilityAfterCloseCheck();
-        if (cb)
+        state->safeThis->m_closeBeforeUnloadInFlight = false;
+        state->safeThis->restoreVisibilityAfterCloseCheck();
+        if (auto cb = std::move(state->onComplete))
             cb(approved);
     });
 }

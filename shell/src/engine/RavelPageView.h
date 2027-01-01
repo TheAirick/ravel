@@ -30,6 +30,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 
 namespace Ravel {
 
@@ -281,17 +282,27 @@ public:
             return {};
         }
         auto& p = page();
-        double const dpr = m_device_pixel_ratio > 0.0 ? m_device_pixel_ratio : 1.0;
+        struct ScreenshotCallbackState {
+            std::function<void(QImage)> callback;
+            double dpr { 1.0 };
+        };
+        auto state = std::make_shared<ScreenshotCallbackState>(ScreenshotCallbackState {
+            std::move(callback),
+            m_device_pixel_ratio > 0.0 ? m_device_pixel_ratio : 1.0,
+        });
         auto const request_id = WebView::Application::the().request_screenshot(
             p,
-            [cb = std::move(callback), dpr](Optional<Gfx::ShareableBitmap> screenshot) mutable {
+            [state = std::move(state)](Optional<Gfx::ShareableBitmap> screenshot) {
                 QImage img;
                 if (screenshot.has_value()) {
+                    double const dpr = state ? state->dpr : 1.0;
                     if (auto const* bmp = screenshot->bitmap(); bmp && bmp->width() > 0 && bmp->height() > 0)
                         img = snapshot_from_bitmap(*bmp, bmp->size(), dpr).image;
                 }
-                if (cb)
+                if (state && state->callback) {
+                    auto cb = std::move(state->callback);
                     cb(img);
+                }
             });
         p.async_take_document_screenshot(request_id, /*from_the_viewport=*/true);
         return request_id;
