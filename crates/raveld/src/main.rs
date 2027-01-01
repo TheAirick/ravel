@@ -22,6 +22,13 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         };
     }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--signed-out-worker")) {
+        return if raveld::lightweight::run_worker() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     let version: &'static str = Box::leak(ravel_ipc::cli_version().into_boxed_str());
     let matches = DaemonArgs::command().version(version).get_matches();
     let args = DaemonArgs::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());

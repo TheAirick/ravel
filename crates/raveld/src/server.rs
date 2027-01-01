@@ -573,6 +573,16 @@ impl DaemonState {
                 }
                 return self.handle_space_action(req.id, action_req, &cfg);
             }
+            Command::AgentModeV1(ref research) => {
+                if !research.valid() {
+                    return ResponseEnvelope::error(
+                        req.id,
+                        ErrorCode::InvalidRequest,
+                        "Invalid agent mode request.",
+                    );
+                }
+                (None, ReadOnly)
+            }
             Command::Read(mut read) => {
                 // Only reads accept whitespace around a live tab ID.
                 let is_live_tab = read
@@ -1012,7 +1022,8 @@ impl DaemonState {
         let mut forwarded = req.clone();
         if matches!(
             req.command,
-            Command::CreateFolder(_)
+            Command::AgentModeV1(_)
+                | Command::CreateFolder(_)
                 | Command::OpenFolderTab(_)
                 | Command::Navigate(_)
                 | Command::FinishTask(_)

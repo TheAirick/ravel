@@ -9,6 +9,7 @@ pub mod lightweight;
 pub mod paths;
 pub mod protocol;
 pub mod public_web;
+pub mod research;
 pub mod rules;
 pub mod terminal;
 

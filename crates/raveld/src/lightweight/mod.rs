@@ -1,5 +1,6 @@
-//! Capability-gated public document engine. The broker owns all private
-//! destinations. No command is registered on the legacy daemon socket.
+//! Public document engine. The broker keeps the private destinations.
+mod worker;
+pub use worker::run_worker;
 mod extract;
 mod helper;
 mod snapshots;
@@ -116,10 +117,31 @@ impl Engine {
 
     async fn read_mode(
         &self,
-        mut read: Read<'_>,
+        read: Read<'_>,
         snapshots: &mut Snapshots,
         smart: bool,
     ) -> Result<Receipt> {
+        let binding = read.binding.clone();
+        let (url, doc) = self
+            .document(
+                read,
+                if smart {
+                    AgentMode::Smart
+                } else {
+                    AgentMode::Lightweight
+                },
+                &|| true,
+            )
+            .await?;
+        snapshots.insert(binding, url, doc)
+    }
+
+    async fn document(
+        &self,
+        mut read: Read<'_>,
+        mode: AgentMode,
+        escalate: &(dyn Fn() -> bool + Sync),
+    ) -> Result<(Url, Document)> {
         if read.authenticated {
             return Err(UNAVAILABLE);
         }
@@ -131,6 +153,29 @@ impl Engine {
             return Err(Refusal::Cancelled);
         }
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        if mode == AgentMode::Interactive {
+            let url = Url::parse(read.url).map_err(|_| DENY)?;
+            let url = checked(&url, read.url)?;
+            if !(read.permits)(&url) {
+                return Err(DENY);
+            }
+            let text = hydrate(&url, deadline, &mut read.cancelled).await?;
+            let mut doc = helper::parse(
+                &url,
+                false,
+                false,
+                limit,
+                text.as_bytes(),
+                &mut read.cancelled,
+                deadline,
+            )
+            .await?;
+            if !(read.permits)(&url) {
+                return Err(DENY);
+            }
+            doc.page.mode = AgentMode::Interactive;
+            return Ok((url, doc));
+        }
         let operation = async {
             let initial = check_public_web_url(read.url).map_err(|_| DENY)?;
             let url = Url::parse(read.url).map_err(|_| DENY)?;
@@ -238,7 +283,10 @@ impl Engine {
             return Err(Refusal::Cancelled);
         }
         let doc = match result {
-            Err(Refusal::InteractiveRequired) if smart => {
+            Err(Refusal::InteractiveRequired) if mode == AgentMode::Smart => {
+                if !escalate() {
+                    return Err(Refusal::RateLimited);
+                }
                 let text = hydrate(&url, deadline, &mut read.cancelled).await?;
                 if !(read.permits)(&url) {
                     return Err(Refusal::Cancelled);
@@ -266,7 +314,7 @@ impl Engine {
         if *read.cancelled.borrow() || !(read.permits)(&url) {
             return Err(Refusal::Cancelled);
         }
-        snapshots.insert(read.binding, url, doc)
+        Ok((url, doc))
     }
 
     async fn get(&self, url: &Url, permits: &(dyn Fn(&Url) -> bool + Sync)) -> Result<Response> {

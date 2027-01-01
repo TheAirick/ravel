@@ -13,6 +13,7 @@ pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 pub struct RequestEnvelope {
     pub version: u32,
     pub id: u64,
+    #[serde(deserialize_with = "crate::research::wire_command")]
     pub command: Command,
     /// One-shot CLI calls share the verified launching process. Persistent clients
     /// (including MCP) are scoped to their own process. Never accept a PID.
@@ -114,6 +115,7 @@ impl TabMode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Command {
+    AgentModeV1(crate::research::Research),
     Ping,
     Status,
     Open(OpenRequest),
@@ -186,6 +188,7 @@ pub struct OpenTabRequest {
 
 /// Parameters for navigating an existing live tab (`ravel navigate --tab <ID> <URL>`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NavigateRequest {
     pub tab_id: String,
     pub url: String,
@@ -215,6 +218,7 @@ fn is_false(value: &bool) -> bool {
 
 /// Parameters for reading clean Markdown/text from an open tab, anonymous URL, or signed-in Space (`--auth`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReadRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab_id: Option<String>,
@@ -1017,6 +1021,7 @@ pub struct TabInfo {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ResponsePayload {
+    AgentModeV1(serde_json::Value),
     Pong {
         ok: bool,
         version: String,
