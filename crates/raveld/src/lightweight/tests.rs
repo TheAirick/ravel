@@ -878,6 +878,137 @@ fn css_and_html5_parser_differential_regressions() {
     .unwrap();
     assert_eq!(multiline.page.markdown, "keep");
     assert_eq!(multiline.page.untrusted_content.hidden_text_filtered, 1);
+
+    // R7-B1: CSS hex escape + optional trailing whitespace (including LF/CRLF/FF) inside strings.
+    for (label, html) in [
+        (
+            "hex_lf_in_dquote",
+            "<style>.a{content:\"foo\\a\n\";color:red}.secret{display:none}</style><p class=\"secret\">INJECTED</p><p>ok</p>",
+        ),
+        (
+            "hex_crlf_in_dquote",
+            "<style>.a{content:\"foo\\a\r\n\";color:red}.secret{display:none}</style><p class=\"secret\">INJECTED</p><p>ok</p>",
+        ),
+        (
+            "hex6_lf_in_squote",
+            "<style>.a{content:'foo\\00000a\n';color:red}.secret{display:none}</style><p class=\"secret\">INJECTED</p><p>ok</p>",
+        ),
+        (
+            "hex_ff_in_dquote",
+            "<style>.a{content:\"foo\\20\x0c\";color:red}.secret{display:none}</style><p class=\"secret\">INJECTED</p><p>ok</p>",
+        ),
+        (
+            "hex_lf_inline_style",
+            r#"<p style="a:&quot;foo\a&#10;&quot;;display/*x*/:none">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "hex_lf_prelude_attr",
+            "<style>.a[x=\"foo\\a\n\"]{color:red}.secret{display:none}</style><p class=\"secret\">INJECTED</p><p>ok</p>",
+        ),
+        // Control: 7 hex digits consume only 6, so the trailing `\n` still terminates `<bad-string-token>`.
+        (
+            "hex7_bad_string_control",
+            "<style>.a{content:\"foo\\00000aa\n}.secret{display:none}</style><p class=\"secret\">INJECTED</p><p>ok</p>",
+        ),
+    ] {
+        let doc = page(html).unwrap();
+        assert_eq!(doc.page.markdown, "ok", "{label}");
+        assert_eq!(
+            doc.page.untrusted_content.hidden_text_filtered, 1,
+            "{label}"
+        );
+    }
+
+    // R7-B2: Unquoted CSS `<url-token>` / `<bad-url-token>` across comments, blocks, and strings.
+    for (label, html) in [
+        (
+            "url_comment_in_style",
+            r#"<style>.a{background:url(http://x/*)}.secret{display:none}</style><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "url_comment_in_inline",
+            r#"<p style="background:url(http://x/*);display:none">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "url_lbrace_in_style",
+            r#"<style>.a{background:url(http://x/{)}.secret{display:none}</style><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "url_dquote_in_style",
+            r#"<style>.a{background:url(http://x/")}.secret{display:none}</style><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "url_squote_in_inline",
+            r#"<p style="background:url(http://x/');display/*x*/:none">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "url_uppercase_ws",
+            r#"<style>.a{background:URL(  http://x/*)}.secret{display:none}</style><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "url_escaped_ident",
+            r#"<style>.a{background:\75 rl(http://x/*)}.secret{display:none}</style><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        // Control: quoted `url("http://x/)")` remains a normal function + string token.
+        (
+            "url_quoted_paren_control",
+            r#"<style>.a{background:url("http://x/)")}.secret{display:none}</style><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+    ] {
+        let doc = page(html).unwrap();
+        assert_eq!(doc.page.markdown, "ok", "{label}");
+        assert_eq!(
+            doc.page.untrusted_content.hidden_text_filtered, 1,
+            "{label}"
+        );
+    }
+
+    // R7-B3: Nested `()` / `[]` / `{}` simple blocks in preludes, declaration blocks, and declaration splitting.
+    for (label, html) in [
+        (
+            "supports_general_enclosed_semi",
+            r#"<style>@supports (display:block) or (;) { .secret { display: none } }</style><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "supports_general_enclosed_braces",
+            r#"<style>@supports (display:block) or ({}) { .secret { display: none } }</style><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "media_general_enclosed_semi",
+            r#"<style>@media all, (;) { .secret { display: none } }</style><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "media_general_enclosed_braces",
+            r#"<style>@media all, ({}) { .secret { display: none } }</style><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "decl_rbrace_in_paren",
+            r#"<style>.secret { color: foo(}); display: none }</style><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "decl_rbrace_in_bracket",
+            r#"<style>.secret { color: [}]; display: none }</style><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "decl_semi_in_paren",
+            r#"<style>.secret { color: foo(;); display: none }</style><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+    ] {
+        let doc = page(html).unwrap();
+        assert_eq!(doc.page.markdown, "ok", "{label}");
+        assert_eq!(
+            doc.page.untrusted_content.hidden_text_filtered, 1,
+            "{label}"
+        );
+    }
+
+    // Preemptive guard control: `;display:none` inside a string or unquoted URL value must NOT falsely hide.
+    let safe_semi = page(
+        r#"<p style='content:";display:none";color:red'>keep1</p><p style="background:url(http://x/;display:none)">keep2</p>"#,
+    )
+    .unwrap();
+    assert_eq!(safe_semi.page.markdown, "keep1\nkeep2");
+    assert_eq!(safe_semi.page.untrusted_content.hidden_text_filtered, 0);
 }
 
 #[test]

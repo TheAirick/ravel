@@ -57,9 +57,28 @@ fn is_css_ident(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+fn is_css_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b >= 0x80
+}
+
 fn advance_css_escape(bytes: &[u8], i: usize, in_string: bool) -> usize {
     if i + 1 >= bytes.len() {
         return bytes.len();
+    }
+    if bytes[i + 1].is_ascii_hexdigit() {
+        let mut j = i + 1;
+        let max = (j + 6).min(bytes.len());
+        while j < max && bytes[j].is_ascii_hexdigit() {
+            j += 1;
+        }
+        if j < bytes.len() {
+            if bytes[j] == b'\r' && bytes.get(j + 1) == Some(&b'\n') {
+                j += 2;
+            } else if matches!(bytes[j], b' ' | b'\t' | b'\n' | b'\r' | 0x0c) {
+                j += 1;
+            }
+        }
+        return j;
     }
     if in_string && bytes[i + 1] == b'\r' && bytes.get(i + 2) == Some(&b'\n') {
         return i + 3;
@@ -74,6 +93,47 @@ fn advance_css_escape(bytes: &[u8], i: usize, in_string: bool) -> usize {
     next
 }
 
+fn is_css_url_ident(s: &str, ident_start: Option<usize>, end: usize) -> bool {
+    let Some(start) = ident_start else {
+        return false;
+    };
+    let bytes = s.as_bytes();
+    if start > 0 && matches!(bytes[start - 1], b'#' | b'@') {
+        return false;
+    }
+    let raw = &s[start..end];
+    if !raw.contains('\\') {
+        return raw.eq_ignore_ascii_case("url");
+    }
+    unescape_css_token(raw).eq_ignore_ascii_case("url")
+}
+
+/// Skips an unquoted CSS `<url-token>` or `<bad-url-token>` starting at `lparen` (`'('`).
+/// Returns `None` if the first non-whitespace byte after `'('` is `"` or `'` (quoted `url("...")`
+/// stays a normal function + string token); otherwise scans through the matching unescaped `')'`
+/// (or EOF) and returns the index immediately after it.
+fn skip_unquoted_css_url(bytes: &[u8], lparen: usize) -> Option<usize> {
+    let mut j = lparen + 1;
+    while j < bytes.len() && matches!(bytes[j], b' ' | b'\t' | b'\n' | b'\r' | 0x0c) {
+        j += 1;
+    }
+    if j < bytes.len() && matches!(bytes[j], b'"' | b'\'') {
+        return None;
+    }
+    while j < bytes.len() {
+        let b = bytes[j];
+        if b == b'\\' {
+            j = advance_css_escape(bytes, j, false);
+            continue;
+        }
+        if b == b')' {
+            return Some(j + 1);
+        }
+        j += 1;
+    }
+    Some(bytes.len())
+}
+
 fn find_css_at_keyword_end(s: &str) -> usize {
     let bytes = s.as_bytes();
     let mut i = 0;
@@ -83,32 +143,7 @@ fn find_css_at_keyword_end(s: &str) -> usize {
             return i;
         }
         if b == b'\\' {
-            if i + 1 >= bytes.len() {
-                return bytes.len();
-            }
-            if bytes[i + 1].is_ascii_hexdigit() {
-                let mut j = i + 1;
-                let max = (j + 6).min(bytes.len());
-                while j < max && bytes[j].is_ascii_hexdigit() {
-                    j += 1;
-                }
-                if j < bytes.len() {
-                    if bytes[j] == b'\r' && bytes.get(j + 1) == Some(&b'\n') {
-                        j += 2;
-                    } else if matches!(bytes[j], b' ' | b'\t' | b'\n' | b'\r' | 0x0c) {
-                        j += 1;
-                    }
-                }
-                i = j;
-            } else if matches!(bytes[i + 1], b'\n' | b'\r' | 0x0c) {
-                i += 1;
-            } else {
-                let mut next = i + 2;
-                while next < bytes.len() && (bytes[next] & 0xC0) == 0x80 {
-                    next += 1;
-                }
-                i = next;
-            }
+            i = advance_css_escape(bytes, i, false);
             continue;
         }
         i += 1;
@@ -121,10 +156,18 @@ fn strip_css_comments(css: &str) -> String {
     let mut out = String::with_capacity(css.len());
     let mut i = 0;
     let mut quote: Option<u8> = None;
+    let mut ident_start: Option<usize> = None;
     let mut seg_start = 0;
     while i < bytes.len() {
         let b = bytes[i];
         if b == b'\\' {
+            if quote.is_none() {
+                if i + 1 < bytes.len() && !matches!(bytes[i + 1], b'\n' | b'\r' | 0x0c) {
+                    ident_start.get_or_insert(i);
+                } else {
+                    ident_start = None;
+                }
+            }
             i = advance_css_escape(bytes, i, quote.is_some());
             continue;
         }
@@ -135,8 +178,16 @@ fn strip_css_comments(css: &str) -> String {
             i += 1;
             continue;
         }
+        if b == b'(' && is_css_url_ident(css, ident_start, i) {
+            if let Some(end) = skip_unquoted_css_url(bytes, i) {
+                i = end;
+                ident_start = None;
+                continue;
+            }
+        }
         if b == b'"' || b == b'\'' {
             quote = Some(b);
+            ident_start = None;
             i += 1;
             continue;
         }
@@ -153,7 +204,15 @@ fn strip_css_comments(css: &str) -> String {
                 i = bytes.len();
             }
             seg_start = i;
+            ident_start = None;
             continue;
+        }
+        if is_css_ident_byte(b) {
+            if (b & 0xC0) != 0x80 {
+                ident_start.get_or_insert(i);
+            }
+        } else {
+            ident_start = None;
         }
         i += 1;
     }
@@ -320,7 +379,27 @@ fn strip_css_important(raw: &str) -> &str {
     trimmed
 }
 
-fn has_hiding_css_declarations(decls: &str) -> bool {
+fn is_hiding_css_declaration(decl: &str) -> bool {
+    let Some((raw_prop, raw_val)) = decl.split_once(':') else {
+        return false;
+    };
+    let prop = unescape_css_token(raw_prop.trim())
+        .trim()
+        .to_ascii_lowercase();
+    let val_unesc = unescape_css_token(raw_val);
+    let val = strip_css_important(&val_unesc).to_ascii_lowercase();
+    match prop.as_str() {
+        "display" => val == "none",
+        "visibility" => matches!(val.as_str(), "hidden" | "collapse"),
+        "opacity" => is_css_zero_number(&val),
+        "font-size" => is_css_zero_length(&val),
+        "clip-path" => is_css_clip_inset_100(&val),
+        "clip" => is_css_clip_rect_zero(&val),
+        _ => false,
+    }
+}
+
+fn has_hiding_css_declarations(decls: &str) -> Result<bool> {
     let owned;
     let body = if decls.contains("/*") {
         owned = strip_css_comments(decls);
@@ -328,29 +407,81 @@ fn has_hiding_css_declarations(decls: &str) -> bool {
     } else {
         decls
     };
-    for decl in body.split(';') {
-        let Some((raw_prop, raw_val)) = decl.split_once(':') else {
+    let bytes = body.as_bytes();
+    let mut i = 0;
+    let mut decl_start = 0;
+    let mut quote: Option<u8> = None;
+    let mut ident_start: Option<usize> = None;
+    let mut delim_stack: Vec<u8> = Vec::new();
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\\' {
+            if quote.is_none() {
+                if i + 1 < bytes.len() && !matches!(bytes[i + 1], b'\n' | b'\r' | 0x0c) {
+                    ident_start.get_or_insert(i);
+                } else {
+                    ident_start = None;
+                }
+            }
+            i = advance_css_escape(bytes, i, quote.is_some());
             continue;
-        };
-        let prop = unescape_css_token(raw_prop.trim())
-            .trim()
-            .to_ascii_lowercase();
-        let val_unesc = unescape_css_token(raw_val);
-        let val = strip_css_important(&val_unesc).to_ascii_lowercase();
-        let hides = match prop.as_str() {
-            "display" => val == "none",
-            "visibility" => matches!(val.as_str(), "hidden" | "collapse"),
-            "opacity" => is_css_zero_number(&val),
-            "font-size" => is_css_zero_length(&val),
-            "clip-path" => is_css_clip_inset_100(&val),
-            "clip" => is_css_clip_rect_zero(&val),
-            _ => false,
-        };
-        if hides {
-            return true;
         }
+        if let Some(q) = quote {
+            if b == q || matches!(b, b'\n' | b'\r' | 0x0c) {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'(' && is_css_url_ident(body, ident_start, i) {
+            if let Some(end) = skip_unquoted_css_url(bytes, i) {
+                i = end;
+                ident_start = None;
+                continue;
+            }
+        }
+        match b {
+            b'"' | b'\'' => {
+                quote = Some(b);
+                ident_start = None;
+            }
+            b'(' | b'[' | b'{' => {
+                ident_start = None;
+                if delim_stack.len() >= MAX_DEPTH {
+                    return Err(Refusal::BudgetExceeded);
+                }
+                delim_stack.push(match b {
+                    b'(' => b')',
+                    b'[' => b']',
+                    _ => b'}',
+                });
+            }
+            b')' | b']' | b'}' => {
+                ident_start = None;
+                if delim_stack.last() == Some(&b) {
+                    delim_stack.pop();
+                }
+            }
+            b';' if delim_stack.is_empty() => {
+                if is_hiding_css_declaration(&body[decl_start..i]) {
+                    return Ok(true);
+                }
+                decl_start = i + 1;
+                ident_start = None;
+            }
+            _ if is_css_ident_byte(b) => {
+                if (b & 0xC0) != 0x80 {
+                    ident_start.get_or_insert(i);
+                }
+            }
+            _ => ident_start = None,
+        }
+        i += 1;
     }
-    false
+    if decl_start < body.len() && is_hiding_css_declaration(&body[decl_start..]) {
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 fn record_simple_selector(sel: &str, out: &mut HiddenCss) -> Result<()> {
@@ -413,12 +544,21 @@ fn record_simple_selector(sel: &str, out: &mut HiddenCss) -> Result<()> {
     Ok(())
 }
 
-fn skip_balanced_braces(bytes: &[u8], mut i: usize) -> usize {
-    let mut depth = 1usize;
+fn skip_balanced_braces(css: &str, mut i: usize) -> Result<usize> {
+    let bytes = css.as_bytes();
+    let mut stack: Vec<u8> = vec![b'}'];
     let mut quote: Option<u8> = None;
-    while i < bytes.len() && depth > 0 {
+    let mut ident_start: Option<usize> = None;
+    while i < bytes.len() && !stack.is_empty() {
         let b = bytes[i];
         if b == b'\\' {
+            if quote.is_none() {
+                if i + 1 < bytes.len() && !matches!(bytes[i + 1], b'\n' | b'\r' | 0x0c) {
+                    ident_start.get_or_insert(i);
+                } else {
+                    ident_start = None;
+                }
+            }
             i = advance_css_escape(bytes, i, quote.is_some());
             continue;
         }
@@ -429,15 +569,45 @@ fn skip_balanced_braces(bytes: &[u8], mut i: usize) -> usize {
             i += 1;
             continue;
         }
+        if b == b'(' && is_css_url_ident(css, ident_start, i) {
+            if let Some(end) = skip_unquoted_css_url(bytes, i) {
+                i = end;
+                ident_start = None;
+                continue;
+            }
+        }
         match b {
-            b'"' | b'\'' => quote = Some(b),
-            b'{' => depth += 1,
-            b'}' => depth -= 1,
-            _ => (),
+            b'"' | b'\'' => {
+                quote = Some(b);
+                ident_start = None;
+            }
+            b'{' | b'(' | b'[' => {
+                ident_start = None;
+                if stack.len() >= MAX_DEPTH {
+                    return Err(Refusal::BudgetExceeded);
+                }
+                stack.push(match b {
+                    b'{' => b'}',
+                    b'(' => b')',
+                    _ => b']',
+                });
+            }
+            b'}' | b')' | b']' => {
+                ident_start = None;
+                if stack.last() == Some(&b) {
+                    stack.pop();
+                }
+            }
+            _ if is_css_ident_byte(b) => {
+                if (b & 0xC0) != 0x80 {
+                    ident_start.get_or_insert(i);
+                }
+            }
+            _ => ident_start = None,
         }
         i += 1;
     }
-    i
+    Ok(i)
 }
 
 fn should_skip_media_query(cond: &str) -> bool {
@@ -492,9 +662,18 @@ fn scan_css_hiding(css: &str, out: &mut HiddenCss) -> Result<()> {
         }
         let start = i;
         let mut quote: Option<u8> = None;
+        let mut ident_start: Option<usize> = None;
+        let mut delim_stack: Vec<u8> = Vec::new();
         while i < bytes.len() {
             let b = bytes[i];
             if b == b'\\' {
+                if quote.is_none() {
+                    if i + 1 < bytes.len() && !matches!(bytes[i + 1], b'\n' | b'\r' | 0x0c) {
+                        ident_start.get_or_insert(i);
+                    } else {
+                        ident_start = None;
+                    }
+                }
                 i = advance_css_escape(bytes, i, quote.is_some());
                 continue;
             }
@@ -505,13 +684,72 @@ fn scan_css_hiding(css: &str, out: &mut HiddenCss) -> Result<()> {
                 i += 1;
                 continue;
             }
+            if b == b'(' && is_css_url_ident(&clean, ident_start, i) {
+                if let Some(end) = skip_unquoted_css_url(bytes, i) {
+                    i = end;
+                    ident_start = None;
+                    continue;
+                }
+            }
             match b {
                 b'"' | b'\'' => {
                     quote = Some(b);
+                    ident_start = None;
                     i += 1;
                 }
-                b'{' | b';' | b'}' => break,
-                _ => i += 1,
+                b'(' | b'[' => {
+                    ident_start = None;
+                    if delim_stack.len() >= MAX_DEPTH {
+                        return Err(Refusal::BudgetExceeded);
+                    }
+                    delim_stack.push(if b == b'(' { b')' } else { b']' });
+                    i += 1;
+                }
+                b'{' => {
+                    ident_start = None;
+                    if delim_stack.is_empty() {
+                        break;
+                    }
+                    if delim_stack.len() >= MAX_DEPTH {
+                        return Err(Refusal::BudgetExceeded);
+                    }
+                    delim_stack.push(b'}');
+                    i += 1;
+                }
+                b';' => {
+                    ident_start = None;
+                    if delim_stack.is_empty() {
+                        break;
+                    }
+                    i += 1;
+                }
+                b'}' => {
+                    ident_start = None;
+                    if delim_stack.is_empty() {
+                        break;
+                    }
+                    if delim_stack.last() == Some(&b'}') {
+                        delim_stack.pop();
+                    }
+                    i += 1;
+                }
+                b')' | b']' => {
+                    ident_start = None;
+                    if delim_stack.last() == Some(&b) {
+                        delim_stack.pop();
+                    }
+                    i += 1;
+                }
+                _ if is_css_ident_byte(b) => {
+                    if (b & 0xC0) != 0x80 {
+                        ident_start.get_or_insert(i);
+                    }
+                    i += 1;
+                }
+                _ => {
+                    ident_start = None;
+                    i += 1;
+                }
             }
         }
         if i >= bytes.len() {
@@ -551,19 +789,19 @@ fn scan_css_hiding(css: &str, out: &mut HiddenCss) -> Result<()> {
                 }
                 at_skip_stack.push(skip_inner);
             } else {
-                i = skip_balanced_braces(bytes, i);
+                i = skip_balanced_braces(&clean, i)?;
             }
             continue;
         }
         let block_start = i;
-        let after_block = skip_balanced_braces(bytes, i);
+        let after_block = skip_balanced_braces(&clean, i)?;
         let block_end = if after_block > block_start && bytes[after_block - 1] == b'}' {
             after_block - 1
         } else {
             after_block
         };
         i = after_block;
-        if at_skip_count == 0 && has_hiding_css_declarations(&clean[block_start..block_end]) {
+        if at_skip_count == 0 && has_hiding_css_declarations(&clean[block_start..block_end])? {
             for selector in prelude.split(',') {
                 record_simple_selector(selector.trim(), out)?;
             }
@@ -1918,7 +2156,7 @@ pub(super) fn extract(body: &str, url: &Url, html: bool, limit: usize) -> Result
                     || attrs.contains_key("inert")
                     || attrs.contains_key("popover")
                     || attrs.contains_key("contenteditable")
-                    || has_hiding_css_declarations(get("style"))
+                    || has_hiding_css_declarations(get("style"))?
                     || get("aria-hidden").trim().eq_ignore_ascii_case("true")
                     || is_zero_html_dim(get("width"))
                     || is_zero_html_dim(get("height"))
