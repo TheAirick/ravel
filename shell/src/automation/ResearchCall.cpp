@@ -1000,6 +1000,11 @@ void ResearchCall::present()
         }
         return complete(denied());
     }
+    AgentMode const folderCeiling = tabs->resolvedFolderAgentMode(space, t->groupId);
+    AgentMode const tabCeiling = tabs->resolvedAgentMode(b.tab);
+    if (folderCeiling != AgentMode::Smart && folderCeiling != AgentMode::Visual
+        && tabCeiling != AgentMode::Visual)
+        return complete(denied("mode_not_allowed"));
     if (!tabs->prepareAgentMode(b.tab, job, {}))
         return complete(denied());
     if (!service->m_authReads->reserveVisualPick())

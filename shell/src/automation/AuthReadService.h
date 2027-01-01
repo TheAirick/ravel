@@ -105,6 +105,7 @@ private:
     uint64_t m_startupPolicyListenerId { 0 };
     quint64 m_nextTokenId { 1 };
     quint64 m_openVisibleGeneration { 0 };
+    quint64 m_privateSessionGeneration { 0 };
     QVector<qint64> m_openVisibleOpenedAtMs;
     std::function<qint64()> m_openVisibleClockForTesting;
     bool m_downloadGuardInstalled { false };

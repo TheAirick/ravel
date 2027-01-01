@@ -532,6 +532,12 @@ AgentPage::Decision TabManager::advanceAgentPage(int id, QObject* job, AgentPage
     if (input && effectiveConfig()->spaceAutomationTrust(tab->workspaceId) != "full-control")
         return Decision::Stop;
     AgentMode const ceiling = resolvedAgentMode(id);
+    if (signal == AgentPage::Signal::Present) {
+        AgentMode const folderCeiling = resolvedFolderAgentMode(tab->workspaceId, tab->groupId);
+        if (folderCeiling != AgentMode::Smart && folderCeiling != AgentMode::Visual
+            && ceiling != AgentMode::Visual)
+            return Decision::Stop;
+    }
     if (callMode && agentModeMaxBackingRank(*callMode) > agentModeMaxBackingRank(ceiling))
         return Decision::Stop;
     auto& page = *tab->agentPage;

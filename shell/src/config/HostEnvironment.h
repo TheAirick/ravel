@@ -480,7 +480,7 @@ public:
         setChildProcessModifier([parentPid]() noexcept {
             restoreFileLimitInChild();
 #ifdef __linux__
-            if (::prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || ::getppid() != parentPid)
+            if (::prctl(PR_SET_PDEATHSIG, SIGKILL, 0L, 0L, 0L) != 0 || ::getppid() != parentPid)
                 ::_exit(127);
 #else
             Q_UNUSED(parentPid);

@@ -371,6 +371,7 @@ void AuthReadService::setTabManager(TabManager* tabManager)
 
 void AuthReadService::handlePrivateSessionReset()
 {
+    ++m_privateSessionGeneration;
     std::vector<JobPtr> toAbort;
     for (auto const& job : m_jobs) {
         if (job && !job->finished && job->loginsMode != QStringLiteral("shared"))
@@ -421,13 +422,21 @@ std::function<bool()> AuthReadService::deliveryGuard(AuthReadRequestParams const
     if (!cfg)
         return {};
     int const capturedRevision = cfg->automationRevision();
+    QString capturedSpaceId;
+    QString capturedSpaceName;
+    bool const capturedFound = resolveSpace(params.space, capturedSpaceId, capturedSpaceName);
+    bool const privateRead = !capturedFound
+        || cfg->spaceEffectiveLoginsMode(capturedSpaceId) != QStringLiteral("shared");
+    quint64 const capturedPrivateGen = m_privateSessionGeneration;
     QPointer<AuthReadService const> safeThis(this);
     QPointer<RavelConfig> cfgPtr(cfg);
     QString const spaceQuery = params.space;
     QString const reqUrl = params.url;
     QString const finalUrl = result.value(QStringLiteral("final_url")).toString();
-    return [safeThis, cfgPtr, capturedRevision, spaceQuery, reqUrl, finalUrl]() -> bool {
+    return [safeThis, cfgPtr, capturedRevision, privateRead, capturedPrivateGen, spaceQuery, reqUrl, finalUrl]() -> bool {
         if (!safeThis || !cfgPtr || !cfgPtr->automationEnabled() || cfgPtr->automationRevision() != capturedRevision)
+            return false;
+        if (privateRead && safeThis->m_privateSessionGeneration != capturedPrivateGen)
             return false;
         QString spaceId;
         QString spaceName;

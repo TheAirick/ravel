@@ -16379,6 +16379,20 @@ struct AutomationGrantTests {
                     && !secTabs2.prepareAgentMode(lightTab, &researchJob, AgentMode::Interactive)
                     && secTabs2.prepareAgentMode(lightTab, &researchJob, AgentMode::Lightweight),
                 "RAV-579 SEC-02 prepareAgentMode enforces Lightweight ceiling");
+            check(secTabs2.advanceAgentPage(lightTab, &researchJob, AgentPage::Signal::Present) == AgentPage::Decision::Stop
+                    && !secTabs2.tabById(lightTab)->isLoaded
+                    && secTabs2.tabById(lightTab)->agentPage
+                    && secTabs2.tabById(lightTab)->agentPage->backing == AgentMode::Lightweight,
+                "RAV-579 SEC-02 advanceAgentPage refuses Signal::Present under Lightweight ceiling without waking tab");
+
+            secCfg.setSpaceAgentMode(autoWs, AgentMode::Interactive);
+            int const interTab = secTabs2.createAgentFolderTab(rFolder, rHandle, &researchJob, "https://example.com/i1", AgentMode::Lightweight);
+            check(interTab > 0
+                    && secTabs2.advanceAgentPage(interTab, &researchJob, AgentPage::Signal::Present) == AgentPage::Decision::Stop
+                    && !secTabs2.tabById(interTab)->isLoaded
+                    && secTabs2.tabById(interTab)->agentPage
+                    && secTabs2.tabById(interTab)->agentPage->backing == AgentMode::Lightweight,
+                "RAV-579 SEC-02 advanceAgentPage refuses Signal::Present under Interactive ceiling without waking tab");
 
             secCfg.setSpaceAgentMode(autoWs, AgentMode::Smart);
             check(secTabs2.createAgentFolderTab(rFolder, rHandle, &researchJob, "https://example.com/s1", AgentMode::Visual) < 0,
@@ -16391,6 +16405,15 @@ struct AutomationGrantTests {
                     && !secTabs2.tabById(smartTab)->agentModeOverride.has_value()
                     && secTabs2.resolvedAgentMode(smartTab) == AgentMode::Smart,
                 "RAV-579 SEC-02 prepareAgentMode allows per-call narrowing without overwriting tab->agentModeOverride");
+            int const smartPickTab = secTabs2.createAgentFolderTab(rFolder, rHandle, &researchJob, "https://example.com/s3", AgentMode::Lightweight);
+            check(smartPickTab > 0
+                    && secTabs2.advanceAgentPage(smartPickTab, &researchJob, AgentPage::Signal::Present) == AgentPage::Decision::ShowVisual,
+                "RAV-579 SEC-02 advanceAgentPage allows Signal::Present on Lightweight tab under Smart Space ceiling");
+            secCfg.setSpaceAgentMode(autoWs, AgentMode::Visual);
+            int const visualPickTab = secTabs2.createAgentFolderTab(rFolder, rHandle, &researchJob, "https://example.com/v1", AgentMode::Lightweight);
+            check(visualPickTab > 0
+                    && secTabs2.advanceAgentPage(visualPickTab, &researchJob, AgentPage::Signal::Present) == AgentPage::Decision::ShowVisual,
+                "RAV-579 SEC-02 advanceAgentPage allows Signal::Present under Visual Space ceiling");
         }
     }
 };
