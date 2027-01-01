@@ -202,7 +202,8 @@ echo 'warnings=2'
         self.env["RAVEL_CLI_BIN"] = "unexpected"
         self.fake("cargo", '''echo "$*" >> "$VM/cargo"
 mkdir -p "$CARGO_TARGET_DIR/debug"
-cp "$VM/test" "$CARGO_TARGET_DIR/debug/ravel"''')
+cp "$VM/test" "$CARGO_TARGET_DIR/debug/ravel"
+cp "$VM/test" "$CARGO_TARGET_DIR/debug/raveld"''')
         with (self.vm / "test").open("a") as script:
             script.write('''
 if [[ ${1:-} == --verify-agent-bridge || ${1:-} == --verify-palette ]]; then
@@ -211,6 +212,7 @@ else
   [[ -z ${RAVEL_CLI_BIN+x} ]]
 fi
 if [[ ${1:-} == --verify-agent-bridge ]]; then
+  [[ -x ${RAVEL_CLI_BIN%/*}/raveld ]]
   [[ $DBUS_SESSION_BUS_ADDRESS == "unix:path=/run/user/$UID/bus" ]]
 else
   [[ $DBUS_SESSION_BUS_ADDRESS == disabled: ]]
@@ -220,7 +222,7 @@ fi
             with self.subTest(gates=gates):
                 out = self.tmp / gates
                 self.invoke("--out", out, "--tests", "ravel-palette-tests", "--gates", gates)
-                self.assertEqual((self.vm / "cargo").read_text().splitlines(), ["build --locked -p ravel-cli"])
+                self.assertEqual((self.vm / "cargo").read_text().splitlines(), ["build --locked -p ravel-cli -p raveld"])
                 (self.vm / "cargo").unlink()
                 for gate in gates.split(","):
                     self.assertIn(f"verify-{gate} | PASS", (out / "summary.md").read_text())

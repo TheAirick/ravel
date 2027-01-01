@@ -46,10 +46,11 @@ compile() {
     timeout -k 5 "$timeout" ninja -C "$build" -j16 "${objects[@]:i:80}" || return
   done
   timeout -k 5 "$timeout" ninja -C "$build" -j16 "${requested[@]}" || return
-  # Both gates exercise the real CLI. Build it from the same checkout even
-  # when the caller requested just one gate without the Rust test suite.
+  # Both gates exercise the real CLI, and agent-bridge also needs the raveld
+  # Lightweight worker binary. Build both from the same checkout even when the
+  # caller requested just one gate without the Rust test suite.
   if [[ " $gates " == *" agent-bridge "* || " $gates " == *" palette "* ]]; then
-    timeout -k 5 "$timeout" cargo build --locked -p ravel-cli
+    timeout -k 5 "$timeout" cargo build --locked -p ravel-cli -p raveld
   fi
 }
 
