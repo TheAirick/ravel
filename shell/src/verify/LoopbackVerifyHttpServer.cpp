@@ -912,6 +912,38 @@ document.addEventListener("click", () => { window.clicks++; ask().then(r => { wi
                     "});"
                     "</script></main></body></html>");
                 resp = httpHtmlResponse(bodyBytes);
+            } else if (req.startsWith("GET /smart-picture.png")) {
+                smartPictures.fetch_add(1, std::memory_order_relaxed);
+                QImage img(160, 90, QImage::Format_ARGB32);
+                img.fill(QColor(QStringLiteral("#3B82F6")));
+                QByteArray pngBytes;
+                QBuffer pngBuf(&pngBytes);
+                pngBuf.open(QIODevice::WriteOnly);
+                img.save(&pngBuf, "PNG");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(pngBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + pngBytes;
+            } else if (req.startsWith("GET /smart-gallery")) {
+                // Only a script makes the text, so a signed-out reading needs the page itself.
+                resp = httpHtmlResponse(QByteArrayLiteral(
+                    "<!doctype html><html lang=\"en\"><head><title>Gallery</title></head><body><div id=\"root\"></div>"
+                    "<script>document.getElementById('root').innerHTML='<h1>Gallery Text</h1><p>Written by the page.</p>"
+                    "<img src=\"/smart-picture.png?'+Date.now()+'\" width=160 height=90><a href=\"/lightweight-next\">Continue</a>';</script>"
+                    "</body></html>"));
+            } else if (req.startsWith("GET /smart-sign-in")) {
+                resp = httpHtmlResponse(QByteArrayLiteral("<!doctype html><html><head><title>Signed in</title></head><body><p>Signed in</p></body></html>"),
+                    QByteArrayLiteral("Set-Cookie: smart_member=yes; Path=/; HttpOnly\r\n"));
+            } else if (req.startsWith("GET /smart-account")) {
+                if (req.contains("smart_member=yes")) {
+                    smartSignedIn.fetch_add(1, std::memory_order_relaxed);
+                    resp = httpHtmlResponse(QByteArrayLiteral(
+                        "<!doctype html><html lang=\"en\"><head><title>Account</title></head><body><main><h1>Member page</h1>"
+                        "<p>Only for members of this site.</p></main></body></html>"));
+                } else {
+                    smartSignedOut.fetch_add(1, std::memory_order_relaxed);
+                    resp = QByteArrayLiteral("HTTP/1.1 401 Unauthorized\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: 15\r\n\r\nPlease sign in.");
+                }
             } else if (req.contains("/lightweight-js-canary")) {
                 lightweightJsCanaryHits.fetch_add(1, std::memory_order_relaxed);
                 resp = httpHtmlResponse(QByteArrayLiteral("<!doctype html><html><body>ok</body></html>"));

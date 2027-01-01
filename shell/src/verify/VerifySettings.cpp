@@ -4394,8 +4394,8 @@ bool runVerifySettings(VerifyContext& ctx)
 
                             //    (e) RAV-580 M7: Automation OFF hides per-Space Automation rows from search
                             //        while keeping master automation_enabled and space_logins_* searchable;
-                            //        turning Automation ON restores per-Space rows and H2 gates Agent mode
-                            //        to Automation Space only (never Personal Space).
+                            //        turning Automation ON restores per-Space rows, with Agent mode for
+                            //        every Space (RAV-581).
                             {
                                 config->setAutomationEnabled(false);
                                 config->flushPendingWrites();
@@ -4427,7 +4427,7 @@ bool runVerifySettings(VerifyContext& ctx)
                                                .arg(loginsOff.join(QLatin1Char(',')), masterOff.join(QLatin1Char(','))));
                                 }
 
-                                // Turn Automation ON and verify H2: Agent mode searchable for Automation Space only
+                                // Turn Automation ON: Agent mode is found for every Space
                                 config->setAutomationEnabled(true);
                                 config->setAutomationSpaceEnabled(true);
                                 tabMgr->ensureAutomationSpace();
@@ -4436,8 +4436,8 @@ bool runVerifySettings(VerifyContext& ctx)
                                 pumpMs(80);
                                 QStringList const modeIdsOn = openSearch(QStringLiteral("agent mode"));
                                 if (!modeIdsOn.contains(QStringLiteral("space_agent_mode_automation"))
-                                    || modeIdsOn.contains(QStringLiteral("space_agent_mode_default"))) {
-                                    fail19(QStringLiteral("RAV-580 H2 wrong agent mode search results: '%1'")
+                                    || !modeIdsOn.contains(QStringLiteral("space_agent_mode_default"))) {
+                                    fail19(QStringLiteral("RAV-581 wrong agent mode search results: '%1'")
                                                .arg(modeIdsOn.join(QLatin1Char(','))));
                                 }
                                 config->setSpaceAutomationTrust(QStringLiteral("default"), QStringLiteral("off"));
