@@ -165,9 +165,12 @@ void TabManager::setTabAttention(int id, QString const& reason)
         if (tab->agentAttention == reason)
             return;
         tab->agentAttention = reason;
+        if (reason.isEmpty())
+            tab->agentPausedForAttention = false;
     } else {
         return;
     }
+    publishSharingChange();
     emit spaceAttentionChanged(workspaceId);
 }
 
@@ -175,8 +178,9 @@ void TabManager::clearSpaceAttention(QString const& workspaceId)
 {
     bool changed = false;
     for (auto& tab : m_tabs) {
-        if (tab.workspaceId == workspaceId && !tab.agentAttention.isEmpty()) {
+        if (tab.workspaceId == workspaceId && (!tab.agentAttention.isEmpty() || tab.agentPausedForAttention)) {
             tab.agentAttention.clear();
+            tab.agentPausedForAttention = false;
             changed = true;
         }
     }
@@ -185,8 +189,10 @@ void TabManager::clearSpaceAttention(QString const& workspaceId)
         if (grant.space == workspaceId)
             grant.attention.clear();
     }
-    if (m_spaceAttention.remove(workspaceId) > 0 || changed)
+    if (m_spaceAttention.remove(workspaceId) > 0 || changed) {
+        publishSharingChange();
         emit spaceAttentionChanged(workspaceId);
+    }
 }
 
 void TabManager::setWorkspaceLastActiveTab(QString const& workspaceId, int tabId)

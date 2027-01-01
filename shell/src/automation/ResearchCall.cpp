@@ -608,9 +608,21 @@ void ResearchCall::complete(QJsonObject result)
             });
         }
     }
+    auto const completedTabId = current().binding.tab;
     results.append(result);
     ++position;
     stopItem();
+    if (completedTabId > 0) {
+        bool moreForTab = false;
+        for (int i = position; i < targets.size(); ++i) {
+            if (targets.at(i).binding.tab == completedTabId) {
+                moreForTab = true;
+                break;
+            }
+        }
+        if (!moreForTab)
+            tabs->trimSharedActivity(completedTabId, job, 2500);
+    }
     if (!done)
         next();
 }
@@ -670,6 +682,7 @@ void ResearchCall::readTab()
             && !(tab->webView && tab->webView->crashed());
         if ((!tab->isLoaded || !tabs->isTabAwake(b.tab)) && !canWakeShared)
             return complete(denied());
+        tabs->noteSharedActivity(b.tab, job);
     }
     if (target.link && (target.link->binding.preference != b.preference || target.index >= target.link->destinations.size()))
         return complete(denied("stale_read"));

@@ -80,6 +80,7 @@ private:
     QMetaObject::Connection m_agentActiveConn;
     QMetaObject::Connection m_agentPausedConn;
     QMetaObject::Connection m_attentionConn;
+    QMetaObject::Connection m_sharingConn;
     QVector<WorkspaceRow> m_rows;
 };
 

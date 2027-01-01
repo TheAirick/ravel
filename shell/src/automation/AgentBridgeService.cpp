@@ -2031,7 +2031,7 @@ bool AgentBridgeService::requestAttentionForSpace(QString const& spaceId, int ta
             auto const* tab = m_tabManager ? m_tabManager->tabById(tabId) : nullptr;
             if (tab && tab->automationGeneration == generation && (tab->agentOpened || (!generation && tab->agentActive))
                 && isTabAuthAllowed(tabId, tab->workspaceId))
-                m_tabManager->pauseAgentOnTab(tabId);
+                m_tabManager->pauseAgentForAttention(tabId);
         });
     }
     return true;
@@ -2424,7 +2424,7 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
     out.userVisibleTab = hasTabId
         && tab->id == m_tabManager->activeTabId()
         && tab->workspaceId == m_tabManager->activeWorkspaceId();
-    if (!out.admission && tab->agentOpened && m_tabManager->isAutomationWorkspace(resolvedSpaceId))
+    if (!out.admission)
         m_tabManager->noteSharedActivity(out.tabId, automationJob);
     return out;
 }
@@ -3471,7 +3471,7 @@ void AgentBridgeService::handleCommand(QString const& cmdType, QJsonObject const
     if (method == "create_folder" || method == "list_folders" || method == "open_folder_tab") {
         QSet<QString> allowed { "type", "space" };
         if (method == "create_folder")
-            allowed.insert("name");
+            allowed.unite({ "name", "agent_name" });
         if (method == "open_folder_tab")
             allowed.unite({ "url", "folder_id", "_mode" });
         bool valid = automationJobAlive(automationJob) && m_tabManager;
@@ -3924,7 +3924,9 @@ void AgentBridgeService::handleFolders(QJsonObject const& cmd, bool create, Comp
             callback(unavailableFolder());
             return;
         }
-        created = m_tabManager->createResearchFolder(space, name, automationJob, automationJob->objectName());
+        QString const requestedAgent = TabManager::sanitizeAgentName(cmd.value(QStringLiteral("agent_name")).toString());
+        QString const creator = requestedAgent.isEmpty() ? automationJob->objectName() : requestedAgent;
+        created = m_tabManager->createResearchFolder(space, name, automationJob, creator);
         if (created.isEmpty()) {
             callback(unavailableFolder());
             return;

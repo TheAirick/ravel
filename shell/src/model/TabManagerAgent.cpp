@@ -90,9 +90,8 @@ QVariantMap TabManager::folderAgentModeInfo(QString const& groupId) const
         : (inAuto ? AgentMode::Smart : AgentMode::Visual);
     AgentMode const resolved = group->agentMode.value_or(inherited);
     QString const target = QStringLiteral("folder:") + groupId;
-    bool const shared = m_grants.contains(target) && currentGrant(target, m_grants.value(target));
     bool const agentCreated = m_researchOwners.contains(groupId);
-    bool const canChoose = inAuto || shared || agentCreated;
+    bool const canChoose = inAuto;
     return {
         { QStringLiteral("resolved"), agentModeName(resolved) },
         { QStringLiteral("override"), group->agentMode ? agentModeName(*group->agentMode) : QString() },
@@ -137,7 +136,9 @@ QVariantMap TabManager::tabAgentModeInfo(int tabId) const
     auto const grant = m_grants.constFind(target);
     bool const admitted = grant != m_grants.cend() && grant->origins.contains(tabId);
     QString const attention = admitted ? grant->attention.value(tabId) : tab->agentAttention;
-    bool const needsAttention = !attention.isEmpty() && !tab->agentPaused;
+    bool const pausedForAttention = tab->agentPaused && tab->agentPausedForAttention && !attention.isEmpty();
+    bool const effectiveUiPaused = tab->agentPaused && !pausedForAttention;
+    bool const needsAttention = !attention.isEmpty() && !effectiveUiPaused;
     bool const working = !tab->agentPaused && !tab->agentTakenOver
         && ((access != AutomationAccess::Denied && m_activity.contains(tabId)) || tab->agentActive);
 
@@ -155,18 +156,20 @@ QVariantMap TabManager::tabAgentModeInfo(int tabId) const
     if (tab->agentTakenOver) {
         statusText = tr("You're in control");
     } else if (needsAttention) {
-        if (attention == QStringLiteral("login"))
+        if (attention == QStringLiteral("login") || attention == QStringLiteral("login_required"))
             statusText = tr("Needs you · Sign in");
+        else if (attention == QStringLiteral("captcha"))
+            statusText = tr("Needs you · Security check");
         else if (attention == QStringLiteral("switch"))
             statusText = tr("Needs you · Open this tab");
         else
             statusText = tr("Needs you · Check this page");
     } else if (tab->agentOpeningFullPage) {
         statusText = tr("Opening full page...");
+    } else if (effectiveUiPaused && (agentManaged || tab->agentOpened || shared)) {
+        statusText = tr("Paused");
     } else if (tab->agentModeAppliesNextPage) {
         statusText = tr("Applies on the next page.");
-    } else if (tab->agentPaused && (agentManaged || tab->agentOpened || shared)) {
-        statusText = tr("Paused");
     } else if (!tab->agentActivityStatus.isEmpty() && (working || tab->researchJob || agentManaged)) {
         statusText = tab->agentActivityStatus;
     } else if (agentManaged && (working || tab->researchJob || tab->agentPage.has_value())) {
@@ -181,7 +184,7 @@ QVariantMap TabManager::tabAgentModeInfo(int tabId) const
 
     bool const canShowFullPage = agentManaged
         && (!tab->isActive || !tab->isLoaded || (tab->agentPage && tab->agentPage->backing != AgentMode::Visual));
-    bool const canChooseMode = inAuto || shared;
+    bool const canChooseMode = inAuto;
 
     return {
         { QStringLiteral("resolved"), agentModeName(resolved) },
@@ -193,7 +196,7 @@ QVariantMap TabManager::tabAgentModeInfo(int tabId) const
         { QStringLiteral("isAutomationSpace"), inAuto },
         { QStringLiteral("agentManaged"), agentManaged },
         { QStringLiteral("takenOver"), tab->agentTakenOver },
-        { QStringLiteral("paused"), tab->agentPaused },
+        { QStringLiteral("paused"), effectiveUiPaused },
         { QStringLiteral("working"), working },
         { QStringLiteral("openingFullPage"), tab->agentOpeningFullPage },
         { QStringLiteral("appliesNextPage"), tab->agentModeAppliesNextPage },
@@ -385,8 +388,7 @@ bool TabManager::showFullPageForTab(int tabId)
         return false;
     if (tab->agentPage) {
         bool const needsFrame = !tab->isLoaded || tab->isLoading
-            || !tab->webView || !tab->webView->hasLivePageView()
-            || tab->webView->captureDisplayedFrameImage().isNull();
+            || !tab->webView || !tab->webView->hasLivePageView();
         tab->agentPage->backing = AgentMode::Visual;
         if (tab->webView)
             tab->webView->setInteractiveAgentPage(false);
@@ -646,6 +648,7 @@ bool TabManager::leaveTabForUser(int tabId, QString const& agentName)
 
     tab.agentActive = false;
     tab.agentPaused = false;
+    tab.agentPausedForAttention = false;
     tab.agentLive = false;
     tab.agentBusy = false;
     tab.agentOpeningFullPage = false;
@@ -694,6 +697,7 @@ void TabManager::resetAgentState(int row, AgentReset mode, QList<int> roles)
     bool const wasTakenOver = tab.agentTakenOver;
     bool const wasActive = std::exchange(tab.agentActive, false);
     bool const wasPaused = std::exchange(tab.agentPaused, false);
+    tab.agentPausedForAttention = false;
     bool const wasLive = std::exchange(tab.agentLive, false);
     tab.agentBusy = false;
     tab.agentOpeningFullPage = false;
@@ -884,10 +888,39 @@ void TabManager::setTabAgentBusy(int tabId, bool busy)
 void TabManager::pauseAgentOnTab(int tabId)
 {
     int const row = findIndexById(tabId);
-    if (row < 0 || m_tabs[row].agentPaused)
+    if (row < 0)
+        return;
+    bool const wasPaused = m_tabs[row].agentPaused;
+    if (wasPaused && !m_tabs[row].agentPausedForAttention)
         return;
     ++m_tabs[row].automationDocument;
     m_tabs[row].agentPaused = true;
+    m_tabs[row].agentPausedForAttention = false;
+    m_tabs[row].agentOpeningFullPage = false;
+    m_tabs[row].agentActivityStatus.clear();
+    m_activity.remove(tabId);
+    publishSharingChange();
+    if (m_tabs[row].automationUserOnly)
+        invalidateAutomation({ tabId });
+    emitRowDataChanged(row, { AgentPausedRole });
+    if (!wasPaused)
+        emit tabAgentPausedChanged(tabId, true);
+    if (m_activeTabId == tabId)
+        emit activeTabStateChanged();
+    emit structureChanged();
+}
+
+void TabManager::pauseAgentForAttention(int tabId)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0)
+        return;
+    // Never downgrade an explicit user pause into an attention-only pause.
+    if (m_tabs[row].agentPaused)
+        return;
+    ++m_tabs[row].automationDocument;
+    m_tabs[row].agentPaused = true;
+    m_tabs[row].agentPausedForAttention = true;
     m_tabs[row].agentOpeningFullPage = false;
     m_tabs[row].agentActivityStatus.clear();
     m_activity.remove(tabId);
@@ -907,6 +940,7 @@ void TabManager::resumeAgentOnTab(int tabId)
     if (row < 0 || !m_tabs[row].agentPaused)
         return;
     m_tabs[row].agentPaused = false;
+    m_tabs[row].agentPausedForAttention = false;
     emitRowDataChanged(row, { AgentPausedRole });
     emit tabAgentPausedChanged(tabId, false);
     publishSharingChange();
@@ -945,6 +979,7 @@ void TabManager::clearAgentTakeOver(int tabId)
     if (row < 0 || !m_tabs[row].agentTakenOver)
         return;
     bool const wasPaused = std::exchange(m_tabs[row].agentPaused, false);
+    m_tabs[row].agentPausedForAttention = false;
     m_tabs[row].agentTakenOver = false;
     auto* cfg = effectiveConfig();
     if (cfg && !cfg->spaceSharedOnly(m_tabs[row].workspaceId)

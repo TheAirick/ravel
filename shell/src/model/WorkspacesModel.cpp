@@ -125,6 +125,10 @@ void WorkspacesModel::setTabManager(TabManager* manager)
         QObject::disconnect(m_attentionConn);
         m_attentionConn = {};
     }
+    if (m_sharingConn) {
+        QObject::disconnect(m_sharingConn);
+        m_sharingConn = {};
+    }
 
     m_tabManager = manager;
     if (m_tabManager) {
@@ -167,6 +171,11 @@ void WorkspacesModel::setTabManager(TabManager* manager)
             &TabManager::spaceAttentionChanged,
             this,
             &WorkspacesModel::updateAgentStatusForWorkspace);
+        m_sharingConn = QObject::connect(
+            m_tabManager,
+            &TabManager::automationSharingChanged,
+            this,
+            &WorkspacesModel::updateAllAgentStatuses);
     }
 
     emit tabManagerChanged();
@@ -206,7 +215,7 @@ void WorkspacesModel::rebuildRows()
             row.isSandboxed = m_tabManager->isWorkspaceSandboxed(ws.id);
             row.isAutomation = isAuto;
             if (automationOn) {
-                row.agentBusy = busyWorkspaces.contains(ws.id);
+                row.agentBusy = busyWorkspaces.contains(ws.id) || m_tabManager->hasActiveSharedActivity(ws.id);
                 row.needsAttention = m_tabManager->spaceNeedsAttention(ws.id);
             }
             next.append(row);
@@ -301,6 +310,8 @@ void WorkspacesModel::updateAgentStatusForWorkspace(QString const& workspaceId)
                 break;
             }
         }
+        if (!busy)
+            busy = m_tabManager->hasActiveSharedActivity(workspaceId);
         attention = m_tabManager->spaceNeedsAttention(workspaceId);
     }
     for (int i = 0; i < m_rows.size(); ++i) {

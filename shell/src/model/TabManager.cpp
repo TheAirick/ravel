@@ -1625,8 +1625,7 @@ bool TabManager::activateTab(int tabId)
     if (auto& tab = m_tabs[updatedTargetRow]; tab.agentPage) {
         if (tab.agentPage->backing != AgentMode::Visual) {
             tab.agentOpeningFullPage = !tab.isLoaded || tab.isLoading
-                || !tab.webView || !tab.webView->hasLivePageView()
-                || tab.webView->captureDisplayedFrameImage().isNull();
+                || !tab.webView || !tab.webView->hasLivePageView();
         }
         tab.agentPage->backing = AgentMode::Visual;
         if (tab.webView)

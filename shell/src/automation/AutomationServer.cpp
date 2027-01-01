@@ -255,7 +255,7 @@ QObject* AutomationServer::jobForPeer(int pid, bool parent, bool create)
         delete job;
         return nullptr;
     }
-    job->setObjectName(useParent ? "Ravel CLI" : "Ravel client");
+    job->setObjectName(useParent ? "Local script" : "Assistant");
     m_jobs.insert(key, job);
     auto* watch = new QSocketNotifier(fd, QSocketNotifier::Read, job);
     connect(watch, &QSocketNotifier::activated, job, [this, key, watch, job] {

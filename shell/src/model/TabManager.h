@@ -197,6 +197,7 @@ struct TabEntry {
     bool automationWoke { false };
     bool agentActive { false };
     bool agentPaused { false };
+    bool agentPausedForAttention { false };
     bool agentTakenOver { false };
     std::optional<AgentMode> agentModeOverride;
     std::optional<AgentPage> agentPage;
@@ -770,6 +771,8 @@ public:
     void noteAutomationWake(int id);
     void noteSharedActivity(int id, QObject* job = nullptr);
     int finishSharedActivity(QSet<int> const& ids, QObject const* job);
+    void trimSharedActivity(int id, QObject const* job, int maxRemainingMs = 2500);
+    bool hasActiveSharedActivity(QString const& workspaceId) const;
     void setMemoryProvider(std::function<qint64(int)> provider) { m_tabPrivateBytes = std::move(provider); }
     Q_INVOKABLE QVariantMap folderUsage(QString const& groupId) const;
     // The folder backend supplies its own authenticated, lifetime-bound
@@ -812,6 +815,7 @@ public:
     Q_INVOKABLE bool isTabAgentLive(int tabId) const;
     Q_INVOKABLE void setTabAgentBusy(int tabId, bool busy);
     Q_INVOKABLE void pauseAgentOnTab(int tabId);
+    void pauseAgentForAttention(int tabId);
     Q_INVOKABLE void resumeAgentOnTab(int tabId);
     Q_INVOKABLE void takeOverAgentTab(int tabId);
     Q_INVOKABLE void clearAgentTakeOver(int tabId);

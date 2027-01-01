@@ -54,7 +54,7 @@ QString TabManager::targetWorkspace(QString const& target) const
 {
     if (target.startsWith("folder:")) {
         auto const* group = groupById(target.mid(7));
-        if (group && group->isPinned)
+        if (group && (group->isPinned || isAutomationWorkspace(group->workspaceId)))
             return group->workspaceId;
     } else if (target.startsWith("tab:")) {
         auto const* tab = tabById(target.mid(4).toInt());
@@ -331,8 +331,7 @@ void TabManager::noteSharedActivity(int id, QObject* job)
     if (!tab || m_changingAuthority || tab->agentPaused || tab->agentTakenOver)
         return;
     auto const access = effectiveTabAutomationPolicy(id, job);
-    if (access == AutomationAccess::Denied || (access == AutomationAccess::Space
-            && !(tab->agentOpened && (tab->researchJob || isAutomationWorkspace(tab->workspaceId)))))
+    if (access == AutomationAccess::Denied)
         return;
 
     auto& entries = m_activity[id];
@@ -355,6 +354,48 @@ int TabManager::finishSharedActivity(QSet<int> const& ids, QObject const* job)
     if (cleared)
         publishSharingChange();
     return cleared;
+}
+
+void TabManager::trimSharedActivity(int id, QObject const* job, int maxRemainingMs)
+{
+    auto it = m_activity.find(id);
+    if (it == m_activity.end())
+        return;
+    auto const now = bootTimeMs();
+    if (now < 0)
+        return;
+    qint64 const cap = now + qMax(0, maxRemainingMs);
+    bool changed = false;
+    for (auto& entry : *it) {
+        if (entry.job == job && entry.until > cap) {
+            entry.until = cap;
+            changed = true;
+        }
+    }
+    if (changed)
+        publishSharingChange();
+}
+
+bool TabManager::hasActiveSharedActivity(QString const& workspaceId) const
+{
+    if (workspaceId.isEmpty() || m_activity.isEmpty())
+        return false;
+    auto const now = bootTimeMs();
+    for (auto it = m_activity.cbegin(); it != m_activity.cend(); ++it) {
+        auto const* tab = tabById(it.key());
+        if (!tab || tab->workspaceId != workspaceId || tab->agentPaused || tab->agentTakenOver)
+            continue;
+        bool hasLive = false;
+        for (auto const& entry : it.value()) {
+            if (entry.until > now) {
+                hasLive = true;
+                break;
+            }
+        }
+        if (hasLive && effectiveTabAutomationPolicy(tab->id, tab->researchJob) != AutomationAccess::Denied)
+            return true;
+    }
+    return false;
 }
 
 void TabManager::publishSharingChange()
@@ -824,7 +865,8 @@ QVariantMap TabManager::automationSummary(QString const& target) const
         if (m_activity.contains(tab.id) && effectiveTabAutomationPolicy(tab.id, tab.researchJob) != AutomationAccess::Denied)
             working = true;
         auto const reason = shared ? it->attention.value(tab.id) : tab.agentAttention;
-        if (!reason.isEmpty() && (waiting < 0 || (workspace && tab.id == workspace->lastActiveTabId))) {
+        bool const userPaused = tab.agentPaused && !(tab.agentPausedForAttention && !reason.isEmpty());
+        if (!reason.isEmpty() && !userPaused && (waiting < 0 || (workspace && tab.id == workspace->lastActiveTabId))) {
             waiting = tab.id;
             attention = reason;
         }
@@ -884,13 +926,17 @@ QVariantMap TabManager::tabAutomationSummary(int id) const
     summary.insert("shared", shared);
     summary.insert("working", working);
     summary.insert("folderCollapsed", target.startsWith("folder:") && isTabInCollapsedFolder(*tab));
+    auto const attention = admitted ? grant->attention.value(id) : tab->agentAttention;
+    bool const pausedForAttention = tab->agentPaused && tab->agentPausedForAttention && !attention.isEmpty();
+    bool const userPaused = tab->agentPaused && !pausedForAttention;
     if (!shared) {
         summary.insert("level", QString());
         summary.insert("remainingMs", -1);
         summary.insert("generation", 0);
-        summary.insert("paused", admitted && summary.value("paused").toBool());
+        summary.insert("paused", (admitted && summary.value("paused").toBool()) || userPaused);
+    } else if (userPaused) {
+        summary.insert("paused", true);
     }
-    auto const attention = admitted ? grant->attention.value(id) : tab->agentAttention;
     summary.insert("waitingTabId", attention.isEmpty() ? -1 : id);
     summary.insert("attention", attention);
     summary.insert("isAutomationSpace", isAutomationWorkspace(space));

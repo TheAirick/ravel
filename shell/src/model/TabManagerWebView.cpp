@@ -299,6 +299,22 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
         }
     });
 
+    connectProp(&RavelWebViewItem::framePainted, [this, tabId](int, int) {
+        if (auto* current = mutableTabById(tabId); current && current->agentOpeningFullPage) {
+            current->agentOpeningFullPage = false;
+            publishSharingChange();
+        }
+    });
+
+    connectProp(&RavelWebViewItem::hasFrameChanged, [this, tabId, view]() {
+        if (view->hasFrame()) {
+            if (auto* current = mutableTabById(tabId); current && current->agentOpeningFullPage) {
+                current->agentOpeningFullPage = false;
+                publishSharingChange();
+            }
+        }
+    });
+
     connectProp(&RavelWebViewItem::pageViewUnloaded, [this, tabId]() {
         if (auto* current = mutableTabById(tabId)) {
             current->automationWoke = false;
