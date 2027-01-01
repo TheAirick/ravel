@@ -29,6 +29,7 @@ pub(super) async fn parse(
         .and_then(|p| p.parent())
         .ok_or(UNAVAILABLE)?
         .join("raveld");
+    let parent_pid = std::process::id() as libc::pid_t;
     let mut cmd = Command::new(exe);
     cmd.env_clear().env("RAVEL_DOCUMENT_PIPE", "1");
     #[cfg(debug_assertions)]
@@ -36,6 +37,31 @@ pub(super) async fn parse(
         if !allow.is_empty() {
             cmd.env(crate::egress::TEST_ALLOW_ENV, allow);
         }
+    }
+    // SAFETY: `prctl(PR_SET_PDEATHSIG, ...)`, `getppid`, and `_exit` are
+    // async-signal-safe. Ensures even `SIGKILL` of the parent terminates
+    // the sandboxed parser child immediately.
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::getppid() != parent_pid {
+                libc::_exit(128 + libc::SIGKILL);
+            }
+            if libc::prctl(
+                libc::PR_SET_PDEATHSIG,
+                libc::SIGKILL as libc::c_ulong,
+                0,
+                0,
+                0,
+            ) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            // Re-check after `prctl` to close the parent-death race window.
+            if libc::getppid() != parent_pid {
+                libc::_exit(128 + libc::SIGKILL);
+            }
+            Ok(())
+        });
     }
     let mut child = cmd
         .current_dir("/")
@@ -161,8 +187,8 @@ fn restrict() -> bool {
         return false;
     };
     let memory = libc::rlimit {
-        rlim_cur: 128 << 20,
-        rlim_max: 128 << 20,
+        rlim_cur: 256 << 20,
+        rlim_max: 256 << 20,
     };
     let cpu = libc::rlimit {
         rlim_cur: 3,
