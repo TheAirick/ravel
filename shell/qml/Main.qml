@@ -811,6 +811,22 @@ Window {
         return true
     }
 
+    function canDismissActionToastOnEscape() {
+        if (!actionToast.showing)
+            return false
+        if (root.isItemInside(root.activeFocusItem, actionToast))
+            return true
+        if (OnboardingManager.open)
+            return false
+        if (webCanvas.startPageItem && webCanvas.startPageItem.hasOpenOverlay)
+            return false
+        if (root.isTextInputFocused())
+            return false
+        if (chromeHost && (chromeHost.sidebarUrlBarFocused || chromeHost.sidebarHasOpenOverlay))
+            return false
+        return true
+    }
+
     function hasEscapeAction() {
         if (root.dismissPageQuestion(false))
             return true
@@ -857,7 +873,7 @@ Window {
                     && !chromeHost.sidebarUrlBarFocused && !chromeHost.sidebarHasOpenOverlay)
                 return true
         }
-        if (actionToast.showing)
+        if (root.canDismissActionToastOnEscape())
             return true
         if (!chromeHost)
             return false
@@ -960,7 +976,7 @@ Window {
                 return
             }
         }
-        if (actionToast.showing) {
+        if (root.canDismissActionToastOnEscape()) {
             var toastFocused = root.isItemInside(root.activeFocusItem, actionToast)
             actionToast.dismiss()
             if (toastFocused)

@@ -578,7 +578,7 @@ Item {
                 anchors.rightMargin: -Theme.glassPad / 2
                 anchors.topMargin: -Theme.glassPad / 2
                 color: tile.shareAlert ? Theme.agentAttention : Theme.sharingViolet
-                opacity: (tile.agentPaused || (tile.shareInfo && tile.shareInfo.paused)) ? 0.50 : 0.95
+                opacity: (!tile.shareAlert && (tile.shareInfo ? Boolean(tile.shareInfo.paused) : tile.agentPaused)) ? 0.50 : 0.95
                 Rectangle {
                     visible: parent.visible && !!(tile.shareAlert || tile.shareInfo && tile.shareInfo.working)
                     anchors.fill: parent

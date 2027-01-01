@@ -727,7 +727,7 @@ Item {
             anchors.rightMargin: -Theme.glassPad / 2
             anchors.topMargin: -Theme.glassPad / 2
             color: tabRow.shareAlert ? Theme.agentAttention : Theme.sharingViolet
-            opacity: (tabRow.agentPaused || (tabRow.shareInfo && tabRow.shareInfo.paused)) ? 0.50 : 0.95
+            opacity: (!tabRow.shareAlert && (tabRow.shareInfo ? Boolean(tabRow.shareInfo.paused) : tabRow.agentPaused)) ? 0.50 : 0.95
         }
     }
 

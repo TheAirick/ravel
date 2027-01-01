@@ -1852,9 +1852,12 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             auto* statusRow = findVisualItem(hc, QStringLiteral("tabHoverAgentStatusRow"));
                             auto* attentionLbl = findVisualItem(hc, QStringLiteral("sharingAttention"));
                             auto* ctrlTile = findVisualItem(hc, QStringLiteral("tabHoverTile_agentControl"));
+                            auto* attDot = findVisualItem(craftRow, QStringLiteral("tabAgentDot_%1").arg(craftTabId));
+                            bool const attDotBright = attDot && attDot->isVisible() && attDot->opacity() >= 0.9;
                             h4Ok = (!statusRow || !statusRow->isVisible())
                                 && attentionLbl && attentionLbl->isVisible()
-                                && ctrlTile && ctrlTile->property("label").toString() == QStringLiteral("Close");
+                                && ctrlTile && ctrlTile->property("label").toString() == QStringLiteral("Close")
+                                && attDotBright;
                             bool const captchaPlain = attentionLbl
                                 && attentionLbl->property("text").toString() == QStringLiteral("Complete the security check to continue.");
                             saveShot(QStringLiteral("rav580-auto-tab-needs-you.png"));
@@ -1863,6 +1866,11 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             waitUntil([] { return false; }, 60);
                             bool const fallbackSafe = attentionLbl
                                 && attentionLbl->property("text").toString() == QStringLiteral("Check this tab to continue.");
+                            // Explicit user Pause dims dot opacity to 0.50 and clears Needs you
+                            tabMgr->pauseAgentOnTab(craftTabId);
+                            waitUntil([] { return false; }, 60);
+                            bool const pausedDotDim = attDot && attDot->opacity() <= 0.55;
+                            h4Ok = h4Ok && pausedDotDim;
                             m9Ok = captchaPlain && fallbackSafe;
                             QMetaObject::invokeMethod(hoverCard, "dismiss", Q_ARG(bool, true));
                             tabMgr->setTabAttention(craftTabId, {});

@@ -1257,6 +1257,8 @@ bool runVerifyPopouts(VerifyContext& ctx)
                             toastCloseKb = waitUntil([&]() { return !toast->property("showing").toBool(); }, 500);
                         }
 
+                        tabMgr->focusActiveWebView();
+                        waitMs(20);
                         QMetaObject::invokeMethod(toast, "showToast",
                             Q_ARG(QVariant, QStringLiteral("Three picks ready")),
                             Q_ARG(QVariant, true),
@@ -1265,10 +1267,34 @@ bool runVerifyPopouts(VerifyContext& ctx)
                             Q_ARG(QVariant, QStringLiteral("sparkle")),
                             Q_ARG(QVariant, 8000));
                         waitUntil([&]() { return toast->property("showing").toBool(); }, 500);
+                        // Blocker 1 regression: while a foreground overlay (tabHoverCard) is open,
+                        // Main.qml hasEscapeAction() must NOT swallow Escape for the background toast.
+                        bool escYieldsToOverlay = false;
+                        if (tabHoverCard && row1) {
+                            QMetaObject::invokeMethod(tabHoverCard, "openForRow",
+                                Q_ARG(QVariant, QVariant::fromValue(row1)));
+                            waitUntil([&]() { return tabHoverCard->property("visible").toBool(); }, 500);
+                            QVariant hasEscOverlay;
+                            QMetaObject::invokeMethod(rootWindow, "hasEscapeAction", Q_RETURN_ARG(QVariant, hasEscOverlay));
+                            bool focusInToastAllowsEsc = false;
+                            if (primaryBtn) {
+                                primaryBtn->forceActiveFocus();
+                                waitMs(20);
+                                QVariant hasEscToastFocused;
+                                QMetaObject::invokeMethod(rootWindow, "hasEscapeAction", Q_RETURN_ARG(QVariant, hasEscToastFocused));
+                                focusInToastAllowsEsc = hasEscToastFocused.toBool();
+                                tabMgr->focusActiveWebView();
+                                waitMs(20);
+                            }
+                            escYieldsToOverlay = !hasEscOverlay.toBool() && focusInToastAllowsEsc && toast->property("showing").toBool();
+                            QMetaObject::invokeMethod(tabHoverCard, "dismiss", Q_ARG(bool, true));
+                            waitUntil([&]() { return !tabHoverCard->property("visible").toBool(); }, 500);
+                        }
                         QVariant hasEscVar;
                         QMetaObject::invokeMethod(rootWindow, "hasEscapeAction", Q_RETURN_ARG(QVariant, hasEscVar));
                         QMetaObject::invokeMethod(rootWindow, "handleEscapeAction");
-                        toastEscDismiss = hasEscVar.toBool() && waitUntil([&]() { return !toast->property("showing").toBool(); }, 500);
+                        toastEscDismiss = escYieldsToOverlay && hasEscVar.toBool()
+                            && waitUntil([&]() { return !toast->property("showing").toBool(); }, 500);
                     }
 
                     // H10: tabHoverCard.isRowHovered works for both rowHovered (TabRow) and isHovered (EssentialTile)

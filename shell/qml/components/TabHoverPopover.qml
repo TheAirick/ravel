@@ -1152,7 +1152,7 @@ GlassPopup {
     contentItem: Item {
         id: cardBody
         anchors.fill: parent
-        readonly property real availBelowHeader: Math.max(0, height - (Theme.hoverCardPad + 43) - Theme.hoverCardPad)
+        readonly property real availBelowHeader: Math.max(0, height - (Theme.hoverCardPad + 40) - Theme.hoverCardPad)
         readonly property real stripAllocatedH: (!hoverCard.details && hoverCard.showStrip)
             ? Math.min(hoverCard.stripHeight,
                 Math.max(0, availBelowHeader - Math.min(tabBodyCol.implicitHeight, Math.floor(availBelowHeader * 0.55))))
@@ -1191,7 +1191,7 @@ GlassPopup {
             anchors.right: parent.right
             anchors.margins: Theme.hoverCardPad
             y: hoverCard.details ? Theme.hoverCardPad
-                : Math.max(Theme.hoverCardPad + 43, cardBody.height - cardBody.stripAllocatedH)
+                : Math.max(Theme.hoverCardPad + 40, cardBody.height - cardBody.stripAllocatedH)
             height: Math.max(0, parent.height - y - Theme.hoverCardPad)
             sourceComponent: Flickable {
                 id: scroll
@@ -1779,7 +1779,7 @@ GlassPopup {
             objectName: "tabHoverBodyFlick"
             visible: !hoverCard.details
             anchors.top: headerArea.bottom
-            anchors.topMargin: 8
+            anchors.topMargin: 5
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
@@ -1792,6 +1792,12 @@ GlassPopup {
             Column {
                 id: tabBodyCol
                 width: tabBodyFlick.width
+
+                // Room for the 3px outer keyboard focus ring on PopoutTile without clipping at y=0.
+                Item {
+                    width: 1
+                    height: 3
+                }
 
                 Item {
                     id: tilesHost

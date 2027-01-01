@@ -50,6 +50,12 @@ Item {
 
     function dismiss() {
         autoDismissTimer.stop()
+        if (primaryActionBtn.activeFocus)
+            primaryActionBtn.focus = false
+        if (secondaryActionBtn.activeFocus)
+            secondaryActionBtn.focus = false
+        if (closeButton.activeFocus)
+            closeButton.focus = false
         showing = false
     }
 
