@@ -417,6 +417,18 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         && batch.value("items").toArray().at(0).toObject().value("change") == "unchanged"
                         && batch.value("items").toArray().at(1).toObject().value("reason") == "unavailable"
                         && batch.value("items").toArray().at(2).toObject().value("reason") == "unavailable", detail(batch));
+                    // Blocker #3 regression: direct-socket read_batch rejects mixed scopes syntactically
+                    // even when an earlier tab_id does not resolve.
+                    auto const mixedPublic = call({ { "type", "read_batch" }, { "space", space }, { "items", QJsonArray {
+                        QJsonObject { { "tab_id", "999999998" } },
+                        QJsonObject { { "url", "https://example.com/" }, { "auth", false } } } } });
+                    auto const mixedAuth = call({ { "type", "read_batch" }, { "space", space }, { "items", QJsonArray {
+                        QJsonObject { { "tab_id", "999999998" } },
+                        QJsonObject { { "url", baseUrl + "/agent-split" }, { "auth", true } } } } });
+                    reportStep("28.mixed-scope-direct", !mixedPublic.value("ok").toBool()
+                        && mixedPublic.value("reason") == "invalid_request" && !mixedPublic.contains("items")
+                        && !mixedAuth.value("ok").toBool() && mixedAuth.value("reason") == "invalid_request"
+                        && !mixedAuth.contains("items"), detail(mixedPublic) + detail(mixedAuth));
                     auto follow = [&](QString const& key, int n) {
                         return call({ { "type", "follow" }, { "tab_id", ref }, { "read_id", key }, { "index", n } });
                     };
@@ -426,6 +438,74 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     reportStep("28.follow", fake.value("reason") == "unavailable" && moved.value("navigated").toBool()
                         && waitTabReady(id, "chosen=2") && stale.value("reason") == "stale_read",
                         detail(fake) + detail(moved) + detail(stale));
+                    // Blocker #1 regression: fail-closed deliveryGuard on closed ordinary tabs and
+                    // dropping an entire buffered read_batch when an ordinary non-agentOpened tab closes
+                    // or navigates while a sibling batch item is still in flight.
+                    {
+                        auto const prevWs = tabMgr->activeWorkspaceId();
+                        tabMgr->switchWorkspace(space);
+                        int const ordClose = tabMgr->createTab(baseUrl + "/research-index?ord=close", false);
+                        int const ordNav = tabMgr->createTab(baseUrl + "/research-index?ord=nav", false);
+                        tabMgr->switchWorkspace(prevWs);
+                        bool const ordReady = ordClose > 0 && ordNav > 0
+                            && tabMgr->wakeTabInBackground(ordClose) && tabMgr->wakeTabInBackground(ordNav)
+                            && waitTabReady(ordClose, "/research-index?ord=close")
+                            && waitTabReady(ordNav, "/research-index?ord=nav");
+                        auto const slow1 = open("/agent-split?sibling=1", "smart");
+                        int const slow1Handle = slow1.value("tab_id").toInt(-1);
+                        int const slow1Id = find(slow1Handle);
+                        bool closedMidBatch = false;
+                        auto closeConn = QObject::connect(tabMgr, &TabManager::tabLifecycleStateChanged,
+                            [&](int changedId, QString const& state) {
+                                if (changedId == slow1Id && state == "awake" && !closedMidBatch) {
+                                    closedMidBatch = true;
+                                    tabMgr->closeTab(ordClose);
+                                }
+                            });
+                        auto const batchAfterClose = call({ { "type", "read_batch" }, { "space", space }, { "items", QJsonArray {
+                            QJsonObject { { "tab_id", QString::number(ordClose) } },
+                            QJsonObject { { "tab_id", QString::number(slow1Handle) }, { "mode", "interactive" } } } } });
+                        QObject::disconnect(closeConn);
+                        auto const slow2 = open("/agent-split?sibling=2", "smart");
+                        int const slow2Handle = slow2.value("tab_id").toInt(-1);
+                        int const slow2Id = find(slow2Handle);
+                        bool navigatedMidBatch = false;
+                        auto navConn = QObject::connect(tabMgr, &TabManager::tabLifecycleStateChanged,
+                            [&](int changedId, QString const& state) {
+                                if (changedId == slow2Id && state == "awake" && !navigatedMidBatch) {
+                                    navigatedMidBatch = true;
+                                    if (auto* v = tabMgr->webViewForTab(ordNav))
+                                        v->loadUrlFromPerson(baseUrl + "/agent-split?ord-navigated=1");
+                                }
+                            });
+                        auto const batchAfterNav = call({ { "type", "read_batch" }, { "space", space }, { "items", QJsonArray {
+                            QJsonObject { { "tab_id", QString::number(ordNav) } },
+                            QJsonObject { { "tab_id", QString::number(slow2Handle) }, { "mode", "interactive" } } } } });
+                        QObject::disconnect(navConn);
+                        std::function<bool()> closedGuard;
+                        {
+                            QPointer<QObject> const liveJob = (id > 0 && tabMgr->tabById(id)) ? tabMgr->tabById(id)->researchJob : nullptr;
+                            QScopedValueRollback jobScope(automationJob, liveJob);
+                            closedGuard = agentBridgeService.deliveryGuard({ { "type", "agent_mode_v1" },
+                                { "items", QJsonArray { QJsonObject { { "ok", true }, { "tab_id", ordClose } } } } });
+                        }
+                        bool const guardFailsClosed = closedGuard && !closedGuard();
+                        if (tabMgr->tabById(ordClose))
+                            tabMgr->closeTab(ordClose);
+                        if (ordNav > 0 && tabMgr->tabById(ordNav))
+                            tabMgr->closeTab(ordNav);
+                        if (slow1Id > 0)
+                            tabMgr->closeTab(slow1Id);
+                        if (slow2Id > 0)
+                            tabMgr->closeTab(slow2Id);
+                        reportStep("28.ordinary-batch-revoke", ordReady && closedMidBatch && navigatedMidBatch
+                            && guardFailsClosed
+                            && !batchAfterClose.value("ok").toBool() && !batchAfterClose.contains("items")
+                            && !batchAfterNav.value("ok").toBool() && !batchAfterNav.contains("items"),
+                            QStringLiteral("ord=%1 closed=%2 nav=%3 guard=%4 closeResp=%5 navResp=%6")
+                                .arg(ordReady).arg(closedMidBatch).arg(navigatedMidBatch).arg(guardFailsClosed)
+                                .arg(detail(batchAfterClose), detail(batchAfterNav)));
+                    }
                     int picksSignalCount = 0;
                     auto picksConn = QObject::connect(tabMgr, &TabManager::visualPicksReady, [&](int count) { picksSignalCount = count; });
                     QJsonArray picks { ref };
@@ -473,6 +553,48 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         { "read_id", watchRead.value("read_id").toString() }, { "index", 1 } });
                     bool const workedWhileWatching = watchRead.value("ok").toBool() && watchFollow.value("navigated").toBool()
                         && waitTabReady(watch, "chosen=1");
+                    // Blocker #2 regression: preserve automationJob across async ensureTabReadyForOp
+                    // continuations during watch-while-working navigate and indexed follow.
+                    bool asyncWatchNavOk = false;
+                    bool asyncWatchFollowOk = false;
+                    if (workedWhileWatching && view) {
+                        QPointer<QObject> const watchJob = tabMgr->tabById(watch) ? tabMgr->tabById(watch)->researchJob : nullptr;
+                        // Start an in-flight load so ensureTabReadyForOp parks in waitForWokenLoad and
+                        // resumes on a later Qt event-loop turn where thread_local automationJob is null.
+                        view->loadUrlFromAgent(baseUrl + "/research-index?watch=async-nav");
+                        bool const loadingForNav = view->isLoading();
+                        QJsonObject asyncNavResult;
+                        bool asyncNavDone = false;
+                        {
+                            QScopedValueRollback jobScope(automationJob, watchJob);
+                            agentBridgeService.handleCommand("navigate", { { "tab_id", watchRef },
+                                { "url", baseUrl + "/agent-split?async-watch=1" } },
+                                [&](QJsonObject res) {
+                                    asyncNavResult = res;
+                                    asyncNavDone = true;
+                                });
+                        }
+                        asyncWatchNavOk = loadingForNav && waitUntil([&] { return asyncNavDone; }, 8000)
+                            && asyncNavResult.value("ok").toBool() && waitTabReady(watch, "async-watch=1");
+                        // Repeat with _follow: true (indexed follow path) across an async waitForWokenLoad turn.
+                        view->loadUrlFromAgent(baseUrl + "/research-index?watch=async-follow");
+                        bool const loadingForFollow = view->isLoading();
+                        QJsonObject asyncFollowResult;
+                        bool asyncFollowDone = false;
+                        {
+                            QScopedValueRollback jobScope(automationJob, watchJob);
+                            agentBridgeService.handleCommand("navigate", { { "tab_id", watchRef },
+                                { "url", baseUrl + "/agent-split?async-follow=1" }, { "_follow", true } },
+                                [&](QJsonObject res) {
+                                    asyncFollowResult = res;
+                                    asyncFollowDone = true;
+                                });
+                        }
+                        asyncWatchFollowOk = loadingForFollow && waitUntil([&] { return asyncFollowDone; }, 8000)
+                            && asyncFollowResult.value("ok").toBool() && waitTabReady(watch, "async-follow=1");
+                    }
+                    reportStep("28.watch-async-follow", asyncWatchNavOk && asyncWatchFollowOk,
+                        QStringLiteral("asyncNav=%1 asyncFollow=%2").arg(asyncWatchNavOk).arg(asyncWatchFollowOk));
                     if (view)
                         emit view->userInteracted();
                     auto const afterInteract = call({ { "type", "read" }, { "tab_id", watchRef }, { "indexed", true } });

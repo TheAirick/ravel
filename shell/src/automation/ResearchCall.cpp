@@ -263,10 +263,17 @@ void ResearchCall::begin(QJsonObject command)
     }
     QSet<QString> seen;
     QString context;
+    int batchKind = -1; // 0 = tab_id, 1 = url+auth:true, 2 = url+auth:false
     for (auto const& raw : items) {
         auto const item = raw.toObject();
         if (!validItem(item, batch))
             return finish(invalid());
+        if (batch && !item.contains("read_id")) {
+            int const kind = item.contains("tab_id") ? 0 : (item.value("auth").toBool() ? 1 : 2);
+            if (batchKind != -1 && batchKind != kind)
+                return finish(invalid());
+            batchKind = kind;
+        }
         Target target;
         auto& b = target.binding;
         b.job = job;
@@ -337,6 +344,12 @@ void ResearchCall::begin(QJsonObject command)
                         target.failure = "stale_read";
                     } else {
                         b.login = entry.binding.login;
+                        if (batch) {
+                            int const linkKind = b.login == "public" ? 2 : 1;
+                            if (batchKind != -1 && batchKind != linkKind)
+                                return finish(invalid());
+                            batchKind = linkKind;
+                        }
                         target.url = entry.destinations[target.index];
                         if (!target.choice)
                             target.choice = parseAgentMode(entry.binding.preference);
@@ -413,6 +426,10 @@ void ResearchCall::finish(QJsonObject response)
     bool allowed = valid();
     for (auto const& check : guards)
         allowed &= check();
+    for (auto const& b : picks) {
+        auto const* t = member(b);
+        allowed &= t && owned(tabs, *t, job);
+    }
     if (!allowed) {
         response = denied();
         picks.clear();
@@ -505,8 +522,18 @@ void ResearchCall::complete(QJsonObject result)
         result = denied("timeout");
     if (result.value("ok").toBool()) {
         QScopedValueRollback scope(automationJob, job);
-        if (auto guard = service->deliveryGuard(result))
+        QJsonObject guarded = result;
+        guarded.insert("type", "agent_mode_v1");
+        if (auto guard = service->deliveryGuard(guarded))
             guards.append(std::move(guard));
+        auto const binding = current().binding;
+        if (binding.tab > 0) {
+            guards.append([this, binding] {
+                auto const* t = member(binding);
+                return t && !t->agentPaused && !t->agentTakenOver
+                    && service->isTabAuthAllowed(binding.tab, binding.space);
+            });
+        }
     }
     results.append(result);
     ++position;
@@ -563,26 +590,40 @@ void ResearchCall::readPublic()
         return complete(denied());
     auto* p = new Worker(this);
     worker = p;
-    connect(p, &Worker::errorOccurred, this, [this] { complete(denied("lightweight_unavailable")); });
-    connect(p, &Worker::finished, this, [this] { complete(denied("unavailable")); });
-    connect(p, &Worker::readyReadStandardOutput, this, [this, p] {
-        if (p->bytesAvailable() > 4 * 1024 * 1024)
-            return complete(denied("budget_exceeded"));
-        if (!p->canReadLine())
-            return;
-        auto const reply = QJsonDocument::fromJson(p->readLine()).object();
-        if (!valid() || ResearchStore::now() >= itemDeadline)
-            return complete(denied());
-        if (reply.contains("check") || reply.contains("escalate")) {
-            bool permit = cfg->spacePublicWebEffective(space) && !ContentBlockerBridge::isStartupPolicyPending();
-            if (reply.contains("check"))
-                permit &= publicTarget(reply.value("check").toString());
-            else
-                permit &= service->m_research.reserve(job, space, 1, ResearchStore::now());
-            p->write(permit ? "yes\n" : "no\n");
+    auto drain = [this, p] {
+        while (live(position) && p->canReadLine()) {
+            if (p->bytesAvailable() > 4 * 1024 * 1024) {
+                complete(denied("budget_exceeded"));
+                return;
+            }
+            auto const reply = QJsonDocument::fromJson(p->readLine()).object();
+            if (!valid() || ResearchStore::now() >= itemDeadline) {
+                complete(denied());
+                return;
+            }
+            if (reply.contains("check") || reply.contains("escalate")) {
+                bool permit = cfg->spacePublicWebEffective(space) && !ContentBlockerBridge::isStartupPolicyPending();
+                if (reply.contains("check"))
+                    permit &= publicTarget(reply.value("check").toString());
+                else
+                    permit &= service->m_research.reserve(job, space, 1, ResearchStore::now());
+                p->write(permit ? "yes\n" : "no\n");
+                continue;
+            }
+            extracted(reply);
             return;
         }
-        extracted(reply);
+    };
+    connect(p, &Worker::errorOccurred, this, [this] { complete(denied("lightweight_unavailable")); });
+    connect(p, &Worker::readyReadStandardOutput, this, [this, p, drain] {
+        if (p->bytesAvailable() > 4 * 1024 * 1024)
+            return complete(denied("budget_exceeded"));
+        drain();
+    });
+    connect(p, &Worker::finished, this, [this, p, drain] {
+        drain();
+        if (live(position))
+            complete(denied("unavailable"));
     });
     p->start();
     p->write(QJsonDocument(QJsonObject { { "url", target.url }, { "mode", target.binding.preference },
@@ -676,6 +717,7 @@ void ResearchCall::extracted(QJsonObject raw)
         int const first = text.indexOf(QRegularExpression("(^|\\n)\\[1\\]"));
         if (first >= 0)
             text.truncate(first);
+        text.remove(QRegularExpression("\\[[1-9][0-9]*\\] "));
         do {
             auto const end = text.lastIndexOf('\n', text.size() / 2);
             text.truncate(std::max<qsizetype>(0, end));
@@ -703,10 +745,11 @@ void ResearchCall::navigate(QString const& destination)
         [self = QPointer(this), seq = position](QJsonObject result) {
             if (!self || !self->live(seq))
                 return;
-            auto const& binding = self->current().binding;
+            auto& binding = self->current().binding;
             auto const* tab = self->member(binding, false);
             if (!result.value("ok").toBool() || !tab || !tab->webView || tab->webView->committedUrl().isEmpty())
                 return self->complete(denied());
+            binding.document = tab->automationDocument;
             self->complete({ { "ok", true }, { "status", "ok" }, { "tab_id", binding.handle }, { "navigated", true },
                 { "mode", tab->agentPage ? agentModeName(tab->agentPage->backing) : QString("visual") } });
         });

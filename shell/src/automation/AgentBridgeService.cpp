@@ -3303,6 +3303,8 @@ std::function<bool()> AgentBridgeService::deliveryGuard(QJsonObject const& resul
         if (handle > 0 && handle < 1100000000 && m_tabManager) {
             if (auto* tab = m_tabManager->tabById(handle); tab && (negotiated || tab->agentOpened))
                 ordinary.insert(handle, { tab->automationGeneration, tab->automationDocument });
+            else if (negotiated)
+                ordinary.insert(handle, { 0, 0 });
         }
         if (handle >= 1100000000 && m_tabManager) {
             handles.insert(handle, 0);
@@ -4270,8 +4272,9 @@ void AgentBridgeService::handleNavigate(QJsonObject const& cmdObj, CompletionCal
     }
 
     QPointer<AgentBridgeService> safeThis(this);
+    QPointer<QObject> const callJob = automationJob;
     QString const normUrl = targetDec.normalizedUrl;
-    ensureTabReadyForOp(target, std::move(callback), [safeThis, target, normUrl, ownResearch, shared, indexed = cmdObj.value("_follow").toBool()](RavelWebViewItem* view, CompletionCallback wrappedCb) {
+    ensureTabReadyForOp(target, std::move(callback), [safeThis, callJob, target, normUrl, ownResearch, shared, indexed = cmdObj.value("_follow").toBool()](RavelWebViewItem* view, CompletionCallback wrappedCb) {
         if (!safeThis || !view)
             return;
         if (!safeThis->isTabAuthAllowed(target.tabId, target.spaceId)) {
@@ -4319,7 +4322,8 @@ void AgentBridgeService::handleNavigate(QJsonObject const& cmdObj, CompletionCal
             return;
         }
         if (indexed && !shared) {
-            bool const watchingLiveResearch = ownResearch && liveTab && liveTab->agentPage && liveTab->researchJob == automationJob
+            bool const watchingLiveResearch = ownResearch && liveTab && liveTab->agentPage
+                && automationJobAlive(callJob) && liveTab->researchJob == callJob
                 && !liveTab->agentPaused && !liveTab->agentTakenOver && liveTab->splitGroupId.isEmpty();
             if (!liveTab || liveTab->webView != view || (liveTab->isActive && !watchingLiveResearch) || view->isLoading()
                 || view->crashed() || (protectedLayout(*liveTab) && !ownResearch)) {
@@ -4361,7 +4365,8 @@ void AgentBridgeService::handleNavigate(QJsonObject const& cmdObj, CompletionCal
         if (ownResearch) {
             auto* tabs = safeThis->m_tabManager.data();
             auto const* current = tabs ? tabs->tabById(target.tabId) : nullptr;
-            bool const watchingCurrent = current && current->agentPage && current->researchJob == automationJob
+            bool const watchingCurrent = current && current->agentPage
+                && automationJobAlive(callJob) && current->researchJob == callJob
                 && !current->agentPaused && !current->agentTakenOver;
             if (!current || current->webView != view || !current->researchJob
                 || !currentAdmission(tabs, target.tabId, target.admission, target.needsControl)
