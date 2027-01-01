@@ -235,41 +235,64 @@ fn has_hiding_css_declarations(decls: &str) -> bool {
     false
 }
 
-fn record_simple_selector(sel: &str, out: &mut HiddenCss) {
-    if out.len() >= MAX_CSS_SELECTORS || sel.is_empty() {
-        return;
+fn record_simple_selector(sel: &str, out: &mut HiddenCss) -> Result<()> {
+    if sel.is_empty() {
+        return Ok(());
     }
     if sel
         .bytes()
         .any(|b| b.is_ascii_whitespace() || matches!(b, b':' | b'[' | b'>' | b'+' | b'~' | b'*'))
     {
-        return;
+        return Ok(());
     }
     if let Some(cls) = sel.strip_prefix('.') {
         if is_css_ident(cls) {
-            out.classes.insert(cls.to_ascii_lowercase());
+            let key = cls.to_ascii_lowercase();
+            if !out.classes.contains(&key) {
+                if out.len() >= MAX_CSS_SELECTORS {
+                    return Err(Refusal::BudgetExceeded);
+                }
+                out.classes.insert(key);
+            }
         }
-        return;
+        return Ok(());
     }
     if let Some(id) = sel.strip_prefix('#') {
         if is_css_ident(id) {
-            out.ids.insert(id.to_ascii_lowercase());
+            let key = id.to_ascii_lowercase();
+            if !out.ids.contains(&key) {
+                if out.len() >= MAX_CSS_SELECTORS {
+                    return Err(Refusal::BudgetExceeded);
+                }
+                out.ids.insert(key);
+            }
         }
-        return;
+        return Ok(());
     }
     if let Some((tag, cls)) = sel.split_once('.') {
         if is_css_ident(tag) && is_css_ident(cls) {
-            out.tag_classes
-                .insert((tag.to_ascii_lowercase(), cls.to_ascii_lowercase()));
+            let key = (tag.to_ascii_lowercase(), cls.to_ascii_lowercase());
+            if !out.tag_classes.contains(&key) {
+                if out.len() >= MAX_CSS_SELECTORS {
+                    return Err(Refusal::BudgetExceeded);
+                }
+                out.tag_classes.insert(key);
+            }
         }
-        return;
+        return Ok(());
     }
     if let Some((tag, id)) = sel.split_once('#') {
         if is_css_ident(tag) && is_css_ident(id) {
-            out.tag_ids
-                .insert((tag.to_ascii_lowercase(), id.to_ascii_lowercase()));
+            let key = (tag.to_ascii_lowercase(), id.to_ascii_lowercase());
+            if !out.tag_ids.contains(&key) {
+                if out.len() >= MAX_CSS_SELECTORS {
+                    return Err(Refusal::BudgetExceeded);
+                }
+                out.tag_ids.insert(key);
+            }
         }
     }
+    Ok(())
 }
 
 fn skip_balanced_braces(bytes: &[u8], mut i: usize) -> usize {
@@ -299,7 +322,29 @@ fn skip_balanced_braces(bytes: &[u8], mut i: usize) -> usize {
     i
 }
 
-fn scan_css_hiding(css: &str, out: &mut HiddenCss) {
+fn should_skip_media_query(cond: &str) -> bool {
+    let trimmed = cond.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    // Skip only when every comma-separated query in the list is feature-conditional
+    // or non-screen (e.g. `print`, `only print`, `not screen`), never `not print`.
+    trimmed.split(',').all(|branch| {
+        let q = branch.trim();
+        if q.contains('(') {
+            return true;
+        }
+        let tokens: Vec<&str> = q.split_whitespace().collect();
+        let negated = tokens.first().copied() == Some("not");
+        if negated {
+            tokens.contains(&"screen") || tokens.contains(&"all")
+        } else {
+            tokens.contains(&"print") || tokens.contains(&"speech")
+        }
+    })
+}
+
+fn scan_css_hiding(css: &str, out: &mut HiddenCss) -> Result<()> {
     let clean = strip_css_comments(css);
     let bytes = clean.as_bytes();
     let mut i = 0;
@@ -365,10 +410,8 @@ fn scan_css_hiding(css: &str, out: &mut HiddenCss) {
                 kw.as_str(),
                 "media" | "supports" | "layer" | "container" | "scope"
             ) {
-                // Skip print-only and feature-conditional @media rules (e.g. max-width)
-                // so desktop/screen content is not falsely hidden.
                 let skip_inner = if kw == "media" {
-                    cond.contains('(') || cond.contains("print")
+                    should_skip_media_query(&cond)
                 } else {
                     false
                 };
@@ -380,16 +423,21 @@ fn scan_css_hiding(css: &str, out: &mut HiddenCss) {
         }
         let block_start = i;
         let after_block = skip_balanced_braces(bytes, i);
-        let block_end = after_block.saturating_sub(1).max(block_start);
+        let block_end = if after_block > block_start && bytes[after_block - 1] == b'}' {
+            after_block - 1
+        } else {
+            after_block
+        };
         i = after_block;
         if !at_skip_stack.iter().any(|&skip| skip)
             && has_hiding_css_declarations(&clean[block_start..block_end])
         {
             for selector in prelude.split(',') {
-                record_simple_selector(selector.trim(), out);
+                record_simple_selector(selector.trim(), out)?;
             }
         }
     }
+    Ok(())
 }
 
 fn is_zero_html_dim(val: &str) -> bool {
@@ -488,7 +536,7 @@ fn find_raw_close(bytes: &[u8], mut i: usize, tag: &[u8]) -> Option<(usize, usiz
     None
 }
 
-fn find_svg_close(bytes: &[u8], mut i: usize) -> Option<usize> {
+fn find_svg_close(bytes: &[u8], mut i: usize) -> Option<(usize, usize)> {
     let mut depth = 1usize;
     while i < bytes.len() && depth > 0 {
         if bytes[i] != b'<' {
@@ -496,8 +544,33 @@ fn find_svg_close(bytes: &[u8], mut i: usize) -> Option<usize> {
             continue;
         }
         if bytes[i..].starts_with(b"<!--") {
-            let end = bytes[i + 4..].windows(3).position(|w| w == b"-->")?;
-            i += 4 + end + 3;
+            if bytes[i..].starts_with(b"<!-->") {
+                i += 5;
+            } else if bytes[i..].starts_with(b"<!--->") {
+                i += 6;
+            } else {
+                let end = bytes[i + 4..].windows(3).position(|w| w == b"-->")?;
+                i += 4 + end + 3;
+            }
+            continue;
+        }
+        if i + 7 <= bytes.len()
+            && bytes[i + 1..i + 6].eq_ignore_ascii_case(b"style")
+            && is_tag_boundary(bytes[i + 6])
+        {
+            let end = find_tag_end(bytes, i + 6)?;
+            let self_closing = bytes[i..end]
+                .iter()
+                .rev()
+                .find(|b| !b.is_ascii_whitespace())
+                == Some(&b'/');
+            if self_closing {
+                i = end + 1;
+            } else if let Some((_, close_end)) = find_raw_close(bytes, end + 1, b"style") {
+                i = close_end + 1;
+            } else {
+                return None;
+            }
             continue;
         }
         if i + 6 <= bytes.len()
@@ -505,11 +578,12 @@ fn find_svg_close(bytes: &[u8], mut i: usize) -> Option<usize> {
             && bytes[i + 2..i + 5].eq_ignore_ascii_case(b"svg")
             && is_tag_boundary(bytes[i + 5])
         {
+            let close_start = i;
             let end = find_tag_end(bytes, i + 5)?;
             depth -= 1;
             i = end + 1;
             if depth == 0 {
-                return Some(end);
+                return Some((close_start, end));
             }
             continue;
         }
@@ -534,10 +608,66 @@ fn find_svg_close(bytes: &[u8], mut i: usize) -> Option<usize> {
     None
 }
 
+fn scan_svg_styles(svg_body: &str, hidden: &mut HiddenCss) -> Result<()> {
+    let bytes = svg_body.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let Some(rel_lt) = bytes[i..].iter().position(|&b| b == b'<') else {
+            break;
+        };
+        i += rel_lt;
+        if bytes[i..].starts_with(b"<!--") {
+            if bytes[i..].starts_with(b"<!-->") {
+                i += 5;
+            } else if bytes[i..].starts_with(b"<!--->") {
+                i += 6;
+            } else if let Some(end) = bytes[i + 4..].windows(3).position(|w| w == b"-->") {
+                i += 4 + end + 3;
+            } else {
+                break;
+            }
+            continue;
+        }
+        if i + 6 < bytes.len()
+            && bytes[i + 1..i + 6].eq_ignore_ascii_case(b"style")
+            && is_tag_boundary(bytes[i + 6])
+        {
+            let Some(gt) = find_tag_end(bytes, i + 6) else {
+                break;
+            };
+            let self_closing =
+                bytes[i..gt].iter().rev().find(|b| !b.is_ascii_whitespace()) == Some(&b'/');
+            if self_closing {
+                i = gt + 1;
+                continue;
+            }
+            let content_start = gt + 1;
+            let (css_slice, next_i) = if let Some((close_start, close_end)) =
+                find_raw_close(bytes, content_start, b"style")
+            {
+                (&svg_body[content_start..close_start], close_end + 1)
+            } else {
+                (&svg_body[content_start..], bytes.len())
+            };
+            if css_slice.contains("<![CDATA[") {
+                let unwrapped = css_slice.replace("<![CDATA[", " ").replace("]]>", " ");
+                scan_css_hiding(&unwrapped, hidden)?;
+            } else {
+                scan_css_hiding(css_slice, hidden)?;
+            }
+            i = next_i;
+            continue;
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
 /// Linear O(N) pre-scan that collects CSS hiding rules from inline `<style>`
-/// blocks and neutralizes raw `<style>`, `<script>`, and `<svg>` bodies so
-/// the HTML tokenizer never chokes on raw JS/CSS/SVG syntax.
-fn preprocess_html(body: &str) -> (String, HiddenCss) {
+/// blocks (including document-scoped `<style>` inside `<svg>`) and neutralizes
+/// raw `<style>`, `<script>`, and `<svg>` bodies so the HTML tokenizer never
+/// chokes on raw JS/CSS/SVG syntax.
+fn preprocess_html(body: &str) -> Result<(String, HiddenCss)> {
     let bytes = body.as_bytes();
     let mut out = String::with_capacity(body.len());
     let mut hidden = HiddenCss::default();
@@ -552,12 +682,15 @@ fn preprocess_html(body: &str) -> (String, HiddenCss) {
             i += rel_lt;
         }
         if bytes[i..].starts_with(b"<!--") {
-            if let Some(end) = bytes[i + 4..].windows(3).position(|w| w == b"-->") {
+            if bytes[i..].starts_with(b"<!-->") {
+                i += 5;
+            } else if bytes[i..].starts_with(b"<!--->") {
+                i += 6;
+            } else if let Some(end) = bytes[i + 4..].windows(3).position(|w| w == b"-->") {
                 let next = i + 4 + end + 3;
                 out.push_str(&body[i..next]);
                 i = next;
             } else {
-                out.push_str(&body[i..]);
                 break;
             }
             continue;
@@ -580,34 +713,43 @@ fn preprocess_html(body: &str) -> (String, HiddenCss) {
         };
         let self_closing =
             bytes[i..gt].iter().rev().find(|b| !b.is_ascii_whitespace()) == Some(&b'/');
+        if tag == b"svg" && self_closing {
+            // In HTML5 foreign content, <svg .../> is genuinely self-closing.
+            let slash = bytes[i..gt]
+                .iter()
+                .rposition(|&b| b == b'/')
+                .unwrap_or(gt - i);
+            out.push_str(&body[i..i + slash]);
+            out.push_str("></svg>");
+            i = gt + 1;
+            continue;
+        }
         if self_closing {
-            // Convert self-closing <script .../> / <style .../> / <svg .../> into
-            // explicit open+close so the non-void tokenizer handles it uniformly.
+            // In HTML5 text/html, <style/> and <script/> do NOT self-close; strip
+            // the trailing '/' before '>' for quick_xml and consume up to </tag>.
             let slash = bytes[i..gt]
                 .iter()
                 .rposition(|&b| b == b'/')
                 .unwrap_or(gt - i);
             out.push_str(&body[i..i + slash]);
             out.push('>');
-            out.push_str("</");
-            out.push_str(std::str::from_utf8(tag).unwrap_or_default());
-            out.push('>');
-            i = gt + 1;
-            continue;
+        } else {
+            out.push_str(&body[i..=gt]);
         }
-        out.push_str(&body[i..=gt]);
         let content_start = gt + 1;
         if tag == b"svg" {
-            if let Some(close_end) = find_svg_close(bytes, content_start) {
+            if let Some((close_start, close_end)) = find_svg_close(bytes, content_start) {
+                scan_svg_styles(&body[content_start..close_start], &mut hidden)?;
                 out.push_str("</svg>");
                 i = close_end + 1;
             } else {
+                scan_svg_styles(&body[content_start..], &mut hidden)?;
                 out.push_str("</svg>");
                 break;
             }
         } else if let Some((close_start, close_end)) = find_raw_close(bytes, content_start, tag) {
             if tag == b"style" {
-                scan_css_hiding(&body[content_start..close_start], &mut hidden);
+                scan_css_hiding(&body[content_start..close_start], &mut hidden)?;
             }
             out.push_str("</");
             out.push_str(std::str::from_utf8(tag).unwrap_or_default());
@@ -615,7 +757,7 @@ fn preprocess_html(body: &str) -> (String, HiddenCss) {
             i = close_end + 1;
         } else {
             if tag == b"style" {
-                scan_css_hiding(&body[content_start..], &mut hidden);
+                scan_css_hiding(&body[content_start..], &mut hidden)?;
             }
             out.push_str("</");
             out.push_str(std::str::from_utf8(tag).unwrap_or_default());
@@ -623,7 +765,7 @@ fn preprocess_html(body: &str) -> (String, HiddenCss) {
             break;
         }
     }
-    (out, hidden)
+    Ok((out, hidden))
 }
 
 fn unescape_html_tolerant(raw: &str) -> String {
@@ -866,7 +1008,7 @@ pub(super) fn extract(body: &str, url: &Url, html: bool, limit: usize) -> Result
         }
         return finish(out, false);
     }
-    let (prepared, hidden_css) = preprocess_html(body);
+    let (prepared, hidden_css) = preprocess_html(body)?;
     let mut reader = Reader::from_str(&prepared);
     reader.config_mut().check_end_names = false;
     reader.config_mut().allow_unmatched_ends = true;

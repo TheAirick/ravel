@@ -198,6 +198,67 @@ fn css_hiding_stylesheet_and_html4_hiding() {
 }
 
 #[test]
+fn css_and_html5_parser_differential_regressions() {
+    // B1: Unclosed CSS block ending in multibyte UTF-8 must not panic, and unclosed
+    // hiding declaration at </style> EOF must still filter the hidden class.
+    let utf8_unclosed = page("<style>.a{é</style><p>hi</p>").unwrap();
+    assert_eq!(utf8_unclosed.page.markdown, "hi");
+
+    let unclosed_hide =
+        page("<style>.secret{display:none</style><p class='secret'>INJECTED_UNCLOSED</p><p>ok</p>")
+            .unwrap();
+    assert_eq!(unclosed_hide.page.markdown, "ok");
+    assert_eq!(unclosed_hide.page.untrusted_content.hidden_text_filtered, 1);
+
+    // B2: HTML5 <style/> and <script/> do not self-close; CSS is scanned and JS stripped.
+    let style_sc =
+        page("<style/>.secret{display:none}</style><p class='secret'>INJECTED</p><p>ok</p>")
+            .unwrap();
+    assert_eq!(style_sc.page.markdown, "ok");
+    assert_eq!(style_sc.page.untrusted_content.hidden_text_filtered, 1);
+
+    let script_sc = page("<script/>INJECTED</script><p>ok</p>").unwrap();
+    assert_eq!(script_sc.page.markdown, "ok");
+
+    // B3: HTML5 abrupt empty comments <!--> and <!---> must not swallow following <style>.
+    for prefix in ["<!-->", "<!--->"] {
+        let html = format!(
+            "{prefix}<style>.secret{{display:none}}</style><!-- --><p class='secret'>INJECTED</p><p>ok</p>"
+        );
+        let doc = page(&html).unwrap();
+        assert_eq!(doc.page.markdown, "ok", "{prefix}");
+        assert_eq!(
+            doc.page.untrusted_content.hidden_text_filtered, 1,
+            "{prefix}"
+        );
+    }
+
+    // B4: <svg><style> applies document-wide in HTML5 and must filter hidden classes.
+    let svg_style = page(
+        "<svg><style>.secret{display:none}</style></svg><p class='secret'>INJECTED</p><p>ok</p>",
+    )
+    .unwrap();
+    assert_eq!(svg_style.page.markdown, "ok");
+    assert!(svg_style.page.untrusted_content.hidden_text_filtered >= 2);
+
+    // B5: Exceeding MAX_CSS_SELECTORS (10,000) must fail closed with BudgetExceeded.
+    let mut overflow = String::from("<style>");
+    for i in 0..10_001 {
+        overflow.push_str(&format!(".d{i}{{display:none}}"));
+    }
+    overflow.push_str(".secret{display:none}</style><p class='secret'>INJECTED</p><p>ok</p>");
+    assert_eq!(page(&overflow).err(), Some(Refusal::BudgetExceeded));
+
+    // Polish: `@media not print` applies on screen and must still hide matching classes.
+    let not_print = page(
+        "<style>@media not print { .secret { display: none; } } @media print { .keep { display: none; } }</style><p class='secret'>INJECTED</p><p class='keep'>ok</p>",
+    )
+    .unwrap();
+    assert_eq!(not_print.page.markdown, "ok");
+    assert_eq!(not_print.page.untrusted_content.hidden_text_filtered, 1);
+}
+
+#[test]
 fn non_443_ports_are_rejected_by_checked() {
     let base = Url::parse("https://example.com/").unwrap();
     assert!(checked(&base, "https://example.com/ok").is_ok());
@@ -421,6 +482,10 @@ async fn redirects_denials_and_no_cookie_replay() {
     for (response, expected) in [
         (
             "302 Found\r\nLocation: http://fixture.example.com/secret\r\n\r\n",
+            DENY,
+        ),
+        (
+            "302 Found\r\nLocation: https://fixture.example.com:8443/probe\r\n\r\n",
             DENY,
         ),
         (

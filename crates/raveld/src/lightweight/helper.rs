@@ -46,7 +46,14 @@ pub(super) async fn parse(
             if libc::getppid() != parent_pid {
                 libc::_exit(128 + libc::SIGKILL);
             }
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+            if libc::prctl(
+                libc::PR_SET_PDEATHSIG,
+                libc::SIGKILL as libc::c_ulong,
+                0,
+                0,
+                0,
+            ) != 0
+            {
                 return Err(std::io::Error::last_os_error());
             }
             // Re-check after `prctl` to close the parent-death race window.
