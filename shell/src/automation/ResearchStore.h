@@ -50,6 +50,7 @@ public:
         QJsonObject page, QString const& since, QString const& observed, qint64 time);
     void expire(qint64);
     void clear() { m_entries.clear(); }
+    void resetChargesForTesting() { m_history.clear(); }
 
 private:
     struct Charge {

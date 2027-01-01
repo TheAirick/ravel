@@ -85,6 +85,10 @@ public:
     static inline QString sharedAssetFixtureOrigin;
     // Test-only origin treated as public HTTPS for exercising the real SignedOutWorker.
     static inline QString publicLightweightFixtureOrigin;
+    static bool isPublicFixture(QString const& url)
+    {
+        return !publicLightweightFixtureOrigin.isEmpty() && originFromUrl(url) == publicLightweightFixtureOrigin;
+    }
 #endif
     // Only for a resource of an already admitted document. Never authorizes a navigation.
     static bool allowSharedSubresource(RavelConfig const*, QString const& spaceId, QString const& url, QString& pendingHost);

@@ -502,6 +502,8 @@ bool AuthReadPolicy::validateLiveTabUrl(RavelConfig const* config, QString const
             && validateAuthHttpUrl(rawUrl, outNormalizedUrl, outHost) && outHost == "127.0.0.1"
             && config && config->spaceAutomationAllowedDomains(spaceId).contains(outHost))
             return true;
+        if (isPublicFixture(rawUrl) && validateAuthHttpUrl(rawUrl, outNormalizedUrl, outHost))
+            return true;
 #endif
         QString message;
         return checkPublicWebUrl(rawUrl, outNormalizedUrl, outHost, message) == PublicWebCheck::Ok;
@@ -542,6 +544,10 @@ bool AuthReadPolicy::spaceAllowsLiveHost(RavelConfig const* config, QString cons
     bool const listed = hostMatchesAllowlist(host, config->spaceAutomationAllowedDomains(spaceId));
     QString cleanHost;
     if (listed || scope == LiveScope::SharedOrigin) {
+#if RAVEL_BUILD_TESTS
+        if (!publicLightweightFixtureOrigin.isEmpty() && QUrl(publicLightweightFixtureOrigin).host() == host)
+            return true;
+#endif
         if (host == QStringLiteral("127.0.0.1") || host == QStringLiteral("localhost"))
             return config->spaceAutomationAllowedDomains(spaceId).contains(host, Qt::CaseInsensitive);
         cleanHost = host;
@@ -593,6 +599,8 @@ bool AuthReadPolicy::allowSharedSubresource(RavelConfig const* config, QString c
     if (!sharedAssetFixtureOrigin.isEmpty() && originFromUrl(url) == sharedAssetFixtureOrigin
         && validateAuthHttpUrl(url, normalized, host) && host == "127.0.0.1"
         && config && config->spaceAutomationAllowedDomains(spaceId).contains(host))
+        return true;
+    if (isPublicFixture(url))
         return true;
 #endif
     if (checkPublicWebUrl(url, normalized, host, message) != PublicWebCheck::Ok

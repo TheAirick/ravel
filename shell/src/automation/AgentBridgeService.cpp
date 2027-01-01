@@ -2640,6 +2640,19 @@ bool AgentBridgeService::wakeTabForAgentOp(
         return false;
     }
 
+    // RAV-581: the tab, its folder, then its Space say how a sleeping tab may start, in every
+    // Space. Lightweight never starts one, whatever the command.
+    bool const reloads = !tab->isLoaded || !view || !view->hasLivePageView();
+    AgentMode const wakeMode = target.wakeMode.value_or(m_tabManager->resolvedAgentMode(tabId));
+    if (reloads && !tab->researchJob && wakeMode == AgentMode::Lightweight) {
+        outErrorJson = AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("lightweight_unavailable"),
+            QStringLiteral("This tab is asleep and set to Lightweight, so it was not opened. Read it again, or ask them to choose Smart for it."),
+            spaceName);
+        return false;
+    }
+
     // Enforce awake caps (8 per Space, 12 total) by sleeping the agent's LRU idle awake tab
     // before performing any thaw, reload, or crash recreate.
     if (!enforceAwakeCapsBeforeWake(tabId, spaceId, spaceName, outErrorJson))
@@ -2724,9 +2737,14 @@ bool AgentBridgeService::wakeTabForAgentOp(
             outErrorJson = buildWakeFailedJson(spaceName);
             return false;
         }
+        m_tabManager->prepareAgentWake(tabId, wakeMode);
         bool const started = m_tabManager->wakeTabInBackground(tabId);
         view = m_tabManager->webViewForTab(tabId);
+        if (shared && started && view && view->interactiveAgentPage())
+            m_tabManager->setTabAgentActivityStatus(tabId, QStringLiteral("Agent is checking this page"));
         if (!started || !view || !view->hasLivePageView()) {
+            if (auto const* failed = m_tabManager->tabById(tabId); failed && !failed->isLoaded)
+                m_tabManager->prepareAgentWake(tabId, AgentMode::Visual);
             if (shared)
                 m_tabManager->endSharedLoad(tabId, target.admission);
             outErrorJson = buildWakeFailedJson(spaceName);
@@ -2867,7 +2885,7 @@ void AgentBridgeService::ensureTabReadyForOp(
         return;
     }
 
-    auto waitForWokenLoad = [&](RavelWebViewItem* view, bool markWoke) {
+    auto waitForWokenLoad = [&](RavelWebViewItem* view, bool markWoke, bool letWidgetsMount = false) {
         auto op = std::make_unique<PendingOp>();
         quint64 const opId = m_nextOpId++;
         op->opId = opId;
@@ -2979,12 +2997,12 @@ void AgentBridgeService::ensureTabReadyForOp(
                 });
             };
         op->conns.append(connect(view, &RavelWebViewItem::loadFinished, this,
-            [this, resume, expectNonBlank, markWoke](QString const& loadedUrl) {
+            [this, resume, expectNonBlank, settle = markWoke || letWidgetsMount](QString const& loadedUrl) {
                 if (expectNonBlank && isBlankLoadedUrl(loadedUrl))
                     return;
                 // Async widgets can mount just after loadFinished. Keep the
                 // original timeout, cancellation and admission checks in force.
-                if (markWoke)
+                if (settle)
                     QTimer::singleShot(kEmptyPageRetryMs, this, resume);
                 else
                     resume();
@@ -3073,6 +3091,21 @@ void AgentBridgeService::ensureTabReadyForOp(
 
     bool const wokeNow = (wakeOutcome == WakeOutcome::Thawed);
     bool const wakeAlreadyInFlight = hasPendingWakeOpForTab(target.tabId);
+    // RAV-581: the person just opened this page and its pictures are on their way. Start that one
+    // reload before this command makes the tab busy, then work on the page it brings.
+    if (!allowSettledLoading && !wakeAlreadyInFlight && tab->agentPageRefresh != PageRefresh::None) {
+        m_tabManager->refreshAgentPage(target.tabId);
+        tab = m_tabManager->tabById(target.tabId);
+        view = m_tabManager->webViewForTab(target.tabId);
+        if (!tab || !view) {
+            makeWrappedCallback(false)(unavailableTab());
+            return;
+        }
+        if (tab->agentPageRefresh == PageRefresh::Started) {
+            waitForWokenLoad(view, wokeNow, /*letWidgetsMount=*/true);
+            return;
+        }
+    }
     if (wakeAlreadyInFlight || (!allowSettledLoading && (wokeNow || target.admission) && view->isLoading())) {
         waitForWokenLoad(view, wakeAlreadyInFlight || wokeNow);
         return;
@@ -3511,14 +3544,21 @@ void AgentBridgeService::handleCommand(QString const& cmdType, QJsonObject const
                 }
             }
         }
-        if (researchTab && researchTab->agentOpened && automationJobAlive(automationJob)
+        bool const folderPage = researchTab && researchTab->agentOpened && automationJobAlive(automationJob)
             && researchTab->researchJob == automationJob
             && m_tabManager->isAutomationWorkspace(researchTab->workspaceId)
             && m_tabManager->ownsResearchFolder(researchTab->groupId, automationJob)
             && handle == researchTab->automationHandle
             && !researchTab->agentPaused && !researchTab->agentTakenOver
             && (!researchTab->isLoaded
-                || (researchTab->agentPage && researchTab->agentPage->backing == AgentMode::Lightweight))) {
+                || (researchTab->agentPage && researchTab->agentPage->backing == AgentMode::Lightweight));
+        // RAV-581: any other sleeping tab that can stay asleep for this read.
+        bool const signedOutPage = researchTab && !folderPage && !researchTab->researchJob
+            && automationJobAlive(automationJob) && automationClient
+            && handle == (m_tabManager->automationRestricted(researchTab->id) ? researchTab->automationHandle : researchTab->id)
+            && m_tabManager->effectiveTabAutomationPolicy(researchTab->id, automationJob) != TabManager::AutomationAccess::Denied
+            && canReadSignedOut(*researchTab) && currentAgentMode(*researchTab) == AgentMode::Lightweight;
+        if (folderPage || signedOutPage) {
             QJsonObject item;
             item.insert(QStringLiteral("tab_id"), QString::number(handle));
             item.insert(QStringLiteral("indexed"), true);
@@ -4066,16 +4106,17 @@ void AgentBridgeService::handleTabs(QJsonObject const& cmdObj, CompletionCallbac
             && tab.researchJob == automationJob
             && m_tabManager->isAutomationWorkspace(tab.workspaceId)
             && m_tabManager->ownsResearchFolder(tab.groupId, automationJob);
-        item.insert("ready", parkedLightweight || (!sleeping && !tab.webView->isLoading() && !tab.automationLoad));
+        // RAV-581: so can any other sleeping tab that a read leaves asleep.
+        bool const readsAsleep = parkedLightweight || (!tab.researchJob && canReadSignedOut(tab)
+            && currentAgentMode(tab) == AgentMode::Lightweight);
+        bool const keptAsleep = !tab.isLoaded && m_tabManager->resolvedAgentMode(tab.id) == AgentMode::Lightweight;
+        item.insert("ready", readsAsleep || (!sleeping && !tab.webView->isLoading() && !tab.automationLoad));
         bool const wakeable = selective
             ? scope == AuthReadPolicy::LiveScope::SharedOrigin && !(tab.webView && tab.webView->crashed())
             : live || tab.agentOpened || m_tabManager->isAutomationWorkspace(tab.workspaceId);
-        item.insert("auto_wake", !parkedLightweight && sleeping && wakeable && !tab.agentPaused && !tab.agentTakenOver);
-        if (tab.agentPage || m_tabManager->isAutomationWorkspace(tab.workspaceId) || selective) {
-            QString const backing = tab.agentPage ? agentModeName(tab.agentPage->backing) : QStringLiteral("visual");
-            item.insert(QStringLiteral("mode"), backing);
-            item.insert(QStringLiteral("preference"), agentModeName(m_tabManager->resolvedAgentMode(tab.id)));
-        }
+        item.insert("auto_wake", !readsAsleep && !keptAsleep && sleeping && wakeable && !tab.agentPaused && !tab.agentTakenOver);
+        item.insert(QStringLiteral("mode"), agentModeName(currentAgentMode(tab)));
+        item.insert(QStringLiteral("preference"), agentModeName(m_tabManager->resolvedAgentMode(tab.id)));
         if (selective && !tab.researchJob) {
             auto const access = liveAccess(m_tabManager, tab);
             item.insert("access", access == TabManager::AutomationAccess::Control ? "full_control"
@@ -4788,7 +4829,7 @@ void AgentBridgeService::readLiveTab(QJsonObject const& cmdObj, CompletionCallba
         return;
     }
 
-    ResolvedTarget const target = resolveTargetTab(cmdObj, /*requireFullControl=*/false, /*requireWebUrl=*/true, /*syntacticHostCheck=*/false, /*requireAuthAllowed=*/true, /*allowLeftForUser=*/true);
+    ResolvedTarget target = resolveTargetTab(cmdObj, /*requireFullControl=*/false, /*requireWebUrl=*/true, /*syntacticHostCheck=*/false, /*requireAuthAllowed=*/true, /*allowLeftForUser=*/true);
     if (!target.ok) {
         QJsonObject err = target.errorJson;
         err.insert(QStringLiteral("type"), QStringLiteral("auth_read"));
@@ -4820,6 +4861,18 @@ void AgentBridgeService::readLiveTab(QJsonObject const& cmdObj, CompletionCallba
         err.insert(QStringLiteral("type"), QStringLiteral("auth_read"));
         callback(err);
         return;
+    }
+
+    if (auto const choice = parseAgentMode(cmdObj.value(QStringLiteral("_mode")).toString())) {
+        if (TabManager::agentModeMaxBackingRank(*choice)
+            > TabManager::agentModeMaxBackingRank(m_tabManager->resolvedAgentMode(target.tabId))) {
+            QJsonObject err = AuthReadPolicy::buildDeniedOrErrorJson(QStringLiteral("denied"), QStringLiteral("mode_not_allowed"),
+                QStringLiteral("Requested mode exceeds this tab's allowed agent mode."), target.spaceName);
+            err.insert(QStringLiteral("type"), QStringLiteral("auth_read"));
+            callback(err);
+            return;
+        }
+        target.wakeMode = choice;
     }
 
     bool const includeEmbedded = cmdObj.value(QStringLiteral("include_embedded")).toBool(false);
@@ -5048,12 +5101,8 @@ void AgentBridgeService::readLiveTab(QJsonObject const& cmdObj, CompletionCallba
                     res.insert(QStringLiteral("tab_id"), target.tabId);
                     res.insert(QStringLiteral("source"), QStringLiteral("live_tab"));
                     res.insert(QStringLiteral("logins"), loginsNow);
-                    if (curTab->agentPage || (safeThis->m_tabManager && safeThis->m_tabManager->isAutomationWorkspace(target.spaceId))) {
-                        res.insert(QStringLiteral("mode"),
-                            curTab->agentPage ? agentModeName(curTab->agentPage->backing) : QStringLiteral("visual"));
-                        res.insert(QStringLiteral("preference"),
-                            safeThis->m_tabManager ? agentModeName(safeThis->m_tabManager->resolvedAgentMode(target.tabId)) : QStringLiteral("visual"));
-                    }
+                    res.insert(QStringLiteral("mode"), agentModeName(safeThis->currentAgentMode(*curTab)));
+                    res.insert(QStringLiteral("preference"), agentModeName(safeThis->m_tabManager->resolvedAgentMode(target.tabId)));
                     res.insert(QStringLiteral("type"), QStringLiteral("auth_read"));
                     bool const captchaShown = captchaState == QStringLiteral("widget");
                     if (captchaShown && !AuthReadPolicy::isEmptySuccess(res)) {
@@ -5228,10 +5277,26 @@ void AgentBridgeService::handleSnapshot(QJsonObject const& cmdObj, CompletionCal
 
 void AgentBridgeService::handleScreenshot(QJsonObject const& cmdObj, CompletionCallback callback)
 {
-    ResolvedTarget const target = resolveTargetTab(cmdObj, /*requireFullControl=*/false, /*requireWebUrl=*/true, /*syntacticHostCheck=*/false, /*requireAuthAllowed=*/true, /*allowLeftForUser=*/true);
+    ResolvedTarget target = resolveTargetTab(cmdObj, /*requireFullControl=*/false, /*requireWebUrl=*/true, /*syntacticHostCheck=*/false, /*requireAuthAllowed=*/true, /*allowLeftForUser=*/true);
     if (!target.ok) {
         callback(target.errorJson);
         return;
+    }
+    // RAV-581: a picture of an assistant's own page shows its pictures, unless the mode rules them
+    // out. Shared tabs never get here, and folder pages change only through their own mode.
+    QString fetchInFull;
+    if (auto const* tab = m_tabManager->tabById(target.tabId); tab && !tab->researchJob) {
+        auto const mode = m_tabManager->resolvedAgentMode(tab->id);
+        if (mode == AgentMode::Smart || mode == AgentMode::Visual) {
+            target.wakeMode = AgentMode::Visual;
+            auto* view = tab->webView.data();
+            if (view && view->interactiveAgentPage() && view->lacksPageAssets() && m_tabManager->isTabAwake(tab->id)
+                && view->hasLivePageView() && !view->crashed() && !view->isLoading()
+                && !wouldLoseOwnerInput(*view) && !view->hasOnlyAgentEdits() && !view->showsPostResult()) {
+                fetchInFull = tab->url;
+                m_tabManager->prepareAgentWake(tab->id, AgentMode::Visual);
+            }
+        }
     }
 
     auto encodeScreenshotJson = [self = QPointer(this)](QImage img, ResolvedTarget const& tgt, QString const& normUrl) -> QJsonObject {
@@ -5532,7 +5597,7 @@ void AgentBridgeService::handleScreenshot(QJsonObject const& cmdObj, CompletionC
             timer->start(kHiddenScreenshotWaitMs);
         }, evalTimeoutMs);
         });
-    });
+    }, fetchInFull);
 }
 
 bool AgentBridgeService::isCrashVisibleToAgent(CrashLogEntry const& entry) const

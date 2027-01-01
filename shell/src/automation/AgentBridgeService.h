@@ -3,6 +3,7 @@
 #include "automation/AuthReadPolicy.h"
 #include "automation/AutomationServer.h"
 #include "automation/ResearchStore.h"
+#include "model/AgentMode.h"
 
 #include <QDeadlineTimer>
 #include <QElapsedTimer>
@@ -82,6 +83,12 @@ public:
     void setConfig(RavelConfig* config);
     void setAuthReads(AuthReadService* service);
     void handleResearch(QJsonObject const&, CompletionCallback);
+    // RAV-581: a sleeping tab whose address can be read signed out, without
+    // waking it. Never true for a Private or Sandboxed Space's own tabs.
+    bool canReadSignedOut(TabEntry const& tab) const;
+    bool isSignedOutAddress(TabEntry const& tab, QString const& url) const;
+    // What a read of this tab would use now.
+    AgentMode currentAgentMode(TabEntry const& tab) const;
     void setTabManager(TabManager* tabManager);
     void setLifecycleManager(TabLifecycleManager* lifecycleManager);
     void setAgentIdleTimeoutMsForTesting(int timeoutMs);
@@ -119,6 +126,7 @@ public:
         m_folderTotal = 0;
         m_openTimes.clear();
     }
+    void resetReadCapForTesting() { m_research.resetChargesForTesting(); }
 
 private:
     friend class ResearchCall;
@@ -192,6 +200,7 @@ private:
         quint64 admission { 0 };
         bool needsControl { false };
         bool userVisibleTab { false };
+        std::optional<AgentMode> wakeMode; // Checked against the ceiling before it is set.
         QJsonObject errorJson;
     };
 
