@@ -353,6 +353,176 @@ fn css_and_html5_parser_differential_regressions() {
     .unwrap();
     assert_eq!(fo.page.markdown, "ok");
     assert!(fo.page.untrusted_content.hidden_text_filtered >= 2);
+
+    // R3-B1: HTML5 `<script>` double-escaped state and `<plaintext>` EOF semantics.
+    for (label, html) in [
+        (
+            "script_double_escaped_comment",
+            r#"<script>/*<!--<script></script><p>INJECTED</p>*/</script><p>ok</p>"#,
+        ),
+        (
+            "script_double_escaped_bare",
+            r#"<script><!--<script></script><p>INJECTED</p></script><p>ok</p>"#,
+        ),
+        (
+            "fo_script_double_escaped",
+            r#"<svg><foreignObject><script><!--<script></script></foreignObject></svg><p>INJECTED</p></script></foreignObject></svg><p>ok</p>"#,
+        ),
+        (
+            "plaintext_trailing",
+            r#"<p>ok</p><div hidden><plaintext></plaintext></div><p>INJECTED</p>"#,
+        ),
+    ] {
+        let doc = page(html).unwrap();
+        assert_eq!(doc.page.markdown, "ok", "{label}");
+    }
+    assert_eq!(
+        page(r#"<div hidden><plaintext></plaintext></div><p>INJECTED</p><p>ok</p>"#).err(),
+        Some(Refusal::PageEmpty)
+    );
+
+    // R3-B2: Unconsumed DOCTYPE/PI/bogus tags, `<math><![CDATA[...]]>`, and SVG/MathML integration points.
+    // Per HTML5 §13.2.5.41 & §13.2.5.59, `<!...>`, `<?...>`, and `</non-alpha...>` terminate at
+    // the first `>`, so the closing `-->` payload's trailing bytes may appear as text, while
+    // `<style>.secret{display:none}</style>` MUST still filter `INJECTED`.
+    for (label, html) in [
+        (
+            "doctype_comment",
+            r#"<!DOCTYPE html PUBLIC "<!--"><style>.secret{display:none}</style><!DOCTYPE html PUBLIC "-->"><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "pi_comment",
+            r#"<?xml version="1.0" a="<!--"?><style>.secret{display:none}</style><?x a="-->"?><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "bogus_end",
+            r#"</1 <!-- ><style>.secret{display:none}</style></1 --> ><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+    ] {
+        let doc = page(html).unwrap();
+        assert!(
+            !doc.page.markdown.contains("INJECTED"),
+            "{label}: {}",
+            doc.page.markdown
+        );
+        assert!(
+            doc.page.markdown.contains("ok"),
+            "{label}: {}",
+            doc.page.markdown
+        );
+        assert_eq!(
+            doc.page.untrusted_content.hidden_text_filtered, 1,
+            "{label}"
+        );
+    }
+    for (label, html) in [
+        (
+            "svg_bogus",
+            r#"<svg><!foo <!-- ><style>.secret{display:none}</style><!bar --> ></svg><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "svg_pi",
+            r#"<svg><?xml a="<!--"?><style>.secret{display:none}</style><?x a="-->"?></svg><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "math_cdata_comment",
+            r#"<math><![CDATA[<!--]]></math><style>.secret{display:none}</style><math><![CDATA[-->]]></math><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "math_cdata_script",
+            r#"<math><![CDATA[<script>]]></math><style>.secret{display:none}</style><math><![CDATA[</script>]]></math><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "svg_desc_style_sc",
+            r#"<svg><desc><style/>.secret{display:none}</style></desc></svg><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "svg_title_style_sc",
+            r#"<svg><title><style/>.secret{display:none}</style></title></svg><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "svg_desc_textarea",
+            r#"<svg><desc><textarea><!--</textarea><style>.secret{display:none}</style><textarea>--></textarea></desc></svg><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+    ] {
+        let doc = page(html).unwrap();
+        assert_eq!(doc.page.markdown, "ok", "{label}");
+        assert!(
+            doc.page.untrusted_content.hidden_text_filtered >= 1,
+            "{label}"
+        );
+    }
+
+    // R3-B3: HTML5 `/` and `\x0c` tag separators and non-self-closing trailing `/`.
+    for (label, html) in [
+        ("div_slash_hidden", r#"<div/hidden>INJECTED</div><p>ok</p>"#),
+        (
+            "p_slash_class",
+            r#"<style>.secret{display:none}</style><p/class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "p_space_slash_style",
+            r#"<p /style="display:none">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "p_attr_slash_class",
+            r#"<style>.secret{display:none}</style><p a="1"/class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        ("div_ff_hidden", "<div\x0chidden>INJECTED</div><p>ok</p>"),
+        (
+            "p_ff_class",
+            "<style>.secret{display:none}</style><p\x0cclass=\"secret\">INJECTED</p><p>ok</p>",
+        ),
+    ] {
+        let doc = page(html).unwrap();
+        assert_eq!(doc.page.markdown, "ok", "{label}");
+        assert!(
+            doc.page.untrusted_content.hidden_text_filtered >= 1,
+            "{label}"
+        );
+    }
+    assert_eq!(
+        page(r#"<meta/http-equiv="refresh" content="0;url=/evil"><p>ok</p>"#).err(),
+        Some(Refusal::VisibilityUnknown)
+    );
+    let title_slash = page(r#"<title data-x=a/>LEAKED</title><p>ok</p>"#).unwrap();
+    assert_eq!(title_slash.page.markdown, "ok");
+    assert_eq!(title_slash.page.title, "LEAKED");
+
+    // R3-B4: CSS Syntax Level 3 CDO/CDC tokens (`<!--` / `-->`) in `<style>`.
+    for (label, html) in [
+        (
+            "css_cdo_spaced",
+            r#"<style><!-- .secret { display: none } --></style><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "css_cdo_tight",
+            r#"<style><!--.secret{display:none}--></style><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+    ] {
+        let doc = page(html).unwrap();
+        assert_eq!(doc.page.markdown, "ok", "{label}");
+        assert_eq!(
+            doc.page.untrusted_content.hidden_text_filtered, 1,
+            "{label}"
+        );
+    }
+
+    // Inert `<template>` content is skipped without applying its `<style>` to the document
+    // and without letting inner RCDATA hijack outer `<style>`.
+    let tmpl_inert = page(
+        r#"<template><style>.keep{display:none}</style><p>secret</p></template><p class="keep">ok</p>"#,
+    )
+    .unwrap();
+    assert_eq!(tmpl_inert.page.markdown, "ok");
+    assert_eq!(tmpl_inert.page.untrusted_content.hidden_text_filtered, 1);
+
+    let tmpl_rcdata = page(
+        r#"<template><textarea><!--</textarea></template><style>.secret{display:none}</style><template><textarea>--></textarea></template><p class="secret">INJECTED</p><p>ok</p>"#,
+    )
+    .unwrap();
+    assert_eq!(tmpl_rcdata.page.markdown, "ok");
+    assert!(tmpl_rcdata.page.untrusted_content.hidden_text_filtered >= 3);
 }
 
 #[test]

@@ -350,8 +350,16 @@ fn scan_css_hiding(css: &str, out: &mut HiddenCss) -> Result<()> {
     let mut i = 0;
     let mut at_skip_stack: Vec<bool> = Vec::new();
     while i < bytes.len() {
-        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b';') {
-            i += 1;
+        while i < bytes.len() {
+            if bytes[i].is_ascii_whitespace() || bytes[i] == b';' {
+                i += 1;
+            } else if bytes[i..].starts_with(b"<!--") {
+                i += 4;
+            } else if bytes[i..].starts_with(b"-->") {
+                i += 3;
+            } else {
+                break;
+            }
         }
         if i >= bytes.len() {
             break;
@@ -548,28 +556,36 @@ enum TagState {
 }
 
 /// HTML5-stateful tag scanner (§13.2.5.32–40) starting immediately after the tag name.
-/// Returns `(gt_index, self_closing, has_unquoted_quote)` where:
+/// Returns `(gt_index, self_closing, needs_sanitize)` where:
 /// - Quotes only open a quoted attribute value in `BeforeAttrValue`; inside
 ///   `Unquoted` or `AttrName` they are literal and `>` still closes the tag.
 /// - `self_closing` is `true` only when `/` is outside any attribute value and
 ///   the immediately following byte is `>`.
-fn scan_tag(bytes: &[u8], mut i: usize) -> Option<(usize, bool, bool)> {
+/// - `needs_sanitize` is `true` when forwarding raw bytes to `quick_xml` would
+///   cause a parser differential (unquoted quotes, `/` attribute separator,
+///   `\x0c` form feed outside quotes, or non-self-closing trailing `/`).
+fn scan_tag(bytes: &[u8], start: usize) -> Option<(usize, bool, bool)> {
+    let mut i = start;
     let mut state = TagState::BeforeAttrName;
-    let mut has_unquoted_quote = false;
+    let mut needs_sanitize = false;
     while i < bytes.len() {
         let b = bytes[i];
         match state {
             TagState::BeforeAttrName => {
                 if b.is_ascii_whitespace() {
+                    if b == 0x0c {
+                        needs_sanitize = true;
+                    }
                     i += 1;
                 } else if b == b'>' {
-                    return Some((i, false, has_unquoted_quote));
+                    let trailing_slash = i > start && bytes[i - 1] == b'/';
+                    return Some((i, false, needs_sanitize || trailing_slash));
                 } else if b == b'/' {
                     state = TagState::SelfClosing;
                     i += 1;
                 } else {
                     if b == b'"' || b == b'\'' {
-                        has_unquoted_quote = true;
+                        needs_sanitize = true;
                     }
                     state = TagState::AttrName;
                     i += 1;
@@ -577,12 +593,16 @@ fn scan_tag(bytes: &[u8], mut i: usize) -> Option<(usize, bool, bool)> {
             }
             TagState::SelfClosing => {
                 if b == b'>' {
-                    return Some((i, true, has_unquoted_quote));
+                    return Some((i, true, needs_sanitize));
                 }
+                needs_sanitize = true;
                 state = TagState::BeforeAttrName;
             }
             TagState::AttrName => {
                 if b.is_ascii_whitespace() {
+                    if b == 0x0c {
+                        needs_sanitize = true;
+                    }
                     state = TagState::AfterAttrName;
                     i += 1;
                 } else if b == b'/' {
@@ -592,16 +612,20 @@ fn scan_tag(bytes: &[u8], mut i: usize) -> Option<(usize, bool, bool)> {
                     state = TagState::BeforeAttrValue;
                     i += 1;
                 } else if b == b'>' {
-                    return Some((i, false, has_unquoted_quote));
+                    let trailing_slash = i > start && bytes[i - 1] == b'/';
+                    return Some((i, false, needs_sanitize || trailing_slash));
                 } else {
                     if b == b'"' || b == b'\'' {
-                        has_unquoted_quote = true;
+                        needs_sanitize = true;
                     }
                     i += 1;
                 }
             }
             TagState::AfterAttrName => {
                 if b.is_ascii_whitespace() {
+                    if b == 0x0c {
+                        needs_sanitize = true;
+                    }
                     i += 1;
                 } else if b == b'/' {
                     state = TagState::SelfClosing;
@@ -610,13 +634,17 @@ fn scan_tag(bytes: &[u8], mut i: usize) -> Option<(usize, bool, bool)> {
                     state = TagState::BeforeAttrValue;
                     i += 1;
                 } else if b == b'>' {
-                    return Some((i, false, has_unquoted_quote));
+                    let trailing_slash = i > start && bytes[i - 1] == b'/';
+                    return Some((i, false, needs_sanitize || trailing_slash));
                 } else {
                     state = TagState::AttrName;
                 }
             }
             TagState::BeforeAttrValue => {
                 if b.is_ascii_whitespace() {
+                    if b == 0x0c {
+                        needs_sanitize = true;
+                    }
                     i += 1;
                 } else if b == b'"' {
                     state = TagState::DoubleQuoted;
@@ -625,7 +653,8 @@ fn scan_tag(bytes: &[u8], mut i: usize) -> Option<(usize, bool, bool)> {
                     state = TagState::SingleQuoted;
                     i += 1;
                 } else if b == b'>' {
-                    return Some((i, false, has_unquoted_quote));
+                    let trailing_slash = i > start && bytes[i - 1] == b'/';
+                    return Some((i, false, needs_sanitize || trailing_slash));
                 } else {
                     state = TagState::Unquoted;
                 }
@@ -644,13 +673,17 @@ fn scan_tag(bytes: &[u8], mut i: usize) -> Option<(usize, bool, bool)> {
             }
             TagState::Unquoted => {
                 if b.is_ascii_whitespace() {
+                    if b == 0x0c {
+                        needs_sanitize = true;
+                    }
                     state = TagState::BeforeAttrName;
                     i += 1;
                 } else if b == b'>' {
-                    return Some((i, false, has_unquoted_quote));
+                    let trailing_slash = i > start && bytes[i - 1] == b'/';
+                    return Some((i, false, needs_sanitize || trailing_slash));
                 } else {
                     if b == b'"' || b == b'\'' {
-                        has_unquoted_quote = true;
+                        needs_sanitize = true;
                     }
                     i += 1;
                 }
@@ -660,21 +693,24 @@ fn scan_tag(bytes: &[u8], mut i: usize) -> Option<(usize, bool, bool)> {
     None
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_sanitized_open_tag(
     body: &str,
     tag_start: usize,
     name_end: usize,
     gt: usize,
+    self_closing: bool,
     strip_self_close: bool,
-    has_unquoted_quote: bool,
+    needs_sanitize: bool,
     out: &mut String,
 ) {
-    let end_before_gt = if strip_self_close && gt > name_end && body.as_bytes()[gt - 1] == b'/' {
-        gt - 1
-    } else {
-        gt
-    };
-    if !has_unquoted_quote {
+    let end_before_gt =
+        if strip_self_close && self_closing && gt > name_end && body.as_bytes()[gt - 1] == b'/' {
+            gt - 1
+        } else {
+            gt
+        };
+    if !needs_sanitize {
         out.push_str(&body[tag_start..end_before_gt]);
         out.push('>');
         return;
@@ -689,6 +725,11 @@ fn emit_sanitized_open_tag(
         match state {
             TagState::BeforeAttrName => {
                 if b.is_ascii_whitespace() {
+                    if b == 0x0c {
+                        out.push_str(&body[seg_start..i]);
+                        out.push(' ');
+                        seg_start = i + 1;
+                    }
                     i += 1;
                 } else if b == b'/' {
                     state = TagState::SelfClosing;
@@ -704,10 +745,20 @@ fn emit_sanitized_open_tag(
                 }
             }
             TagState::SelfClosing => {
+                // `/` was not immediately followed by `>`: HTML5 treats it as an
+                // attribute separator, so replace it with ASCII space for quick_xml.
+                out.push_str(&body[seg_start..i - 1]);
+                out.push(' ');
+                seg_start = i;
                 state = TagState::BeforeAttrName;
             }
             TagState::AttrName => {
                 if b.is_ascii_whitespace() {
+                    if b == 0x0c {
+                        out.push_str(&body[seg_start..i]);
+                        out.push(' ');
+                        seg_start = i + 1;
+                    }
                     state = TagState::AfterAttrName;
                     i += 1;
                 } else if b == b'/' {
@@ -727,6 +778,11 @@ fn emit_sanitized_open_tag(
             }
             TagState::AfterAttrName => {
                 if b.is_ascii_whitespace() {
+                    if b == 0x0c {
+                        out.push_str(&body[seg_start..i]);
+                        out.push(' ');
+                        seg_start = i + 1;
+                    }
                     i += 1;
                 } else if b == b'/' {
                     state = TagState::SelfClosing;
@@ -740,6 +796,11 @@ fn emit_sanitized_open_tag(
             }
             TagState::BeforeAttrValue => {
                 if b.is_ascii_whitespace() {
+                    if b == 0x0c {
+                        out.push_str(&body[seg_start..i]);
+                        out.push(' ');
+                        seg_start = i + 1;
+                    }
                     i += 1;
                 } else if b == b'"' {
                     state = TagState::DoubleQuoted;
@@ -765,6 +826,11 @@ fn emit_sanitized_open_tag(
             }
             TagState::Unquoted => {
                 if b.is_ascii_whitespace() {
+                    if b == 0x0c {
+                        out.push_str(&body[seg_start..i]);
+                        out.push(' ');
+                        seg_start = i + 1;
+                    }
                     state = TagState::BeforeAttrName;
                     i += 1;
                 } else {
@@ -780,6 +846,11 @@ fn emit_sanitized_open_tag(
     }
     if seg_start < end_before_gt {
         out.push_str(&body[seg_start..end_before_gt]);
+    }
+    if !self_closing && end_before_gt > name_end && bytes[end_before_gt - 1] == b'/' {
+        // Prevent quick_xml from misparsing a non-self-closing trailing `/`
+        // (e.g. unquoted `<title data-x=a/>`) as Event::Empty.
+        out.push(' ');
     }
     out.push('>');
 }
@@ -810,6 +881,20 @@ fn is_html_raw_text_tag(tag: &[u8]) -> bool {
     tag.eq_ignore_ascii_case(b"title") || tag.eq_ignore_ascii_case(b"noscript")
 }
 
+/// Skips `<!DOCTYPE ...>`, `<!...>`, `<?...>`, and `</non-alpha...>` bogus
+/// comments/declarations through the first `>` (HTML5 §13.2.5.41, §13.2.5.53–65).
+fn skip_bogus_or_decl(bytes: &[u8], i: usize) -> Option<usize> {
+    let rel = bytes[i + 2..].iter().position(|&b| b == b'>')?;
+    Some(i + 2 + rel + 1)
+}
+
+fn is_bogus_or_decl(bytes: &[u8], i: usize) -> bool {
+    i + 1 < bytes.len()
+        && (bytes[i + 1] == b'!'
+            || bytes[i + 1] == b'?'
+            || (bytes[i + 1] == b'/' && !bytes.get(i + 2).is_some_and(u8::is_ascii_alphabetic)))
+}
+
 fn find_raw_close(bytes: &[u8], mut i: usize, tag: &[u8]) -> Option<(usize, usize)> {
     while i + 2 + tag.len() < bytes.len() {
         if bytes[i] == b'<'
@@ -827,117 +912,180 @@ fn find_raw_close(bytes: &[u8], mut i: usize, tag: &[u8]) -> Option<(usize, usiz
     None
 }
 
-fn find_svg_close(bytes: &[u8], mut i: usize) -> Option<(usize, usize)> {
-    let mut depth = 1usize;
-    let mut foreign_depth = 0usize;
-    while i < bytes.len() && depth > 0 {
-        let rel_lt = bytes[i..].iter().position(|&b| b == b'<')?;
-        i += rel_lt;
-        if bytes[i..].starts_with(b"<!--") {
-            i = find_html_comment_end(bytes, i)?;
-            continue;
-        }
-        if foreign_depth == 0 && bytes[i..].starts_with(b"<![CDATA[") {
-            let end = bytes[i + 9..].windows(3).position(|w| w == b"]]>")?;
-            i += 9 + end + 3;
-            continue;
-        }
-        if i + 2 < bytes.len() && bytes[i + 1] == b'/' && bytes[i + 2].is_ascii_alphabetic() {
-            let name_end = scan_tag_name(bytes, i + 2);
-            let tag_name = &bytes[i + 2..name_end];
-            let (gt, _, _) = scan_tag(bytes, name_end)?;
-            if tag_name.eq_ignore_ascii_case(b"svg") {
-                depth -= 1;
-                if depth == 0 {
-                    return Some((i, gt));
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScriptState {
+    Normal,
+    Escaped,
+    DoubleEscaped,
+}
+
+/// HTML5 `<script>` tokenizer (§13.2.5.17–31) tracking Normal, Escaped (`<!--`),
+/// and DoubleEscaped (`<!-- ... <script>`) states so `</script>` inside a
+/// double-escaped comment returns to Escaped instead of closing `<script>`.
+fn find_script_close(bytes: &[u8], mut i: usize) -> Option<(usize, usize)> {
+    let mut state = ScriptState::Normal;
+    while i < bytes.len() {
+        match state {
+            ScriptState::Normal => {
+                if bytes[i] == b'<' {
+                    if bytes[i..].starts_with(b"<!-->") {
+                        i += 5;
+                        continue;
+                    }
+                    if bytes[i..].starts_with(b"<!--->") {
+                        i += 6;
+                        continue;
+                    }
+                    if bytes[i..].starts_with(b"<!--") {
+                        state = ScriptState::Escaped;
+                        i += 4;
+                        continue;
+                    }
+                    if i + 9 <= bytes.len()
+                        && bytes[i + 1] == b'/'
+                        && bytes[i + 2..i + 8].eq_ignore_ascii_case(b"script")
+                        && is_tag_boundary(bytes[i + 8])
+                    {
+                        let close_end = scan_tag(bytes, i + 8)
+                            .map(|(gt, _, _)| gt)
+                            .unwrap_or(bytes.len() - 1);
+                        return Some((i, close_end));
+                    }
                 }
-            } else if tag_name.eq_ignore_ascii_case(b"foreignobject") {
-                foreign_depth = foreign_depth.saturating_sub(1);
+                i += 1;
             }
-            i = gt + 1;
-            continue;
-        }
-        if i + 1 < bytes.len() && bytes[i + 1].is_ascii_alphabetic() {
-            let name_end = scan_tag_name(bytes, i + 1);
-            let tag_name = &bytes[i + 1..name_end];
-            let (gt, self_closing, _) = scan_tag(bytes, name_end)?;
-            if tag_name.eq_ignore_ascii_case(b"svg") {
-                if !self_closing {
-                    depth += 1;
+            ScriptState::Escaped => {
+                if bytes[i..].starts_with(b"-->") {
+                    state = ScriptState::Normal;
+                    i += 3;
+                    continue;
                 }
-                i = gt + 1;
-            } else if tag_name.eq_ignore_ascii_case(b"foreignobject") {
-                if !self_closing {
-                    foreign_depth += 1;
+                if bytes[i] == b'<' {
+                    if i + 9 <= bytes.len()
+                        && bytes[i + 1] == b'/'
+                        && bytes[i + 2..i + 8].eq_ignore_ascii_case(b"script")
+                        && is_tag_boundary(bytes[i + 8])
+                    {
+                        let close_end = scan_tag(bytes, i + 8)
+                            .map(|(gt, _, _)| gt)
+                            .unwrap_or(bytes.len() - 1);
+                        return Some((i, close_end));
+                    }
+                    if i + 8 <= bytes.len()
+                        && bytes[i + 1..i + 7].eq_ignore_ascii_case(b"script")
+                        && is_tag_boundary(bytes[i + 7])
+                    {
+                        state = ScriptState::DoubleEscaped;
+                        i += 8;
+                        continue;
+                    }
                 }
-                i = gt + 1;
-            } else if tag_name.eq_ignore_ascii_case(b"style") {
-                if self_closing && foreign_depth == 0 {
-                    i = gt + 1;
-                } else if let Some((_, close_end)) = find_raw_close(bytes, gt + 1, b"style") {
-                    i = close_end + 1;
-                } else {
-                    return None;
-                }
-            } else if tag_name.eq_ignore_ascii_case(b"script") {
-                if self_closing && foreign_depth == 0 {
-                    i = gt + 1;
-                } else if let Some((_, close_end)) = find_raw_close(bytes, gt + 1, b"script") {
-                    i = close_end + 1;
-                } else {
-                    return None;
-                }
-            } else if foreign_depth > 0
-                && (is_html_raw_skip_tag(tag_name) || is_html_raw_text_tag(tag_name))
-            {
-                if let Some((_, close_end)) = find_raw_close(bytes, gt + 1, tag_name) {
-                    i = close_end + 1;
-                } else {
-                    return None;
-                }
-            } else {
-                // Skip past the entire ordinary SVG/HTML tag so quoted attributes
-                // containing `<!--` or `</svg>` are never scanned as markup.
-                i = gt + 1;
+                i += 1;
             }
-            continue;
+            ScriptState::DoubleEscaped => {
+                if bytes[i..].starts_with(b"-->") {
+                    state = ScriptState::Normal;
+                    i += 3;
+                    continue;
+                }
+                if bytes[i] == b'<'
+                    && i + 9 <= bytes.len()
+                    && bytes[i + 1] == b'/'
+                    && bytes[i + 2..i + 8].eq_ignore_ascii_case(b"script")
+                    && is_tag_boundary(bytes[i + 8])
+                {
+                    state = ScriptState::Escaped;
+                    i += 9;
+                    continue;
+                }
+                i += 1;
+            }
         }
-        i += 1;
     }
     None
 }
 
-fn scan_svg_styles(svg_body: &str, hidden: &mut HiddenCss) -> Result<()> {
-    let bytes = svg_body.as_bytes();
-    let mut i = 0;
-    let mut foreign_depth = 0usize;
-    while i < bytes.len() {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ForeignNs {
+    Svg,
+    Math,
+    HtmlIntegration,
+}
+
+fn is_svg_html_integration_tag(tag: &[u8]) -> bool {
+    tag.eq_ignore_ascii_case(b"foreignobject")
+        || tag.eq_ignore_ascii_case(b"desc")
+        || tag.eq_ignore_ascii_case(b"title")
+}
+
+fn is_math_html_integration_tag(tag: &[u8]) -> bool {
+    tag.eq_ignore_ascii_case(b"mtext")
+        || tag.eq_ignore_ascii_case(b"mi")
+        || tag.eq_ignore_ascii_case(b"mo")
+        || tag.eq_ignore_ascii_case(b"mn")
+        || tag.eq_ignore_ascii_case(b"ms")
+        || tag.eq_ignore_ascii_case(b"annotation-xml")
+}
+
+/// Single-pass O(N) foreign-content scanner for `<svg>` and `<math>` roots
+/// (HTML5 §13.2.6.5). Tracks a namespace stack (`Svg`, `Math`, `HtmlIntegration`),
+/// scans document-scoped `<style>` blocks into `hidden`, consumes `<![CDATA[...]]>`,
+/// comments, bogus declarations, scripts, and HTML RCDATA/RAWTEXT elements inside
+/// integration points, and returns the byte index after the matching root close tag.
+fn scan_foreign_content(
+    body: &str,
+    mut i: usize,
+    root_ns: ForeignNs,
+    hidden: &mut HiddenCss,
+) -> Result<Option<usize>> {
+    let bytes = body.as_bytes();
+    let root_tag: &'static [u8] = match root_ns {
+        ForeignNs::Svg => b"svg",
+        ForeignNs::Math => b"math",
+        ForeignNs::HtmlIntegration => b"svg",
+    };
+    let mut ns_stack: Vec<(ForeignNs, &'static [u8])> = vec![(root_ns, root_tag)];
+    while i < bytes.len() && !ns_stack.is_empty() {
         let Some(rel_lt) = bytes[i..].iter().position(|&b| b == b'<') else {
-            break;
+            return Ok(None);
         };
         i += rel_lt;
+        let cur_ns = ns_stack.last().map(|(ns, _)| *ns).unwrap_or(root_ns);
         if bytes[i..].starts_with(b"<!--") {
             let Some(next) = find_html_comment_end(bytes, i) else {
-                break;
+                return Ok(None);
             };
             i = next;
             continue;
         }
-        if foreign_depth == 0 && bytes[i..].starts_with(b"<![CDATA[") {
+        if cur_ns != ForeignNs::HtmlIntegration && bytes[i..].starts_with(b"<![CDATA[") {
             let Some(end) = bytes[i + 9..].windows(3).position(|w| w == b"]]>") else {
-                break;
+                return Ok(None);
             };
             i += 9 + end + 3;
+            continue;
+        }
+        if is_bogus_or_decl(bytes, i) {
+            let Some(next) = skip_bogus_or_decl(bytes, i) else {
+                return Ok(None);
+            };
+            i = next;
             continue;
         }
         if i + 2 < bytes.len() && bytes[i + 1] == b'/' && bytes[i + 2].is_ascii_alphabetic() {
             let name_end = scan_tag_name(bytes, i + 2);
             let tag_name = &bytes[i + 2..name_end];
             let Some((gt, _, _)) = scan_tag(bytes, name_end) else {
-                break;
+                return Ok(None);
             };
-            if tag_name.eq_ignore_ascii_case(b"foreignobject") {
-                foreign_depth = foreign_depth.saturating_sub(1);
+            if let Some(pos) = ns_stack
+                .iter()
+                .rposition(|(_, open_tag)| tag_name.eq_ignore_ascii_case(open_tag))
+            {
+                ns_stack.truncate(pos);
+                if ns_stack.is_empty() {
+                    return Ok(Some(gt + 1));
+                }
             }
             i = gt + 1;
             continue;
@@ -946,48 +1094,117 @@ fn scan_svg_styles(svg_body: &str, hidden: &mut HiddenCss) -> Result<()> {
             let name_end = scan_tag_name(bytes, i + 1);
             let tag_name = &bytes[i + 1..name_end];
             let Some((gt, self_closing, _)) = scan_tag(bytes, name_end) else {
-                break;
+                return Ok(None);
             };
-            if tag_name.eq_ignore_ascii_case(b"foreignobject") {
+            if cur_ns == ForeignNs::HtmlIntegration {
+                if tag_name.eq_ignore_ascii_case(b"svg") {
+                    if !self_closing {
+                        ns_stack.push((ForeignNs::Svg, b"svg"));
+                    }
+                    i = gt + 1;
+                } else if tag_name.eq_ignore_ascii_case(b"math") {
+                    if !self_closing {
+                        ns_stack.push((ForeignNs::Math, b"math"));
+                    }
+                    i = gt + 1;
+                } else if tag_name.eq_ignore_ascii_case(b"style") {
+                    let content_start = gt + 1;
+                    if let Some((close_start, close_end)) =
+                        find_raw_close(bytes, content_start, b"style")
+                    {
+                        scan_css_hiding(&body[content_start..close_start], hidden)?;
+                        i = close_end + 1;
+                    } else {
+                        scan_css_hiding(&body[content_start..], hidden)?;
+                        return Ok(None);
+                    }
+                } else if tag_name.eq_ignore_ascii_case(b"script") {
+                    if let Some((_, close_end)) = find_script_close(bytes, gt + 1) {
+                        i = close_end + 1;
+                    } else {
+                        return Ok(None);
+                    }
+                } else if tag_name.eq_ignore_ascii_case(b"plaintext") {
+                    return Ok(None);
+                } else if is_html_raw_skip_tag(tag_name) || is_html_raw_text_tag(tag_name) {
+                    if let Some((_, close_end)) = find_raw_close(bytes, gt + 1, tag_name) {
+                        i = close_end + 1;
+                    } else {
+                        return Ok(None);
+                    }
+                } else {
+                    i = gt + 1;
+                }
+            } else if cur_ns == ForeignNs::Svg && tag_name.eq_ignore_ascii_case(b"svg") {
                 if !self_closing {
-                    foreign_depth += 1;
+                    ns_stack.push((ForeignNs::Svg, b"svg"));
+                }
+                i = gt + 1;
+            } else if cur_ns == ForeignNs::Math && tag_name.eq_ignore_ascii_case(b"math") {
+                if !self_closing {
+                    ns_stack.push((ForeignNs::Math, b"math"));
+                }
+                i = gt + 1;
+            } else if cur_ns == ForeignNs::Svg && is_svg_html_integration_tag(tag_name) {
+                if !self_closing {
+                    let static_name: &'static [u8] = if tag_name.eq_ignore_ascii_case(b"desc") {
+                        b"desc"
+                    } else if tag_name.eq_ignore_ascii_case(b"title") {
+                        b"title"
+                    } else {
+                        b"foreignobject"
+                    };
+                    ns_stack.push((ForeignNs::HtmlIntegration, static_name));
+                }
+                i = gt + 1;
+            } else if cur_ns == ForeignNs::Math && is_math_html_integration_tag(tag_name) {
+                if !self_closing {
+                    let static_name: &'static [u8] = if tag_name.eq_ignore_ascii_case(b"mtext") {
+                        b"mtext"
+                    } else if tag_name.eq_ignore_ascii_case(b"mi") {
+                        b"mi"
+                    } else if tag_name.eq_ignore_ascii_case(b"mo") {
+                        b"mo"
+                    } else if tag_name.eq_ignore_ascii_case(b"mn") {
+                        b"mn"
+                    } else if tag_name.eq_ignore_ascii_case(b"ms") {
+                        b"ms"
+                    } else {
+                        b"annotation-xml"
+                    };
+                    ns_stack.push((ForeignNs::HtmlIntegration, static_name));
                 }
                 i = gt + 1;
             } else if tag_name.eq_ignore_ascii_case(b"style") {
-                if self_closing && foreign_depth == 0 {
+                if self_closing {
                     i = gt + 1;
-                    continue;
-                }
-                let content_start = gt + 1;
-                let (css_slice, next_i) = if let Some((close_start, close_end)) =
-                    find_raw_close(bytes, content_start, b"style")
-                {
-                    (&svg_body[content_start..close_start], close_end + 1)
                 } else {
-                    (&svg_body[content_start..], bytes.len())
-                };
-                if foreign_depth == 0 && css_slice.contains("<![CDATA[") {
-                    let unwrapped = css_slice.replace("<![CDATA[", " ").replace("]]>", " ");
-                    scan_css_hiding(&unwrapped, hidden)?;
-                } else {
-                    scan_css_hiding(css_slice, hidden)?;
+                    let content_start = gt + 1;
+                    let (css_slice, next_i) = if let Some((close_start, close_end)) =
+                        find_raw_close(bytes, content_start, b"style")
+                    {
+                        (&body[content_start..close_start], Some(close_end + 1))
+                    } else {
+                        (&body[content_start..], None)
+                    };
+                    if css_slice.contains("<![CDATA[") {
+                        let unwrapped = css_slice.replace("<![CDATA[", " ").replace("]]>", " ");
+                        scan_css_hiding(&unwrapped, hidden)?;
+                    } else {
+                        scan_css_hiding(css_slice, hidden)?;
+                    }
+                    let Some(next) = next_i else {
+                        return Ok(None);
+                    };
+                    i = next;
                 }
-                i = next_i;
             } else if tag_name.eq_ignore_ascii_case(b"script") {
-                if self_closing && foreign_depth == 0 {
+                if self_closing {
                     i = gt + 1;
                 } else if let Some((_, close_end)) = find_raw_close(bytes, gt + 1, b"script") {
                     i = close_end + 1;
                 } else {
-                    break;
-                }
-            } else if foreign_depth > 0
-                && (is_html_raw_skip_tag(tag_name) || is_html_raw_text_tag(tag_name))
-            {
-                if let Some((_, close_end)) = find_raw_close(bytes, gt + 1, tag_name) {
-                    i = close_end + 1;
-                } else {
-                    break;
+                    return Ok(None);
                 }
             } else {
                 i = gt + 1;
@@ -996,26 +1213,31 @@ fn scan_svg_styles(svg_body: &str, hidden: &mut HiddenCss) -> Result<()> {
         }
         i += 1;
     }
-    Ok(())
+    Ok(Some(i))
 }
 
 /// Linear O(N) HTML5-aware pre-scan that collects CSS hiding rules from inline
-/// `<style>` blocks (including document-scoped `<style>` inside `<svg>`), strips
-/// comments (eliminating HTML5 vs `quick_xml` comment differentials), and
-/// neutralizes raw `<style>`, `<script>`, `<svg>`, and HTML5 RCDATA/RAWTEXT
-/// bodies while skipping quoted attributes on ordinary tags.
+/// `<style>` blocks (including document-scoped `<style>` inside `<svg>`/`<math>`),
+/// strips comments/declarations/bogus tags, and neutralizes raw `<style>`,
+/// `<script>`, `<svg>`, `<math>`, `<plaintext>`, and HTML5 RCDATA/RAWTEXT bodies
+/// while sanitizing ordinary open tags for `quick_xml`.
 fn preprocess_html(body: &str) -> Result<(String, HiddenCss)> {
     let bytes = body.as_bytes();
     let mut out = String::with_capacity(body.len());
     let mut hidden = HiddenCss::default();
     let mut i = 0;
+    let mut template_depth = 0usize;
     while i < bytes.len() {
         let Some(rel_lt) = bytes[i..].iter().position(|&b| b == b'<') else {
-            out.push_str(&body[i..]);
+            if template_depth == 0 {
+                out.push_str(&body[i..]);
+            }
             break;
         };
         if rel_lt > 0 {
-            out.push_str(&body[i..i + rel_lt]);
+            if template_depth == 0 {
+                out.push_str(&body[i..i + rel_lt]);
+            }
             i += rel_lt;
         }
         if bytes[i..].starts_with(b"<!--") {
@@ -1025,12 +1247,29 @@ fn preprocess_html(body: &str) -> Result<(String, HiddenCss)> {
             i = next;
             continue;
         }
-        if i + 2 < bytes.len() && bytes[i + 1] == b'/' && bytes[i + 2].is_ascii_alphabetic() {
-            let name_end = scan_tag_name(bytes, i + 2);
-            let Some((gt, _, _)) = scan_tag(bytes, name_end) else {
-                out.push_str(&body[i..]);
+        if is_bogus_or_decl(bytes, i) {
+            let Some(next) = skip_bogus_or_decl(bytes, i) else {
                 break;
             };
+            i = next;
+            continue;
+        }
+        if i + 2 < bytes.len() && bytes[i + 1] == b'/' && bytes[i + 2].is_ascii_alphabetic() {
+            let name_end = scan_tag_name(bytes, i + 2);
+            let tag = &bytes[i + 2..name_end];
+            let Some((gt, _, _)) = scan_tag(bytes, name_end) else {
+                if template_depth == 0 {
+                    out.push_str(&body[i..]);
+                }
+                break;
+            };
+            if template_depth > 0 {
+                if tag.eq_ignore_ascii_case(b"template") {
+                    template_depth -= 1;
+                }
+                i = gt + 1;
+                continue;
+            }
             // Strip any HTML5 end-tag attributes so quick_xml sees a clean end tag.
             out.push_str("</");
             out.push_str(&body[i + 2..name_end]);
@@ -1041,21 +1280,41 @@ fn preprocess_html(body: &str) -> Result<(String, HiddenCss)> {
         if i + 1 < bytes.len() && bytes[i + 1].is_ascii_alphabetic() {
             let name_end = scan_tag_name(bytes, i + 1);
             let tag = &bytes[i + 1..name_end];
-            let Some((gt, self_closing, has_unquoted_quote)) = scan_tag(bytes, name_end) else {
-                out.push_str(&body[i..]);
+            let Some((gt, self_closing, needs_sanitize)) = scan_tag(bytes, name_end) else {
+                if template_depth == 0 {
+                    out.push_str(&body[i..]);
+                }
                 break;
             };
-            if tag.eq_ignore_ascii_case(b"svg") {
-                out.push_str("<svg></svg>");
+            if tag.eq_ignore_ascii_case(b"template") {
+                if template_depth == 0 {
+                    out.push_str("<template></template>");
+                }
+                template_depth += 1;
+                i = gt + 1;
+                continue;
+            }
+            if tag.eq_ignore_ascii_case(b"svg") || tag.eq_ignore_ascii_case(b"math") {
+                let (ns, empty_pair) = if tag.eq_ignore_ascii_case(b"svg") {
+                    (ForeignNs::Svg, "<svg></svg>")
+                } else {
+                    (ForeignNs::Math, "<math></math>")
+                };
+                if template_depth == 0 {
+                    out.push_str(empty_pair);
+                }
                 if self_closing {
                     i = gt + 1;
                 } else {
-                    let content_start = gt + 1;
-                    if let Some((close_start, close_end)) = find_svg_close(bytes, content_start) {
-                        scan_svg_styles(&body[content_start..close_start], &mut hidden)?;
-                        i = close_end + 1;
+                    let mut discarded = HiddenCss::default();
+                    let target = if template_depth == 0 {
+                        &mut hidden
                     } else {
-                        scan_svg_styles(&body[content_start..], &mut hidden)?;
+                        &mut discarded
+                    };
+                    if let Some(next) = scan_foreign_content(body, gt + 1, ns, target)? {
+                        i = next;
+                    } else {
                         break;
                     }
                 }
@@ -1063,35 +1322,53 @@ fn preprocess_html(body: &str) -> Result<(String, HiddenCss)> {
             }
             if tag.eq_ignore_ascii_case(b"style") {
                 let content_start = gt + 1;
-                out.push_str("<style></style>");
+                if template_depth == 0 {
+                    out.push_str("<style></style>");
+                }
                 if let Some((close_start, close_end)) =
                     find_raw_close(bytes, content_start, b"style")
                 {
-                    scan_css_hiding(&body[content_start..close_start], &mut hidden)?;
+                    if template_depth == 0 {
+                        scan_css_hiding(&body[content_start..close_start], &mut hidden)?;
+                    }
                     i = close_end + 1;
                 } else {
-                    scan_css_hiding(&body[content_start..], &mut hidden)?;
+                    if template_depth == 0 {
+                        scan_css_hiding(&body[content_start..], &mut hidden)?;
+                    }
                     break;
                 }
                 continue;
             }
             if tag.eq_ignore_ascii_case(b"script") {
                 let content_start = gt + 1;
-                out.push_str("<script></script>");
-                if let Some((_, close_end)) = find_raw_close(bytes, content_start, b"script") {
+                if template_depth == 0 {
+                    out.push_str("<script></script>");
+                }
+                if let Some((_, close_end)) = find_script_close(bytes, content_start) {
                     i = close_end + 1;
                 } else {
                     break;
                 }
                 continue;
             }
+            if tag.eq_ignore_ascii_case(b"plaintext") {
+                if template_depth == 0 {
+                    out.push_str("<plaintext>");
+                    push_escaped_lt(&body[gt + 1..], &mut out);
+                    out.push_str("</plaintext>");
+                }
+                break;
+            }
             if is_html_raw_skip_tag(tag) {
-                let tag_lower = body[i + 1..name_end].to_ascii_lowercase();
-                out.push('<');
-                out.push_str(&tag_lower);
-                out.push_str("></");
-                out.push_str(&tag_lower);
-                out.push('>');
+                if template_depth == 0 {
+                    let tag_lower = body[i + 1..name_end].to_ascii_lowercase();
+                    out.push('<');
+                    out.push_str(&tag_lower);
+                    out.push_str("></");
+                    out.push_str(&tag_lower);
+                    out.push('>');
+                }
                 if let Some((_, close_end)) = find_raw_close(bytes, gt + 1, tag) {
                     i = close_end + 1;
                 } else {
@@ -1100,6 +1377,15 @@ fn preprocess_html(body: &str) -> Result<(String, HiddenCss)> {
                 continue;
             }
             if is_html_raw_text_tag(tag) {
+                let content_start = gt + 1;
+                if template_depth > 0 {
+                    if let Some((_, close_end)) = find_raw_close(bytes, content_start, tag) {
+                        i = close_end + 1;
+                    } else {
+                        break;
+                    }
+                    continue;
+                }
                 let tag_lower = body[i + 1..name_end].to_ascii_lowercase();
                 emit_sanitized_open_tag(
                     body,
@@ -1107,10 +1393,10 @@ fn preprocess_html(body: &str) -> Result<(String, HiddenCss)> {
                     name_end,
                     gt,
                     self_closing,
-                    has_unquoted_quote,
+                    true,
+                    needs_sanitize,
                     &mut out,
                 );
-                let content_start = gt + 1;
                 if let Some((close_start, close_end)) = find_raw_close(bytes, content_start, tag) {
                     push_escaped_lt(&body[content_start..close_start], &mut out);
                     out.push_str("</");
@@ -1126,14 +1412,28 @@ fn preprocess_html(body: &str) -> Result<(String, HiddenCss)> {
                 }
                 continue;
             }
-            // Ordinary start tag: copy verbatim (sanitizing any quotes inside unquoted
-            // attribute values for quick_xml) and advance past the entire tag so
-            // attribute strings like `content="<!--"` are never scanned as markup.
-            emit_sanitized_open_tag(body, i, name_end, gt, false, has_unquoted_quote, &mut out);
+            if template_depth > 0 {
+                i = gt + 1;
+                continue;
+            }
+            // Ordinary start tag: sanitize any HTML5-vs-quick_xml differentials and
+            // advance past the entire tag so quoted attributes are never scanned as markup.
+            emit_sanitized_open_tag(
+                body,
+                i,
+                name_end,
+                gt,
+                self_closing,
+                false,
+                needs_sanitize,
+                &mut out,
+            );
             i = gt + 1;
             continue;
         }
-        out.push('<');
+        if template_depth == 0 {
+            out.push('<');
+        }
         i += 1;
     }
     Ok((out, hidden))
