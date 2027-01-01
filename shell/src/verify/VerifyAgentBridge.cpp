@@ -2272,8 +2272,8 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         config->setSpaceAutomationAllowedDomains(priorSpace, { QStringLiteral("127.0.0.1") });
                         config->setSpaceAgentMode(priorSpace, std::nullopt);
                         config->flushPendingWrites();
-                        auto startsNothing = [&](auto&& act) {
-                            // Whatever earlier pages started has to be over first.
+                        // Whatever earlier pages started or ended has to be over first.
+                        auto settledProcesses = [&] {
                             auto before = pageProcesses();
                             for (int i = 0; i < 10; ++i) {
                                 waitUntil([] { return false; }, 100);
@@ -2282,6 +2282,10 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                                     break;
                                 before = now;
                             }
+                            return before;
+                        };
+                        auto startsNothing = [&](auto&& act) {
+                            auto const before = settledProcesses();
                             int const views = openPageViews();
                             act();
                             waitUntil([] { return false; }, 250);
@@ -2364,6 +2368,66 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         }
                         wrong.removeAll({});
                         reportStep("34.split-follows-space-mode", wrong.isEmpty(), wrong.join(" | "));
+
+                        // A page beside tabs that went to sleep by themselves leaves them asleep, whatever their own mode:
+                        // the assistant's own tab and the person's. Those are on a second site, so that waking one
+                        // would start a page process of its own.
+                        wrong.clear();
+                        config->setSpaceAutomationAllowedDomains(priorSpace, { QStringLiteral("127.0.0.1"), QStringLiteral("localhost") });
+                        QString const otherSite = QString(baseUrl).replace(QStringLiteral("127.0.0.1"), QStringLiteral("localhost"));
+                        config->setSpaceAgentMode(priorSpace, AgentMode::Smart);
+                        auto* sleeper = Ravel::TabLifecycleManager::instance();
+                        for (auto const mode : { AgentMode::Lightweight, AgentMode::Smart, AgentMode::Interactive }) {
+                            auto const name = agentModeName(mode);
+                            int const source = call({ { "type", "open_tab" }, { "space", priorSpace }, { "url", otherSite + QStringLiteral("/agent-split?source=") + name } })
+                                .value("tab_id").toInt(-1);
+                            int const sibling = tabMgr->createTabInWorkspace(priorSpace, otherSite + QStringLiteral("/agent-split?sibling=") + name, false);
+                            bool const opened = waitTabReady(source, QStringLiteral("source=")) && waitTabReady(sibling, QStringLiteral("sibling="))
+                                && !tabMgr->splitTabs(source, sibling, false, false).isEmpty();
+                            tabMgr->setTabAgentModeChoice(source, name);
+                            tabMgr->setTabAgentModeChoice(sibling, name);
+                            tabMgr->setTabAgentActive(source, false);
+                            for (int const id : { source, sibling })
+                                sleeper->discardTabNow(id);
+                            // Not put to sleep by hand: that mark alone would have kept them asleep.
+                            bool const slept = waitUntil([&] { return sleeps(source) && sleeps(sibling); }, 8000)
+                                && !tabMgr->tabById(source)->explicitlyUnloaded && !tabMgr->tabById(sibling)->explicitlyUnloaded;
+                            auto const before = settledProcesses();
+                            int const views = openPageViews();
+                            auto const reply = call({ { "type", "split" }, { "space", priorSpace }, { "tab_id", source },
+                                { "url", baseUrl + QStringLiteral("/agent-split?third=") + name } });
+                            int const third = reply.value("tab_id").toInt(-1);
+                            bool const thirdReady = waitTabReady(third, QStringLiteral("third="));
+                            waitUntil([] { return false; }, 250);
+                            auto* view = tabMgr->webViewForTab(third);
+                            auto started = pageProcesses();
+                            started.subtract(before);
+                            bool const onlyThird = view && started.subtract({ view->webContentPid() }).isEmpty() && openPageViews() == views + 1;
+                            bool const thirdLimited = limited(third);
+                            int const added = openPageViews() - views;
+                            bool const together = third > 0 && tabMgr->tabById(third)->splitGroupId == tabMgr->tabById(source)->splitGroupId
+                                && tabMgr->tabById(third)->splitGroupId == tabMgr->tabById(sibling)->splitGroupId;
+                            bool const stillAsleep = sleeps(source) && sleeps(sibling);
+                            QJsonObject look;
+                            bool const lightHolds = mode != AgentMode::Lightweight || (startsNothing([&] {
+                                look = call({ { "type", "snapshot" }, { "tab_id", source } });
+                            }) && reasonOf(look) == QStringLiteral("lightweight_unavailable") && sleeps(source));
+                            // The person opens the split: all of it wakes, in full.
+                            tabMgr->activateTab(source);
+                            bool const shown = waitTabReady(source, QStringLiteral("source=")) && waitTabReady(sibling, QStringLiteral("sibling="))
+                                && !limited(source) && !limited(sibling);
+                            tabMgr->activateTab(front);
+                            if (!opened || !slept || !reply.value("ok").toBool() || !thirdReady || !thirdLimited || !onlyThird || !together || !stillAsleep
+                                || !lightHolds || !shown) {
+                                wrong += QStringLiteral("%1 opened=%2 slept=%3 third=%4 limited=%5 others=%6 views=%7 together=%8 asleep=%9 ").arg(name).arg(opened)
+                                    .arg(slept).arg(thirdReady).arg(thirdLimited).arg(started.size()).arg(added).arg(together).arg(stillAsleep)
+                                    + QStringLiteral("light=%1 shown=%2 ").arg(lightHolds).arg(shown) + stateOf(source) + stateOf(sibling) + detail(reply).left(200) + detail(look);
+                            }
+                            for (int const id : { third, sibling, source })
+                                tabMgr->closeTab(id);
+                        }
+                        config->setSpaceAutomationAllowedDomains(priorSpace, { QStringLiteral("127.0.0.1") });
+                        reportStep("34.split-leaves-sleeping-tabs-asleep", wrong.isEmpty(), wrong.join(" | "));
 
                         config->setSpaceAgentMode(priorSpace, std::nullopt);
 

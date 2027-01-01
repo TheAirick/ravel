@@ -16845,6 +16845,29 @@ void test_rav580_ux_craft_and_state_machine()
         for (int id : { beside, smart, interactive, visual, light, person })
             tabs.closeTab(id);
 
+        // An assistant's page beside tabs that went to sleep by themselves leaves them asleep until the person looks.
+        for (auto const mode : { AgentMode::Lightweight, AgentMode::Smart, AgentMode::Interactive }) {
+            int const front = tabs.createTabInWorkspace(personalWs, url, false);
+            int const source = tabs.createTabInWorkspace(personalWs, url, false);
+            int const sibling = tabs.createTabInWorkspace(personalWs, url, false);
+            tabs.activateTab(front);
+            tabs.splitTabs(source, sibling, false, false);
+            tabs.setTabAgentModeChoice(source, agentModeName(mode));
+            auto const sleep = [&] { return tabs.discardTabWithSnapshot(source, {}) && tabs.discardTabWithSnapshot(sibling, {}); };
+            auto const bothLoaded = [&](bool loaded) { return tabs.tabById(source)->isLoaded == loaded && tabs.tabById(sibling)->isLoaded == loaded; };
+            bool const slept = sleep() && !tabs.tabById(source)->explicitlyUnloaded;
+            int const third = tabs.createSplitWithNewTab(source, url, false, true, AgentMode::Smart);
+            check(slept && third > 0 && tabs.tabById(third)->isLoaded && tabs.tabById(third)->splitGroupId == tabs.tabById(sibling)->splitGroupId
+                    && bothLoaded(false) && tabs.tabById(source)->lifecycleState == LifecycleState::Discarded,
+                "RAV-581: an assistant's split wakes no sleeping page");
+            check(tabs.activateTab(source) && bothLoaded(true), "RAV-581: the whole split wakes when the person opens it");
+            tabs.activateTab(front);
+            int const own = sleep() ? tabs.createSplitWithNewTab(source, url, false) : -1;
+            check(own > 0 && bothLoaded(true), "RAV-581: a split the person makes still wakes its pages");
+            for (int id : { own, third, sibling, source, front })
+                tabs.closeTab(id);
+        }
+
         // A research tab that goes to sleep is parked again, whatever it had opened as.
         QObject reader;
         QString const parking = tabs.createResearchFolder(autoWs, QStringLiteral("Parking"), &reader, QStringLiteral("Rune"));

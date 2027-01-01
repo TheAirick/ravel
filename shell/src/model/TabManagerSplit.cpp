@@ -214,7 +214,7 @@ QString TabManager::splitRefusal(int targetTabId, int draggedTabId, bool leavesS
 
 // A tab from outside joins a page, or the split the page is in; `place` says where in the layout.
 QString TabManager::joinSplit(int targetTabId, int draggedTabId,
-    std::function<std::optional<SplitLayout>(SplitLayout const&)> const& place, bool activate)
+    std::function<std::optional<SplitLayout>(SplitLayout const&)> const& place, bool activate, bool wakePanes)
 {
     if (!splitRefusal(targetTabId, draggedTabId).isEmpty())
         return {};
@@ -302,7 +302,8 @@ QString TabManager::joinSplit(int targetTabId, int draggedTabId,
         }
         activateTab(draggedTabId);
     }
-    wakeSplitGroupPanes(resultSplitId);
+    if (wakePanes)
+        wakeSplitGroupPanes(resultSplitId);
     if (shouldActivate)
         emit activeTabStateChanged();
     emit workspacesChanged();
@@ -532,7 +533,9 @@ int TabManager::createSplitWithNewTab(int sourceTabId, QString const& url, bool 
     if (newTabId < 0)
         return -1;
 
-    QString const sgId = splitTabs(sourceTabId, newTabId, /*insertBefore=*/false, activate);
+    // RAV-581: an assistant's split in the background is no look at its pages. One that sleeps keeps its own Agent mode.
+    QString const sgId = joinSplit(sourceTabId, newTabId, [&](SplitLayout const& now) { return now.withAdded(newTabId, /*inFront=*/false); },
+        activate, /*wakePanes=*/activate || !agentOpened);
     if (sgId.isEmpty()) {
         closeTab(newTabId);
         return -1;

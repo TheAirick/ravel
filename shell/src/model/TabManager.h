@@ -1398,7 +1398,9 @@ private:
     SplitLayout shownSplitLayout(SplitLayout const& layout) const;
     QVariantList panesOnScreen(SplitLayout const& shown) const;
     QString splitRefusal(int targetTabId, int draggedTabId, bool leavesStack = false) const;
-    QString joinSplit(int targetTabId, int draggedTabId, std::function<std::optional<SplitLayout>(SplitLayout const&)> const& place, bool activate);
+    // `wakePanes` is off for a split an assistant makes in the background: its sleeping pages wake when the person looks.
+    QString joinSplit(int targetTabId, int draggedTabId, std::function<std::optional<SplitLayout>(SplitLayout const&)> const& place, bool activate,
+        bool wakePanes = true);
     bool applySplitLayout(QString const& splitGroupId, SplitLayout const& next);
     void moveSplitRowsInOrder(QVector<int> const& order);
     void cycleTabBy(int delta);
