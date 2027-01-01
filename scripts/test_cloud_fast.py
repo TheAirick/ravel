@@ -3,6 +3,7 @@
 import hashlib
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -110,7 +111,7 @@ echo 'warnings=2'
         return dict(line.split("=", 1) for line in result.splitlines())
 
     def test_syntax_and_defaults(self):
-        for path in (SCRIPT, REMOTE):
+        for path in (SCRIPT, REMOTE, "scripts/lib/cloud-install-local.sh"):
             subprocess.run(["bash", "-n", ROOT / path], check=True)
         self.assertIn("--worktree", self.invoke("--help"))
         plan = self.dry()
@@ -313,6 +314,122 @@ bash -c "${!#}" """)
                                capture_output=True, timeout=5)
             self.assertEqual(r.returncode, int(bool(reject)), r.stderr)
             self.assertEqual((os.readlink(active), os.readlink(target)), (expected, expected))
+
+    def test_local_install_old_matches_and_differs_from_system(self):
+        # Only synthetic store names. The real launcher and Nix never run.
+        delivery = self.tmp / ".cache/ravel/rav-399-local-delivery"
+        active = delivery.parent / "gc-roots/rav-305-399-local-dcbb888"
+        target = delivery / "target"
+        delivery.mkdir(parents=True)
+        active.parent.mkdir()
+        links = self.tmp / ".local/bin"
+        links.mkdir(parents=True)
+        for name in ("ravel", "raveld", "ravel-shell", "runic-lean-browser"):
+            (links / name).symlink_to(delivery / "launch")
+        old, new, other_sys = ["/nix/store/" + c * 32 + "-ravel-0.1.0" for c in "abd"]
+        real_readlink = shutil.which("readlink")
+        self.assertIsNotNone(real_readlink)
+        self.fake("readlink", f'''if [[ ${{1:-}} == -f && ${{2:-}} == /run/current-system/sw/bin/ravel-shell ]]; then
+  [[ -n ${{FAKE_SYS_BIN:-}} ]] || exit 1
+  printf '%s\\n' "$FAKE_SYS_BIN"
+  exit 0
+fi
+exec {shlex.quote(real_readlink)} "$@"''')
+        self.fake("sha256sum", "echo '950fb240f040a4a3da845f6e91725e665eb724d56dc1d80e69fefeda40d62ed2  -'")
+        self.fake("nix-store", '''echo "$*" >> "$LOG_DIR/nix-store.log"
+if [[ ${1:-} == --check-validity && ${2:-} == "${INVALID_STORE:-}" ]]; then exit 1; fi
+exit 0''')
+        check = delivery / "ravel-local.sh"
+        check.write_text('''#!/usr/bin/env bash
+set -eu
+echo "$*" >> "$LOG_DIR/check.log"
+case ${1:-} in
+  status)
+    [[ -z ${FAIL_STATUS:-} ]]
+    echo "status ok"
+    ;;
+  check)
+    [[ $2 != "${REJECT:-}" && $2 != "${SYS_PKG:-}" ]]
+    ;;
+  *)
+    exit 2
+    ;;
+esac
+''')
+        check.chmod(0o755)
+        self.write("scripts/run-offscreen.sh", "#!/usr/bin/env bash\nexit 0\n").chmod(0o755)
+        helper = "scripts/lib/cloud-install-local.sh"
+        shutil.copy(ROOT / helper, self.repo / helper)
+
+        def run_case(name, pkg, sys_pkg, sys_bin=None, reject="", invalid="", fail_status=""):
+            for link in (active, target):
+                if link.is_symlink() or link.exists():
+                    link.unlink()
+                link.symlink_to(old)
+            log_dir = self.tmp / f"logs-{name}"
+            log_dir.mkdir()
+            env = dict(self.env, LOG_DIR=str(log_dir), SYS_PKG=sys_pkg,
+                       FAKE_SYS_BIN=f"{sys_pkg}/bin/ravel-shell" if sys_bin is None else sys_bin,
+                       REJECT=reject, INVALID_STORE=invalid, FAIL_STATUS=fail_status)
+            r = subprocess.run(["bash", self.repo / helper, pkg, "c" * 40], env=env,
+                               capture_output=True, text=True, timeout=5)
+            check_log = (log_dir / "check.log").read_text().splitlines() if (log_dir / "check.log").exists() else []
+            nix_log = (log_dir / "nix-store.log").read_text().splitlines() if (log_dir / "nix-store.log").exists() else []
+            return r, check_log, nix_log
+
+        # old != sys_pkg: still runs check "$old" and fails closed if it fails.
+        r, check_log, nix_log = run_case("diff-old-reject", new, other_sys, reject=old)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual((os.readlink(active), os.readlink(target)), (old, old))
+        self.assertEqual(check_log, [f"check {old}"])
+        self.assertEqual(nix_log, [])
+
+        # old != sys_pkg: normal upgrade runs check on both old and new.
+        r, check_log, _ = run_case("diff-ok", new, other_sys)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((os.readlink(active), os.readlink(target)), (new, new))
+        self.assertEqual(check_log, [f"check {old}", f"check {new}"])
+
+        # Missing or non-matching system binary falls back to check "$old".
+        for label, bad_bin in [("sys-missing", ""), ("sys-bad-suffix", f"{old}/bin/other")]:
+            r, check_log, _ = run_case(label, new, old, sys_bin=bad_bin, reject=old)
+            self.assertEqual(r.returncode, 1, r.stderr)
+            self.assertEqual((os.readlink(active), os.readlink(target)), (old, old))
+            self.assertEqual(check_log, [f"check {old}"])
+
+        # old == sys_pkg: invalid old store path fails closed before status/check.
+        r, check_log, nix_log = run_case("same-old-invalid", new, old, invalid=old)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual((os.readlink(active), os.readlink(target)), (old, old))
+        self.assertEqual(check_log, [])
+        self.assertEqual(nix_log, [f"--check-validity {old}"])
+
+        # old == sys_pkg: failing status check fails closed without touching links.
+        r, check_log, _ = run_case("same-status-fail", new, old, fail_status="1")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual((os.readlink(active), os.readlink(target)), (old, old))
+        self.assertEqual(check_log, ["status"])
+
+        # old == sys_pkg: installing pkg == sys_pkg is still rejected before touching roots/links.
+        r, check_log, nix_log = run_case("same-pkg-is-sys", old, old)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual((os.readlink(active), os.readlink(target)), (old, old))
+        self.assertEqual(check_log, [])
+        self.assertEqual(nix_log, [])
+
+        # old == sys_pkg: failing check "$pkg" still rolls both links back to old.
+        r, check_log, _ = run_case("same-new-reject", new, old, reject=new)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual((os.readlink(active), os.readlink(target)), (old, old))
+        self.assertEqual(check_log, ["status", f"check {new}"])
+
+        # old == sys_pkg: upgrades cleanly while checking validity of old, status, and full check "$pkg".
+        r, check_log, nix_log = run_case("same-ok", new, old)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((os.readlink(active), os.readlink(target)), (new, new))
+        self.assertEqual(check_log, ["status", f"check {new}"])
+        self.assertIn(f"--check-validity {old}", nix_log)
+        self.assertIn(f"--check-validity {new}", nix_log)
 
 
 if __name__ == "__main__":

@@ -22,7 +22,21 @@ old=$(readlink "$target")
 for name in ravel raveld ravel-shell runic-lean-browser; do
   [[ $(readlink "$HOME/.local/bin/$name") == "$delivery/launch" ]]
 done
-"$check" check "$old"
+# When the system profile adopts the currently installed local build,
+# ravel-local.sh check rejects $old because it matches the system Ravel.
+# Validate $old directly and still run the full check on the new $pkg.
+sys_bin=$(readlink -f /run/current-system/sw/bin/ravel-shell 2>/dev/null || true)
+sys_pkg=
+if [[ $sys_bin =~ ^/nix/store/[0-9a-z]{32}-ravel-0\.1\.0/bin/ravel-shell$ ]]; then
+  sys_pkg=${sys_bin%/bin/ravel-shell}
+fi
+[[ $pkg != "$sys_pkg" ]]
+if [[ -n $sys_pkg && $old == "$sys_pkg" ]]; then
+  nix-store --check-validity "$old"
+  "$check" status >/dev/null
+else
+  "$check" check "$old"
+fi
 nix-store --check-validity "$pkg"
 nix-store --realise --add-root "$cache/gc-roots/ravel-$revision" --indirect "$pkg" >/dev/null
 nix-store --realise --add-root "$cache/gc-roots/rollback-${old##*/}" --indirect "$old" >/dev/null
