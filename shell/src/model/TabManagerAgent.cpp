@@ -4,20 +4,19 @@
 #include "config/RavelConfig.h"
 #include "engine/RavelWebViewItem.h"
 
+#include <QTimer>
+
 #include <utility>
 
 namespace Ravel {
 
 namespace {
 
-bool tabHasUnsentWorkForModeChange(RavelWebViewItem const* view)
+bool tabHasUnsentWork(RavelWebViewItem const* view)
 {
-    if (!view)
-        return false;
-    return view->needsBeforeUnloadCheck()
+    return view && (view->needsBeforeUnloadCheck()
         || (view->discardBlockers(DiscardReason::UserRequest) & DiscardBlocker::UserEdits) != 0
-        || (view->discardBlockers(DiscardReason::Inactivity) & DiscardBlocker::UserEdits) != 0
-        || view->isLoading();
+        || (view->discardBlockers(DiscardReason::Inactivity) & DiscardBlocker::UserEdits) != 0);
 }
 
 } // namespace
@@ -44,7 +43,7 @@ AgentMode TabManager::resolvedFolderAgentMode(QString const& spaceId, QString co
     }
     if (auto policy = cfg->rawSpaceAutomationPolicy(spaceId); policy && policy->agentMode)
         return *policy->agentMode;
-    return isAutomationWorkspace(spaceId) ? AgentMode::Smart : AgentMode::Visual;
+    return AgentMode::Smart;
 }
 
 AgentMode TabManager::resolvedAgentMode(int id) const
@@ -85,13 +84,13 @@ QVariantMap TabManager::folderAgentModeInfo(QString const& groupId) const
         return {};
     bool const inAuto = isAutomationWorkspace(group->workspaceId);
     auto const spacePolicy = cfg->rawSpaceAutomationPolicy(group->workspaceId);
-    AgentMode const inherited = spacePolicy && spacePolicy->agentMode
-        ? *spacePolicy->agentMode
-        : (inAuto ? AgentMode::Smart : AgentMode::Visual);
+    AgentMode const inherited = spacePolicy && spacePolicy->agentMode ? *spacePolicy->agentMode : AgentMode::Smart;
     AgentMode const resolved = group->agentMode.value_or(inherited);
     QString const target = QStringLiteral("folder:") + groupId;
     bool const agentCreated = m_researchOwners.contains(groupId);
-    bool const canChoose = inAuto;
+    // A choice matters where an assistant can open a sleeping tab.
+    auto const grant = m_grants.constFind(target);
+    bool const canChoose = inAuto || (grant != m_grants.cend() && currentGrant(target, *grant));
     return {
         { QStringLiteral("resolved"), agentModeName(resolved) },
         { QStringLiteral("override"), group->agentMode ? agentModeName(*group->agentMode) : QString() },
@@ -116,9 +115,7 @@ QVariantMap TabManager::tabAgentModeInfo(int tabId) const
     auto const* group = groupById(tab->groupId);
     bool const inSameSpaceFolder = group && group->workspaceId == tab->workspaceId;
     auto const spacePolicy = cfg->rawSpaceAutomationPolicy(tab->workspaceId);
-    AgentMode const spaceResolved = spacePolicy && spacePolicy->agentMode
-        ? *spacePolicy->agentMode
-        : (inAuto ? AgentMode::Smart : AgentMode::Visual);
+    AgentMode const spaceResolved = spacePolicy && spacePolicy->agentMode ? *spacePolicy->agentMode : AgentMode::Smart;
     AgentMode const inherited = (inSameSpaceFolder && group->agentMode)
         ? *group->agentMode
         : spaceResolved;
@@ -182,9 +179,9 @@ QVariantMap TabManager::tabAgentModeInfo(int tabId) const
             statusText = tr("%1 is working").arg(actor);
     }
 
-    bool const canShowFullPage = agentManaged
-        && (!tab->isActive || !tab->isLoaded || (tab->agentPage && tab->agentPage->backing != AgentMode::Visual));
-    bool const canChooseMode = inAuto;
+    bool const limited = !tab->isLoaded || (tab->agentPage && tab->agentPage->backing != AgentMode::Visual);
+    bool const canShowFullPage = (agentManaged && (!tab->isActive || limited)) || (admitted && !tab->agentTakenOver && limited);
+    bool const canChooseMode = inAuto || (admitted && !tab->agentTakenOver);
 
     return {
         { QStringLiteral("resolved"), agentModeName(resolved) },
@@ -209,6 +206,26 @@ QVariantMap TabManager::tabAgentModeInfo(int tabId) const
     };
 }
 
+// Cancels work that began under the old choice. Only the Automation Space holds
+// a page back until the next one: anywhere else an open page is the person's,
+// stays as it is, and the choice counts from the next time the tab is asleep.
+bool TabManager::applyAgentModeChange(TabEntry& tab, QList<int>& ended)
+{
+    AgentMode const next = resolvedAgentMode(tab.id);
+    bool const managed = isAutomationWorkspace(tab.workspaceId);
+    bool const hasLivePage = tab.isLoaded || (tab.agentPage && tab.agentPage->backing != AgentMode::Lightweight);
+    int const currentRank = tab.agentPage ? agentModeMaxBackingRank(tab.agentPage->backing) : (tab.isLoaded ? 2 : 0);
+    bool const incompatible = managed && hasLivePage && agentModeMaxBackingRank(next) < currentRank;
+    if (tab.agentPage || incompatible) {
+        ++tab.automationDocument;
+        ended.append(tab.id);
+    }
+    tab.agentModeAppliesNextPage = incompatible
+        || (managed && next == AgentMode::Visual && tab.agentPage && tab.agentPage->backing == AgentMode::Interactive
+            && (tabHasUnsentWork(tab.webView) || (tab.webView && tab.webView->isLoading())));
+    return tab.agentModeAppliesNextPage;
+}
+
 QVariantMap TabManager::setTabAgentModeChoice(int tabId, QString const& modeName)
 {
     auto* cfg = effectiveConfig();
@@ -228,25 +245,10 @@ QVariantMap TabManager::setTabAgentModeChoice(int tabId, QString const& modeName
     tab->agentModeOverride = parsed;
     AgentMode const nextResolved = resolvedAgentMode(tabId);
 
-    bool appliesNextPage = false;
-    bool const hasLivePage = tab->isLoaded || (tab->agentPage && tab->agentPage->backing != AgentMode::Lightweight);
-    int const currentRank = tab->agentPage ? agentModeMaxBackingRank(tab->agentPage->backing) : (tab->isLoaded ? 2 : 0);
-    int const targetRank = agentModeMaxBackingRank(nextResolved);
-    bool const incompatible = hasLivePage && targetRank < currentRank;
-    bool const keepCurrent = tab->isActive || isTabInActiveSplit(tabId)
-        || tabHasUnsentWorkForModeChange(tab->webView) || incompatible;
-
-    if (tab->agentPage || incompatible) {
-        ++tab->automationDocument;
-        emit automationAccessEnded(tabId);
-    }
-    if (incompatible && keepCurrent) {
-        appliesNextPage = true;
-    } else if (nextResolved == AgentMode::Visual && tab->agentPage
-        && tab->agentPage->backing == AgentMode::Interactive && tabHasUnsentWorkForModeChange(tab->webView)) {
-        appliesNextPage = true;
-    }
-    tab->agentModeAppliesNextPage = appliesNextPage;
+    QList<int> ended;
+    bool const appliesNextPage = applyAgentModeChange(*tab, ended);
+    for (int id : ended)
+        emit automationAccessEnded(id);
     publishSharingChange();
     emit structureChanged();
 
@@ -296,19 +298,7 @@ QVariantMap TabManager::setFolderAgentModeChoice(QString const& groupId, QString
         auto& tab = m_tabs[i];
         if (tab.groupId != groupId || tab.workspaceId != groupWorkspace || tab.agentModeOverride)
             continue;
-        AgentMode const nextResolved = resolvedAgentMode(tab.id);
-        bool const hasLivePage = tab.isLoaded || (tab.agentPage && tab.agentPage->backing != AgentMode::Lightweight);
-        int const currentRank = tab.agentPage ? agentModeMaxBackingRank(tab.agentPage->backing) : (tab.isLoaded ? 2 : 0);
-        int const targetRank = agentModeMaxBackingRank(nextResolved);
-        bool const incompatible = hasLivePage && targetRank < currentRank;
-        bool const keepCurrent = tab.isActive || isTabInActiveSplit(tab.id)
-            || tabHasUnsentWorkForModeChange(tab.webView) || incompatible;
-        if (tab.agentPage || incompatible) {
-            ++tab.automationDocument;
-            notifyIds.append(tab.id);
-        }
-        tab.agentModeAppliesNextPage = incompatible && keepCurrent;
-        anyAppliesNextPage |= tab.agentModeAppliesNextPage;
+        anyAppliesNextPage |= applyAgentModeChange(tab, notifyIds);
     }
     for (int id : notifyIds)
         emit automationAccessEnded(id);
@@ -351,19 +341,7 @@ QVariantMap TabManager::setSpaceAgentModeChoice(QString const& spaceKey, QString
             continue;
         if (auto const* grp = groupById(tab.groupId); grp && grp->workspaceId == spaceKey && grp->agentMode)
             continue;
-        AgentMode const nextResolved = resolvedAgentMode(tab.id);
-        bool const hasLivePage = tab.isLoaded || (tab.agentPage && tab.agentPage->backing != AgentMode::Lightweight);
-        int const currentRank = tab.agentPage ? agentModeMaxBackingRank(tab.agentPage->backing) : (tab.isLoaded ? 2 : 0);
-        int const targetRank = agentModeMaxBackingRank(nextResolved);
-        bool const incompatible = hasLivePage && targetRank < currentRank;
-        bool const keepCurrent = tab.isActive || isTabInActiveSplit(tab.id)
-            || tabHasUnsentWorkForModeChange(tab.webView) || incompatible;
-        if (tab.agentPage || incompatible) {
-            ++tab.automationDocument;
-            notifyIds.append(tab.id);
-        }
-        tab.agentModeAppliesNextPage = incompatible && keepCurrent;
-        anyAppliesNextPage |= tab.agentModeAppliesNextPage;
+        anyAppliesNextPage |= applyAgentModeChange(tab, notifyIds);
     }
     for (int id : notifyIds)
         emit automationAccessEnded(id);
@@ -386,18 +364,101 @@ bool TabManager::showFullPageForTab(int tabId)
     // Never steal focus from another Space.
     if (tab->workspaceId != m_currentWorkspaceId)
         return false;
-    if (tab->agentPage) {
-        bool const needsFrame = !tab->isLoaded || tab->isLoading
-            || !tab->webView || !tab->webView->hasLivePageView();
-        tab->agentPage->backing = AgentMode::Visual;
-        if (tab->webView)
-            tab->webView->setInteractiveAgentPage(false);
-        tab->agentOpeningFullPage = needsFrame;
+    if (tab->agentPage)
         tab->agentModeAppliesNextPage = false;
-    }
-    bool const ok = activateTab(tabId);
+    bool const ok = activateTab(tabId); // Lifts the limits first.
     publishSharingChange();
     return ok;
+}
+
+bool TabManager::prepareAgentWake(int tabId, AgentMode mode)
+{
+    auto* tab = mutableTabById(tabId);
+    if (!tab)
+        return false;
+    if (tab->researchJob)
+        return true;
+    if (mode == AgentMode::Lightweight)
+        return false;
+    bool const interactive = mode != AgentMode::Visual && !tab->isActive && !isTabInActiveSplit(tabId) && !tab->miniRavelInSight;
+    tab->agentPage.reset();
+    if (interactive)
+        tab->agentPage.emplace().backing = AgentMode::Interactive;
+    if (tab->webView)
+        tab->webView->setInteractiveAgentPage(interactive);
+    return true;
+}
+
+void TabManager::forgetAgentPage(TabEntry& tab)
+{
+    // The next start is the person's or asks for a mode of its own.
+    if (!tab.agentPage || tab.researchJob || tab.agentPage->stopped)
+        return;
+    tab.agentPage.reset();
+    tab.agentOpeningFullPage = false;
+    tab.agentPageRefresh = PageRefresh::None;
+    if (tab.webView)
+        tab.webView->setInteractiveAgentPage(false);
+}
+
+void TabManager::showAgentPageInFull(int tabId)
+{
+    auto* tab = mutableTabById(tabId);
+    if (!tab)
+        return;
+    auto* view = tab->webView.data();
+    bool const limited = tab->agentPage && tab->agentPage->backing != AgentMode::Visual;
+    if (view)
+        view->setInteractiveAgentPage(false);
+    if (tab->agentPage) {
+        // The Automation Space keeps its Pause and mode controls while watched.
+        if (tab->researchJob || tab->agentPage->stopped || isAutomationWorkspace(tab->workspaceId))
+            tab->agentPage->backing = AgentMode::Visual;
+        else
+            tab->agentPage.reset();
+    }
+    bool const refresh = view && tab->isLoaded && view->lacksPageAssets() && tab->agentPageRefresh == PageRefresh::None;
+    if (refresh)
+        tab->agentPageRefresh = PageRefresh::Wanted;
+    if (limited || refresh) {
+        tab->agentOpeningFullPage = refresh || !tab->isLoaded || tab->isLoading || !view || !view->hasLivePageView();
+        publishSharingChange();
+    }
+    if (!refresh && !tab->agentOpeningFullPage)
+        return;
+    // The caller is still changing what is on show. Never leave the cue behind
+    // when a page neither paints nor finishes.
+    QTimer::singleShot(0, this, [this, tabId] { refreshAgentPage(tabId); });
+    QTimer::singleShot(15000, this, [this, tabId] {
+        if (auto* current = mutableTabById(tabId)) {
+            current->agentPageRefresh = PageRefresh::None;
+            if (std::exchange(current->agentOpeningFullPage, false))
+                publishSharingChange();
+        }
+    });
+}
+
+void TabManager::refreshAgentPage(int tabId)
+{
+    auto* tab = mutableTabById(tabId);
+    if (!tab || tab->agentPageRefresh != PageRefresh::Wanted)
+        return;
+    auto* view = tab->webView.data();
+    // Typed text and the answer to a sent form would be lost. They matter more
+    // than the pictures, which the next load brings. A page already on its way
+    // elsewhere is that next load.
+    if (!view || !tab->isLoaded || !view->hasLivePageView() || view->crashed() || !view->lacksPageAssets()
+        || view->url() != view->committedUrl()
+        || tabHasUnsentWork(view) || view->hasSelectedFiles() || view->showsPostResult()) {
+        tab->agentPageRefresh = PageRefresh::None;
+        if (std::exchange(tab->agentOpeningFullPage, false))
+            publishSharingChange();
+        return;
+    }
+    if (tab->agentBusy || view->isLoading())
+        return; // setTabAgentBusy() and loadFinished come back here.
+    tab->agentPageRefresh = PageRefresh::Started;
+    view->reload();
 }
 
 void TabManager::setTabAgentActivityStatus(int tabId, QString const& status)
@@ -462,6 +523,12 @@ bool TabManager::updateLightweightTabMetadata(int id, QObject* job, QString cons
     return true;
 }
 
+bool TabManager::canParkAgentNavigation(int id) const
+{
+    auto const* tab = tabById(id);
+    return tab && !tab->isLoaded && (tab->researchJob || !tab->discardSnapshot);
+}
+
 bool TabManager::navigateParkedAgentTab(int id, QObject* job, QString const& url)
 {
     int const row = findIndexById(id);
@@ -469,11 +536,28 @@ bool TabManager::navigateParkedAgentTab(int id, QObject* job, QString const& url
     if (row < 0 || !job || cleanUrl.isEmpty() || isInternalUrl(cleanUrl))
         return false;
     auto& tab = m_tabs[row];
-    if (tab.researchJob != job || !tab.agentOpened || tab.isLoaded || !tab.agentPage
-        || tab.agentPage->backing != AgentMode::Lightweight || tab.agentPaused || tab.agentTakenOver
-        || !isAutomationWorkspace(tab.workspaceId) || !ownsResearchFolder(tab.groupId, job)
-        || effectiveTabAutomationPolicy(id, job) != AutomationAccess::Space)
+    if (tab.isLoaded || tab.agentPaused || tab.agentTakenOver || tab.agentBusy)
         return false;
+    auto const access = effectiveTabAutomationPolicy(id, job);
+    if (tab.researchJob) {
+        if (tab.researchJob != job || !tab.agentOpened || !tab.agentPage || tab.agentPage->backing != AgentMode::Lightweight
+            || !isAutomationWorkspace(tab.workspaceId) || !ownsResearchFolder(tab.groupId, job)
+            || access != AutomationAccess::Space)
+            return false;
+    } else {
+        // A kept history belongs to the page that went to sleep. Only a real
+        // page can move on and leave the person a working Back button.
+        bool const shared = access == AutomationAccess::Browse || access == AutomationAccess::Control;
+        if (!canParkAgentNavigation(id) || (!shared && access != AutomationAccess::Space))
+            return false;
+        if (shared) {
+            automationPageChanging(id, cleanUrl);
+            if (findIndexById(id) != row || effectiveTabAutomationPolicy(id, job) != access)
+                return false;
+        }
+        tab.faviconSource.clear();
+        scheduleSessionSave();
+    }
 
     tab.url = cleanUrl;
     tab.initialUrl = cleanUrl;
@@ -573,6 +657,9 @@ AgentPage::Decision TabManager::advanceAgentPage(int id, QObject* job, AgentPage
             }
             return Decision::Stop;
         }
+        // A person is about to see the pick. A read needs no pictures.
+        if (signal == Signal::Present)
+            showAgentPageInFull(id);
     }
     return decision;
 }
@@ -879,6 +966,8 @@ void TabManager::setTabAgentBusy(int tabId, bool busy)
     if (busy)
         notifyBeforeTabWake(tabId);
     m_tabs[row].agentBusy = busy;
+    if (!busy && m_tabs[row].agentPageRefresh == PageRefresh::Wanted)
+        QTimer::singleShot(0, this, [this, tabId] { refreshAgentPage(tabId); });
     // Keep the registration notification synchronous so another window
     // can still pause before dispatch. Completion must never relight a cue.
     if (!m_changingAuthority && m_grants.contains(automationTarget(m_tabs.at(row))))
@@ -1007,7 +1096,8 @@ void TabManager::clearAllAgentStates()
         bool const wasLive = m_tabs[i].agentLive;
         bool const wasBusy = m_tabs[i].agentBusy;
         bool const isLeft = m_tabs[i].leftForUser;
-        if (!wasActive && !wasPaused && !m_tabs[i].agentTakenOver && !(wasOpened && !isLeft) && !wasLive && !wasBusy)
+        if (!wasActive && !wasPaused && !m_tabs[i].agentTakenOver && !(wasOpened && !isLeft) && !wasLive && !wasBusy
+            && !m_tabs[i].agentPage)
             continue;
         resetAgentState(i, AgentReset::Clear);
         anyChanged = true;

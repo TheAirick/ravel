@@ -703,8 +703,10 @@ void RavelWebViewItem::ensurePageView()
     // Clearing or replacing the page callbacks invalidates pending decisions,
     // including during a close or a handover to a different item.
     m_pageView->on_allow_network_request = [this, binding = std::make_shared<QObject>()](URL::URL const& url, ByteString const& type, Function<void(bool)> decide) {
-        if (m_interactiveAgentPage && (type == "image"sv || type == "font"sv || type == "media"sv))
+        if (m_interactiveAgentPage && (type == "image"sv || type == "font"sv || type == "media"sv)) {
+            m_lacksPageAssets = true;
             return decide(false);
+        }
         if (!m_agentNetworkPolicy)
             return decide(!m_interactiveAgentPage);
         // Ladybird supplies the webRequest resource type, without the method or
@@ -839,6 +841,7 @@ void RavelWebViewItem::ensurePageView()
         if (VimHintController::instance()->isActiveForView(this))
             VimHintController::instance()->dismiss();
         ++m_navigationGeneration;
+        m_lacksPageAssets = false;
         m_agentOnlyEdits = false;
         m_userInteractedSinceLoadStart = false;
         m_lastLinkGestureTimer.invalidate();

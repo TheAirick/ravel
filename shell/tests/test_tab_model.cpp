@@ -15760,11 +15760,11 @@ struct AutomationGrantTests {
                 saved.enableAgentModes();
                 auto const personal = saved.createTab("https://example.com/ordinary", true);
                 auto const folder = saved.addTabToNewGroup(personal, "Ordinary");
-                check(saved.resolvedAgentMode(personal) == AgentMode::Visual
+                check(saved.resolvedAgentMode(personal) == AgentMode::Smart
                         && saved.setFolderAgentMode(folder, AgentMode::Lightweight)
                         && saved.setTabAgentMode(personal, AgentMode::Interactive)
                         && saved.resolvedAgentMode(personal) == AgentMode::Interactive,
-                    "RAV-566 ordinary Spaces default to Visual");
+                    "RAV-581 ordinary Spaces default to Smart");
                 TabManager restored;
                 restored.setConfigForTesting(&settings);
                 restored.enableAgentModes();
@@ -15805,10 +15805,10 @@ struct AutomationGrantTests {
                 persistentCfg.addSpaceAutomationDomain(autoWs, "example.com");
                 persistentCfg.flushPendingWrites();
 
-                // Default Space choices: Smart in Automation Space, Visual in user Space.
+                // RAV-581: every Space starts in Smart.
                 check(persistentCfg.spaceAgentMode(autoWs) == "smart"
-                        && persistentCfg.spaceAgentMode(workWs) == "visual",
-                    "RAV-568 default Space modes are Smart in Automation Space and Visual in user Spaces");
+                        && persistentCfg.spaceAgentMode(workWs) == "smart",
+                    "RAV-581 default Space mode is Smart in every Space");
 
                 QObject researchOwner;
                 auto const folderA = tm3.createResearchFolder(autoWs, "FolderA", &researchOwner, "Rune");
@@ -15868,7 +15868,7 @@ struct AutomationGrantTests {
                     "RAV-568 tab override survives same-Space folder move");
                 check(tm3.moveTabToWorkspace(t2, workWs, { { QStringLiteral("confirmBoundary"), true } }).value("ok").toBool()
                         && !tm3.tabById(t2)->agentModeOverride.has_value()
-                        && tm3.resolvedAgentMode(t2) == AgentMode::Visual
+                        && tm3.resolvedAgentMode(t2) == AgentMode::Smart
                         && tm3.tabAgentModeInfo(t2).value("override").toString().isEmpty(),
                     "RAV-568 cross-Space move drops per-tab override");
 
@@ -15914,8 +15914,8 @@ struct AutomationGrantTests {
                 tm3.switchWorkspace(workWs);
                 check(!tm3.showFullPageForTab(t1), "RAV-568 showFullPageForTab never steals focus from another Space");
                 tm3.switchWorkspace(autoWs);
-                tm3.mutableTabById(t1)->agentPage.emplace().backing = AgentMode::Lightweight;
                 tm3.setTabLoaded(t1, false);
+                tm3.mutableTabById(t1)->agentPage.emplace().backing = AgentMode::Lightweight;
                 check(tm3.showFullPageForTab(t1)
                         && tm3.tabById(t1)->agentPage->backing == AgentMode::Visual
                         && !tm3.isTabAgentPaused(t1) && !tm3.isTabAgentTakenOver(t1)
@@ -16750,17 +16750,78 @@ void test_rav580_ux_craft_and_state_machine()
         "RAV-580 M3: resuming restores Applies on the next page when still pending");
     tabs.switchWorkspace(personalWs);
 
-    // H2: Shared Personal tabs and folders never expose Agent mode choices
+    // RAV-581: a mode can be chosen wherever an assistant may open a sleeping tab.
     int const pTab = tabs.createTabInWorkspace(personalWs, QStringLiteral("https://example.com/news"), true);
     QString const pFolder = tabs.createGroup(QStringLiteral("News"), true);
     tabs.setTabGroup(pTab, pFolder);
     check(tabs.grantAutomation(QStringLiteral("folder:") + pFolder, QStringLiteral("read-only"), QStringLiteral("5m")),
-        "RAV-580 H2: shared Personal folder granted");
-    check(!tabs.folderAgentModeInfo(pFolder).value(QStringLiteral("canChooseMode")).toBool()
-            && !tabs.tabAgentModeInfo(pTab).value(QStringLiteral("canChooseMode")).toBool()
+        "RAV-581: shared Personal folder granted");
+    int const pUnshared = tabs.createTabInWorkspace(personalWs, QStringLiteral("https://example.com/mine"), false);
+    check(tabs.folderAgentModeInfo(pFolder).value(QStringLiteral("canChooseMode")).toBool()
+            && tabs.tabAgentModeInfo(pTab).value(QStringLiteral("canChooseMode")).toBool()
+            && !tabs.tabAgentModeInfo(pUnshared).value(QStringLiteral("canChooseMode")).toBool()
             && tabs.folderAgentModeInfo(researchGroup).value(QStringLiteral("canChooseMode")).toBool()
             && tabs.tabAgentModeInfo(autoTab).value(QStringLiteral("canChooseMode")).toBool(),
-        "RAV-580 H2: Agent mode choice restricted to Automation Space only");
+        "RAV-581: Agent mode on shared Personal tabs and folders, not on private ones");
+
+    // RAV-581: tab, then folder, then Space, then Smart. An open Personal page is
+    // never told that a choice waits for its next page.
+    auto const modeOf = [&] { return tabs.tabAgentModeInfo(pTab).value(QStringLiteral("resolved")).toString(); };
+    bool order = modeOf() == QStringLiteral("smart");
+    tabs.setSpaceAgentModeChoice(personalWs, QStringLiteral("visual"));
+    order &= modeOf() == QStringLiteral("visual");
+    tabs.setFolderAgentModeChoice(pFolder, QStringLiteral("interactive"));
+    order &= modeOf() == QStringLiteral("interactive");
+    auto const lowered = tabs.setTabAgentModeChoice(pTab, QStringLiteral("lightweight"));
+    order &= modeOf() == QStringLiteral("lightweight");
+    check(order && lowered.value(QStringLiteral("ok")).toBool() && !lowered.value(QStringLiteral("appliesNextPage")).toBool()
+            && !tabs.tabAgentModeInfo(pTab).value(QStringLiteral("appliesNextPage")).toBool()
+            && !tabs.tabAgentModeInfo(pTab).value(QStringLiteral("canShowFullPage")).toBool(),
+        "RAV-581: tab, folder, Space order on a shared Personal tab");
+
+    // RAV-581: a sleeping tab wakes as far as its mode allows, and a look at it
+    // or a move to another Space always ends the limited page.
+    {
+        RavelWebViewItem view;
+        int const asleep = tabs.createTabInWorkspace(personalWs, QStringLiteral("https://example.com/asleep"), false);
+        tabs.setTabGroup(asleep, pFolder);
+        // Sharing covers the tabs that are in the folder at that time.
+        check(tabs.grantAutomation(QStringLiteral("folder:") + pFolder, QStringLiteral("read-only"), QStringLiteral("5m")),
+            "RAV-581: folder shared again with a second tab");
+        tabs.attachWebView(asleep, &view);
+        tabs.setTabLoaded(asleep, false);
+        auto const limited = [&] {
+            return view.interactiveAgentPage() && tabs.tabById(asleep)->agentPage
+                && tabs.tabById(asleep)->agentPage->backing == AgentMode::Interactive;
+        };
+        auto const full = [&] { return !view.interactiveAgentPage() && !tabs.tabById(asleep)->agentPage; };
+        check(!tabs.prepareAgentWake(asleep, AgentMode::Lightweight) && full()
+                && tabs.tabAgentModeInfo(asleep).value(QStringLiteral("canShowFullPage")).toBool(),
+            "RAV-581: Lightweight never starts a page");
+        check(tabs.prepareAgentWake(asleep, AgentMode::Visual) && full()
+                && tabs.prepareAgentWake(asleep, AgentMode::Smart) && limited()
+                && tabs.prepareAgentWake(asleep, AgentMode::Interactive) && limited(),
+            "RAV-581: Smart and Interactive wake without pictures, Visual with them");
+        tabs.setTabLoaded(asleep, true);
+        check(limited() && tabs.activateTab(asleep) && full(),
+            "RAV-581: opening the tab shows the whole page");
+        tabs.activateTab(pTab);
+        tabs.setTabLoaded(asleep, false);
+        tabs.prepareAgentWake(asleep, AgentMode::Smart);
+        tabs.setTabLoaded(asleep, true);
+        tabs.setTabLoaded(asleep, false);
+        check(full(), "RAV-581: unloading forgets how the page was opened");
+        tabs.prepareAgentWake(asleep, AgentMode::Smart);
+        tabs.setTabLoaded(asleep, true);
+        tabs.manageAutomation(QStringLiteral("folder:") + pFolder, QStringLiteral("stop"),
+            tabs.automationSummary(QStringLiteral("folder:") + pFolder).value(QStringLiteral("generation")).toULongLong());
+        check(limited() && !tabs.tabById(asleep)->agentPage->stopped && tabs.wakeTabInBackground(asleep),
+            "RAV-581: ending a share leaves the person's tab able to wake");
+        QString const other = tabs.createWorkspace(QStringLiteral("Elsewhere"));
+        check(tabs.moveTabToWorkspace(asleep, other).value(QStringLiteral("ok")).toBool() && full(),
+            "RAV-581: a move to another Space lifts the limits");
+        tabs.detachWebView(asleep, &view);
+    }
 
     // H6 + M1: Space-level Personal reads trigger noteSharedActivity & WorkspacesModel agentBusy + trimSharedActivity
     cfg.setSpaceSharedOnly(personalWs, false);

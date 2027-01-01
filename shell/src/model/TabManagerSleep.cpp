@@ -34,6 +34,8 @@ void TabManager::setTabLoaded(int tabId, bool loaded)
         ? (m_tabs[row].isActive ? LifecycleState::Active : LifecycleState::Awake)
         : LifecycleState::Discarded;
     m_tabs[row].lifecycleState = nextState;
+    if (!loaded)
+        forgetAgentPage(m_tabs[row]);
     if (m_tabs[row].webView) {
         if (loaded) {
             bool const wantPrivate = isTabSandboxedSession(m_tabs[row]);
@@ -212,6 +214,7 @@ bool TabManager::discardTabWithSnapshot(int tabId, DiscardSnapshot snapshot)
     if (!target.url.isEmpty())
         target.initialUrl = target.url;
     target.isLoaded = false;
+    forgetAgentPage(target);
     target.explicitlyUnloaded = false;
     target.lifecycleState = LifecycleState::Discarded;
     if (snapshot.valid || snapshot.kept) {
@@ -289,6 +292,7 @@ bool TabManager::unloadTab(int tabId)
     if (!target.url.isEmpty())
         target.initialUrl = target.url;
     target.isLoaded = false;
+    forgetAgentPage(target);
     target.explicitlyUnloaded = true;
     target.lifecycleState = LifecycleState::Discarded;
     target.discardSnapshot.reset();

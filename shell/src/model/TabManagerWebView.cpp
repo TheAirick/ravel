@@ -279,7 +279,15 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
             promoteDraftTab(tabId);
     });
 
+    connectProp(&RavelWebViewItem::aboutToNavigate, [this, tabId]() {
+        // Going anywhere else brings the pictures by itself.
+        if (auto* current = mutableTabById(tabId); current && current->agentPageRefresh == PageRefresh::Wanted)
+            current->agentPageRefresh = PageRefresh::None;
+    });
+
     connectProp(&RavelWebViewItem::navigationStarted, [this, tabId]() {
+        if (auto* current = mutableTabById(tabId); current && current->agentPageRefresh == PageRefresh::Wanted)
+            current->agentPageRefresh = PageRefresh::None;
         if (auto const* current = tabById(tabId))
             automationPageChanging(tabId, current->url);
         auto const* tab = tabById(tabId);
@@ -297,6 +305,16 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
                 }
             }
         }
+        if (auto* current = mutableTabById(tabId); current && current->agentPageRefresh == PageRefresh::Started)
+            current->agentPageRefresh = PageRefresh::None;
+        // A page opened in full while it was still loading.
+        refreshAgentPage(tabId);
+    });
+
+    // A split or a Mini Ravel can show a page without making its tab active.
+    connectProp(&RavelWebViewItem::visibleChanged, [this, tabId, view]() {
+        if (view->isVisible() && view->interactiveAgentPage())
+            showAgentPageInFull(tabId);
     });
 
     connectProp(&RavelWebViewItem::framePainted, [this, tabId](int, int) {
@@ -318,8 +336,11 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
     connectProp(&RavelWebViewItem::pageViewUnloaded, [this, tabId]() {
         if (auto* current = mutableTabById(tabId)) {
             current->automationWoke = false;
+            current->agentPageRefresh = PageRefresh::None;
             if (current->isLoaded)
                 current->automationLoad = 0;
+            else
+                forgetAgentPage(*current);
             automationPageChanging(tabId, current->url);
         }
         if (auto* current = mutableTabById(tabId))

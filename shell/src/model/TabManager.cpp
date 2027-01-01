@@ -1622,16 +1622,7 @@ bool TabManager::activateTab(int tabId)
 
     // Watching is not a transfer of authority. Keep the same view and
     // leave the userInteracted and Pause paths responsible for stopping work.
-    if (auto& tab = m_tabs[updatedTargetRow]; tab.agentPage) {
-        if (tab.agentPage->backing != AgentMode::Visual) {
-            tab.agentOpeningFullPage = !tab.isLoaded || tab.isLoading
-                || !tab.webView || !tab.webView->hasLivePageView();
-        }
-        tab.agentPage->backing = AgentMode::Visual;
-        if (tab.webView)
-            tab.webView->setInteractiveAgentPage(false);
-        publishSharingChange();
-    }
+    showAgentPageInFull(tabId);
 
     // Synchronously thaw the tab's WebContent PID BEFORE waking/showing it (< 5 ms wake).
     notifyBeforeTabWake(tabId);

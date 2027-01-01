@@ -409,10 +409,14 @@ void TabManager::publishSharingChange()
             if (!next || entry.until < next)
                 next = entry.until;
         }
-        if (it->isEmpty())
+        if (it->isEmpty()) {
+            // What a shared tab was doing ends with the cue itself.
+            if (auto* tab = mutableTabById(it.key()); tab && !tab->researchJob)
+                tab->agentActivityStatus.clear();
             it = m_activity.erase(it);
-        else
+        } else {
             ++it;
+        }
     }
     if (next)
         m_activityTimer.start(int(next - now));
@@ -446,9 +450,10 @@ void TabManager::invalidateAutomation(QSet<int> const& ids)
         if (auto* tab = mutableTabById(id)) {
             m_activity.remove(id);
             tab->automationUserOnly = true;
-            tab->researchJob.clear();
-            if (tab->agentPage)
+            // A page opened for a shared tab is the person's tab and can wake again.
+            if (tab->agentPage && tab->researchJob)
                 tab->agentPage->stopped = true;
+            tab->researchJob.clear();
             auto const grant = m_grants.constFind(automationTarget(*tab));
             tab->pausedAutomationHandle = grant != m_grants.cend() && grant->origins.contains(id) && (grant->paused || tab->agentPaused)
                 ? tab->automationHandle : -1;

@@ -201,6 +201,7 @@ struct TabEntry {
     bool agentTakenOver { false };
     std::optional<AgentMode> agentModeOverride;
     std::optional<AgentPage> agentPage;
+    PageRefresh agentPageRefresh { PageRefresh::None };
     bool agentOpened { false };
     bool agentLive { false };
     bool agentBusy { false };
@@ -793,6 +794,14 @@ public:
     Q_INVOKABLE QVariantMap setFolderAgentModeChoice(QString const& groupId, QString const& modeName);
     Q_INVOKABLE QVariantMap setSpaceAgentModeChoice(QString const& spaceKey, QString const& modeName);
     Q_INVOKABLE bool showFullPageForTab(int tabId);
+    // RAV-581: how a sleeping tab may start for an assistant. Lightweight never
+    // wakes one. Research folder tabs keep their own page state.
+    bool prepareAgentWake(int tabId, AgentMode mode);
+    // A person (or an allowed presentation) sees this page: lift every limit
+    // and fetch the pictures, fonts and media an Interactive page left out.
+    void showAgentPageInFull(int tabId);
+    // Starts the reload that owes, unless it would lose something.
+    void refreshAgentPage(int tabId);
     Q_INVOKABLE void setTabAgentActivityStatus(int tabId, QString const& status);
     AgentPage::Decision advanceAgentPage(int tabId, QObject* job, AgentPage::Signal,
         std::optional<AgentMode> callMode = std::nullopt);
@@ -800,6 +809,7 @@ public:
         std::optional<AgentMode> mode = {});
     bool prepareAgentMode(int id, QObject* job, std::optional<AgentMode>);
     bool updateLightweightTabMetadata(int id, QObject* job, QString const& title, QString const& finalUrl);
+    bool canParkAgentNavigation(int id) const;
     bool navigateParkedAgentTab(int id, QObject* job, QString const& url);
     bool handOffResearchTab(int id, QObject* job, quint64 grant, quint64 document);
     bool automationRestricted(int tabId) const;
@@ -1528,6 +1538,8 @@ private:
     void scheduleSessionSave();
     void notifyBeforeTabWake(int tabId);
     enum class AgentReset { Claim, TakeOver, Clear };
+    bool applyAgentModeChange(TabEntry& tab, QList<int>& ended);
+    void forgetAgentPage(TabEntry& tab);
     void resetAgentState(int row, AgentReset mode, QList<int> roles = {});
     bool claimLeftForUserTabIfNeeded(int tabId, QList<int> roles = {});
     bool isProtectedFromAutoArchive(TabEntry const& tab, QString const& activeSplitId) const;

@@ -28,6 +28,10 @@ inline std::optional<AgentMode> parseAgentMode(QString const& name)
     return {};
 }
 
+// Pictures, fonts and media left out of an Interactive page come back with one
+// reload, once a person looks at it. Wanted waits for the assistant's action.
+enum class PageRefresh { None, Wanted, Started };
+
 struct AgentPage {
     enum class Signal {
         Read, Static, ScriptShell, Click, Fill, Type, Key, Watch, Present,

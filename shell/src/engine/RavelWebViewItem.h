@@ -633,6 +633,8 @@ public:
     using AgentNetworkPolicy = std::function<bool(QString const&, AgentRequest, QString& pendingHost)>;
     void setInteractiveAgentPage(bool enabled) { m_interactiveAgentPage = enabled; }
     bool interactiveAgentPage() const { return m_interactiveAgentPage; }
+    // The page on show was refused pictures, fonts or media while it was Interactive.
+    bool lacksPageAssets() const { return m_lacksPageAssets; }
     void setAgentNetworkPolicy(AgentNetworkPolicy policy) { m_agentNetworkPolicy = std::move(policy); }
     bool allowsAgentRequest(QString const& url, AgentRequest kind) const
     {
@@ -1105,6 +1107,7 @@ private:
     quint64 m_crashRepresentSerial = 0;
     QTimer m_hangProbeTimer;
     bool m_interactiveAgentPage { false };
+    bool m_lacksPageAssets { false };
     AgentNetworkPolicy m_agentNetworkPolicy;
     QElapsedTimer m_consoleWindow;
     int m_consoleCount { 0 };

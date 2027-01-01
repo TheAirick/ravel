@@ -540,7 +540,7 @@ QString RavelConfig::spaceAgentMode(QString const& spaceKey) const
     auto const policy = rawSpaceAutomationPolicy(spaceKey);
     if (policy.has_value() && policy->agentMode.has_value())
         return agentModeName(*policy->agentMode);
-    return isAutomationSpaceKey(spaceKey) ? QStringLiteral("smart") : QStringLiteral("visual");
+    return QStringLiteral("smart");
 }
 
 QString RavelConfig::rawSpaceAgentMode(QString const& spaceKey) const
