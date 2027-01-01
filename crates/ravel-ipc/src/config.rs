@@ -2598,17 +2598,43 @@ mod tests {
 
     #[test]
     fn rendering_choice_cannot_enable_access() {
-        for value in ["smart", "lightweight", "interactive", "visual"] {
+        for (value, expected) in [
+            ("smart", AgentMode::Smart),
+            ("lightweight", AgentMode::Lightweight),
+            ("interactive", AgentMode::Interactive),
+            ("visual", AgentMode::Visual),
+        ] {
             let raw = format!("[automation.spaces.work]\nagent_mode = '{value}'");
             let cfg = RavelConfig::from_toml_str(&raw).unwrap();
+            assert_eq!(cfg.automation.spaces["work"].agent_mode, Some(expected));
+            assert!(!cfg.automation.enabled);
             assert_eq!(
                 cfg.effective_space_automation("work").trust,
                 AutomationTrust::Off
             );
+            let roundtrip = toml::to_string(&cfg).unwrap();
+            let parsed = RavelConfig::from_toml_str(&roundtrip).unwrap();
+            assert_eq!(parsed.automation.spaces["work"].agent_mode, Some(expected));
         }
-        assert!(
-            RavelConfig::from_toml_str("[automation.spaces.work]\nagent_mode = 'control'").is_err()
-        );
+        // Invalid enum values and wrong types are rejected in both strict and compat loaders.
+        for bad in [
+            "[automation.spaces.work]\nagent_mode = 'control'",
+            "[automation.spaces.work]\nagent_mode = 'Smart'",
+            "[automation.spaces.work]\nagent_mode = ''",
+            "[automation.spaces.work]\nagent_mode = true",
+            "[automation.spaces.work]\nagent_mode = 1",
+        ] {
+            assert!(RavelConfig::from_toml_str(bad).is_err(), "strict: {bad}");
+            assert!(
+                RavelConfig::from_toml_bytes_compat(bad.as_bytes()).is_err(),
+                "compat: {bad}"
+            );
+        }
+        // Omitting agent_mode leaves Space preference unset so runtime defaults apply cleanly.
+        let unset =
+            RavelConfig::from_toml_str("[automation.spaces.automation]\ntrust = 'read-only'\n")
+                .unwrap();
+        assert_eq!(unset.automation.spaces["automation"].agent_mode, None);
     }
 
     #[test]

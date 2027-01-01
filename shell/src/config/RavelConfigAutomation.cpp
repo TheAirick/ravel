@@ -535,6 +535,70 @@ void RavelConfig::setSpaceLoginsMode(QString const& spaceKey, QString const& mod
         [cleanKey, mode](ConfigState& s) { s.automationSpaces[cleanKey].logins = mode; });
 }
 
+QString RavelConfig::spaceAgentMode(QString const& spaceKey) const
+{
+    auto const policy = rawSpaceAutomationPolicy(spaceKey);
+    if (policy.has_value() && policy->agentMode.has_value())
+        return agentModeName(*policy->agentMode);
+    return isAutomationSpaceKey(spaceKey) ? QStringLiteral("smart") : QStringLiteral("visual");
+}
+
+QString RavelConfig::rawSpaceAgentMode(QString const& spaceKey) const
+{
+    auto const policy = rawSpaceAutomationPolicy(spaceKey);
+    if (policy.has_value() && policy->agentMode.has_value())
+        return agentModeName(*policy->agentMode);
+    return {};
+}
+
+bool RavelConfig::setSpaceAgentModeName(QString const& spaceKey, QString const& mode)
+{
+    bool valid = false;
+    auto const key = normalizeSpaceAutomationKey(spaceKey, &valid);
+    if (!valid)
+        return false;
+    QString const trimmed = mode.trimmed().toLower();
+    std::optional<AgentMode> parsed;
+    if (!trimmed.isEmpty()) {
+        parsed = parseAgentMode(trimmed);
+        if (!parsed.has_value())
+            return false;
+    }
+    if (m_persistenceEnabled && !m_lastConfigFileValid)
+        return false;
+
+    auto const previous = m_state.automationSpaces.value(key).agentMode;
+    bool const hadEntry = m_state.automationSpaces.contains(key);
+    if (previous == parsed)
+        return true;
+
+    QString const section = QStringLiteral("automation.spaces.") + key;
+    ConfigEditKey const editKey { section, QStringLiteral("agent_mode") };
+    bool const hadPending = m_pendingEdits.contains(editKey);
+    ConfigTomlValue const prevPending = hadPending ? m_pendingEdits.value(editKey) : ConfigTomlValue {};
+
+    setSpaceAgentMode(key, parsed);
+    if (!m_persistenceEnabled)
+        return true;
+
+    flushPendingWrites();
+    if (m_saveState == QStringLiteral("error") || m_saveState == QStringLiteral("blocked") || m_readOnlyConfig) {
+        if (hadEntry)
+            m_state.automationSpaces[key].agentMode = previous;
+        else
+            m_state.automationSpaces.remove(key);
+        if (hadPending)
+            m_pendingEdits.insert(editKey, prevPending);
+        else
+            m_pendingEdits.remove(editKey);
+        m_sessionOverrides.remove(editKey);
+        ++m_automationRevision;
+        emit configChanged();
+        return false;
+    }
+    return true;
+}
+
 void RavelConfig::setSpaceAgentMode(QString const& spaceKey, std::optional<AgentMode> mode)
 {
     bool valid = false;

@@ -440,14 +440,31 @@ void ResearchCall::finish(QJsonObject response)
     QScopedValueRollback scope(automationJob, job);
     std::function<void()> delivered;
     if (!picks.isEmpty()) {
-        delivered = [job = job, tabs = tabs, picks = picks] {
-            int count = 0;
-            for (auto const& b : picks) {
-                if (tabs && automationJobAlive(job) && tabs->handOffResearchTab(b.tab, job, b.grant, b.document))
-                    ++count;
+        QString folderId;
+        QString folderName;
+        int firstTabId = -1;
+        if (tabs) {
+            if (auto const* firstTab = tabs->tabById(picks.first().tab)) {
+                firstTabId = firstTab->id;
+                folderId = firstTab->groupId;
+                if (auto const* grp = tabs->groupById(folderId))
+                    folderName = AuthReadPolicy::stripControlChars(grp->name, false).left(120);
             }
-            if (tabs && count)
+        }
+        delivered = [job = job, tabs = tabs, picks = picks, folderId, folderName, firstTabId] {
+            int count = 0;
+            int firstReady = -1;
+            for (auto const& b : picks) {
+                if (tabs && automationJobAlive(job) && tabs->handOffResearchTab(b.tab, job, b.grant, b.document)) {
+                    if (firstReady < 0)
+                        firstReady = b.tab;
+                    ++count;
+                }
+            }
+            if (tabs && count) {
                 emit tabs->visualPicksReady(count);
+                emit tabs->visualPicksNoticeReady(count, folderId, folderName, firstReady >= 0 ? firstReady : firstTabId);
+            }
         };
     }
     QScopedValueRollback delivery(automationAfterWrite, delivered);
@@ -590,8 +607,9 @@ void ResearchCall::readPublic()
         return complete(denied());
     auto* p = new Worker(this);
     worker = p;
-    auto drain = [this, p] {
-        while (live(position) && p->canReadLine()) {
+    int const seq = position;
+    auto drain = [this, p, seq] {
+        while (live(seq) && p->canReadLine()) {
             if (p->bytesAvailable() > 4 * 1024 * 1024) {
                 complete(denied("budget_exceeded"));
                 return;
@@ -614,15 +632,20 @@ void ResearchCall::readPublic()
             return;
         }
     };
-    connect(p, &Worker::errorOccurred, this, [this] { complete(denied("lightweight_unavailable")); });
-    connect(p, &Worker::readyReadStandardOutput, this, [this, p, drain] {
+    connect(p, &Worker::errorOccurred, this, [this, seq] {
+        if (live(seq))
+            complete(denied("lightweight_unavailable"));
+    });
+    connect(p, &Worker::readyReadStandardOutput, this, [this, p, drain, seq] {
+        if (!live(seq))
+            return;
         if (p->bytesAvailable() > 4 * 1024 * 1024)
             return complete(denied("budget_exceeded"));
         drain();
     });
-    connect(p, &Worker::finished, this, [this, p, drain] {
+    connect(p, &Worker::finished, this, [this, p, drain, seq] {
         drain();
-        if (live(position))
+        if (live(seq))
             complete(denied("unavailable"));
     });
     p->start();

@@ -203,6 +203,9 @@ struct TabEntry {
     bool agentOpened { false };
     bool agentLive { false };
     bool agentBusy { false };
+    bool agentOpeningFullPage { false };
+    bool agentModeAppliesNextPage { false };
+    QString agentActivityStatus;
     QString agentAttention; // Session only, for Space access without a grant.
     // RAV-146 / RAV-176: Agent tab marked "left for you" stays saved and asleep in its Space
     // until the user selects, pins, moves, or closes it.
@@ -779,6 +782,13 @@ public:
     AgentMode resolvedAgentMode(int tabId) const;
     bool setTabAgentMode(int tabId, std::optional<AgentMode>);
     bool setFolderAgentMode(QString const&, std::optional<AgentMode>);
+    Q_INVOKABLE QVariantMap tabAgentModeInfo(int tabId) const;
+    Q_INVOKABLE QVariantMap folderAgentModeInfo(QString const& groupId) const;
+    Q_INVOKABLE QVariantMap setTabAgentModeChoice(int tabId, QString const& modeName);
+    Q_INVOKABLE QVariantMap setFolderAgentModeChoice(QString const& groupId, QString const& modeName);
+    Q_INVOKABLE QVariantMap setSpaceAgentModeChoice(QString const& spaceKey, QString const& modeName);
+    Q_INVOKABLE bool showFullPageForTab(int tabId);
+    Q_INVOKABLE void setTabAgentActivityStatus(int tabId, QString const& status);
     AgentPage::Decision advanceAgentPage(int tabId, QObject* job, AgentPage::Signal);
     int createAgentFolderTab(QString const& groupId, QString const& handle, QObject* job, QString const& url,
         std::optional<AgentMode> mode = {});
@@ -1142,6 +1152,7 @@ public:
 
 signals:
     void visualPicksReady(int count);
+    void visualPicksNoticeReady(int count, QString const& folderId, QString const& folderName, int firstTabId);
     void countChanged();
     void activeTabChanged();
     void activeTabStateChanged();

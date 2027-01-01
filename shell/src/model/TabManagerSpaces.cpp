@@ -767,6 +767,9 @@ static void changeTabWorkspace(TabEntry& tab, QString const& workspaceId)
         tab.webView->setInteractiveAgentPage(false);
     tab.agentPage.reset();
     tab.agentModeOverride.reset();
+    tab.agentOpeningFullPage = false;
+    tab.agentModeAppliesNextPage = false;
+    tab.agentActivityStatus.clear();
     tab.workspaceId = workspaceId;
 }
 

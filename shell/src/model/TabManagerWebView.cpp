@@ -246,8 +246,31 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
                 invalidateAutomation({ tabId });
         }
         auto const* watched = tabById(tabId);
-        if (isTabAgentActive(tabId) || (watched && watched->agentPage && watched->researchJob))
+        bool const watchedResearch = watched && watched->agentPage && watched->researchJob && !watched->agentTakenOver;
+        if (isTabAgentActive(tabId) || watchedResearch)
             pauseAgentOnTab(tabId);
+        if (watchedResearch) {
+            if (auto* current = mutableTabById(tabId)) {
+                current->agentTakenOver = true;
+                current->agentOpeningFullPage = false;
+                current->agentActivityStatus.clear();
+                if (current->webView)
+                    current->webView->setInteractiveAgentPage(false);
+                current->researchJob.clear();
+                current->agentPage.reset();
+                current->agentActive = false;
+                current->agentLive = false;
+                current->agentBusy = false;
+                m_activity.remove(tabId);
+                current->agentAttention.clear();
+                int const row = findIndexById(tabId);
+                if (row >= 0)
+                    emitRowDataChanged(row, { AgentActiveRole, AgentLiveRole, AgentPausedRole });
+                emit tabAgentTakenOver(tabId);
+                publishSharingChange();
+                emit structureChanged();
+            }
+        }
         if (auto const* tab = tabById(tabId); tab && tab->isDraftTab)
             promoteDraftTab(tabId);
     });
@@ -262,8 +285,13 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
 
     connectProp(&RavelWebViewItem::loadFinished, [this, tabId](QString const& url) {
         if (!url.isEmpty() && url != "about:blank") {
-            if (auto* current = mutableTabById(tabId))
+            if (auto* current = mutableTabById(tabId)) {
                 current->automationLoad = 0;
+                if (current->agentOpeningFullPage) {
+                    current->agentOpeningFullPage = false;
+                    publishSharingChange();
+                }
+            }
         }
     });
 
