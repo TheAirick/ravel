@@ -337,7 +337,7 @@ Rectangle {
             if (o)
                 spaces.push({ id: o.workspaceId, name: o.name,
                     automationOn: RavelConfig.automationEnabled,
-                    hasAgentMode: RavelConfig.automationEnabled && o.workspaceId === "automation",
+                    hasAgentMode: RavelConfig.automationEnabled,
                     canShare: RavelConfig.automationEnabled && o.workspaceId !== "automation"
                         && RavelConfig.spaceLoginsMode(o.workspaceId) !== "sandboxed" })
         }

@@ -628,7 +628,7 @@ function expandTemplates(ctx) {
                        desc: "", keywords: ["automation", "agent", "read-only", "control site"], key: "automation.spaces." + sid + ".trust", kind: "segmented" })
         if (spaces[i].hasAgentMode)
             out.push({ id: "space_agent_mode_" + sid, page: "automation", card: sname, title: "Agent mode for " + sname,
-                       desc: "Choose Smart, Lightweight, Interactive, or Visual. Access stays the same.",
+                       desc: "How agents read unloaded tabs. Open tabs you're viewing stay Visual.",
                        keywords: ["automation", "agent", "mode", "smart", "lightweight", "interactive", "visual", "memory"],
                        key: "automation.spaces." + sid + ".agent_mode", kind: "dropdown" })
         if (spaces[i].canShare)

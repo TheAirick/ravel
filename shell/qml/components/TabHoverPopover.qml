@@ -37,12 +37,18 @@ GlassPopup {
         ? sharing.agentModeInfo(detailKey) : ({})
     readonly property bool isAgentManagedTab: Boolean(RavelConfig.automationEnabled && !details && !isSplitCard
         && agentModeInfo && agentModeInfo.agentManaged && !agentModeInfo.takenOver)
+    // RAV-581: a shared tab of yours that an assistant reads asleep or without pictures. Its own
+    // tiles stay, with Show full page and Agent mode below them.
+    readonly property bool isSharedAgentTab: Boolean(RavelConfig.automationEnabled && !details && !isSplitCard && !isAgentManagedTab
+        && agentModeInfo && agentModeInfo.canChooseMode && agentModeInfo.canShowFullPage && !agentModeInfo.isAutomationSpace)
+    readonly property bool hasAgentTiles: isAgentManagedTab || isSharedAgentTab
     readonly property bool waiting: !!(info && info.waitingTabId >= 0 && !info.paused)
     readonly property bool showAgentStatusRow: Boolean(RavelConfig.automationEnabled && !details && !waiting
         && agentModeInfo && String(agentModeInfo.statusText || "").length > 0)
     property bool modePickerOpen: false
     readonly property bool agentTileFocused: agentTilesRow.visible
         && (showFullPageTile.activeFocus || agentModeTile.activeFocus || agentControlTile.activeFocus)
+    readonly property real sharedTilesExtraH: isSharedAgentTab ? (Theme.hoverTileH + tilesRow.spacing) : 0
     readonly property real agentStatusExtraH: showAgentStatusRow ? (Theme.hoverMeterH + 4) : 0
     readonly property real modePickerExtraH: (!details && modePickerOpen && tabModePickerLoader.active)
         ? (tabModePickerLoader.implicitHeight + Theme.glassPad) : 0
@@ -86,7 +92,7 @@ GlassPopup {
     function enterDetails() {
         if (shareLoader.item) {
             shareLoader.item.focusFirst()
-        } else if (hoverCard.isAgentManagedTab) {
+        } else if (hoverCard.hasAgentTiles) {
             const tile = hoverCard.firstEnabledAgentTile()
             if (tile)
                 tile.forceActiveFocus(Qt.TabFocusReason)
@@ -261,7 +267,7 @@ GlassPopup {
     property var meterMemory: ({})
     readonly property string meterState: String(hoverCard.meterInfo.state || "awake")
     readonly property string meterGlyph: {
-        if (hoverCard.isAgentManagedTab && hoverCard.sharing) {
+        if (hoverCard.hasAgentTiles && hoverCard.sharing) {
             const b = String(hoverCard.agentModeInfo.backing || "")
             if (b.length > 0)
                 return hoverCard.sharing.modeIcon(b)
@@ -278,6 +284,8 @@ GlassPopup {
                 return ""
             return hoverCard.meterMemory.known ? String(hoverCard.meterMemory.text || "") : ""
         }
+        if (hoverCard.isSharedAgentTab && !hoverCard.agentTabLoaded)
+            return ""
         return hoverCard.meterState === "unloaded"
             ? "0 MB"
             : (hoverCard.meterMemory.known ? String(hoverCard.meterMemory.text || "") : "")
@@ -297,6 +305,9 @@ GlassPopup {
                 return running.length > 0 ? (qsTr("Measuring...") + " \u00B7 " + running) : qsTr("Measuring...")
             return running.length > 0 ? running : qsTr("Visual")
         }
+        if (hoverCard.isSharedAgentTab && hoverCard.sharing)
+            return hoverCard.agentTabLoaded ? hoverCard.sharing.modeLabel(hoverCard.agentModeInfo.backing)
+                : qsTr("Unloaded") + " \u00B7 " + hoverCard.sharing.modeLabel(hoverCard.agentModeInfo.resolved)
         var t = String(hoverCard.meterInfo.stateWord || qsTr("Awake"))
         if (hoverCard.meterCpu.length > 0)
             t += " \u00B7 " + hoverCard.meterCpu
@@ -331,7 +342,7 @@ GlassPopup {
     readonly property int zoomFooterExtraH: hoverCard.showZoomReadout ? (Theme.hoverMeterH + 4) : 0
     height: Math.min(canvasItem ? Math.max(0, canvasItem.height - Theme.popoutGap * 2) : baseHeight + stripHeight,
         (details ? Theme.hoverCardPad : baseHeight) + stripHeight)
-    readonly property real baseHeight: Theme.hoverCardPad * 2 + 18 + 2 + 15 + 8 + Theme.hoverTileH + Theme.hoverMeterGap + Theme.hoverMeterH + hoverCard.agentStatusExtraH + hoverCard.modePickerExtraH + hoverCard.zoomFooterExtraH + hoverCard.splitLineExtraH
+    readonly property real baseHeight: Theme.hoverCardPad * 2 + 18 + 2 + 15 + 8 + Theme.hoverTileH + Theme.hoverMeterGap + Theme.hoverMeterH + hoverCard.sharedTilesExtraH + hoverCard.agentStatusExtraH + hoverCard.modePickerExtraH + hoverCard.zoomFooterExtraH + hoverCard.splitLineExtraH
     onHeightChanged: if (hoverCard.visible) hoverCard.updatePlacement()
     transformOrigin: hoverCard.side === "right" ? Item.Right : Item.Left
 
@@ -1051,7 +1062,7 @@ GlassPopup {
                     miniButton.forceActiveFocus(Qt.TabFocusReason)
                     return
                 }
-                if (hoverCard.isAgentManagedTab && !hoverCard.agentTileFocused) {
+                if (hoverCard.hasAgentTiles && !hoverCard.agentTileFocused) {
                     const tile = hoverCard.firstEnabledAgentTile()
                     if (tile) {
                         tile.forceActiveFocus(Qt.TabFocusReason)
@@ -1061,7 +1072,7 @@ GlassPopup {
             }
             if (miniButton.activeFocus && (key === Qt.Key_Return || key === Qt.Key_Enter
                     || key === Qt.Key_Space || key === Qt.Key_Escape
-                    || (key === Qt.Key_Tab && hoverCard.isAgentManagedTab)))
+                    || (key === Qt.Key_Tab && hoverCard.hasAgentTiles)))
                 return
             hoverCard.dismiss(true)
         }
@@ -1294,8 +1305,8 @@ GlassPopup {
                         objectName: "folderHoverAgentTiles"
                         readonly property bool canChooseMode: hoverCard.folderDetails && RavelConfig.automationEnabled
                             && Boolean(hoverCard.folderModeInfo && hoverCard.folderModeInfo.canChooseMode)
-                        readonly property bool canArchive: scroll.full && !!scroll.dataMap.agentCreated
-                        visible: !scroll.dataMap.shared && (canChooseMode || canArchive)
+                        readonly property bool canArchive: scroll.full && !!scroll.dataMap.agentCreated && !scroll.dataMap.shared
+                        visible: canChooseMode || canArchive
                         Accessible.ignored: !visible
                         width: parent.width
                         spacing: Theme.glassPadPanel
@@ -1652,7 +1663,7 @@ GlassPopup {
 
                 Keys.onEscapePressed: hoverCard.dismiss(true)
                 Keys.onTabPressed: event => {
-                    if (hoverCard.isAgentManagedTab) {
+                    if (hoverCard.hasAgentTiles) {
                         const tile = hoverCard.firstEnabledAgentTile()
                         if (tile) {
                             tile.forceActiveFocus(Qt.TabFocusReason)
@@ -1803,13 +1814,14 @@ GlassPopup {
                     id: tilesHost
                     x: Theme.hoverCardPad
                     width: Math.max(0, parent.width - Theme.hoverCardPad * 2)
-                    height: Theme.hoverTileH
+                    height: Theme.hoverTileH + hoverCard.sharedTilesExtraH
 
                     // ---- 3 quick-action tiles: Pin · Essential · Split (§4.5) ----
                     Row {
                         id: tilesRow
                         visible: !hoverCard.isSplitCard && !hoverCard.details && !hoverCard.isAgentManagedTab
-                        anchors.fill: parent
+                        width: parent.width
+                        height: Theme.hoverTileH
                         spacing: 6
 
                         readonly property int tileW: Math.floor((width - 2 * spacing) / 3)
@@ -1884,15 +1896,19 @@ GlassPopup {
                     }
 
                     // ---- RAV-568: active Automation tab tiles: Show full page · <Mode> · Pause/Resume/Close ----
+                    // A shared tab has the first two, and pauses from its sharing controls below.
                     Row {
                         id: agentTilesRow
                         objectName: "tabHoverAgentTiles"
-                        visible: hoverCard.isAgentManagedTab
+                        visible: hoverCard.hasAgentTiles
                         Accessible.ignored: !visible
-                        anchors.fill: parent
+                        y: hoverCard.sharedTilesExtraH
+                        width: parent.width
+                        height: Theme.hoverTileH
                         spacing: tilesRow.spacing
 
-                        readonly property int tileW: Math.floor((width - 2 * spacing) / 3)
+                        readonly property int tileCount: agentControlTile.visible ? 3 : 2
+                        readonly property int tileW: Math.floor((width - (tileCount - 1) * spacing) / tileCount)
 
                         PopoutTile {
                             id: showFullPageTile
@@ -1921,7 +1937,8 @@ GlassPopup {
                         PopoutTile {
                             id: agentModeTile
                             objectName: "tabHoverTile_agentMode"
-                            width: agentTilesRow.tileW
+                            width: agentControlTile.visible ? agentTilesRow.tileW
+                                : agentTilesRow.width - agentTilesRow.tileW - agentTilesRow.spacing
                             height: Theme.hoverTileH
                             radius: Theme.hoverTileRadius
                             iconName: hoverCard.sharing && hoverCard.agentModeInfo
@@ -1950,6 +1967,7 @@ GlassPopup {
                         PopoutTile {
                             id: agentControlTile
                             objectName: "tabHoverTile_agentControl"
+                            visible: hoverCard.isAgentManagedTab
                             readonly property bool attentionClose: Boolean(hoverCard.agentModeInfo && hoverCard.agentModeInfo.needsAttention)
                             readonly property bool paused: Boolean(hoverCard.agentModeInfo && hoverCard.agentModeInfo.paused)
                             width: Math.max(agentTilesRow.tileW, agentTilesRow.width - 2 * (agentTilesRow.tileW + agentTilesRow.spacing))
@@ -2268,7 +2286,7 @@ GlassPopup {
                 Loader {
                     id: tabModePickerLoader
                     objectName: "tabHoverModePickerLoader"
-                    active: hoverCard.isAgentManagedTab && hoverCard.modePickerOpen
+                    active: hoverCard.hasAgentTiles && hoverCard.modePickerOpen
                     visible: active
                     onLoaded: Qt.callLater(function() {
                         if (hoverCard && hoverCard.visible && hoverCard.modePickerOpen && tabModePickerLoader.item)

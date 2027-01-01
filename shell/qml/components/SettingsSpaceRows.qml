@@ -11,7 +11,7 @@ Item {
         if (id === "space_trust_" + workspaceId)
             return RavelConfig.automationEnabled ? trust : null
         if (id === "space_agent_mode_" + workspaceId)
-            return RavelConfig.automationEnabled && isAutomation ? agentMode : null
+            return showsAgentMode ? agentMode : null
         if (id === "space_shared_only_" + workspaceId)
             return RavelConfig.automationEnabled && !isAutomation && currentLogins !== "sandboxed" ? sharedOnly : null
         if (id === "space_public_web_" + workspaceId)
@@ -29,7 +29,9 @@ Item {
     required property bool isAutomation
 
     property string currentTrust: "off"
-    property string currentAgentMode: isAutomation ? "smart" : "visual"
+    property string currentAgentMode: "smart"
+    // Any Space agents can use. Automation keeps its row while its access is off.
+    readonly property bool showsAgentMode: RavelConfig.automationEnabled && (isAutomation || currentTrust !== "off")
     property string agentModeError: ""
     property string agentModeNotice: ""
     property bool currentAllowAuth: false
@@ -194,7 +196,7 @@ Item {
     readonly property Component agentMode: SettingsRow {
         objectName: "settingsRow_space_agent_mode_" + spaceCard.workspaceId
         showHelpInSearch: true
-        visible: RavelConfig.automationEnabled && spaceCard.isAutomation
+        visible: spaceCard.showsAgentMode
         Accessible.ignored: !visible
         title: qsTr("Agent mode")
         subtitle: (spaceCard.currentAgentMode === "lightweight"
@@ -204,7 +206,8 @@ Item {
                 : spaceCard.currentAgentMode === "visual"
                     ? qsTr("Show the whole page.")
                     : qsTr("Start with text. Use more when the page needs it."))
-            + " " + qsTr("Access stays the same.")
+            + " " + (spaceCard.isAutomation ? qsTr("Access stays the same.")
+                : qsTr("Unloaded tabs start in this mode. Open tabs you're viewing stay Visual."))
         caption: spaceCard.agentModeError.length > 0 ? spaceCard.agentModeError : spaceCard.agentModeNotice
         captionDanger: spaceCard.agentModeError.length > 0
         stacked: spaceCard.host.stacked
