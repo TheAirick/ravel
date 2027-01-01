@@ -21,8 +21,13 @@ use tokio::sync::watch;
 use url::Url;
 
 type Result<T> = std::result::Result<T, Refusal>;
-const WIRE: usize = 2 << 20;
-const DECODED: usize = 4 << 20;
+const WIRE: usize = 4 << 20;
+const DECODED: usize = 12 << 20;
+const USER_AGENT: &str = concat!(
+    "Ravel/",
+    env!("CARGO_PKG_VERSION"),
+    " (+https://ravelbrowser.com)"
+);
 const DENY: Refusal = Refusal::Denied;
 const UNAVAILABLE: Refusal = Refusal::LightweightUnavailable;
 
@@ -49,6 +54,10 @@ fn debug_test_allows_url(_url: &Url) -> bool {
 }
 
 fn checked(base: &Url, raw: &str) -> Result<Url> {
+    checked_inner(base, raw, None)
+}
+
+fn checked_inner(base: &Url, raw: &str, test_port: Option<u16>) -> Result<Url> {
     if raw.len() > 8192
         || raw.contains('\\')
         || raw.chars().any(|c| c.is_whitespace() || c.is_control())
@@ -75,6 +84,13 @@ fn checked(base: &Url, raw: &str) -> Result<Url> {
     if url.scheme() != "https" {
         return Err(DENY);
     }
+    let allowed_test_port = cfg!(test)
+        && test_port.is_some()
+        && url.port() == test_port
+        && url.host_str() == Some("fixture.example.com");
+    if !allowed_test_port && url.port().is_some_and(|port| port != 443) {
+        return Err(DENY);
+    }
     check_public_web_url(url.as_str()).map_err(|_| DENY)?;
     Ok(url)
 }
@@ -94,6 +110,8 @@ pub struct Engine {
     roots: Vec<reqwest::Certificate>,
     #[cfg(test)]
     plaintext_fixture: bool,
+    #[cfg(test)]
+    test_port: Option<u16>,
 }
 
 impl Engine {
@@ -141,7 +159,20 @@ impl Engine {
             roots,
             #[cfg(test)]
             plaintext_fixture: false,
+            #[cfg(test)]
+            test_port: None,
         })
+    }
+
+    fn checked_url(&self, base: &Url, raw: &str) -> Result<Url> {
+        #[cfg(test)]
+        {
+            checked_inner(base, raw, self.test_port)
+        }
+        #[cfg(not(test))]
+        {
+            checked(base, raw)
+        }
     }
 
     pub async fn read(&self, read: Read<'_>, snapshots: &mut Snapshots) -> Result<Receipt> {
@@ -194,7 +225,7 @@ impl Engine {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
         if mode == AgentMode::Interactive {
             let url = Url::parse(read.url).map_err(|_| DENY)?;
-            let url = checked(&url, read.url)?;
+            let url = self.checked_url(&url, read.url)?;
             if !(read.permits)(&url) {
                 return Err(DENY);
             }
@@ -217,7 +248,7 @@ impl Engine {
         }
         let operation = async {
             let url = Url::parse(read.url).map_err(|_| DENY)?;
-            let url = checked(&url, read.url)?;
+            let url = self.checked_url(&url, read.url)?;
             if !debug_test_allows_url(&url) {
                 let initial = check_public_web_url(read.url).map_err(|_| DENY)?;
                 if url.host_str() != Some(initial.host.as_str())
@@ -254,7 +285,7 @@ impl Engine {
                 match response.status().as_u16() {
                     301 | 302 | 303 | 307 | 308 if hop < 5 => {
                         let location = single(&response, header::LOCATION)?.ok_or(DENY)?;
-                        current = checked(&current, location)?;
+                        current = self.checked_url(&current, location)?;
                         continue;
                     }
                     401 => return Err(Refusal::LoginRequired),
@@ -278,12 +309,15 @@ impl Engine {
                 if parts.any(|p| {
                     !matches!(
                         p,
-                        "charset=utf-8" | "charset=\"utf-8\"" | "charset=us-ascii"
+                        "" | "charset=utf-8" | "charset=\"utf-8\"" | "charset=us-ascii"
                     )
                 }) {
                     return Err(DENY);
                 }
-                let gzip = match single(&response, header::CONTENT_ENCODING)? {
+                let gzip = match single(&response, header::CONTENT_ENCODING)?
+                    .map(|v| v.trim().to_ascii_lowercase())
+                    .as_deref()
+                {
                     Some("gzip") => true,
                     None | Some("identity") => false,
                     _ => return Err(DENY),
@@ -324,7 +358,9 @@ impl Engine {
             return Err(Refusal::Cancelled);
         }
         let doc = match result {
-            Err(Refusal::InteractiveRequired) if mode == AgentMode::Smart => {
+            Err(
+                Refusal::InteractiveRequired | Refusal::VisibilityUnknown | Refusal::BudgetExceeded,
+            ) if mode == AgentMode::Smart => {
                 if !escalate() {
                     return Err(Refusal::RateLimited);
                 }
@@ -348,7 +384,7 @@ impl Engine {
             result => result?,
         };
         for target in &doc.targets {
-            if !(read.permits)(&checked(&url, target)?) {
+            if !(read.permits)(&self.checked_url(&url, target)?) {
                 return Err(DENY);
             }
         }
@@ -370,6 +406,7 @@ impl Engine {
         let mut builder = Client::builder()
             .no_proxy()
             .http1_only()
+            .user_agent(USER_AGENT)
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .referer(false)

@@ -102,11 +102,7 @@ fn conservative_shell_detection() {
         ("<form><input type=password></form>", Refusal::LoginRequired),
         ("<div class='g-recaptcha'></div>", Refusal::Captcha),
         (
-            "<link rel=stylesheet href='/a'><p>secret</p>",
-            Refusal::VisibilityUnknown,
-        ),
-        (
-            "<style>p { opacity: 0; }</style><p>secret</p>",
+            "<meta http-equiv='refresh' content='0;url=/next'><p>moving</p>",
             Refusal::VisibilityUnknown,
         ),
         ("<span hidden><p>secret</span>", Refusal::VisibilityUnknown),
@@ -116,13 +112,118 @@ fn conservative_shell_detection() {
 }
 
 #[test]
+fn css_hiding_stylesheet_and_html4_hiding() {
+    // External stylesheet link is ignored without aborting or fetching.
+    let styled_link = page("<link rel='stylesheet' href='/site.css'><p>Hello & world</p>").unwrap();
+    assert_eq!(styled_link.page.markdown, "Hello & world");
+    assert_eq!(styled_link.page.untrusted_content.hidden_text_filtered, 0);
+
+    // Duplicate attributes (common in real-world SSR/SVG HTML) do not abort extraction.
+    let dup = page(
+        r#"<html><body><svg stroke-width="1.5" stroke-width="1.3"><path d="M0 0"/></svg>
+        <a href="https://example.com/a?x=1&y=2" target="_blank" target="_blank">News & Politics</a>
+        </body></html>"#,
+    )
+    .unwrap();
+    assert!(dup.page.markdown.contains("[1] News & Politics"));
+    assert_eq!(dup.targets, ["https://example.com/a?x=1&y=2"]);
+
+    // Inline <style> hides matching .class and #id (even when <style> appears after content),
+    // skips @media print rules, ignores non-zero opacity/font-size, and increments hidden_text_filtered.
+    let css_doc = page(
+        r#"<html><head><style>
+        .secret { display: none; }
+        #trap { visibility: hidden !important; }
+        .ghost { opacity: 0; }
+        .tiny { font-size: 0px; }
+        .clipped { clip-path: inset(100%); }
+        .semi { opacity: 0.5; font-size: 0.8rem; }
+        @media print { .screen-only { display: none; } }
+        </style></head><body>
+        <p class="secret">hidden-display</p>
+        <p id="trap">hidden-vis</p>
+        <p class="ghost">hidden-opacity</p>
+        <p class="tiny">hidden-fontsize</p>
+        <p class="clipped">hidden-clip</p>
+        <p class="late-hidden">hidden-late</p>
+        <p class="screen-only">Visible on screen</p>
+        <p class="semi" style="color: blue; margin: 4px">Visible styled</p>
+        <span class="screen-reader-text">sr-hidden</span>
+        <span class="d-none">bs-hidden</span>
+        <span class="is-hidden">bulma-hidden</span>
+        <span class="u-hidden">util-hidden</span>
+        <style>.late-hidden { display: none }</style>
+        <p>visible</p>
+        </body></html>"#,
+    )
+    .unwrap();
+    let md = &css_doc.page.markdown;
+    assert!(md.contains("Visible on screen"), "{md}");
+    assert!(md.contains("Visible styled"), "{md}");
+    assert!(md.contains("visible"), "{md}");
+    for leaked in [
+        "hidden-display",
+        "hidden-vis",
+        "hidden-opacity",
+        "hidden-fontsize",
+        "hidden-clip",
+        "hidden-late",
+        "sr-hidden",
+        "bs-hidden",
+        "bulma-hidden",
+        "util-hidden",
+    ] {
+        assert!(!md.contains(leaked), "leaked {leaked} in {md}");
+    }
+    assert_eq!(css_doc.page.untrusted_content.hidden_text_filtered, 10);
+
+    // SEC-09 HTML4 presentational hiding: <marquee>, width/height=0, and <font> hiding attributes.
+    let html4 = page(
+        r##"<html><body>
+        <marquee>scrolling-prompt</marquee>
+        <div width="0">zero-width</div>
+        <div height="0">zero-height</div>
+        <font size="0">zero-size-font</font>
+        <font color="#fff">white-short</font>
+        <font color="#ffffff">white-hex</font>
+        <font color="white">white-name</font>
+        <font color="transparent">transparent-font</font>
+        <font color="rgba(10, 20, 30, 0)">rgba-zero-font</font>
+        <font color="black" size="3">Keep visible font</font>
+        </body></html>"##,
+    )
+    .unwrap();
+    assert_eq!(html4.page.markdown, "Keep visible font");
+    assert_eq!(html4.page.untrusted_content.hidden_text_filtered, 9);
+}
+
+#[test]
+fn non_443_ports_are_rejected_by_checked() {
+    let base = Url::parse("https://example.com/").unwrap();
+    assert!(checked(&base, "https://example.com/ok").is_ok());
+    assert!(checked(&base, "https://example.com:443/ok").is_ok());
+    for bad in [
+        "https://example.com:8443/probe",
+        "https://example.com:22/ssh",
+        "https://example.com:8080/alt",
+        "https://example.com:80/http-port",
+    ] {
+        assert_eq!(checked(&base, bad).err(), Some(DENY), "{bad}");
+    }
+    // Non-443 links inside HTML are never added as targets.
+    let doc = page("<a href='https://example.com:8443/bad'>Bad</a><p>Safe</p>").unwrap();
+    assert!(doc.targets.is_empty());
+    assert_eq!(doc.page.markdown, "Bad\nSafe");
+}
+
+#[test]
 fn limits_and_gzip() {
     assert_eq!(
         page(&"<div>".repeat(129)).err(),
         Some(Refusal::BudgetExceeded)
     );
     assert_eq!(
-        page(&"<br>".repeat(50001)).err(),
+        page(&"<br>".repeat(100_001)).err(),
         Some(Refusal::BudgetExceeded)
     );
     let many = (0..300)
@@ -245,6 +346,7 @@ fn fixture(addr: SocketAddr) -> Engine {
             .allowing_for_tests(&[addr]),
         roots: vec![],
         plaintext_fixture: true,
+        test_port: Some(addr.port()),
     }
 }
 
@@ -267,6 +369,8 @@ fn serve(listener: TcpListener, replies: Vec<&'static str>) -> thread::JoinHandl
             let request = String::from_utf8_lossy(&bytes[..n]).to_lowercase();
             assert!(
                 request.contains("host: fixture.example.com:")
+                    && request
+                        .contains(&format!("user-agent: {}", USER_AGENT.to_ascii_lowercase()))
                     && !request.contains("cookie:")
                     && !request.contains("authorization:")
             );
@@ -374,6 +478,8 @@ async fn strict_and_cancelled_before_send() {
         "https://127.0.0.1",
         "https://user@fixture.example.com",
         "https://x.local",
+        "https://example.com:8443/",
+        "https://fixture.example.com:22/",
     ] {
         assert_eq!(
             engine
@@ -510,4 +616,58 @@ async fn bad_tls_never_reaches_http() {
         Some(Refusal::NetworkError)
     );
     server.join().unwrap();
+}
+
+#[tokio::test]
+async fn smart_mode_escalates_on_visibility_unknown_and_budget_exceeded() {
+    for (body, expected_lightweight) in [
+        (
+            "<meta http-equiv='refresh' content='0;url=/next'><p>moving</p>".to_owned(),
+            Refusal::VisibilityUnknown,
+        ),
+        ("<div>".repeat(129), Refusal::BudgetExceeded),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let url = format!("https://fixture.example.com:{}/", addr.port());
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n{body}"
+        );
+        let server = thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0; 4096];
+                let n = stream.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+                assert!(req.contains(&format!("user-agent: {}", USER_AGENT.to_ascii_lowercase())));
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+        });
+        let engine = fixture(addr);
+        let (_tx, rx) = watch::channel(false);
+
+        // Lightweight mode returns the refusal directly without escalating.
+        let lw_escalations = AtomicUsize::new(0);
+        let lw = engine
+            .document(request(&url, rx.clone()), AgentMode::Lightweight, &|| {
+                lw_escalations.fetch_add(1, Ordering::SeqCst);
+                false
+            })
+            .await;
+        assert_eq!(lw.err(), Some(expected_lightweight));
+        assert_eq!(lw_escalations.load(Ordering::SeqCst), 0);
+
+        // Smart mode invokes escalation for VisibilityUnknown and BudgetExceeded.
+        let smart_escalations = AtomicUsize::new(0);
+        let smart = engine
+            .document(request(&url, rx), AgentMode::Smart, &|| {
+                smart_escalations.fetch_add(1, Ordering::SeqCst);
+                false
+            })
+            .await;
+        assert_eq!(smart.err(), Some(Refusal::RateLimited));
+        assert_eq!(smart_escalations.load(Ordering::SeqCst), 1);
+
+        server.join().unwrap();
+    }
 }

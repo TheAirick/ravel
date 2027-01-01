@@ -1110,9 +1110,10 @@ fn agent_mode_v1_forwards_verified_peer_never_replays_and_worker_refuses_private
         "transport drop on present must never replay directly to automation.sock"
     );
 
-    // Signed-out worker refuses private/HTTP URLs and Visual mode without touching profiles.
+    // Signed-out worker refuses private/HTTP URLs, non-443 ports, and Visual mode without touching profiles.
     for payload in [
         r#"{"url":"http://127.0.0.1/secret","limit":4096,"mode":"lightweight"}"#,
+        r#"{"url":"https://example.com:8443/probe","limit":4096,"mode":"lightweight"}"#,
         r#"{"url":"https://example.com/","limit":4096,"mode":"visual"}"#,
     ] {
         let mut child = Command::new(raveld_bin())
@@ -1130,5 +1131,118 @@ fn agent_mode_v1_forwards_verified_peer_never_replays_and_worker_refuses_private
         let output = child.wait_with_output().unwrap();
         let reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(reply["ok"], false, "{reply}");
+    }
+}
+
+#[test]
+fn sec06_all_automation_commands_forward_verified_peer_proof() {
+    use std::io::{BufRead, BufReader};
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    let dir = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    let runtime = dir.path();
+    let config = runtime.join("config.toml");
+    fs::write(
+        &config,
+        "[automation]\nenabled=true\n[automation.spaces.automation]\ntrust='full-control'\nallowed_domains=['example.com']\n",
+    )
+    .unwrap();
+    let _daemon = ChildCleanup::new(
+        Command::new(raveld_bin())
+            .env("XDG_RUNTIME_DIR", runtime)
+            .arg("--config")
+            .arg(&config)
+            .spawn()
+            .unwrap(),
+    );
+    wait_for_socket(&runtime.join("ravel/socket"), Duration::from_secs(5));
+    let path = runtime.join("ravel/automation.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+
+    for (args, expected) in [
+        (vec!["close-tab", "--tab", "7"], "close_tab"),
+        (vec!["leave-for-user", "--tab", "7"], "leave_for_user"),
+        (vec!["console", "--tab", "7"], "console"),
+        (vec!["crashes"], "crashes"),
+    ] {
+        let cli = Command::new(ravel_bin())
+            .env("XDG_RUNTIME_DIR", runtime)
+            .arg("--config")
+            .arg(&config)
+            .arg("--json")
+            .args(args)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut poll = libc::pollfd {
+            fd: listener.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: the listening descriptor and single poll record are live.
+        assert_eq!(unsafe { libc::poll(&mut poll, 1, 5000) }, 1);
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut byte = 0_u8;
+        let mut iov = libc::iovec {
+            iov_base: std::ptr::from_mut(&mut byte).cast(),
+            iov_len: 1,
+        };
+        let mut control = [0_usize; 4];
+        // SAFETY: recvmsg supplies the one owned SCM_RIGHTS descriptor.
+        let peer = unsafe {
+            let mut msg: libc::msghdr = std::mem::zeroed();
+            msg.msg_iov = &mut iov;
+            msg.msg_iovlen = 1;
+            msg.msg_control = control.as_mut_ptr().cast();
+            msg.msg_controllen = std::mem::size_of_val(&control);
+            assert_eq!(
+                libc::recvmsg(socket.as_raw_fd(), &mut msg, libc::MSG_CMSG_CLOEXEC),
+                1
+            );
+            let h = libc::CMSG_FIRSTHDR(&msg);
+            assert!(!h.is_null(), "missing SCM_RIGHTS proof for {expected}");
+            assert_eq!((*h).cmsg_type, libc::SCM_RIGHTS);
+            UnixStream::from_raw_fd(libc::CMSG_DATA(h).cast::<i32>().read_unaligned())
+        };
+        assert_eq!(byte, b'\t');
+        let mut cred = libc::ucred {
+            pid: 0,
+            uid: 0,
+            gid: 0,
+        };
+        let mut len = std::mem::size_of_val(&cred) as libc::socklen_t;
+        // SAFETY: the size matches the writable credential record.
+        assert_eq!(
+            unsafe {
+                libc::getsockopt(
+                    peer.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_PEERCRED,
+                    std::ptr::from_mut(&mut cred).cast(),
+                    &mut len,
+                )
+            },
+            0
+        );
+        assert_eq!(cred.pid as u32, cli.id());
+        drop(peer);
+        let mut line = String::new();
+        BufReader::new(&socket).read_line(&mut line).unwrap();
+        let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(req["parent_job"], true, "missing parent_job for {expected}");
+        assert_eq!(req["command"]["type"], expected);
+        writeln!(
+            socket,
+            "{}",
+            serde_json::json!({"version":1,"id":req["id"],"result":{"status":"ok","payload":{"type":"agent","ok":true,"status":"ok"}}})
+        )
+        .unwrap();
+        let reply = cli.wait_with_output().unwrap();
+        assert!(reply.status.success(), "{expected}: {reply:?}");
     }
 }

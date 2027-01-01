@@ -970,6 +970,7 @@ impl DaemonState {
             resolve_automation_socket_path,
             AUTOMATION_IO_TIMEOUT,
             req,
+            true,
         )
     }
 
@@ -979,6 +980,7 @@ impl DaemonState {
             resolve_palette_socket_path,
             Duration::from_secs(2),
             req,
+            false,
         )
         .ok()
     }
@@ -988,6 +990,7 @@ impl DaemonState {
         resolve: fn() -> Result<PathBuf, PathError>,
         timeout: Duration,
         req: &RequestEnvelope,
+        send_proof: bool,
     ) -> Result<ResponseEnvelope, ForwardError> {
         let path = match target {
             SocketTarget::Disabled => return Err(ForwardError::NotRunning),
@@ -1006,13 +1009,14 @@ impl DaemonState {
             ErrorKind::NotFound | ErrorKind::ConnectionRefused => ForwardError::NotRunning,
             _ => err.into(),
         })?;
-        Self::exchange_request(stream, req, timeout)
+        Self::exchange_request(stream, req, timeout, send_proof)
     }
 
     fn exchange_request(
         stream: UnixStream,
         req: &RequestEnvelope,
         timeout: Duration,
+        send_proof: bool,
     ) -> Result<ResponseEnvelope, ForwardError> {
         ravel_ipc::paths::verify_peer_euid(&stream)?;
         stream.set_read_timeout(Some(timeout))?;
@@ -1020,26 +1024,7 @@ impl DaemonState {
         // Preserve the kernel-authenticated caller across the daemon hop.
         // No client-supplied PID, name or folder ID can stand in for a job.
         let mut forwarded = req.clone();
-        if matches!(
-            req.command,
-            Command::AgentModeV1(_)
-                | Command::CreateFolder(_)
-                | Command::OpenFolderTab(_)
-                | Command::Navigate(_)
-                | Command::FinishTask(_)
-                | Command::OpenTab(_)
-                | Command::ListFolders(_)
-                | Command::Tabs(_)
-                | Command::Read(_)
-                | Command::Snapshot(_)
-                | Command::Click(_)
-                | Command::Fill(_)
-                | Command::Type(_)
-                | Command::Scroll(_)
-                | Command::SleepTab(_)
-                | Command::Key(_)
-                | Command::Wait(_)
-        ) {
+        if send_proof {
             CLIENT.with_borrow(|client| -> io::Result<()> {
                 if let Some((peer, parent_job)) = client {
                     send_client_proof(&stream, peer)?;
@@ -2732,7 +2717,7 @@ mod forwarding_tests {
     #[test]
     fn silent_peer_times_out_and_oversized_frames_are_distinct() {
         let (stream, _silent_peer) = UnixStream::pair().expect("pair");
-        let err = DaemonState::exchange_request(stream, &tabs(), Duration::from_millis(50))
+        let err = DaemonState::exchange_request(stream, &tabs(), Duration::from_millis(50), true)
             .expect_err("timeout");
         assert_eq!(err.reason(), "shell_timeout");
         let err = ForwardError::from(FrameError::TooLarge {
