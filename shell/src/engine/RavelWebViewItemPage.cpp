@@ -704,7 +704,10 @@ void RavelWebViewItem::ensurePageView()
     // including during a close or a handover to a different item.
     m_pageView->on_allow_network_request = [this, binding = std::make_shared<QObject>()](URL::URL const& url, ByteString const& type, Function<void(bool)> decide) {
         if (m_interactiveAgentPage && (type == "image"sv || type == "font"sv || type == "media"sv)) {
-            m_lacksPageAssets = true;
+            // Every page asks for a site icon. Leaving that out leaves nothing out of the page,
+            // so it is no reason to load the page again when a person looks at it.
+            if (type != "image"sv || url.serialize_path() != "/favicon.ico"sv)
+                m_lacksPageAssets = true;
             return decide(false);
         }
         if (!m_agentNetworkPolicy)

@@ -520,7 +520,8 @@ public:
         QString const& workspaceId,
         QString const& url = QString(),
         bool leftForUser = false,
-        QString const& leftByAgent = QString());
+        QString const& leftByAgent = QString(),
+        AgentMode start = AgentMode::Visual);
     Q_INVOKABLE bool leaveTabForUser(int tabId, QString const& agentName = QString());
     Q_INVOKABLE bool isTabLeftForUser(int tabId) const;
     Q_INVOKABLE QString tabLeftByAgent(int tabId) const;
@@ -794,19 +795,20 @@ public:
     Q_INVOKABLE QVariantMap setFolderAgentModeChoice(QString const& groupId, QString const& modeName);
     Q_INVOKABLE QVariantMap setSpaceAgentModeChoice(QString const& spaceKey, QString const& modeName);
     Q_INVOKABLE bool showFullPageForTab(int tabId);
-    // RAV-581: how a sleeping tab may start for an assistant. Lightweight never
-    // wakes one. Research folder tabs keep their own page state.
+    // RAV-581: how a sleeping or crashed tab may start for an assistant.
+    // Lightweight never starts one. Research folder tabs keep their own page state.
     bool prepareAgentWake(int tabId, AgentMode mode);
     // A person (or an allowed presentation) sees this page: lift every limit
     // and fetch the pictures, fonts and media an Interactive page left out.
     void showAgentPageInFull(int tabId);
     // Starts the reload that owes, unless it would lose something.
     void refreshAgentPage(int tabId);
+    void setFullPageCueMsForTesting(int ms) { m_fullPageCueMs = ms; }
     Q_INVOKABLE void setTabAgentActivityStatus(int tabId, QString const& status);
     AgentPage::Decision advanceAgentPage(int tabId, QObject* job, AgentPage::Signal,
         std::optional<AgentMode> callMode = std::nullopt);
     int createAgentFolderTab(QString const& groupId, QString const& handle, QObject* job, QString const& url,
-        std::optional<AgentMode> mode = {});
+        std::optional<AgentMode> mode = {}, AgentMode start = AgentMode::Visual);
     bool prepareAgentMode(int id, QObject* job, std::optional<AgentMode>);
     bool updateLightweightTabMetadata(int id, QObject* job, QString const& title, QString const& finalUrl);
     bool canParkAgentNavigation(int id) const;
@@ -945,7 +947,8 @@ public:
 
     // Multi-Pane Split View (RAV-29)
     Q_INVOKABLE QString splitTabs(int targetTabId, int draggedTabId, bool insertBefore = false, bool activate = true);
-    Q_INVOKABLE int createSplitWithNewTab(int sourceTabId, QString const& url = QString(), bool activate = true, bool agentOpened = false);
+    Q_INVOKABLE int createSplitWithNewTab(int sourceTabId, QString const& url = QString(), bool activate = true, bool agentOpened = false,
+        AgentMode start = AgentMode::Visual);
     Q_INVOKABLE bool setSplitPaneRatios(QString const& splitGroupId, QVariantList const& ratios, bool commitSession = true);
     // RAV-309: moves the gap between two pages that share a line, or between their two lines. `share` is
     // what the first gets of the two together. Any page of each side will do, so an unloaded page that
@@ -1274,6 +1277,7 @@ signals:
 
 private:
     bool m_agentModesEnabled { true };
+    int m_fullPageCueMs { 15000 };
     struct CreateTabOptions {
         QString url;
         bool activate { true };
@@ -1286,6 +1290,9 @@ private:
         QPointer<QObject> folderJob;
         std::optional<AgentMode> requestedMode;
         QString folderHandle;
+        // How far an assistant's new page may start. Lightweight stays asleep,
+        // Smart and Interactive leave out pictures, fonts and media.
+        AgentMode start { AgentMode::Visual };
         bool agentOpened { false };
         bool leftForUser { false };
         QString leftByAgent;
@@ -1540,6 +1547,7 @@ private:
     enum class AgentReset { Claim, TakeOver, Clear };
     bool applyAgentModeChange(TabEntry& tab, QList<int>& ended);
     void forgetAgentPage(TabEntry& tab);
+    void setParkedAddress(int row, QString const& url);
     void resetAgentState(int row, AgentReset mode, QList<int> roles = {});
     bool claimLeftForUserTabIfNeeded(int tabId, QList<int> roles = {});
     bool isProtectedFromAutoArchive(TabEntry const& tab, QString const& activeSplitId) const;

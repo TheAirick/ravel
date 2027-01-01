@@ -288,6 +288,15 @@ QJsonObject buildWakeFailedJson(QString const& spaceName, QString const& reason 
         spaceName);
 }
 
+QJsonObject newPageNotAllowed(QString const& spaceName)
+{
+    return AuthReadPolicy::buildDeniedOrErrorJson(
+        QStringLiteral("denied"),
+        QStringLiteral("lightweight_unavailable"),
+        QStringLiteral("New pages here are set to Lightweight, and this address can't be read that way, so nothing was opened. Ask them to choose Smart for this folder or Space."),
+        spaceName);
+}
+
 bool isBlankLoadedUrl(QString const& url)
 {
     QString const trimmed = url.trimmed();
@@ -2625,6 +2634,23 @@ bool AgentBridgeService::wakeTabForAgentOp(
         return true;
     }
 
+    // RAV-581: the tab, its folder, then its Space say how a tab may start again, in every
+    // Space. Lightweight never starts a page process, for a sleeping tab or a crashed one,
+    // whatever the command and whoever opened the tab.
+    AgentMode const wakeMode = target.wakeMode.value_or(m_tabManager->resolvedAgentMode(tabId));
+    auto const refusedByLightweight = [&](bool startsPage) {
+        if (!startsPage || wakeMode != AgentMode::Lightweight)
+            return false;
+        outErrorJson = AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("lightweight_unavailable"),
+            QStringLiteral("This tab has no page open and is set to Lightweight, so it was not opened. Read it again, or ask them to choose Smart for it."),
+            spaceName);
+        return true;
+    };
+    if ((isAgentOwnedTab || shared) && refusedByLightweight(!isLiveView || needsCrashRecreate))
+        return false;
+
     if (!shared && m_tabManager->automationRestricted(tabId)) {
         outErrorJson = unavailableTab();
         return false;
@@ -2636,19 +2662,6 @@ bool AgentBridgeService::wakeTabForAgentOp(
             QStringLiteral("error"),
             QStringLiteral("tab_not_loaded"),
             QStringLiteral("This tab belongs to the person and is asleep, so it was not used. Ask them to open it, or open its address in your own tab with open-tab."),
-            spaceName);
-        return false;
-    }
-
-    // RAV-581: the tab, its folder, then its Space say how a sleeping tab may start, in every
-    // Space. Lightweight never starts one, whatever the command.
-    bool const reloads = !tab->isLoaded || !view || !view->hasLivePageView();
-    AgentMode const wakeMode = target.wakeMode.value_or(m_tabManager->resolvedAgentMode(tabId));
-    if (reloads && !tab->researchJob && wakeMode == AgentMode::Lightweight) {
-        outErrorJson = AuthReadPolicy::buildDeniedOrErrorJson(
-            QStringLiteral("denied"),
-            QStringLiteral("lightweight_unavailable"),
-            QStringLiteral("This tab is asleep and set to Lightweight, so it was not opened. Read it again, or ask them to choose Smart for it."),
             spaceName);
         return false;
     }
@@ -2703,6 +2716,9 @@ bool AgentBridgeService::wakeTabForAgentOp(
     // 2. Crashed-while-asleep agent-owned tab: recreate its page view cleanly via plain GET
     // (never re-sending a POST), keeping isTabSandboxedSession and restarting its idle timer.
     if (tab->isLoaded && view && view->hasLivePageView() && view->crashed() && isAgentOwnedTab) {
+        // A frozen tab can turn out to have crashed only once it is thawed.
+        if (refusedByLightweight(true))
+            return false;
         bool const hasSavedAddress = !tab->url.isEmpty() || !tab->initialUrl.isEmpty();
         if (!hasSavedAddress) {
             outErrorJson = buildWakeFailedJson(spaceName);
@@ -2710,6 +2726,7 @@ bool AgentBridgeService::wakeTabForAgentOp(
         }
         bool const wantPrivate = m_tabManager->isTabSandboxedSession(*tab);
         m_tabManager->restartTabIdleTimer(tabId, QDateTime::currentMSecsSinceEpoch());
+        m_tabManager->prepareAgentWake(tabId, wakeMode);
         if (view->privateSession() != wantPrivate)
             view->setPrivateSession(wantPrivate);
         else
@@ -4148,6 +4165,29 @@ void AgentBridgeService::handleTabs(QJsonObject const& cmdObj, CompletionCallbac
     callback(res);
 }
 
+// A new tab that Lightweight can read signed out, and so can wait asleep.
+bool AgentBridgeService::canStartAsleep(QString const& spaceId, QString const& groupId, QString const& url) const
+{
+    TabEntry tab;
+    tab.id = -1;
+    tab.workspaceId = spaceId;
+    tab.groupId = groupId;
+    tab.url = url;
+    tab.agentOpened = true;
+    tab.isLoaded = false;
+    return canReadSignedOut(tab);
+}
+
+// How the page is open now, and what its tab, folder or Space asks for.
+void AgentBridgeService::insertAgentMode(QJsonObject& reply, int tabId) const
+{
+    auto const* tab = m_tabManager ? m_tabManager->tabById(tabId) : nullptr;
+    if (!tab)
+        return;
+    reply.insert(QStringLiteral("mode"), agentModeName(currentAgentMode(*tab)));
+    reply.insert(QStringLiteral("preference"), agentModeName(m_tabManager->resolvedAgentMode(tabId)));
+}
+
 void AgentBridgeService::handleOpenTab(QJsonObject const& cmdObj, CompletionCallback callback)
 {
     RavelConfig* cfg = effectiveConfig();
@@ -4281,8 +4321,17 @@ void AgentBridgeService::handleOpenTab(QJsonObject const& cmdObj, CompletionCall
             return;
         }
     }
-    int const tabId = folder.isEmpty() ? m_tabManager->createAgentTab(spaceId, dec.normalizedUrl)
-        : m_tabManager->createAgentFolderTab(groupId, folder, automationJob, dec.normalizedUrl, mode);
+    // RAV-581: a new tab follows its folder, then its Space, from its first request. An
+    // assistant's own research folder decides that in its tabs' own page state.
+    bool const researchTab = !folder.isEmpty() && isAutoSpace && m_tabManager->ownsResearchFolder(groupId, automationJob);
+    AgentMode const start = researchTab ? AgentMode::Visual : m_tabManager->resolvedFolderAgentMode(spaceId, groupId);
+    if (start == AgentMode::Lightweight && !canStartAsleep(spaceId, groupId, dec.normalizedUrl)) {
+        callback(newPageNotAllowed(spaceName));
+        return;
+    }
+    int const tabId = folder.isEmpty()
+        ? m_tabManager->createAgentTab(spaceId, dec.normalizedUrl, /*leftForUser=*/false, {}, start)
+        : m_tabManager->createAgentFolderTab(groupId, folder, automationJob, dec.normalizedUrl, mode, start);
     if (tabId < 0) {
         callback(AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("error"),
@@ -4292,15 +4341,14 @@ void AgentBridgeService::handleOpenTab(QJsonObject const& cmdObj, CompletionCall
         return;
     }
 
-    bool const researchTab = !folder.isEmpty() && isAutoSpace && m_tabManager->ownsResearchFolder(groupId, automationJob);
-    AgentMode const resolvedMode = researchTab ? m_tabManager->resolvedAgentMode(tabId) : AgentMode::Visual;
+    AgentMode const resolvedMode = researchTab ? m_tabManager->resolvedAgentMode(tabId) : start;
     if (researchTab && (resolvedMode == AgentMode::Interactive || resolvedMode == AgentMode::Visual)) {
         if (m_tabManager->advanceAgentPage(tabId, automationJob, AgentPage::Signal::Read) == AgentPage::Decision::Stop) {
             callback(unavailableTab());
             return;
         }
         markTabAgentDriven(tabId);
-    } else if (!researchTab) {
+    } else if (!researchTab && start != AgentMode::Lightweight) {
         markTabAgentDriven(tabId);
     }
     m_tabManager->noteSharedActivity(tabId, automationJob);
@@ -4316,10 +4364,6 @@ void AgentBridgeService::handleOpenTab(QJsonObject const& cmdObj, CompletionCall
         }
         res.insert("folder_id", folder);
         res.insert("tab_id", tab->automationHandle);
-        if (tab->agentPage) {
-            res.insert(QStringLiteral("mode"), agentModeName(tab->agentPage->backing));
-            res.insert(QStringLiteral("preference"), agentModeName(m_tabManager->resolvedAgentMode(tabId)));
-        }
     } else {
         res.insert(QStringLiteral("tab_id"), tabId);
     }
@@ -4327,6 +4371,7 @@ void AgentBridgeService::handleOpenTab(QJsonObject const& cmdObj, CompletionCall
     res.insert(QStringLiteral("space_id"), spaceId);
     res.insert(QStringLiteral("url"), AuthReadPolicy::sanitizePublicUrl(dec.normalizedUrl));
     res.insert(QStringLiteral("logins"), effectiveTabLoginsMode(tabId, spaceId));
+    insertAgentMode(res, tabId);
     res.insert(QStringLiteral("lifecycle_state"), m_tabManager->tabLifecycleState(tabId));
     callback(res);
 }
@@ -7300,6 +7345,13 @@ void AgentBridgeService::handleSplit(QJsonObject const& cmdObj, CompletionCallba
         return;
     }
 
+    // RAV-581: a page beside another is there to be seen, so Lightweight has nothing to open.
+    AgentMode const start = m_tabManager->resolvedFolderAgentMode(spaceId, source->groupId);
+    if (start == AgentMode::Lightweight) {
+        callback(newPageNotAllowed(spaceName));
+        return;
+    }
+
     if (auto const capErr = checkAgentOpenCaps(spaceId, spaceName)) {
         callback(*capErr);
         return;
@@ -7308,7 +7360,7 @@ void AgentBridgeService::handleSplit(QJsonObject const& cmdObj, CompletionCallba
     // RAV-42 §1.4 G1 & §7: NEVER switch the user's active Space or activate/steal focus when splitting.
     // RAV-49 S2: Mark agentOpened BEFORE row insertion so WorkspaceSandboxedRole / privateSession
     // is already true on initial WebView creation when signed-in reads are off.
-    int const newTabId = m_tabManager->createSplitWithNewTab(sourceTabId, dec.normalizedUrl, /*activate=*/false, /*agentOpened=*/true);
+    int const newTabId = m_tabManager->createSplitWithNewTab(sourceTabId, dec.normalizedUrl, /*activate=*/false, /*agentOpened=*/true, start);
     if (newTabId < 0) {
         callback(AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("error"), QStringLiteral("split_failed"), QStringLiteral("Could not add a page to Split View (it may already have four)."), spaceName));
@@ -7325,6 +7377,7 @@ void AgentBridgeService::handleSplit(QJsonObject const& cmdObj, CompletionCallba
     res.insert(QStringLiteral("tab_id"), newTabId);
     res.insert(QStringLiteral("split_group_id"), created ? created->splitGroupId : QString());
     res.insert(QStringLiteral("url"), AuthReadPolicy::sanitizePublicUrl(dec.normalizedUrl));
+    insertAgentMode(res, newTabId);
     callback(res);
 }
 

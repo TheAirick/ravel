@@ -988,6 +988,9 @@ int TabManager::createTabInternal(CreateTabOptions const& opts)
         entry.explicitlyUnloaded = true;
         entry.lifecycleState = LifecycleState::Discarded;
     }
+    // Before publication, so the first request already follows the limits.
+    if (!entry.agentPage && !shouldActivate && entry.isLoaded && opts.start != AgentMode::Visual)
+        entry.agentPage.emplace().backing = AgentMode::Interactive;
     if (opts.askedByPerson)
         RavelWebViewItem::expectLoadAskedByPerson(entry.id);
     row = std::clamp<int>(row, 0, m_tabs.size());

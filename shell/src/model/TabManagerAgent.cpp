@@ -391,10 +391,13 @@ bool TabManager::prepareAgentWake(int tabId, AgentMode mode)
 
 void TabManager::forgetAgentPage(TabEntry& tab)
 {
-    // The next start is the person's or asks for a mode of its own.
-    if (!tab.agentPage || tab.researchJob || tab.agentPage->stopped)
+    // The next start is the person's or asks for a mode of its own. A research
+    // folder's tab is parked again, as it was before its page first opened.
+    if (!tab.agentPage || tab.agentPage->stopped)
         return;
     tab.agentPage.reset();
+    if (tab.researchJob)
+        tab.agentPage.emplace();
     tab.agentOpeningFullPage = false;
     tab.agentPageRefresh = PageRefresh::None;
     if (tab.webView)
@@ -429,9 +432,12 @@ void TabManager::showAgentPageInFull(int tabId)
     // The caller is still changing what is on show. Never leave the cue behind
     // when a page neither paints nor finishes.
     QTimer::singleShot(0, this, [this, tabId] { refreshAgentPage(tabId); });
-    QTimer::singleShot(15000, this, [this, tabId] {
+    QTimer::singleShot(m_fullPageCueMs, this, [this, tabId] {
         if (auto* current = mutableTabById(tabId)) {
-            current->agentPageRefresh = PageRefresh::None;
+            // A reload still waiting for the page or an assistant stays due. One
+            // that ended without saying so must not hold up later commands.
+            if (current->agentPageRefresh == PageRefresh::Started && (!current->webView || !current->webView->isLoading()))
+                current->agentPageRefresh = PageRefresh::None;
             if (std::exchange(current->agentOpeningFullPage, false))
                 publishSharingChange();
         }
@@ -444,12 +450,12 @@ void TabManager::refreshAgentPage(int tabId)
     if (!tab || tab->agentPageRefresh != PageRefresh::Wanted)
         return;
     auto* view = tab->webView.data();
-    // Typed text and the answer to a sent form would be lost. They matter more
+    // Text typed by anyone and the answer to a sent form would be lost. They matter more
     // than the pictures, which the next load brings. A page already on its way
     // elsewhere is that next load.
     if (!view || !tab->isLoaded || !view->hasLivePageView() || view->crashed() || !view->lacksPageAssets()
         || view->url() != view->committedUrl()
-        || tabHasUnsentWork(view) || view->hasSelectedFiles() || view->showsPostResult()) {
+        || tabHasUnsentWork(view) || view->hasOnlyAgentEdits() || view->hasSelectedFiles() || view->showsPostResult()) {
         tab->agentPageRefresh = PageRefresh::None;
         if (std::exchange(tab->agentOpeningFullPage, false))
             publishSharingChange();
@@ -523,6 +529,19 @@ bool TabManager::updateLightweightTabMetadata(int id, QObject* job, QString cons
     return true;
 }
 
+// Where a sleeping tab goes next. What it kept belongs to the address it leaves.
+void TabManager::setParkedAddress(int row, QString const& url)
+{
+    auto& tab = m_tabs[row];
+    tab.url = url;
+    tab.initialUrl = url;
+    tab.discardSnapshot.reset();
+    if (tab.webView) {
+        tab.webView->setPendingDiscardRestore(nullptr, {}, {});
+        tab.webView->setInitialUrl(url);
+    }
+}
+
 bool TabManager::canParkAgentNavigation(int id) const
 {
     auto const* tab = tabById(id);
@@ -559,13 +578,12 @@ bool TabManager::navigateParkedAgentTab(int id, QObject* job, QString const& url
         scheduleSessionSave();
     }
 
-    tab.url = cleanUrl;
-    tab.initialUrl = cleanUrl;
+    setParkedAddress(row, cleanUrl);
     QString const hostTitle = displayHostForUrl(cleanUrl);
     tab.title = hostTitle.isEmpty() ? QStringLiteral("New Tab") : hostTitle;
     tab.agentModeAppliesNextPage = false;
     ++tab.automationDocument;
-    emitRowDataChanged(row, { UrlRole, TitleRole });
+    emitRowDataChanged(row, { UrlRole, InitialUrlRole, TitleRole });
     publishSharingChange();
     emit structureChanged();
     return true;
@@ -688,7 +706,7 @@ QString TabManager::sanitizeAgentName(QString const& raw)
     return cleaned.left(24).trimmed();
 }
 
-int TabManager::createAgentTab(QString const& workspaceId, QString const& url, bool leftForUser, QString const& leftByAgent)
+int TabManager::createAgentTab(QString const& workspaceId, QString const& url, bool leftForUser, QString const& leftByAgent, AgentMode start)
 {
     QString const targetWorkspaceId = workspaceId.trimmed();
     if (targetWorkspaceId.isEmpty() || findWorkspaceIndexById(targetWorkspaceId) < 0)
@@ -704,7 +722,8 @@ int TabManager::createAgentTab(QString const& workspaceId, QString const& url, b
     opts.agentOpened = true;
     opts.leftForUser = leftForUser;
     opts.leftByAgent = leftForUser ? sanitizeAgentName(leftByAgent) : QString();
-    opts.startUnloaded = leftForUser;
+    opts.start = start;
+    opts.startUnloaded = leftForUser || start == AgentMode::Lightweight;
     // RAV-42 §1.2: Agent-opened tabs start muted so background tasks never produce surprise audio.
     opts.isMuted = true;
     opts.workspaceId = targetWorkspaceId;

@@ -247,6 +247,7 @@ private:
     void readLive();
     void signedOutFailed(QString const& reason);
     void extracted(QJsonObject);
+    void recordSignedOut(QString const& action, TabEntry const&);
     void navigate(QString const&);
     void present();
     void frame();
@@ -971,15 +972,18 @@ void ResearchCall::extracted(QJsonObject raw)
         if (!target.research && raw.value("woke").toBool())
             result.insert("woke", true);
         // A live read is recorded by the command it runs.
-        if (target.usedPublicWorker) {
-            // The log keeps a site's name only for the person's normal Spaces.
-            bool const quiet = tabs->isTabSandboxedSession(*tab)
-                || tabs->jarForTab(*tab) != TabManager::SessionJar::Shared;
-            recordAgentActivity(QStringLiteral("read"), b.handle, space,
-                quiet ? QString() : QUrl(tab->url).host(), 0, true);
-        }
+        if (target.usedPublicWorker)
+            recordSignedOut(QStringLiteral("read"), *tab);
     }
     complete(result);
+}
+
+// The log keeps a site's name only for the person's normal Spaces.
+void ResearchCall::recordSignedOut(QString const& action, TabEntry const& tab)
+{
+    bool const quiet = tabs->isTabSandboxedSession(tab) || tabs->jarForTab(tab) != TabManager::SessionJar::Shared;
+    recordAgentActivity(action, current().binding.handle, space,
+        quiet ? QString() : QUrl(tab.url).host(), 0, true);
 }
 
 void ResearchCall::navigate(QString const& destination)
@@ -1013,8 +1017,10 @@ void ResearchCall::navigate(QString const& destination)
             if (!tabs->navigateParkedAgentTab(b.tab, job, normDest))
                 return complete(denied());
             tabs->noteSharedActivity(b.tab, job);
-            if (auto const* updated = tabs->tabById(b.tab))
+            if (auto const* updated = tabs->tabById(b.tab)) {
                 b.document = updated->automationDocument;
+                recordSignedOut(QStringLiteral("navigate"), *updated);
+            }
             return complete({ { "ok", true }, { "status", "ok" }, { "tab_id", b.handle }, { "navigated", true },
                 { "mode", "lightweight" } });
         }
@@ -1291,13 +1297,11 @@ bool AgentBridgeService::canReadSignedOut(TabEntry const& tab) const
 
 AgentMode AgentBridgeService::currentAgentMode(TabEntry const& tab) const
 {
-    if (tab.agentPage && (tab.isLoaded || tab.researchJob))
-        return tab.agentPage->backing;
     if (tab.isLoaded || !m_tabManager)
-        return AgentMode::Visual;
+        return tab.agentPage ? tab.agentPage->backing : AgentMode::Visual;
     auto const mode = m_tabManager->resolvedAgentMode(tab.id);
     if (mode == AgentMode::Smart)
-        return canReadSignedOut(tab) ? AgentMode::Lightweight : AgentMode::Interactive;
+        return tab.researchJob || canReadSignedOut(tab) ? AgentMode::Lightweight : AgentMode::Interactive;
     return mode;
 }
 

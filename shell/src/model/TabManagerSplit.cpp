@@ -486,7 +486,7 @@ QString TabManager::layOutTabs(QVariantList const& tabIds, bool activate)
     return splitId;
 }
 
-int TabManager::createSplitWithNewTab(int sourceTabId, QString const& url, bool activate, bool agentOpened)
+int TabManager::createSplitWithNewTab(int sourceTabId, QString const& url, bool activate, bool agentOpened, AgentMode start)
 {
     // An empty new tab goes away when another page comes to the front, and would take the one made here
     // along (RAV-264). So it goes first. An empty tab already in a split is the new one; on its own it has
@@ -522,6 +522,8 @@ int TabManager::createSplitWithNewTab(int sourceTabId, QString const& url, bool 
     opts.isPinned = source.isPinned;
     opts.isEssential = false;
     opts.agentOpened = agentOpened;
+    opts.start = start;
+    opts.startUnloaded = start == AgentMode::Lightweight;
     opts.isMuted = agentOpened;
     opts.groupId = source.groupId;
     opts.workspaceId = source.workspaceId;

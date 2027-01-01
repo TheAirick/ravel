@@ -89,6 +89,8 @@ public:
     bool isSignedOutAddress(TabEntry const& tab, QString const& url) const;
     // What a read of this tab would use now.
     AgentMode currentAgentMode(TabEntry const& tab) const;
+    bool canStartAsleep(QString const& spaceId, QString const& groupId, QString const& url) const;
+    void insertAgentMode(QJsonObject& reply, int tabId) const;
     void setTabManager(TabManager* tabManager);
     void setLifecycleManager(TabLifecycleManager* lifecycleManager);
     void setAgentIdleTimeoutMsForTesting(int timeoutMs);

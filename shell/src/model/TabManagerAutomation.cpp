@@ -205,7 +205,8 @@ QString TabManager::automationFolderHandle(QString const& id, QObject const* job
     return grant->folderHandle;
 }
 
-int TabManager::createAgentFolderTab(QString const& id, QString const& handle, QObject* job, QString const& url, std::optional<AgentMode> mode)
+int TabManager::createAgentFolderTab(QString const& id, QString const& handle, QObject* job, QString const& url, std::optional<AgentMode> mode,
+    AgentMode start)
 {
     if (!job || handle.isEmpty() || url.isEmpty() || isInternalUrl(url))
         return -1;
@@ -221,6 +222,8 @@ int TabManager::createAgentFolderTab(QString const& id, QString const& handle, Q
     opts.folderJob = job;
     opts.requestedMode = mode;
     opts.folderHandle = handle;
+    opts.start = start;
+    opts.startUnloaded = start == AgentMode::Lightweight;
     return createTabInternal(opts);
 }
 
