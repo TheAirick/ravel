@@ -386,7 +386,7 @@ impl Engine {
         } else {
             request
         };
-        #[cfg(not(debug_assertions))]
+        #[cfg(all(not(test), not(debug_assertions)))]
         let builder = builder.https_only(true);
         #[cfg(all(debug_assertions, not(test)))]
         let builder = if debug_test_allows_url(&request) {
