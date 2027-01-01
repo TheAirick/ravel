@@ -310,7 +310,7 @@ bash -c "${!#}" """)
                            capture_output=True, timeout=5)
         self.assertEqual(r.returncode, 1, r.stderr)
         self.assertEqual((os.readlink(active), os.readlink(target)), (old, old))
-        self.fake("sha256sum", "echo '950fb240f040a4a3da845f6e91725e665eb724d56dc1d80e69fefeda40d62ed2  -'")
+        self.fake("sha256sum", "echo 'a21c91f26d0ce60101cb8c01ee743345926340b400625f667f3caf1688718653  -'")
         for reject, expected in [(new, old), ("", new)]:
             r = subprocess.run(["bash", self.repo / helper, new, "c" * 40], env=dict(self.env, REJECT=reject),
                                capture_output=True, timeout=5)
@@ -337,7 +337,7 @@ bash -c "${!#}" """)
   exit 0
 fi
 exec {shlex.quote(real_readlink)} "$@"''')
-        self.fake("sha256sum", "echo '950fb240f040a4a3da845f6e91725e665eb724d56dc1d80e69fefeda40d62ed2  -'")
+        self.fake("sha256sum", "echo 'a21c91f26d0ce60101cb8c01ee743345926340b400625f667f3caf1688718653  -'")
         self.fake("nix-store", '''echo "$*" >> "$LOG_DIR/nix-store.log"
 if [[ ${1:-} == --check-validity && ${2:-} == "${INVALID_STORE:-}" ]]; then exit 1; fi
 exit 0''')
