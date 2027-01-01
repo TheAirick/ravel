@@ -139,12 +139,15 @@ fn find_css_at_keyword_end(s: &str) -> usize {
     let mut i = 0;
     while i < bytes.len() {
         let b = bytes[i];
-        if b.is_ascii_whitespace() || b == b'(' {
+        if b == b'\\' {
+            if i + 1 < bytes.len() && !matches!(bytes[i + 1], b'\n' | b'\r' | 0x0c) {
+                i = advance_css_escape(bytes, i, false);
+                continue;
+            }
             return i;
         }
-        if b == b'\\' {
-            i = advance_css_escape(bytes, i, false);
-            continue;
+        if !is_css_ident_byte(b) {
+            return i;
         }
         i += 1;
     }
@@ -176,6 +179,11 @@ fn strip_css_comments(css: &str) -> String {
                 quote = None;
             }
             i += 1;
+            continue;
+        }
+        if bytes[i..].starts_with(b"<!--") {
+            ident_start = None;
+            i += 4;
             continue;
         }
         if b == b'(' && is_css_url_ident(css, ident_start, i) {
@@ -433,6 +441,11 @@ fn has_hiding_css_declarations(decls: &str) -> Result<bool> {
             i += 1;
             continue;
         }
+        if bytes[i..].starts_with(b"<!--") {
+            ident_start = None;
+            i += 4;
+            continue;
+        }
         if b == b'(' && is_css_url_ident(body, ident_start, i) {
             if let Some(end) = skip_unquoted_css_url(bytes, i) {
                 i = end;
@@ -569,6 +582,11 @@ fn skip_balanced_braces(css: &str, mut i: usize) -> Result<usize> {
             i += 1;
             continue;
         }
+        if bytes[i..].starts_with(b"<!--") {
+            ident_start = None;
+            i += 4;
+            continue;
+        }
         if b == b'(' && is_css_url_ident(css, ident_start, i) {
             if let Some(end) = skip_unquoted_css_url(bytes, i) {
                 i = end;
@@ -682,6 +700,11 @@ fn scan_css_hiding(css: &str, out: &mut HiddenCss) -> Result<()> {
                     quote = None;
                 }
                 i += 1;
+                continue;
+            }
+            if bytes[i..].starts_with(b"<!--") {
+                ident_start = None;
+                i += 4;
                 continue;
             }
             if b == b'(' && is_css_url_ident(&clean, ident_start, i) {

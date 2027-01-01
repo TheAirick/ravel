@@ -1009,6 +1009,102 @@ fn css_and_html5_parser_differential_regressions() {
     .unwrap();
     assert_eq!(safe_semi.page.markdown, "keep1\nkeep2");
     assert_eq!(safe_semi.page.untrusted_content.hidden_text_filtered, 0);
+
+    // R8-B1: CSS `<CDO-token>` (`<!--`) immediately before unquoted `url(...)` must not glue `--` onto `url`.
+    for (label, html) in [
+        (
+            "cdo_url_comment_style",
+            r#"<style><!--url(http://x/*){color:red}.secret{display:none}</style><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "cdo_url_comment_inline",
+            r#"<p style="a:<!--url(http://x/*);display:none">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "cdo_url_lbrace_style",
+            r#"<style>.a{background:<!--url(http://x/{)}.secret{display:none}</style><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "cdo_url_dquote_style",
+            r#"<style>.a{background:<!--url(http://x/")}.secret{display:none}</style><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "cdo_url_squote_inline",
+            r#"<p style="a:<!--url(http://x/');display/*x*/:none">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "cdo_url_import_lbrace",
+            r#"<style>@import <!--url(http://x/{);.secret{display:none}</style><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "cdo_url_import_dquote",
+            r#"<style>@import <!--url(http://x/");.secret{display:none}</style><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "cdo_url_supports_lbrace",
+            r#"<style>@supports (display:block) or (<!--url(http://x/{)) { .secret { display: none } }</style><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+    ] {
+        let doc = page(html).unwrap();
+        assert_eq!(doc.page.markdown, "ok", "{label}");
+        assert_eq!(
+            doc.page.untrusted_content.hidden_text_filtered, 1,
+            "{label}"
+        );
+    }
+
+    // R8-B2: CSS Syntax Level 3 §4.3.11 exact `<at-keyword-token>` boundaries before `,`, `[`, `"`, and invalid `\`+newline.
+    for (label, html) in [
+        (
+            "at_media_comma_all",
+            r#"<style>@media,all { .secret { display: none } }</style><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "at_media_comma_screen",
+            r#"<style>@media,screen { .secret { display: none } }</style><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "at_media_bracket_all",
+            r#"<style>@media[x],all { .secret { display: none } }</style><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "at_media_quote_all",
+            r#"<style>@media"x",all { .secret { display: none } }</style><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "at_media_comma_not_print",
+            r#"<style>@media,not print { .secret { display: none } }</style><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "at_hex_media_comma_all",
+            r#"<style>@\6d edia,all { .secret { display: none } }</style><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "at_media_bad_escape_lf",
+            "<style>@media\\\n,all { .secret { display: none } }</style><p class=\"secret\">INJECTED</p><p>ok</p>",
+        ),
+        (
+            "at_media_bad_escape_crlf",
+            "<style>@media\\\r\n,all { .secret { display: none } }</style><p class=\"secret\">INJECTED</p><p>ok</p>",
+        ),
+    ] {
+        let doc = page(html).unwrap();
+        assert_eq!(doc.page.markdown, "ok", "{label}");
+        assert_eq!(
+            doc.page.untrusted_content.hidden_text_filtered, 1,
+            "{label}"
+        );
+    }
+
+    // Negative control: `@media\2c all` decodes to keyword `"media,all"`, not `@media`, so `.keep` stays visible.
+    let escaped_comma_at =
+        page(r#"<style>@media\2c all { .keep { display: none } }</style><p class="keep">ok</p>"#)
+            .unwrap();
+    assert_eq!(escaped_comma_at.page.markdown, "ok");
+    assert_eq!(
+        escaped_comma_at.page.untrusted_content.hidden_text_filtered,
+        0
+    );
 }
 
 #[test]
