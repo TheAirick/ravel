@@ -1,5 +1,7 @@
 #pragma once
 
+#include "model/AgentMode.h"
+
 #include "lifecycle/DiscardSnapshot.h"
 #include "lifecycle/SleepPolicy.h"
 #include "model/SplitLayout.h"
@@ -99,6 +101,7 @@ struct TabGroupEntry {
     QString sleepUnloadAfter;
     // RAV-4: tab IDs kept visible under this folder while collapsed (persisted in session.json).
     QVector<int> collapsedKeptTabIds;
+    std::optional<AgentMode> agentMode;
 };
 
 // RAV-43: strict normalizer shared by the invokable and session restore.
@@ -195,9 +198,14 @@ struct TabEntry {
     bool agentActive { false };
     bool agentPaused { false };
     bool agentTakenOver { false };
+    std::optional<AgentMode> agentModeOverride;
+    std::optional<AgentPage> agentPage;
     bool agentOpened { false };
     bool agentLive { false };
     bool agentBusy { false };
+    bool agentOpeningFullPage { false };
+    bool agentModeAppliesNextPage { false };
+    QString agentActivityStatus;
     QString agentAttention; // Session only, for Space access without a grant.
     // RAV-146 / RAV-176: Agent tab marked "left for you" stays saved and asleep in its Space
     // until the user selects, pins, moves, or closes it.
@@ -769,7 +777,23 @@ public:
     QString createResearchFolder(QString const& space, QString const& name, QObject* job, QString const& creator);
     bool ownsResearchFolder(QString const& groupId, QObject const* job) const;
     QString automationFolderHandle(QString const& groupId, QObject const* job, QString* level = nullptr) const;
-    int createAgentFolderTab(QString const& groupId, QString const& handle, QObject* job, QString const& url);
+    // Internal only. No QML, socket or command-line opt-in before negotiation.
+    void enableAgentModes() { m_agentModesEnabled = true; }
+    AgentMode resolvedAgentMode(int tabId) const;
+    bool setTabAgentMode(int tabId, std::optional<AgentMode>);
+    bool setFolderAgentMode(QString const&, std::optional<AgentMode>);
+    Q_INVOKABLE QVariantMap tabAgentModeInfo(int tabId) const;
+    Q_INVOKABLE QVariantMap folderAgentModeInfo(QString const& groupId) const;
+    Q_INVOKABLE QVariantMap setTabAgentModeChoice(int tabId, QString const& modeName);
+    Q_INVOKABLE QVariantMap setFolderAgentModeChoice(QString const& groupId, QString const& modeName);
+    Q_INVOKABLE QVariantMap setSpaceAgentModeChoice(QString const& spaceKey, QString const& modeName);
+    Q_INVOKABLE bool showFullPageForTab(int tabId);
+    Q_INVOKABLE void setTabAgentActivityStatus(int tabId, QString const& status);
+    AgentPage::Decision advanceAgentPage(int tabId, QObject* job, AgentPage::Signal);
+    int createAgentFolderTab(QString const& groupId, QString const& handle, QObject* job, QString const& url,
+        std::optional<AgentMode> mode = {});
+    bool prepareAgentMode(int id, QObject* job, std::optional<AgentMode>);
+    bool handOffResearchTab(int id, QObject* job, quint64 grant, quint64 document);
     bool automationRestricted(int tabId) const;
     void finishAutomationSession();
     void revokeAutomationShares(QString const& spaceId = {});
@@ -1127,6 +1151,8 @@ public:
     RavelConfig* effectiveConfig() const;
 
 signals:
+    void visualPicksReady(int count);
+    void visualPicksNoticeReady(int count, QString const& folderId, QString const& folderName, int firstTabId);
     void countChanged();
     void activeTabChanged();
     void activeTabStateChanged();
@@ -1228,6 +1254,7 @@ signals:
     void focusWindowChanged();
 
 private:
+    bool m_agentModesEnabled { false };
     struct CreateTabOptions {
         QString url;
         bool activate { true };
@@ -1238,6 +1265,7 @@ private:
         bool isDraftTab { false };
         bool automationUserOnly { false };
         QPointer<QObject> folderJob;
+        std::optional<AgentMode> requestedMode;
         QString folderHandle;
         bool agentOpened { false };
         bool leftForUser { false };

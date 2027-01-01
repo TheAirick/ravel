@@ -190,12 +190,24 @@ void TabManager::setTabGroup(int tabId, QString const& groupId)
             return;
     }
 
+    bool const workspaceChanged = m_tabs[row].workspaceId != nextWorkspace;
+    if (workspaceChanged) {
+        if (m_tabs[row].webView)
+            m_tabs[row].webView->setInteractiveAgentPage(false);
+        m_tabs[row].agentPage.reset();
+        m_tabs[row].agentModeOverride.reset();
+        m_tabs[row].agentOpeningFullPage = false;
+        m_tabs[row].agentModeAppliesNextPage = false;
+        m_tabs[row].agentActivityStatus.clear();
+    }
     m_tabs[row].groupId = groupId;
     m_tabs[row].isPinned = nextPinned;
     m_tabs[row].workspaceId = nextWorkspace;
     emitRowDataChanged(row, { GroupIdRole, IsPinnedRole, IsEssentialRole, WorkspaceIdRole, WorkspaceProfileKeyRole, WorkspaceSandboxedRole });
     if (crossedJar)
         emit sessionBoundaryUnloaded(tabId, false);
+    if (effectiveConfig() && effectiveConfig()->automationEnabled())
+        publishSharingChange();
     emit workspacesChanged();
     emit structureChanged();
 }

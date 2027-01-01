@@ -2,6 +2,7 @@
 
 #include "automation/AuthReadPolicy.h"
 #include "automation/AutomationServer.h"
+#include "automation/ResearchStore.h"
 
 #include <QDeadlineTimer>
 #include <QElapsedTimer>
@@ -23,6 +24,8 @@ class QTimer;
 
 namespace Ravel {
 
+class ResearchCall;
+class AuthReadService;
 class RavelConfig;
 class RavelWebViewItem;
 struct CrashLogEntry;
@@ -77,6 +80,8 @@ public:
     ~AgentBridgeService() override;
 
     void setConfig(RavelConfig* config);
+    void setAuthReads(AuthReadService* service);
+    void handleResearch(QJsonObject const&, CompletionCallback);
     void setTabManager(TabManager* tabManager);
     void setLifecycleManager(TabLifecycleManager* lifecycleManager);
     void setAgentIdleTimeoutMsForTesting(int timeoutMs);
@@ -108,8 +113,17 @@ public:
     // Caps how long a command may stay parked on a lookup (tests use a short cap).
     void setMaxParkMsForTesting(int ms);
     void setUploadArmTimeoutMsForTesting(int ms) { m_uploadArmTimeoutMsForTesting = ms; }
+    void resetFolderCapForTesting()
+    {
+        m_createdFolders.clear();
+        m_folderTotal = 0;
+    }
 
 private:
+    friend class ResearchCall;
+    ResearchStore m_research;
+    QPointer<AuthReadService> m_authReads;
+    QSet<QPair<QObject*, qint64>> m_presenting;
     struct PendingOp;
     struct ResolvedTarget;
 

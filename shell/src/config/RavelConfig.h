@@ -1,5 +1,7 @@
 #pragma once
 
+#include "model/AgentMode.h"
+
 #include "config/ConfigTomlEditor.h"
 #include "config/ScrollingPolicy.h"
 
@@ -314,6 +316,7 @@ public:
         bool allowSilentUpload { false };
         QStringList allowedDomains;
         std::optional<QString> logins; // "shared" | "sandboxed"
+        std::optional<AgentMode> agentMode;
         std::optional<QString> web; // "allowed-only" | "public" (RAV-49)
 
         bool operator==(SpaceAutomationPolicy const& other) const = default;
@@ -699,6 +702,10 @@ public:
     Q_INVOKABLE void setSpaceAutomationTrust(QString const& spaceKey, QString const& trust);
     Q_INVOKABLE void setSpaceAutomationAllowAuth(QString const& spaceKey, bool allow);
     Q_INVOKABLE void setSpaceLoginsMode(QString const& spaceKey, QString const& mode);
+    Q_INVOKABLE QString spaceAgentMode(QString const& spaceKey) const;
+    Q_INVOKABLE QString rawSpaceAgentMode(QString const& spaceKey) const;
+    Q_INVOKABLE bool setSpaceAgentModeName(QString const& spaceKey, QString const& mode);
+    void setSpaceAgentMode(QString const&, std::optional<AgentMode>);
     Q_INVOKABLE void setSpaceWebMode(QString const& spaceKey, QString const& mode);
     Q_INVOKABLE bool addSpaceAutomationDomain(QString const& spaceKey, QString const& domain);
     Q_INVOKABLE bool removeSpaceAutomationDomain(QString const& spaceKey, QString const& domain);

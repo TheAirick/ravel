@@ -19,6 +19,9 @@ namespace Ravel {
 inline thread_local QPointer<QObject> automationClient;
 // The authenticated process spans individual one-request sockets.
 inline thread_local QPointer<QObject> automationJob;
+inline thread_local qint64 automationEnvelopeId {};
+// Set only during the synchronous delivery of a presentation receipt.
+inline thread_local std::function<void()> automationAfterWrite;
 bool automationJobAlive(QObject const* job);
 
 namespace UnixSocket {
@@ -30,6 +33,7 @@ class RavelConfig;
 struct AuthReadRequestParams {
     QString space;
     QString url;
+    bool indexed { false };
     bool includeEmbedded { false };
     bool surfaceOnAuth { false };
     int maxChars { 0 };       // 0 = unbounded (up to response cap)

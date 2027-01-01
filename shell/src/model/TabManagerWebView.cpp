@@ -151,6 +151,7 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
         return;
     disconnectTabConnections(*entry);
     entry->webView = view;
+    view->setInteractiveAgentPage(entry->agentPage && entry->agentPage->backing == AgentMode::Interactive && !entry->isActive);
     // A tab unloaded with a kept state may get a new view (its delegate was recreated).
     if (!entry->isLoaded && entry->discardSnapshot.has_value() && entry->discardSnapshot->kept && view->deferredLoad())
         view->setPendingDiscardRestore(entry->discardSnapshot->kept, entry->url, entry->discardSnapshot->resumeUrl());
@@ -244,8 +245,32 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
             if (current->automationLoad)
                 invalidateAutomation({ tabId });
         }
-        if (isTabAgentActive(tabId))
+        auto const* watched = tabById(tabId);
+        bool const watchedResearch = watched && watched->agentPage && watched->researchJob && !watched->agentTakenOver;
+        if (isTabAgentActive(tabId) || watchedResearch)
             pauseAgentOnTab(tabId);
+        if (watchedResearch) {
+            if (auto* current = mutableTabById(tabId)) {
+                current->agentTakenOver = true;
+                current->agentOpeningFullPage = false;
+                current->agentActivityStatus.clear();
+                if (current->webView)
+                    current->webView->setInteractiveAgentPage(false);
+                current->researchJob.clear();
+                current->agentPage.reset();
+                current->agentActive = false;
+                current->agentLive = false;
+                current->agentBusy = false;
+                m_activity.remove(tabId);
+                current->agentAttention.clear();
+                int const row = findIndexById(tabId);
+                if (row >= 0)
+                    emitRowDataChanged(row, { AgentActiveRole, AgentLiveRole, AgentPausedRole });
+                emit tabAgentTakenOver(tabId);
+                publishSharingChange();
+                emit structureChanged();
+            }
+        }
         if (auto const* tab = tabById(tabId); tab && tab->isDraftTab)
             promoteDraftTab(tabId);
     });
@@ -260,8 +285,13 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
 
     connectProp(&RavelWebViewItem::loadFinished, [this, tabId](QString const& url) {
         if (!url.isEmpty() && url != "about:blank") {
-            if (auto* current = mutableTabById(tabId))
+            if (auto* current = mutableTabById(tabId)) {
                 current->automationLoad = 0;
+                if (current->agentOpeningFullPage) {
+                    current->agentOpeningFullPage = false;
+                    publishSharingChange();
+                }
+            }
         }
     });
 

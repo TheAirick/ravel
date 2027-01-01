@@ -52,7 +52,8 @@ public:
     void setOpenVisibleClockForTesting(std::function<qint64()> clockMs);
     void resetOpenVisibleRateLimitForTesting();
 
-    static QString buildAuthReadExtractScript(bool includeEmbedded);
+    bool reserveVisualPick();
+    static QString buildAuthReadExtractScript(bool includeEmbedded, bool indexed = false);
     static QString buildReadinessProbeScript();
     static bool looksLikeLoadingShell(QString const& text);
 

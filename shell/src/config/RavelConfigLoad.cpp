@@ -126,6 +126,11 @@ QByteArray RavelConfig::automationPolicy(ConfigState const& state)
     };
     QJsonObject spaces;
     for (auto it = state.automationSpaces.cbegin(); it != state.automationSpaces.cend(); ++it) {
+        // A mode on its own carries no authority. Adding or clearing it
+        // must preserve the existing receipt for access settings.
+        if (!it->trust && !it->logins && !it->web && !it->sharedOnly && !it->allowAgentAuth
+            && !it->allowSilentUpload && it->allowedDomains.isEmpty())
+            continue;
         spaces.insert(it.key(), QJsonObject {
             { "trust", it->trust.value_or("") }, { "logins", it->logins.value_or("") },
             { "web", it->web.value_or("") }, { "allow_agent_auth", it->allowAgentAuth }, { "allow_silent_upload", it->allowSilentUpload },
@@ -201,6 +206,8 @@ void RavelConfig::checkLocalChanges(ConfigState& state)
 
 void RavelConfig::approveSetting(ConfigState const& state, QString const& section, QString const& key)
 {
+    if (key == "agent_mode" && section.startsWith("automation.spaces."))
+        return;
     auto const name = section + "." + key;
     if (section == "automation" || section.startsWith("automation.spaces."))
         LocalTrustStore::approve("automation", {}, {}, LocalTrustStore::digest(automationPolicy(state)));

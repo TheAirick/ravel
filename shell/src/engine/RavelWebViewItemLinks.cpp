@@ -5,6 +5,7 @@
 #include "RavelWebViewItemInternal.h"
 #include "StringUtils.h"
 #include "config/RavelConfig.h"
+#include "engine/PrivateSessionOwner.h"
 #include "model/UrlDisplayParts.h"
 
 #include <LibWebCommon/ContentSecurityPolicy/Directives/NavigationType.h>
@@ -350,6 +351,9 @@ String RavelWebViewItem::createStagingPageViewForNewTab(
     if (theme_or_error.is_error())
         return {};
 
+    auto const owner = isPrivate ? PrivateSessionOwner::claim(sourceSpaceId) : nullptr;
+    if (isPrivate && (!owner || !sourceView || !sourceView->pageViewPtr() || &sourceView->pageViewPtr()->session() != owner.ptr()))
+        return {};
     auto view_or_error = RavelPageView::try_create(
         /*owner=*/nullptr,
         theme_or_error.release_value(),

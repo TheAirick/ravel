@@ -1658,7 +1658,7 @@ Item {
             items.push(SleepMenu.parentRow("tab", tabId, TabLifecycleManager.tabSleepInfo(tabId)))
         if (sharing && !sidebarList.organizerMode && !isStackedRow && !isInternalRow) {
             const member = sharing.tab(tabId)
-            sharing.addRows(items, tabContextMenu, member.shared || member.paused ? member.target : "tab:" + tabId, "")
+            sharing.addRows(items, tabContextMenu, member.shared || member.paused ? member.target : "tab:" + tabId, "", "tab:" + tabId)
         }
         if (!sidebarList.organizerMode && sidebarList.sharing && !isStackedRow && !isInternalRow && isAgentTakenOverRow)
             items.push({ id: "allow-agent-again", label: qsTr("Allow assistant on this tab again") })
@@ -1791,7 +1791,7 @@ Item {
         })
         items.push({ id: "pin-group", label: isPinned ? qsTr("Unpin folder") : qsTr("Pin folder") })
         items.push(SleepMenu.parentRow("group", groupId, TabLifecycleManager.groupSleepInfo(groupId)))
-        if (isPinned && sharing)
+        if ((isPinned || (sidebarList.tabManager && sidebarList.tabManager.isAutomationWorkspace(sidebarList.workspaceId))) && sharing)
             sharing.addRows(items, groupContextMenu, "folder:" + groupId, "")
         var grpMoveSub = buildMoveSpaceSubmenu("group", groupId, "move-group-space:")
         if (grpMoveSub.length > 0)

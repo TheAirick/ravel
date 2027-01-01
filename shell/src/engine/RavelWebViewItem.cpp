@@ -33,19 +33,20 @@ namespace {
 
 QString encode_favicon_data_url(Gfx::Bitmap const& bitmap)
 {
-    if (bitmap.width() <= 0 || bitmap.height() <= 0 || bitmap.width() > 128 || bitmap.height() > 128)
+    if (!RavelWebViewItemInternal::isBoundedRawFavicon(bitmap))
         return {};
 
+    bool const premultiplied = bitmap.alpha_type() == Gfx::AlphaType::Premultiplied;
     QImage::Format format = QImage::Format_Invalid;
     switch (bitmap.format()) {
     case Gfx::BitmapFormat::BGRA8888:
-        format = QImage::Format_ARGB32;
+        format = premultiplied ? QImage::Format_ARGB32_Premultiplied : QImage::Format_ARGB32;
         break;
     case Gfx::BitmapFormat::BGRx8888:
         format = QImage::Format_RGB32;
         break;
     case Gfx::BitmapFormat::RGBA8888:
-        format = QImage::Format_RGBA8888;
+        format = premultiplied ? QImage::Format_RGBA8888_Premultiplied : QImage::Format_RGBA8888;
         break;
     case Gfx::BitmapFormat::RGBx8888:
         format = QImage::Format_RGBX8888;
@@ -60,13 +61,13 @@ QString encode_favicon_data_url(Gfx::Bitmap const& bitmap)
         bitmap.height(),
         static_cast<qsizetype>(bitmap.pitch()),
         format);
-    QImage image = view.copy();
-    if (image.width() > 64 || image.height() > 64)
-        image = image.scaled(32, 32, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    QImage image = (view.width() > 64 || view.height() > 64)
+        ? view.scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation)
+        : view.copy();
 
     QByteArray pngBytes;
     QBuffer buffer(&pngBytes);
-    if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "PNG"))
+    if (image.isNull() || !buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "PNG"))
         return {};
 
     QString const result = QStringLiteral("data:image/png;base64,") + QString::fromLatin1(pngBytes.toBase64());
@@ -226,7 +227,7 @@ void RavelWebViewItem::setCornerRadius(qreal radius)
 void RavelWebViewItem::queueFavicon(Optional<Gfx::Bitmap const&> bitmap)
 {
     // Reject oversized backing stores before retaining the engine bitmap.
-    if (bitmap.has_value() && (bitmap->width() > 128 || bitmap->height() > 128))
+    if (bitmap.has_value() && !RavelWebViewItemInternal::isBoundedRawFavicon(*bitmap))
         return;
     m_queuedFavicon = bitmap.has_value() ? &*bitmap : nullptr;
     m_faviconTimer.start();

@@ -11,6 +11,7 @@
 #include "WaylandPageSurface.h"
 #include "automation/NetworkRequestDecision.h"
 #include "config/RavelConfig.h"
+#include "engine/PrivateSessionOwner.h"
 #include "credentials/CredentialMatcher.h"
 #include "lifecycle/DiscardBridge.h"
 #include "model/DownloadGuard.h"
@@ -546,6 +547,9 @@ void RavelWebViewItem::ensurePageView()
     if (m_pageView || !WebView::Application::is_initialized())
         return;
 
+    auto const owner = m_privateSession ? PrivateSessionOwner::claim(m_workspaceId) : nullptr;
+    if (m_privateSession && !owner)
+        return;
     bool const darkMode = RavelConfig::instance()->darkMode();
     QColor const accentColor = RavelConfig::instance()->accent();
     auto const scheme = darkMode
@@ -699,8 +703,10 @@ void RavelWebViewItem::ensurePageView()
     // Clearing or replacing the page callbacks invalidates pending decisions,
     // including during a close or a handover to a different item.
     m_pageView->on_allow_network_request = [this, binding = std::make_shared<QObject>()](URL::URL const& url, ByteString const& type, Function<void(bool)> decide) {
+        if (m_interactiveAgentPage && (type == "image"sv || type == "font"sv || type == "media"sv))
+            return decide(false);
         if (!m_agentNetworkPolicy)
-            return decide(true);
+            return decide(!m_interactiveAgentPage);
         // Ladybird supplies the webRequest resource type, without the method or
         // credentials mode. Never infer an asset from timing or a URL suffix.
         bool const asset = type == "stylesheet"sv || type == "script"sv || type == "image"sv || type == "font"sv
@@ -959,8 +965,7 @@ void RavelWebViewItem::ensurePageView()
     };
 
     m_pageView->on_favicon_change = [this](Optional<Gfx::Bitmap const&> bitmap, Optional<URL::URL const&>) {
-        if (bitmap.has_value() && (bitmap->height() <= 0 || bitmap->width() <= 0
-                || bitmap->pitch() > (4 * 1024 * 1024ULL) / static_cast<u64>(bitmap->height())))
+        if (bitmap.has_value() && !RavelWebViewItemInternal::isBoundedRawFavicon(*bitmap))
             return;
         queueFavicon(bitmap);
     };

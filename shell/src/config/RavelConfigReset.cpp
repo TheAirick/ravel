@@ -446,6 +446,10 @@ bool RavelConfig::resetKeyInState(ConfigState& s, QString const& section, QStrin
     }
     if (section.startsWith(QStringLiteral("automation.spaces."))) {
         QString const spaceKey = section.mid(QStringLiteral("automation.spaces.").size());
+        if (key == QStringLiteral("agent_mode") && s.automationSpaces.contains(spaceKey)) {
+            s.automationSpaces[spaceKey].agentMode.reset();
+            return true;
+        }
         if (!s.automationSpaces.contains(spaceKey))
             return false;
         if (key == QStringLiteral("trust")) {
@@ -709,6 +713,7 @@ void RavelConfig::resetCategory(QString const& category)
             keys.append({ sec, QStringLiteral("allowed_domains") });
             keys.append({ sec, QStringLiteral("logins") });
             keys.append({ sec, QStringLiteral("web") });
+            keys.append({ sec, QStringLiteral("agent_mode") });
         }
     } else {
         return;

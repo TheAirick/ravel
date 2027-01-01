@@ -15680,6 +15680,273 @@ struct AutomationGrantTests {
     static void run()
     {
         using Access = TabManager::AutomationAccess;
+        {
+            // Keep a single attached view across same-login Space changes.
+            // A stale Interactive flag would deny even ordinary page loads.
+            RavelConfig settings(false);
+            TabManager model;
+            model.setConfigForTesting(&settings);
+            auto const home = model.activeWorkspaceId();
+            auto const work = model.createWorkspace("Work");
+            int const id = model.createTabInWorkspace(work, "https://example.com/", false);
+            RavelWebViewItem view;
+            model.mutableTabById(id)->agentPage.emplace().backing = AgentMode::Interactive;
+            model.attachWebView(id, &view);
+            auto const cleared = [&] {
+                auto const* tab = model.tabById(id);
+                return tab && tab->webView == &view && !tab->agentPage && !view.interactiveAgentPage();
+            };
+            check(view.interactiveAgentPage() && model.moveTabToWorkspace(id, home).value("ok").toBool()
+                    && cleared(), "RAV-566 moving an Interactive tab restores normal loading on its existing view");
+            model.mutableTabById(id)->agentPage.emplace().backing = AgentMode::Interactive;
+            view.setInteractiveAgentPage(true);
+            check(model.undoLastWorkspaceMove() && cleared(), "RAV-566 undo clears the current Interactive filter");
+            model.setTabEssential(id, true);
+            model.mutableTabById(id)->agentPage.emplace().backing = AgentMode::Interactive;
+            view.setInteractiveAgentPage(true);
+            check(model.tabById(id)->workspaceId == work && model.deleteWorkspace(work) && cleared(),
+                "RAV-566 an Essential surviving Space deletion loses the Interactive filter");
+        }
+        {
+            using S = AgentPage::Signal;
+            using D = AgentPage::Decision;
+            for (auto signal : { S::Captcha, S::Login, S::Hidden, S::Attachment, S::TlsFailure, S::Unresolved, S::Forbidden, S::Denied, S::Empty }) {
+                AgentPage page;
+                check(page.decide(AgentMode::Smart, signal, true, false) == D::Stop
+                    && page.decide(AgentMode::Smart, S::ScriptShell, true, false) == D::Stop, "RAV-566 refusals are terminal");
+            }
+            for (auto signal : { S::Click, S::Fill, S::Type, S::Key }) {
+                AgentPage page;
+                check(page.decide(AgentMode::Smart, signal, false, false) == D::Stop
+                    && page.decide(AgentMode::Smart, signal, true, true) == D::ShowVisual
+                    && page.decide(AgentMode::Smart, signal, true, false) == D::LoadInteractive, "RAV-566 input needs access before promotion");
+            }
+            AgentPage page;
+            check(page.decide(AgentMode::Smart, S::Read, true, false) == D::LightweightUnavailable
+                    && page.decide(AgentMode::Lightweight, S::Read, true, false) == D::LightweightUnavailable,
+                "RAV-566 signed-in Lightweight unavailable without a session adapter");
+            check(page.decide(AgentMode::Smart, S::Static, true, false) == D::Stay
+                    && page.decide(AgentMode::Lightweight, S::ScriptShell, true, false) == D::InteractiveRequired
+                    && page.decide(AgentMode::Smart, S::ScriptShell, true, false) == D::LoadInteractive
+                    && page.decide(AgentMode::Smart, S::ScriptShell, true, false) == D::Stop, "RAV-566 only one hydration attempt");
+            RavelConfig settings(false);
+            check(!settings.loadFromTomlStrings("[automation.spaces.work]\nagent_mode = 'grant'"), "RAV-566 invalid config choice rejected");
+            check(settings.loadFromTomlStrings("[automation.spaces.work]\nagent_mode = 'visual'")
+                    && settings.rawSpaceAutomationPolicy("work")->agentMode == AgentMode::Visual
+                    && !settings.automationEnabled(), "RAV-566 valid choice never changes the kill switch");
+            settings.setAutomationEnabled(true);
+            settings.setAutomationSpaceEnabled(true);
+            TabManager model;
+            model.setConfigForTesting(&settings);
+            auto const space = model.ensureAutomationSpace();
+            settings.setSpaceAutomationTrust(space, "full-control");
+            settings.addSpaceAutomationDomain(space, "example.com");
+            QObject owner;
+            auto const group = model.createResearchFolder(space, "Research", &owner, "Rune");
+            QString const handle = model.automationFolderHandle(group, &owner);
+            model.enableAgentModes();
+            int const id = model.createAgentFolderTab(group, handle, &owner, "https://example.com/route?q=1#here");
+            check(id > 0 && model.isTabUnloaded(id) && !model.wakeTabInBackground(id)
+                    && model.resolvedAgentMode(id) == AgentMode::Smart, "RAV-566 parked research tab has no implicit wake");
+            settings.setSpaceAgentMode(space, AgentMode::Lightweight);
+            check(model.resolvedAgentMode(id) == AgentMode::Lightweight
+                    && model.setFolderAgentMode(group, AgentMode::Interactive) && model.resolvedAgentMode(id) == AgentMode::Interactive
+                    && model.setTabAgentMode(id, AgentMode::Visual) && model.resolvedAgentMode(id) == AgentMode::Visual
+                    && model.setTabAgentMode(id, {}) && model.resolvedAgentMode(id) == AgentMode::Interactive
+                    && model.effectiveTabAutomationPolicy(id, &owner) == Access::Space, "RAV-566 independent tab, folder and Space choices");
+            {
+                TabManager saved;
+                saved.setConfigForTesting(&settings);
+                saved.enableAgentModes();
+                auto const personal = saved.createTab("https://example.com/ordinary", true);
+                auto const folder = saved.addTabToNewGroup(personal, "Ordinary");
+                check(saved.resolvedAgentMode(personal) == AgentMode::Visual
+                        && saved.setFolderAgentMode(folder, AgentMode::Lightweight)
+                        && saved.setTabAgentMode(personal, AgentMode::Interactive)
+                        && saved.resolvedAgentMode(personal) == AgentMode::Interactive,
+                    "RAV-566 ordinary Spaces default to Visual");
+                TabManager restored;
+                restored.setConfigForTesting(&settings);
+                restored.enableAgentModes();
+                check(restored.restoreSessionFromJson(saved.serializeSessionToJson(), true)
+                        && restored.tabById(personal) && !restored.tabById(personal)->agentPage
+                        && !restored.tabById(personal)->agentModeOverride
+                        && restored.resolvedAgentMode(personal) == AgentMode::Lightweight
+                        && restored.effectiveTabAutomationPolicy(personal, &owner) == Access::Denied,
+                    "RAV-566 restart keeps the folder preference without overrides, jobs or grants");
+            }
+            settings.setSpaceAgentMode(space, AgentMode::Smart);
+            model.setFolderAgentMode(group, {});
+            int const active = model.activeTabId();
+            check(model.advanceAgentPage(id, &owner, S::ScriptShell) == D::LoadInteractive && model.activeTabId() == active
+                    && !model.isTabUnloaded(id) && model.activateTab(id) && !model.isTabAgentPaused(id)
+                    && model.tabById(id)->agentPage->backing == AgentMode::Visual, "RAV-566 watching a promoted tab retains control");
+            model.pauseAgentOnTab(id);
+            check(model.advanceAgentPage(id, &owner, S::Type) == D::Stop, "RAV-566 pause wins over agent input");
+
+            // RAV-568 Slice 3: Space/folder/tab inheritance, folder move recomputation,
+            // cross-Space drop, failed config save rollback, applies-on-next-page, takeover & automation off.
+            {
+                QTemporaryDir cfgDir;
+                QString const cfgPath = cfgDir.filePath("config.toml");
+                QString const themePath = cfgDir.filePath("theme.toml");
+                RavelConfig persistentCfg(false);
+                persistentCfg.loadFromPaths(cfgPath, themePath, false);
+                persistentCfg.setPersistenceEnabled(true);
+                persistentCfg.setAutomationEnabled(true);
+                persistentCfg.setAutomationSpaceEnabled(true);
+                persistentCfg.flushPendingWrites();
+
+                TabManager tm3;
+                tm3.setConfigForTesting(&persistentCfg);
+                auto const autoWs = tm3.ensureAutomationSpace();
+                auto const workWs = tm3.createWorkspace("WorkMode");
+                persistentCfg.setSpaceAutomationTrust(autoWs, "full-control");
+                persistentCfg.addSpaceAutomationDomain(autoWs, "example.com");
+                persistentCfg.flushPendingWrites();
+
+                // Default Space choices: Smart in Automation Space, Visual in user Space.
+                check(persistentCfg.spaceAgentMode(autoWs) == "smart"
+                        && persistentCfg.spaceAgentMode(workWs) == "visual",
+                    "RAV-568 default Space modes are Smart in Automation Space and Visual in user Spaces");
+
+                QObject researchOwner;
+                auto const folderA = tm3.createResearchFolder(autoWs, "FolderA", &researchOwner, "Rune");
+                auto const folderB = tm3.createResearchFolder(autoWs, "FolderB", &researchOwner, "Rune");
+                QString const handleA = tm3.automationFolderHandle(folderA, &researchOwner);
+                int const t1 = tm3.createAgentFolderTab(folderA, handleA, &researchOwner, "https://example.com/a", std::nullopt);
+                int const t2 = tm3.createAgentFolderTab(folderA, handleA, &researchOwner, "https://example.com/b", std::nullopt);
+                check(t1 > 0 && t2 > 0
+                        && tm3.resolvedAgentMode(t1) == AgentMode::Smart
+                        && tm3.tabAgentModeInfo(t1).value("inheritedFrom") == "folder"
+                        && tm3.tabAgentModeInfo(t1).value("inherited") == "smart",
+                    "RAV-568 research tabs inherit Space Smart mode cleanly");
+
+                // Folder A = Lightweight, Folder B = Interactive; moving t1 between folders recomputes immediately.
+                check(tm3.setFolderAgentModeChoice(folderA, "lightweight").value("ok").toBool()
+                        && tm3.setFolderAgentModeChoice(folderB, "interactive").value("ok").toBool()
+                        && tm3.resolvedAgentMode(t1) == AgentMode::Lightweight
+                        && tm3.tabAgentModeInfo(t1).value("inherited") == "lightweight",
+                    "RAV-568 folder override updates child tabs without tab override");
+                tm3.setTabGroup(t1, folderB);
+                check(tm3.resolvedAgentMode(t1) == AgentMode::Interactive
+                        && tm3.tabAgentModeInfo(t1).value("inherited") == "interactive",
+                    "RAV-568 moving tab to another folder recomputes inherited mode");
+                tm3.setTabGroup(t1, {});
+                check(tm3.resolvedAgentMode(t1) == AgentMode::Smart
+                        && tm3.tabAgentModeInfo(t1).value("inheritedFrom") == "space",
+                    "RAV-568 removing tab from folder falls back to Space setting");
+
+                // Per-tab override lasts for life of tab across same-Space folder moves, dropped on cross-Space move.
+                check(tm3.setTabAgentModeChoice(t2, "visual").value("ok").toBool()
+                        && tm3.resolvedAgentMode(t2) == AgentMode::Visual
+                        && tm3.tabAgentModeInfo(t2).value("override") == "visual",
+                    "RAV-568 tab override wins over folder override");
+                tm3.setTabGroup(t2, folderB);
+                check(tm3.resolvedAgentMode(t2) == AgentMode::Visual,
+                    "RAV-568 tab override survives same-Space folder move");
+                check(tm3.moveTabToWorkspace(t2, workWs, { { QStringLiteral("confirmBoundary"), true } }).value("ok").toBool()
+                        && !tm3.tabById(t2)->agentModeOverride.has_value()
+                        && tm3.resolvedAgentMode(t2) == AgentMode::Visual
+                        && tm3.tabAgentModeInfo(t2).value("override").toString().isEmpty(),
+                    "RAV-568 cross-Space move drops per-tab override");
+
+                // Durable Space config save + reload + reset + failed-save rollback with cancellation.
+                check(tm3.setSpaceAgentModeChoice(autoWs, "interactive").value("ok").toBool()
+                        && persistentCfg.spaceAgentMode(autoWs) == "interactive",
+                    "RAV-568 Space choice persists via RavelConfig");
+                RavelConfig reloadedCfg(false);
+                reloadedCfg.loadFromPaths(cfgPath, themePath, false);
+                check(reloadedCfg.spaceAgentMode(autoWs) == "interactive",
+                    "RAV-568 Space choice reloads cleanly from config.toml");
+
+                // Simulate failed save by making config file read-only: preserves prior preference & cancels pending work.
+                int cancelledId = -1;
+                auto cancelConn = QObject::connect(&tm3, &TabManager::automationAccessEnded, [&](int cid) { cancelledId = cid; });
+                quint64 const docBefore = tm3.tabById(t1)->automationDocument;
+                ::chmod(QFile::encodeName(cfgPath).constData(), 0444);
+                auto const failRes = tm3.setSpaceAgentModeChoice(autoWs, "lightweight");
+                ::chmod(QFile::encodeName(cfgPath).constData(), 0644);
+                QObject::disconnect(cancelConn);
+                check(!failRes.value("ok").toBool()
+                        && failRes.value("message").toString() == "Couldn't save this choice."
+                        && persistentCfg.spaceAgentMode(autoWs) == "interactive"
+                        && cancelledId == t1
+                        && tm3.tabById(t1)->automationDocument > docBefore,
+                    "RAV-568 failed config save shows plain error, preserves prior preference, and cancels pending work");
+
+                // Downgrading a live loaded tab sets appliesNextPage without reloading and clears on next navigation.
+                tm3.mutableTabById(t1)->agentPage.emplace().backing = AgentMode::Visual;
+                tm3.setTabLoaded(t1, true);
+                auto const downgradeRes = tm3.setTabAgentModeChoice(t1, "lightweight");
+                check(downgradeRes.value("ok").toBool()
+                        && downgradeRes.value("appliesNextPage").toBool()
+                        && downgradeRes.value("message").toString() == "Applies on the next page."
+                        && tm3.tabAgentModeInfo(t1).value("statusText").toString() == "Applies on the next page."
+                        && tm3.tabById(t1)->isLoaded,
+                    "RAV-568 live tab downgrade keeps page and reports Applies on the next page");
+                tm3.automationPageChanging(t1, "https://example.com/next");
+                check(!tm3.tabAgentModeInfo(t1).value("appliesNextPage").toBool(),
+                    "RAV-568 appliesNextPage clears on next page navigation");
+
+                // Watch-while-working showFullPageForTab refuses cross-Space steal, promotes in-Space, and takeover restores human tiles.
+                tm3.switchWorkspace(workWs);
+                check(!tm3.showFullPageForTab(t1), "RAV-568 showFullPageForTab never steals focus from another Space");
+                tm3.switchWorkspace(autoWs);
+                tm3.mutableTabById(t1)->agentPage.emplace().backing = AgentMode::Lightweight;
+                tm3.setTabLoaded(t1, false);
+                check(tm3.showFullPageForTab(t1)
+                        && tm3.tabById(t1)->agentPage->backing == AgentMode::Visual
+                        && !tm3.isTabAgentPaused(t1) && !tm3.isTabAgentTakenOver(t1)
+                        && tm3.tabAgentModeInfo(t1).value("agentManaged").toBool(),
+                    "RAV-568 showFullPageForTab promotes to Visual while keeping agent live");
+                tm3.takeOverAgentTab(t1);
+                check(tm3.isTabAgentTakenOver(t1)
+                        && !tm3.tabAgentModeInfo(t1).value("agentManaged").toBool()
+                        && tm3.tabAgentModeInfo(t1).value("statusText").toString() == "You're in control",
+                    "RAV-568 post-takeover clears agentManaged (restoring standard tiles) and shows You're in control");
+
+                // Blocker #2 regression: userInteracted on a watched research tab sets both agentPaused &
+                // agentTakenOver; clearAgentTakeOver ("Allow assistant on this tab again") clears both.
+                {
+                    int const watchedTab = tm3.createAgentFolderTab(folderA, handleA, &researchOwner, "https://example.com/watch", std::nullopt);
+                    RavelWebViewItem watchView;
+                    tm3.attachWebView(watchedTab, &watchView);
+                    tm3.mutableTabById(watchedTab)->agentPage.emplace().backing = AgentMode::Visual;
+                    bool pausedSignalCleared = false;
+                    auto pauseConn = QObject::connect(&tm3, &TabManager::tabAgentPausedChanged, [&](int pid, bool paused) {
+                        if (pid == watchedTab && !paused)
+                            pausedSignalCleared = true;
+                    });
+                    emit watchView.userInteracted();
+                    bool const takenAndPaused = tm3.isTabAgentTakenOver(watchedTab) && tm3.isTabAgentPaused(watchedTab);
+                    tm3.clearAgentTakeOver(watchedTab);
+                    QObject::disconnect(pauseConn);
+                    auto const afterClearInfo = tm3.tabAgentModeInfo(watchedTab);
+                    check(takenAndPaused
+                            && !tm3.isTabAgentTakenOver(watchedTab)
+                            && !tm3.isTabAgentPaused(watchedTab)
+                            && pausedSignalCleared
+                            && !afterClearInfo.value("takenOver").toBool()
+                            && !afterClearInfo.value("paused").toBool(),
+                        "RAV-568 clearAgentTakeOver clears both agentTakenOver and agentPaused after watched userInteracted");
+                    tm3.closeTab(watchedTab);
+                }
+
+                // Reset automation removes agent_mode from config.toml on disk and automation off hides all mode info.
+                persistentCfg.resetCategory("automation");
+                persistentCfg.flushPendingWrites();
+                RavelConfig afterResetCfg(false);
+                afterResetCfg.loadFromPaths(cfgPath, themePath, false);
+                check(persistentCfg.spaceAgentMode(autoWs) == "smart"
+                        && afterResetCfg.rawSpaceAgentMode(autoWs).isEmpty()
+                        && afterResetCfg.spaceAgentMode(autoWs) == "smart"
+                        && !persistentCfg.automationEnabled()
+                        && tm3.tabAgentModeInfo(t1).isEmpty()
+                        && tm3.folderAgentModeInfo(folderA).isEmpty(),
+                    "RAV-568 reset removes agent_mode from disk and automation off hides all Agent Mode metadata");
+            }
+        }
         RavelConfig cfg(false);
         cfg.setAutomationEnabled(true);
         cfg.setAutomationSpaceEnabled(false);
@@ -16110,12 +16377,24 @@ struct PageMetadataTest {
         QObject::connect(&view, &RavelWebViewItem::urlChanged, [&] { ++urls; });
         QObject::connect(&view, &RavelWebViewItem::faviconSourceChanged, [&] { ++icons; });
         auto small = MUST(Gfx::Bitmap::create(Gfx::BitmapFormat::BGRA8888, { 128, 128 }));
-        auto big = MUST(Gfx::Bitmap::create(Gfx::BitmapFormat::BGRA8888, { 129, 1 }));
+        auto tooWide = MUST(Gfx::Bitmap::create(Gfx::BitmapFormat::BGRA8888, { 1025, 1 }));
+        auto tooTall = MUST(Gfx::Bitmap::create(Gfx::BitmapFormat::BGRA8888, { 1, 1025 }));
+        QByteArray oversizedRaw(4 * 1024 * 1024 + 4, '\0');
+        auto tooManyBytes = MUST(Gfx::Bitmap::create_wrapper(
+            Gfx::BitmapFormat::BGRA8888,
+            Gfx::AlphaType::Premultiplied,
+            { 1, 1 },
+            static_cast<size_t>(oversizedRaw.size()),
+            oversizedRaw.data()));
         view.findInPage(QString(1000, QChar('z')), false);
         check(view.findQuery().size() == 512, "RAV-521 direct find queries are bounded");
         view.endFindInPage();
-        view.queueFavicon(*big);
-        check(!view.m_faviconTimer.isActive(), "RAV-506 rejects oversized favicon before encoding");
+        view.queueFavicon(*tooWide);
+        check(!view.m_faviconTimer.isActive(), "RAV-506/RAV-569 rejects >1024px wide favicon before encoding");
+        view.queueFavicon(*tooTall);
+        check(!view.m_faviconTimer.isActive(), "RAV-506/RAV-569 rejects >1024px tall favicon before encoding");
+        view.queueFavicon(*tooManyBytes);
+        check(!view.m_faviconTimer.isActive(), "RAV-506/RAV-569 rejects >4 MiB favicon backing store before encoding");
         for (int i = 0; i < 100; ++i) {
             view.queuePageUrl(QStringLiteral("https://example.org/%1").arg(i));
             view.queuePageTitle(utf16_string_from_qstring(QStringLiteral("\n\u061c\u202e\u2066Title%1\u007f").arg(i)), {});
@@ -16140,6 +16419,65 @@ struct PageMetadataTest {
         emit view.pageViewUnloaded();
         view.flushPageMetadata();
         check(titles == 2, "RAV-506 unloaded pages cannot deliver a late title");
+
+        // RAV-569: standard high-res favicons (192x192, 512x512, including NullBee-style
+        // #D4AE60 gold monoline on transparent) are downscaled to <=64x64 instead of dropped,
+        // pass validation/decoding, stay <=64 KiB, and extract a warm gold Essential accent.
+        auto makeGoldMonoline = [](int w, int h) {
+            auto bmp = MUST(Gfx::Bitmap::create(Gfx::BitmapFormat::BGRA8888, { w, h }));
+            int const inset = std::max(1, std::min(w, h) / 6);
+            int const stroke = std::max(2, std::min(w, h) / 14);
+            Gfx::Color const gold(0xD4, 0xAE, 0x60, 0xFF);
+            for (int y = inset; y < h - inset; ++y) {
+                for (int x = inset; x < w - inset; ++x) {
+                    bool const onBorder = (x - inset < stroke) || ((w - inset - 1 - x) < stroke)
+                        || (y - inset < stroke) || ((h - inset - 1 - y) < stroke);
+                    if (onBorder)
+                        bmp->set_pixel(x, y, gold);
+                }
+            }
+            return bmp;
+        };
+        for (int const dim : { 192, 512 }) {
+            RavelWebViewItem hiResView;
+            hiResView.queuePageUrl(QStringLiteral("https://nullbee.com/"));
+            auto hiResIcon = makeGoldMonoline(dim, dim);
+            hiResView.queueFavicon(*hiResIcon);
+            check(hiResView.m_faviconTimer.isActive(),
+                dim == 192
+                    ? "RAV-569 queues 192x192 high-res favicon for encoding"
+                    : "RAV-569 queues 512x512 high-res favicon for encoding");
+            hiResView.flushFavicon();
+            QString const encoded = hiResView.faviconSource();
+            QImage const decoded = FaviconPalette::decodeFaviconDataUrl(encoded);
+            FaviconPalette paletteCache;
+            auto const palette = paletteCache.sampleForOrigin(
+                FaviconPalette::originKeyForUrl(QStringLiteral("https://nullbee.com/")),
+                encoded,
+                QColor(),
+                QColor(QStringLiteral("#7AA2F7")));
+            check(!encoded.isEmpty() && encoded.size() <= 65536 && isValidFaviconDataUrl(encoded)
+                    && !decoded.isNull() && decoded.width() == 64 && decoded.height() == 64,
+                dim == 192
+                    ? "RAV-569 192x192 favicon downscales cleanly to 64x64 bounded PNG"
+                    : "RAV-569 512x512 favicon downscales cleanly to 64x64 bounded PNG");
+            check(palette.mode == FaviconPalette::Mode::Solid
+                    && palette.fillA.isValid() && palette.ringA.isValid()
+                    && palette.fillA.hslHue() >= 25 && palette.fillA.hslHue() <= 60
+                    && palette.ringA.hslHue() >= 20 && palette.ringA.hslHue() <= 65,
+                dim == 192
+                    ? "RAV-569 192x192 gold-on-transparent favicon extracts warm gold Essential accent"
+                    : "RAV-569 512x512 gold-on-transparent favicon extracts warm gold Essential accent");
+        }
+        RavelWebViewItem wideHiResView;
+        wideHiResView.queuePageUrl(QStringLiteral("https://nullbee.com/wide"));
+        auto wideHiResIcon = makeGoldMonoline(512, 256);
+        wideHiResView.queueFavicon(*wideHiResIcon);
+        wideHiResView.flushFavicon();
+        QImage const wideDecoded = FaviconPalette::decodeFaviconDataUrl(wideHiResView.faviconSource());
+        check(isValidFaviconDataUrl(wideHiResView.faviconSource()) && !wideDecoded.isNull()
+                && wideDecoded.width() == 64 && wideDecoded.height() == 32,
+            "RAV-569 non-square 512x256 high-res favicon preserves aspect ratio at 64x32");
     }
 };
 

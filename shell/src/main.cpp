@@ -2120,6 +2120,7 @@ int main(int argc, char* argv[])
         authReadService.setConfig(config);
         Ravel::AgentBridgeService agentBridgeService;
         agentBridgeService.setConfig(config);
+        agentBridgeService.setAuthReads(&authReadService);
         agentBridgeService.setLifecycleManager(Ravel::TabLifecycleManager::instance());
         // RAV-54 Step A: hold the shared Sandboxed login session while a Sandboxed Space can use it,
         // so unloading every Sandboxed tab never signs the assistant (or the user) out.

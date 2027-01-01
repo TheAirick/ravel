@@ -4,6 +4,8 @@ pub mod mcp;
 pub mod memory;
 pub mod pip;
 mod public_read;
+mod research;
+use ravel_ipc::research::{Item, Research};
 mod report;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -139,6 +141,8 @@ pub enum CliCommand {
         /// Open an allowed link in a background tab using a folder ID from `ravel folders`.
         #[arg(long, value_name = "FOLDER_ID", conflicts_with_all = ["visible", "offscreen", "workspace"])]
         folder: Option<String>,
+        #[arg(long, requires="folder",value_parser=research::mode)]
+        mode: Option<ravel_ipc::config::AgentMode>,
 
         /// Target Workspace name (legacy alias).
         #[arg(long, conflicts_with = "space")]
@@ -149,8 +153,34 @@ pub enum CliCommand {
         space: Option<String>,
     },
 
-    /// Read clean structured Markdown from a URL, open tab, or signed-in Space (`--auth`).
+    /// Read one to four tabs, URLs or numbered links in order.
+    ReadBatch(research::Batch),
+    /// Prepare up to three of your research tabs without switching tabs.
+    Present {
+        #[arg(long, required = true)]
+        tab: Vec<String>,
+    },
+    /// Follow a numbered link in a fresh read of this tab.
+    Follow {
+        #[arg(long)]
+        tab: String,
+        #[arg(long)]
+        read_id: String,
+        #[arg(long)]
+        index: u16,
+        #[arg(long)]
+        space: Option<String>,
+    },
+    /// Read page content. Use --indexed for numbered links and a cursor.
     Read {
+        #[arg(long)]
+        indexed: bool,
+        #[arg(long)]
+        since: Option<String>,
+        #[arg(long,value_parser=research::mode)]
+        mode: Option<ravel_ipc::config::AgentMode>,
+        #[arg(long, requires = "url", conflicts_with = "auth")]
+        signed_out: bool,
         /// Direct URL to read (omit to read an open tab).
         #[arg(conflicts_with = "tab")]
         url: Option<String>,
@@ -233,8 +263,12 @@ pub enum CliCommand {
         #[arg(long, value_name = "TAB_ID")]
         tab: String,
 
-        /// Allowlisted HTTPS (or loopback) URL to navigate to.
-        url: String,
+        #[arg(required_unless_present="read_id",conflicts_with_all=["index","read_id"])]
+        url: Option<String>,
+        #[arg(long, requires = "index")]
+        read_id: Option<String>,
+        #[arg(long, requires = "read_id")]
+        index: Option<u16>,
 
         /// Optional Space name or ID.
         #[arg(long, value_name = "SPACE")]
@@ -1118,13 +1152,23 @@ pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, C
         CliCommand::Open {
             url,
             folder,
+            mode,
             visible,
             offscreen: _,
             workspace,
             space,
         } => {
             if let Some(id) = folder {
-                folder_open(url, id, space.clone())?
+                if let Some(mode) = mode {
+                    research::command(Research::Open {
+                        folder_id: id.clone(),
+                        url: url.clone(),
+                        space: space.clone(),
+                        mode: *mode,
+                    })?
+                } else {
+                    folder_open(url, id, space.clone())?
+                }
             } else if *visible && space.is_some() {
                 let (normalized, _) =
                     validate_auth_http_url(url).map_err(|reason| UrlValidationError {
@@ -1149,6 +1193,65 @@ pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, C
                 })
             }
         }
+        CliCommand::ReadBatch(batch) => research::command(batch.0.clone())?,
+        CliCommand::Present { tab } => research::command(Research::Present {
+            tab_ids: tab.clone(),
+        })?,
+        CliCommand::Follow {
+            tab,
+            read_id,
+            index,
+            space,
+        }
+        | CliCommand::Navigate {
+            tab,
+            read_id: Some(read_id),
+            index: Some(index),
+            space,
+            url: None,
+        } => research::command(Research::Follow {
+            tab_id: tab.clone(),
+            read_id: read_id.clone(),
+            index: *index,
+            space: space.clone(),
+        })?,
+        CliCommand::Read {
+            tab,
+            url,
+            space,
+            auth,
+            signed_out,
+            mode,
+            indexed,
+            since,
+            max_chars,
+            include_embedded,
+            surface_on_auth,
+            format,
+        } if *indexed || since.is_some() || mode.is_some() || *signed_out => {
+            if *include_embedded
+                || *surface_on_auth
+                || *format != CliReadFormat::Markdown
+                || (*auth && tab.is_some())
+            {
+                return Err(CliError::InvalidArgument(
+                    "Incompatible indexed read options.".into(),
+                ));
+            }
+            research::command(Research::Read {
+                space: space.clone(),
+                item: Item {
+                    tab_id: tab.clone(),
+                    url: url.clone(),
+                    auth: url.as_ref().map(|_| *auth),
+                    mode: *mode,
+                    indexed: Some(true),
+                    since: since.clone(),
+                    max_chars: *max_chars,
+                    ..Default::default()
+                },
+            })?
+        }
         CliCommand::Read {
             url,
             tab,
@@ -1158,6 +1261,7 @@ pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, C
             surface_on_auth,
             max_chars,
             format,
+            ..
         } => {
             let normalized = if *auth || space.as_deref().is_some_and(|s| !s.trim().is_empty()) {
                 match url {
@@ -1238,7 +1342,13 @@ pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, C
             space: space.clone(),
             agent_name: agent_name.clone(),
         }),
-        CliCommand::Navigate { tab, url, space } => {
+        CliCommand::Navigate {
+            tab,
+            url: Some(url),
+            space,
+            index: None,
+            read_id: None,
+        } => {
             let (norm, _) = validate_auth_http_url(url)
                 .or_else(|_| check_public_web_url(url).map(|t| (t.url, t.host)))
                 .map_err(|reason| UrlValidationError {
@@ -1250,6 +1360,11 @@ pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, C
                 url: norm,
                 space: space.clone(),
             })
+        }
+        CliCommand::Navigate { .. } => {
+            return Err(CliError::InvalidArgument(
+                "Choose a URL or a read ID and index.".into(),
+            ))
         }
         CliCommand::CloseTab { tab_id, tab, space } => Command::CloseTab(CloseTabRequest {
             tab_id: named_once(tab_id, tab),
@@ -1518,6 +1633,9 @@ fn supports_live_shell_fallback(command: &CliCommand) -> bool {
         | CliCommand::FinishTask { .. }
         | CliCommand::Folders { .. }
         | CliCommand::OpenTab { .. }
+        | CliCommand::ReadBatch(_)
+        | CliCommand::Follow { .. }
+        | CliCommand::Present { .. }
         | CliCommand::Navigate { .. }
         | CliCommand::CloseTab { .. }
         | CliCommand::Tabs { .. }
@@ -1625,6 +1743,10 @@ pub(crate) fn run_with_socket_overrides(
     // RAV-49: `ravel read <url> --space <name>` (no `--auth`) in a Space with web = "public"
     // reads the public page signed-out in a fresh headless profile (never Space cookies).
     if let CliCommand::Read {
+        indexed: false,
+        since: None,
+        mode: None,
+        signed_out: false,
         ref url,
         ref tab,
         ref space,
@@ -1654,6 +1776,10 @@ pub(crate) fn run_with_socket_overrides(
     // F2: Never silently upgrade `--space <name>` without `--auth` (and without `--tab <id>`)
     // into a signed-in Space read that injects Space cookies.
     if let CliCommand::Read {
+        indexed: false,
+        since: None,
+        mode: None,
+        signed_out: false,
         ref url,
         tab: None,
         space: Some(ref space_name),
@@ -1777,6 +1903,7 @@ pub(crate) fn run_with_socket_overrides(
 
     if args.json {
         return match payload {
+            ResponsePayload::AgentModeV1(data) => json_answer(&data, data["ok"] == true),
             ResponsePayload::AuthRead(auth_resp) => json_answer(&auth_resp, auth_resp.ok),
             ResponsePayload::OpenedVisible(open_vis) => json_answer(&open_vis, open_vis.ok),
             ResponsePayload::Agent(agent_resp) => json_answer(&agent_resp, agent_resp.ok),
@@ -2508,6 +2635,9 @@ pub(crate) fn unwrap_response(response: ResponseEnvelope) -> Result<ResponsePayl
 
 fn format_payload(payload: &ResponsePayload, read_format: ReadFormat) -> Result<String, CliError> {
     match payload {
+        ResponsePayload::AgentModeV1(data) => Ok(sanitize_terminal_multiline(
+            &serde_json::to_string_pretty(data)?,
+        )),
         ResponsePayload::Opened {
             tab_id,
             url,
@@ -3797,6 +3927,7 @@ mod tests {
                 visible: false,
                 offscreen: true,
                 folder: None,
+                mode: None,
                 workspace: None,
                 space: None,
             },

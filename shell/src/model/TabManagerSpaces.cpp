@@ -328,7 +328,11 @@ void TabManager::replaceSandboxLogins()
     // Tabs closed with those logins go with them (RAV-281).
     forgetClosedSteps([](ClosedTabRecord const& rec) { return rec.sessionJar == "sandbox"; });
 
-    bool const automationSpaceShown = isAutomationSpaceEffectivelyEnabled();
+    // A user Sandbox reserves the only private session. Retire Automation
+    // pages at this boundary instead of recreating them into an empty view
+    // that Mini Ravel could later mistake for an already open address.
+    bool const automationCanUsePrivateSession = isAutomationSpaceEffectivelyEnabled()
+        && !hasSandboxedSpaceBesidesAutomation();
     QList<int> toUnload;
     QList<QPointer<RavelWebViewItem>> toReload;
     QSet<RavelWebViewItem const*> tabViews;
@@ -338,8 +342,8 @@ void TabManager::replaceSandboxLogins()
         // A tab whose Space changes its logins right now moves (or has yet to move) by itself.
         if (!tab.internalPage.isEmpty() || !isTabSandboxedSession(tab))
             continue;
-        bool const spaceGone = !automationSpaceShown && isAutomationWorkspace(tab.workspaceId);
-        if (tab.isLoaded ? spaceGone : tab.discardSnapshot.has_value())
+        bool const unavailable = !automationCanUsePrivateSession && isAutomationWorkspace(tab.workspaceId);
+        if (tab.isLoaded ? unavailable : tab.discardSnapshot.has_value())
             toUnload.append(tab.id);
         else if (tab.webView && tab.webView->hasLivePageView() && tab.webView->isPageViewPrivate())
             toReload.append(tab.webView);
@@ -350,7 +354,7 @@ void TabManager::replaceSandboxLogins()
         if (tabViews.contains(view) || !view->hasLivePageView() || !view->isPageViewPrivate())
             continue;
         QString const spaceId = resolvedPeekWorkspaceId();
-        if (isPeekWebView(view) && (!isWorkspaceSandboxed(spaceId) || (!automationSpaceShown && isAutomationWorkspace(spaceId))))
+        if (isPeekWebView(view) && (!isWorkspaceSandboxed(spaceId) || (!automationCanUsePrivateSession && isAutomationWorkspace(spaceId))))
             closeMiniRavelPage = true;
         else
             toReload.append(view);
@@ -754,6 +758,21 @@ QVariantMap TabManager::moveGroupToWorkspace(
     return applyWorkspaceMove(unit, workspaceId, options);
 }
 
+static void changeTabWorkspace(TabEntry& tab, QString const& workspaceId)
+{
+    if (tab.workspaceId == workspaceId)
+        return;
+    // A same-login move keeps the view, including its network callback.
+    if (tab.webView)
+        tab.webView->setInteractiveAgentPage(false);
+    tab.agentPage.reset();
+    tab.agentModeOverride.reset();
+    tab.agentOpeningFullPage = false;
+    tab.agentModeAppliesNextPage = false;
+    tab.agentActivityStatus.clear();
+    tab.workspaceId = workspaceId;
+}
+
 QVariantMap TabManager::applyWorkspaceMove(
     MoveUnit const& unit,
     QString const& dest,
@@ -1004,7 +1023,7 @@ QVariantMap TabManager::applyWorkspaceMove(
             continue;
         bool const wasLeft = m_tabs[r].leftForUser;
         bool const wasAgentOpened = m_tabs[r].agentOpened;
-        m_tabs[r].workspaceId = dest;
+        changeTabWorkspace(m_tabs[r], dest);
         m_tabs[r].isEssential = false;
         m_tabs[r].isPinned = targetPinned;
         if (wasLeft || (wasAgentOpened && !isAutomationWorkspace(dest))) {
@@ -1649,7 +1668,7 @@ bool TabManager::undoLastWorkspaceMove(bool confirmBoundary)
         int const r = findIndexById(ut.tabId);
         if (r < 0)
             continue;
-        m_tabs[r].workspaceId = ut.workspaceId;
+        changeTabWorkspace(m_tabs[r], ut.workspaceId);
         m_tabs[r].isPinned = ut.isPinned;
         // The old folder may have moved between Pinned and Today while the Undo toast was up:
         // the tab takes the folder's kind (RAV-56 bug 9). Folders in the snapshot are already back.
@@ -1966,7 +1985,7 @@ bool TabManager::deleteWorkspace(QString const& id)
         }
         for (int i = 0; i < m_tabs.size(); ++i) {
             if (m_tabs.at(i).isEssential && m_tabs.at(i).workspaceId == id) {
-                m_tabs[i].workspaceId = liveFallbackWsId;
+                changeTabWorkspace(m_tabs[i], liveFallbackWsId);
                 emitRowDataChanged(i, { WorkspaceIdRole, WorkspaceProfileKeyRole, WorkspaceSandboxedRole });
             }
         }

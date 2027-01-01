@@ -1,5 +1,6 @@
 pub mod egress;
 pub mod engine;
+pub mod lightweight;
 pub mod server;
 
 use clap::{Parser, Subcommand};

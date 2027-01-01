@@ -586,14 +586,17 @@ void childMiniRavel(Child& c)
 
     // A page of a session that was replaced can't become a tab in a Sandboxed Space.
     QString const research = c.tabs->createWorkspace(QStringLiteral("Research"));
-    c.config->setSpaceLoginsMode(research, QStringLiteral("sandboxed"));
-    c.check(QStringLiteral("other-space"), c.waitForState(QStringLiteral("other-space"), 5000), c.store->state());
     c.check(QStringLiteral("agent-signs-in-again"), c.signIn(kAutomation, agentLoginPath()));
-    RavelWebViewItem* old = c.openInMiniRavel(QStringLiteral("/who?as=agent&in=old"));
+    QPointer<RavelWebViewItem> old = c.openInMiniRavel(QStringLiteral("/who?as=agent&in=old"));
     last = c.whoIn(old);
     c.check(QStringLiteral("old-page-before"), last == kAgentSignedIn, last);
     RavelWebApplication::the().reset_private_browsing_session();
-    c.check(QStringLiteral("old-page-stays-out-of-the-space"), old && c.tabs->adoptMiniRavelPage(old, research) == -1);
+    c.config->setSpaceLoginsMode(research, QStringLiteral("sandboxed"));
+    c.check(QStringLiteral("other-space"), c.waitForState(QStringLiteral("other-space"), 5000), c.store->state());
+    c.check(QStringLiteral("old-page-stays-out-of-the-space"), (!old || c.tabs->adoptMiniRavelPage(old, research) == -1));
+    c.check(QStringLiteral("private-address-released"), pumpUntil([&]() {
+        return c.tabs->miniRavelWithAddress(c.site + path, kAutomation, true) < 0;
+    }, 3000));
 
     // With the AI switch off there is no Automation Space, so none of its pages either.
     c.config->setSpaceLoginsMode(research, QStringLiteral("shared"));
@@ -627,12 +630,12 @@ void childSettingsText(Child& c)
 
     QString const research = c.tabs->createWorkspace(QStringLiteral("Research"));
     c.config->setSpaceLoginsMode(research, QStringLiteral("sandboxed"));
-    auto honest = [&]() { return text().contains(QStringLiteral("use the same logins")) && !text().contains(QStringLiteral("never yours")); };
-    c.check(QStringLiteral("says-the-logins-are-shared"), pumpUntil(honest, 3000), text());
+    auto honest = [&]() { return text().contains(QStringLiteral("cannot use private logins")) && !text().contains(QStringLiteral("never yours")); };
+    c.check(QStringLiteral("says-private-logins-are-unavailable"), pumpUntil(honest, 3000), text());
     c.check(QStringLiteral("shows-all-of-that-too"), row() && pumpUntil([&]() { return showsAll(row(), text()); }, 2000));
     c.config->setSpaceAutomationTrust(research, QStringLiteral("read-only"));
     auto* const theirRow = findItem(c.window->contentItem(), QStringLiteral("settingsRow_space_logins_") + research);
-    c.check(QStringLiteral("also-on-the-sandboxed-space"), theirRow && theirRow->property("subtitle").toString().contains(QStringLiteral("use the same logins"))
+    c.check(QStringLiteral("also-on-the-sandboxed-space"), theirRow && theirRow->property("subtitle").toString().contains(QStringLiteral("cannot use private logins"))
             && pumpUntil([&]() { return showsAll(theirRow, theirRow->property("subtitle").toString()); }, 2000));
     if (QString const shots = qEnvironmentVariable("RAVEL_AGENT_LOGINS_SHOT_DIR"); !shots.isEmpty()) {
         QDir().mkpath(shots);

@@ -28,6 +28,7 @@
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
+#include <QScopedValueRollback>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
@@ -323,6 +324,769 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             && v->committedUrl().contains(expectedSubstr);
                     }, 8000);
                 };
+                auto verifyResearch = [&] {
+                    using Store = ResearchStore;
+                    Store store;
+                    QObject first, second, third;
+                    bool rates = true;
+                    for (int i = 0; i < 6; ++i)
+                        rates &= store.reserve(&first, "A", 4, 0) && store.reserve(&second, "A", 4, 0);
+                    for (int i = 0; i < 3; ++i)
+                        rates &= store.reserve(&third, "A", 4, 0);
+                    Store::Lease a, b, c, d, e;
+                    reportStep("28.budgets", rates && !store.reserve(&first, "B", 1, 59000)
+                        && !store.reserve(&third, "A", 1, 59999) && store.reserve(&third, "A", 1, 60000)
+                        && store.start(&a, &first, "a") && !store.start(&b, &second, "a")
+                        && store.start(&b, &first, "b") && !store.start(&c, &first, "c")
+                        && store.start(&c, &second, "c") && store.start(&d, &third, "d")
+                        && !store.start(&e, &third, "e"), {});
+                    Store::Binding binding;
+                    binding.job = &first;
+                    binding.space = "A";
+                    binding.source = "x";
+                    auto publish = [&](QString const& line, QString const& since, qint64 time) {
+                        return store.publish(binding, "page", { "private" },
+                            { { "markdown", QString(500, 'x') + "\n" + line }, { "ok", true } }, since, "live", time);
+                    };
+                    auto const original = publish("before", {}, 1);
+                    auto const cursor = original.value("cursor").toString();
+                    auto const readId = original.value("read_id").toString();
+                    auto const unchanged = publish("before", cursor, 2);
+                    auto const diff = publish("after", cursor, 3);
+                    auto const retired = store.lookup(&first, readId, 4);
+                    auto const edit = diff.value("edits").toArray().at(0).toObject();
+                    Store::Binding otherBinding = binding;
+                    otherBinding.job = &second;
+                    auto const foreignReset = store.publish(otherBinding, "page", { "private" },
+                        { { "markdown", QStringLiteral("other") }, { "ok", true } }, cursor, "live", 6);
+                    auto const oversized = store.publish(binding, "page", {},
+                        { { "markdown", QString(2200000, 'z') }, { "ok", true } }, cursor, "live", 7);
+                    reportStep("28.snapshot-changes", cursor.size() == 32 && cursor != readId && readId.size() == 32
+                        && unchanged.value("change") == "unchanged" && !unchanged.contains("markdown")
+                        && diff.value("change") == "diff" && edit.value("start") == 1 && edit.value("delete") == 1
+                        && edit.value("insert").toArray().at(0) == "after"
+                        && retired && !retired->current && !store.lookup(&second, readId, 5)
+                        && foreignReset.value("change") == "full" && foreignReset.value("reset").toBool()
+                        && oversized.value("incremental_available") == false && oversized.value("reset").toBool()
+                        && publish("after", cursor, 300001).value("reset").toBool(), {});
+                    auto const priorSpace = tabMgr->activeWorkspaceId();
+                    auto const prior = tabMgr->activeTabId();
+                    config->setAutomationSpaceEnabled(true);
+                    auto const space = tabMgr->ensureAutomationSpace();
+                    config->setSpaceSharedOnly(space, false);
+                    config->setSpaceAutomationTrust(space, "full-control");
+                    config->setSpaceLoginsMode(space, "own");
+                    config->setSpaceAutomationAllowedDomains(space, { "127.0.0.1" });
+                    config->flushPendingWrites();
+                    ctx.authReadService->resetOpenVisibleRateLimitForTesting();
+                    agentBridgeService.resetFolderCapForTesting();
+                    auto const call = [&](QJsonObject cmd) { return sendAutomationJson(cmd, 33000); };
+                    auto const detail = [](QJsonObject const& obj) { return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)).left(600); };
+                    auto const caps = call({ { "type", "agent_mode_v1" }, { "operation", "capabilities" } });
+                    auto const folder = call({ { "type", "create_folder" }, { "name", "Routes" }, { "space", space } }).value("folder_id");
+                    auto open = [&](QString const& path, QString const& mode) {
+                        return call({ { "type", "open_folder_tab" }, { "url", baseUrl + path },
+                            { "folder_id", folder }, { "mode", mode } });
+                    };
+                    auto find = [&](int handle) {
+                        for (auto const& t : tabMgr->tabs()) {
+                            if (handle > 0 && t.automationHandle == handle)
+                                return t.id;
+                        }
+                        return -1;
+                    };
+                    auto const opened = open("/research-index?day=2#top", "interactive");
+                    auto const handle = opened.value("tab_id").toInt(-1);
+                    auto const id = find(handle);
+                    auto const ref = QString::number(handle);
+                    bool const ready = id > 0 && waitTabReady(id, "/research-index");
+                    reportStep("28.capability-and-open", caps.value("agent_mode_v1").toBool() && ready
+                        && opened.value("mode") == "interactive" && prior == tabMgr->activeTabId(), detail(opened));
+                    auto const indexed = call({ { "type", "read" }, { "tab_id", ref }, { "indexed", true } });
+                    auto const table = indexed.value("read_id").toString();
+                    auto const since = indexed.value("cursor").toString();
+                    auto const batch = call({ { "type", "read_batch" }, { "space", space }, { "items", QJsonArray {
+                        QJsonObject { { "tab_id", ref }, { "since", since } },
+                        QJsonObject { { "tab_id", "999999998" } },
+                        QJsonObject { { "read_id", QString(32, 'b') }, { "index", 1 } } } } });
+                    reportStep("28.indexed", indexed.value("links").toArray().size() == 2 && table.size() == 32
+                        && indexed.value("markdown").toString().contains("[2] Express")
+                        && !detail(indexed).contains("chosen="), detail(indexed));
+                    reportStep("28.ordered-batch", batch.value("status") == "partial"
+                        && batch.value("items").toArray().size() == 3
+                        && batch.value("items").toArray().at(0).toObject().value("change") == "unchanged"
+                        && batch.value("items").toArray().at(1).toObject().value("reason") == "unavailable"
+                        && batch.value("items").toArray().at(2).toObject().value("reason") == "unavailable", detail(batch));
+                    // Blocker #3 regression: direct-socket read_batch rejects mixed scopes syntactically
+                    // even when an earlier tab_id does not resolve.
+                    auto const mixedPublic = call({ { "type", "read_batch" }, { "space", space }, { "items", QJsonArray {
+                        QJsonObject { { "tab_id", "999999998" } },
+                        QJsonObject { { "url", "https://example.com/" }, { "auth", false } } } } });
+                    auto const mixedAuth = call({ { "type", "read_batch" }, { "space", space }, { "items", QJsonArray {
+                        QJsonObject { { "tab_id", "999999998" } },
+                        QJsonObject { { "url", baseUrl + "/agent-split" }, { "auth", true } } } } });
+                    reportStep("28.mixed-scope-direct", !mixedPublic.value("ok").toBool()
+                        && mixedPublic.value("reason") == "invalid_request" && !mixedPublic.contains("items")
+                        && !mixedAuth.value("ok").toBool() && mixedAuth.value("reason") == "invalid_request"
+                        && !mixedAuth.contains("items"), detail(mixedPublic) + detail(mixedAuth));
+                    auto follow = [&](QString const& key, int n) {
+                        return call({ { "type", "follow" }, { "tab_id", ref }, { "read_id", key }, { "index", n } });
+                    };
+                    auto const fake = follow(QString(32, 'a'), 1);
+                    auto const moved = follow(table, 2);
+                    auto const stale = follow(table, 1);
+                    reportStep("28.follow", fake.value("reason") == "unavailable" && moved.value("navigated").toBool()
+                        && waitTabReady(id, "chosen=2") && stale.value("reason") == "stale_read",
+                        detail(fake) + detail(moved) + detail(stale));
+                    // Blocker #1 regression: fail-closed deliveryGuard on closed ordinary tabs and
+                    // dropping an entire buffered read_batch when an ordinary non-agentOpened tab closes
+                    // or navigates while a sibling batch item is still in flight.
+                    {
+                        auto const prevWs = tabMgr->activeWorkspaceId();
+                        tabMgr->switchWorkspace(space);
+                        int const ordClose = tabMgr->createTab(baseUrl + "/research-index?ord=close", false);
+                        int const ordNav = tabMgr->createTab(baseUrl + "/research-index?ord=nav", false);
+                        tabMgr->switchWorkspace(prevWs);
+                        bool const ordReady = ordClose > 0 && ordNav > 0
+                            && tabMgr->wakeTabInBackground(ordClose) && tabMgr->wakeTabInBackground(ordNav)
+                            && waitTabReady(ordClose, "/research-index?ord=close")
+                            && waitTabReady(ordNav, "/research-index?ord=nav");
+                        auto const slow1 = open("/agent-split?sibling=1", "smart");
+                        int const slow1Handle = slow1.value("tab_id").toInt(-1);
+                        int const slow1Id = find(slow1Handle);
+                        bool closedMidBatch = false;
+                        auto closeConn = QObject::connect(tabMgr, &TabManager::tabLifecycleStateChanged,
+                            [&](int changedId, QString const& state) {
+                                if (changedId == slow1Id && state == "awake" && !closedMidBatch) {
+                                    closedMidBatch = true;
+                                    tabMgr->closeTab(ordClose);
+                                }
+                            });
+                        auto const batchAfterClose = call({ { "type", "read_batch" }, { "space", space }, { "items", QJsonArray {
+                            QJsonObject { { "tab_id", QString::number(ordClose) } },
+                            QJsonObject { { "tab_id", QString::number(slow1Handle) }, { "mode", "interactive" } } } } });
+                        QObject::disconnect(closeConn);
+                        auto const slow2 = open("/agent-split?sibling=2", "smart");
+                        int const slow2Handle = slow2.value("tab_id").toInt(-1);
+                        int const slow2Id = find(slow2Handle);
+                        bool navigatedMidBatch = false;
+                        auto navConn = QObject::connect(tabMgr, &TabManager::tabLifecycleStateChanged,
+                            [&](int changedId, QString const& state) {
+                                if (changedId == slow2Id && state == "awake" && !navigatedMidBatch) {
+                                    navigatedMidBatch = true;
+                                    if (auto* v = tabMgr->webViewForTab(ordNav))
+                                        v->loadUrlFromPerson(baseUrl + "/agent-split?ord-navigated=1");
+                                }
+                            });
+                        auto const batchAfterNav = call({ { "type", "read_batch" }, { "space", space }, { "items", QJsonArray {
+                            QJsonObject { { "tab_id", QString::number(ordNav) } },
+                            QJsonObject { { "tab_id", QString::number(slow2Handle) }, { "mode", "interactive" } } } } });
+                        QObject::disconnect(navConn);
+                        std::function<bool()> closedGuard;
+                        {
+                            QPointer<QObject> const liveJob = (id > 0 && tabMgr->tabById(id)) ? tabMgr->tabById(id)->researchJob : nullptr;
+                            QScopedValueRollback jobScope(automationJob, liveJob);
+                            closedGuard = agentBridgeService.deliveryGuard({ { "type", "agent_mode_v1" },
+                                { "items", QJsonArray { QJsonObject { { "ok", true }, { "tab_id", ordClose } } } } });
+                        }
+                        bool const guardFailsClosed = closedGuard && !closedGuard();
+                        if (tabMgr->tabById(ordClose))
+                            tabMgr->closeTab(ordClose);
+                        if (ordNav > 0 && tabMgr->tabById(ordNav))
+                            tabMgr->closeTab(ordNav);
+                        if (slow1Id > 0)
+                            tabMgr->closeTab(slow1Id);
+                        if (slow2Id > 0)
+                            tabMgr->closeTab(slow2Id);
+                        reportStep("28.ordinary-batch-revoke", ordReady && closedMidBatch && navigatedMidBatch
+                            && guardFailsClosed
+                            && !batchAfterClose.value("ok").toBool() && !batchAfterClose.contains("items")
+                            && !batchAfterNav.value("ok").toBool() && !batchAfterNav.contains("items"),
+                            QStringLiteral("ord=%1 closed=%2 nav=%3 guard=%4 closeResp=%5 navResp=%6")
+                                .arg(ordReady).arg(closedMidBatch).arg(navigatedMidBatch).arg(guardFailsClosed)
+                                .arg(detail(batchAfterClose), detail(batchAfterNav)));
+                    }
+                    int picksSignalCount = 0;
+                    auto picksConn = QObject::connect(tabMgr, &TabManager::visualPicksReady, [&](int count) { picksSignalCount = count; });
+                    QJsonArray picks { ref };
+                    QList<int> ids { id };
+                    for (int i = 0; i < 2; ++i) {
+                        auto const other = open("/agent-split?pick=" + QString::number(i), "lightweight");
+                        int const key = other.value("tab_id").toInt(-1);
+                        ids.append(find(key));
+                        picks.append(QString::number(key));
+                    }
+                    auto const refusedPrior = call({ { "type", "present" }, { "tab_ids", QJsonArray { QString::number(prior) } } });
+                    auto const refusedUrl = call({ { "type", "present" }, { "tab_ids", QJsonArray { baseUrl + "/agent-split" } } });
+                    auto const shown = call({ { "type", "present" }, { "tab_ids", picks } });
+                    QObject::disconnect(picksConn);
+                    reportStep("28.quiet-picks", !refusedPrior.value("ok").toBool() && !refusedUrl.value("ok").toBool()
+                        && shown.value("notice") == "Three picks ready" && picksSignalCount == 3
+                        && priorSpace == tabMgr->activeWorkspaceId() && prior == tabMgr->activeTabId()
+                        && !call({ { "type", "present" }, { "tab_ids", picks } }).value("ok").toBool(), detail(shown));
+                    auto const watched = open("/research-index?watch=1#top", "interactive");
+                    auto const watchHandle = watched.value("tab_id").toInt(-1);
+                    auto const watch = find(watchHandle);
+                    auto const watchRef = QString::number(watchHandle);
+                    ids.append(watch);
+                    bool const loaded = watch > 0 && waitTabReady(watch, "/research-index");
+                    QPointer<RavelWebViewItem> view = tabMgr->webViewForTab(watch);
+                    auto const generation = view ? view->navigationGeneration() : 0;
+                    auto const post = verifyPeekHttpServer.rav151PostHits();
+                    std::function<bool()> nested;
+                    {
+                        QPointer<QObject> const watchJob = (watch > 0 && tabMgr->tabById(watch)) ? tabMgr->tabById(watch)->researchJob : nullptr;
+                        QScopedValueRollback jobScope(automationJob, watchJob);
+                        nested = agentBridgeService.deliveryGuard({ { "items", QJsonArray {
+                            QJsonObject { { "items", QJsonArray { watched } } } } } });
+                    }
+                    bool const valid = nested && nested();
+                    if (loaded)
+                        tabMgr->activateTab(watch);
+                    auto const* t = tabMgr->tabById(watch);
+                    bool const watching = loaded && view && t && t->webView == view && t->agentPage
+                        && t->agentPage->backing == AgentMode::Visual && t->researchJob && !t->agentPaused
+                        && view->url().contains("?watch=1#top") && view->navigationGeneration() == generation;
+                    // While watching (before userInteracted/Pause), Rune can still read and follow live.
+                    auto const watchRead = call({ { "type", "read" }, { "tab_id", watchRef }, { "indexed", true } });
+                    auto const watchFollow = call({ { "type", "follow" }, { "tab_id", watchRef },
+                        { "read_id", watchRead.value("read_id").toString() }, { "index", 1 } });
+                    bool const workedWhileWatching = watchRead.value("ok").toBool() && watchFollow.value("navigated").toBool()
+                        && waitTabReady(watch, "chosen=1");
+                    // Blocker #2 regression: preserve automationJob across async ensureTabReadyForOp
+                    // continuations during watch-while-working navigate and indexed follow.
+                    bool asyncWatchNavOk = false;
+                    bool asyncWatchFollowOk = false;
+                    if (workedWhileWatching && view) {
+                        QPointer<QObject> const watchJob = tabMgr->tabById(watch) ? tabMgr->tabById(watch)->researchJob : nullptr;
+                        // Start an in-flight load so ensureTabReadyForOp parks in waitForWokenLoad and
+                        // resumes on a later Qt event-loop turn where thread_local automationJob is null.
+                        view->loadUrlFromAgent(baseUrl + "/research-index?watch=async-nav");
+                        bool const loadingForNav = view->isLoading();
+                        QJsonObject asyncNavResult;
+                        bool asyncNavDone = false;
+                        {
+                            QScopedValueRollback jobScope(automationJob, watchJob);
+                            agentBridgeService.handleCommand("navigate", { { "tab_id", watchRef },
+                                { "url", baseUrl + "/agent-split?async-watch=1" } },
+                                [&](QJsonObject res) {
+                                    asyncNavResult = res;
+                                    asyncNavDone = true;
+                                });
+                        }
+                        asyncWatchNavOk = loadingForNav && waitUntil([&] { return asyncNavDone; }, 8000)
+                            && asyncNavResult.value("ok").toBool() && waitTabReady(watch, "async-watch=1");
+                        // Repeat with _follow: true (indexed follow path) across an async waitForWokenLoad turn.
+                        view->loadUrlFromAgent(baseUrl + "/research-index?watch=async-follow");
+                        bool const loadingForFollow = view->isLoading();
+                        QJsonObject asyncFollowResult;
+                        bool asyncFollowDone = false;
+                        {
+                            QScopedValueRollback jobScope(automationJob, watchJob);
+                            agentBridgeService.handleCommand("navigate", { { "tab_id", watchRef },
+                                { "url", baseUrl + "/agent-split?async-follow=1" }, { "_follow", true } },
+                                [&](QJsonObject res) {
+                                    asyncFollowResult = res;
+                                    asyncFollowDone = true;
+                                });
+                        }
+                        asyncWatchFollowOk = loadingForFollow && waitUntil([&] { return asyncFollowDone; }, 8000)
+                            && asyncFollowResult.value("ok").toBool() && waitTabReady(watch, "async-follow=1");
+                    }
+                    reportStep("28.watch-async-follow", asyncWatchNavOk && asyncWatchFollowOk,
+                        QStringLiteral("asyncNav=%1 asyncFollow=%2").arg(asyncWatchNavOk).arg(asyncWatchFollowOk));
+                    if (view)
+                        emit view->userInteracted();
+                    auto const afterInteract = call({ { "type", "read" }, { "tab_id", watchRef }, { "indexed", true } });
+                    // Lightweight tab promoted to Visual on click keeps Rune unpaused until manual navigation.
+                    auto const lightOpen = open("/research-index?light=1#end", "lightweight");
+                    auto const lightId = find(lightOpen.value("tab_id").toInt(-1));
+                    ids.append(lightId);
+                    bool const lightStartsParked = lightId > 0 && tabMgr->isTabUnloaded(lightId);
+                    if (lightId > 0)
+                        tabMgr->activateTab(lightId);
+                    bool const lightPromoted = lightId > 0 && waitTabReady(lightId, "/research-index?light=1#end")
+                        && tabMgr->tabById(lightId) && tabMgr->tabById(lightId)->agentPage
+                        && tabMgr->tabById(lightId)->agentPage->backing == AgentMode::Visual
+                        && !tabMgr->isTabAgentPaused(lightId);
+                    if (lightPromoted)
+                        tabMgr->navigateActive(baseUrl + "/agent-split?manual=1");
+                    bool const pausedByNav = lightPromoted && tabMgr->isTabAgentPaused(lightId);
+                    reportStep("28.watch-and-revoke", watching && workedWhileWatching && valid && !nested()
+                        && tabMgr->isTabAgentPaused(watch) && !afterInteract.value("ok").toBool()
+                        && verifyPeekHttpServer.rav151PostHits() == post
+                        && lightStartsParked && lightPromoted && pausedByNav,
+                        detail(watched) + detail(watchFollow) + detail(afterInteract));
+
+                    // ---- RAV-568 Slice 3: Settings, Agents menu, hover cards, watch-while-working & quiet picks notice ----
+                    {
+                        QString const shotDir = qEnvironmentVariable("RAVEL_SLICE3_SHOT_DIR");
+                        if (!shotDir.isEmpty())
+                            QDir().mkpath(shotDir);
+                        auto* qwin = qobject_cast<QQuickWindow*>(rootWindow);
+                        auto* winContent = qwin ? qwin->contentItem() : nullptr;
+                        auto saveShot = [&](QString const& file) {
+                            if (shotDir.isEmpty() || !qwin)
+                                return;
+                            waitUntil([] { return false; }, 140);
+                            qwin->grabWindow().save(QDir(shotDir).filePath(file));
+                        };
+                        auto findObject = [](QObject* root, QString const& name) -> QObject* {
+                            return root ? root->findChild<QObject*>(name) : nullptr;
+                        };
+                        auto itemProp = [](QObject* obj, char const* prop) -> QQuickItem* {
+                            return obj ? qobject_cast<QQuickItem*>(obj->property(prop).value<QObject*>()) : nullptr;
+                        };
+                        auto* hoverCard = findObject(rootWindow, QStringLiteral("tabHoverPopover"));
+                        auto* hoverContent = itemProp(hoverCard, "contentItem");
+                        auto* sidebarObj = findVisualItem(winContent, QStringLiteral("sidebar"));
+                        auto* actionToast = findVisualItem(winContent, QStringLiteral("actionToastBanner"));
+
+                        if (actionToast)
+                            QMetaObject::invokeMethod(actionToast, "dismiss");
+                        waitUntil([] { return false; }, 160);
+                        // 29a. Settings -> Automation -> Agent mode (+ Access stays the same, failed save, automation off hidden)
+                        config->setSpaceAgentMode(space, std::nullopt);
+                        config->flushPendingWrites();
+                        tabMgr->switchWorkspace(priorSpace);
+                        int const settingsTab = tabMgr->openSettings(QStringLiteral("automation"));
+                        QQuickItem* autoModeRow = nullptr;
+                        QQuickItem* autoModeCtrl = nullptr;
+                        bool const settingsVisible = waitUntil([&] {
+                            autoModeRow = findVisualItem(winContent, QStringLiteral("settingsRow_space_agent_mode_automation"));
+                            autoModeCtrl = findVisualItem(winContent, QStringLiteral("settingsControl_space_agent_mode_automation"));
+                            return autoModeRow && autoModeRow->isVisible() && autoModeCtrl && autoModeCtrl->isVisible();
+                        }, 3000);
+                        bool const accessSameCopy = autoModeRow
+                            && autoModeRow->property("subtitle").toString().contains(QStringLiteral("Access stays the same"));
+                        bool const defaultSmart = autoModeCtrl
+                            && autoModeCtrl->property("currentValue").toString() == QStringLiteral("smart");
+                        if (settingsVisible && autoModeRow) {
+                            if (auto* flick = findVisualItem(winContent, QStringLiteral("settingsContentFlickable"))) {
+                                auto const y = autoModeRow->mapToItem(flick, QPointF()).y() + flick->property("contentY").toReal();
+                                flick->setProperty("contentY", qBound(0., y - flick->height() * 0.35,
+                                    qMax(0., flick->property("contentHeight").toReal() - flick->height())));
+                                waitUntil([] { return false; }, 120);
+                            }
+                            if (autoModeCtrl) {
+                                QMetaObject::invokeMethod(autoModeCtrl, "openMenu");
+                                waitUntil([] { return false; }, 140);
+                            }
+                            saveShot(QStringLiteral("settings-agent-mode.png"));
+                        }
+                        QString const trustBefore = config->spaceAutomationTrust(space);
+                        if (autoModeCtrl)
+                            QMetaObject::invokeMethod(autoModeCtrl, "activate", Q_ARG(QVariant, QStringLiteral("lightweight")));
+                        waitUntil([] { return false; }, 80);
+                        bool const switchedMode = config->spaceAgentMode(space) == QStringLiteral("lightweight")
+                            && config->spaceAutomationTrust(space) == trustBefore;
+                        if (autoModeCtrl)
+                            QMetaObject::invokeMethod(autoModeCtrl, "activate", Q_ARG(QVariant, QStringLiteral("smart")));
+                        waitUntil([] { return false; }, 80);
+                        // Automation off hides & uninstantiates every Agent Mode control in Settings.
+                        config->setAutomationEnabled(false);
+                        waitUntil([] { return false; }, 80);
+                        bool const hiddenWhenOff = findVisualItem(winContent, QStringLiteral("settingsRow_space_agent_mode_automation")) == nullptr
+                            && findVisualItem(winContent, QStringLiteral("settingsControl_space_agent_mode_automation")) == nullptr;
+                        config->setAutomationEnabled(true);
+                        config->flushPendingWrites();
+                        waitUntil([] { return false; }, 80);
+                        if (settingsTab > 0)
+                            tabMgr->closeTab(settingsTab);
+                        reportStep("29.settings-agent-mode",
+                            settingsVisible && accessSameCopy && defaultSmart && switchedMode && hiddenWhenOff,
+                            QStringLiteral("vis=%1 copy=%2 smart=%3 switched=%4 hiddenOff=%5")
+                                .arg(settingsVisible).arg(accessSameCopy).arg(defaultSmart).arg(switchedMode).arg(hiddenWhenOff));
+
+                        // 29b. Agents right-click menu with inheritance rows + hover cards + post-takeover tiles + picks notice
+                        auto const slice3FolderHandle = call({ { "type", "create_folder" }, { "name", "Weekend trip" }, { "space", space } }).value("folder_id").toString();
+                        QString slice3GroupId;
+                        for (auto const& grp : tabMgr->groups()) {
+                            if (grp.workspaceId == space && grp.name == QStringLiteral("Weekend trip"))
+                                slice3GroupId = grp.id;
+                        }
+                        auto openS3 = [&](QString const& path, QString const& mode) {
+                            return call({ { "type", "open_folder_tab" }, { "url", baseUrl + path },
+                                { "folder_id", slice3FolderHandle }, { "mode", mode } });
+                        };
+                        auto const lightS3 = openS3(QStringLiteral("/research-index?s3=light"), QStringLiteral("smart"));
+                        int const lightS3Id = find(lightS3.value("tab_id").toInt(-1));
+                        auto const interS3 = openS3(QStringLiteral("/research-index?s3=inter"), QStringLiteral("smart"));
+                        int const interS3Id = find(interS3.value("tab_id").toInt(-1));
+                        auto const pick3S3 = openS3(QStringLiteral("/agent-split?s3=pick3"), QStringLiteral("lightweight"));
+                        int const pick3S3Id = find(pick3S3.value("tab_id").toInt(-1));
+                        if (lightS3Id > 0) {
+                            tabMgr->setTabPresentationForTesting(lightS3Id, QStringLiteral("Train schedule"), {});
+                            tabMgr->setTabAgentActivityStatus(lightS3Id, QStringLiteral("Rune is reading"));
+                            tabMgr->noteSharedActivity(lightS3Id, tabMgr->tabById(lightS3Id)->researchJob);
+                        }
+                        // Escalate interS3 from Smart -> Interactive
+                        bool const escalatedInter = interS3Id > 0
+                            && tabMgr->advanceAgentPage(interS3Id, tabMgr->tabById(interS3Id)->researchJob, AgentPage::Signal::ScriptShell) == AgentPage::Decision::LoadInteractive
+                            && waitTabReady(interS3Id, QStringLiteral("/research-index?s3=inter"));
+                        if (interS3Id > 0) {
+                            tabMgr->setTabPresentationForTesting(interS3Id, QStringLiteral("Hotel dates & rates"), {});
+                            tabMgr->setTabAgentActivityStatus(interS3Id, QStringLiteral("Rune is checking times"));
+                            tabMgr->noteSharedActivity(interS3Id, tabMgr->tabById(interS3Id)->researchJob);
+                        }
+                        if (pick3S3Id > 0)
+                            tabMgr->setTabPresentationForTesting(pick3S3Id, QStringLiteral("Station map"), {});
+
+                        // Keep a separate active human tab in Automation Space so interS3Id stays in background Interactive mode while hovered.
+                        int const restingAutoTab = tabMgr->createTabInWorkspace(space, baseUrl + QStringLiteral("/agent-split?resting=1"), true);
+                        waitTabReady(restingAutoTab, QStringLiteral("/agent-split?resting=1"));
+                        tabMgr->switchWorkspace(space);
+                        tabMgr->activateTab(restingAutoTab);
+                        tabMgr->setGroupExpanded(slice3GroupId, true);
+                        waitUntil([] { return false; }, 120);
+
+                        // Agents menu on folder & tab
+                        QVariantList folderMenuRows;
+                        QVariantList tabMenuRows;
+                        QObject* shareUiObj = findObject(rootWindow, QStringLiteral("sidebarSharing"));
+                        if (shareUiObj && !slice3GroupId.isEmpty() && lightS3Id > 0) {
+                            QVariant out;
+                            QMetaObject::invokeMethod(shareUiObj, "modeMenuRows", Q_RETURN_ARG(QVariant, out),
+                                Q_ARG(QVariant, QStringLiteral("folder:") + slice3GroupId));
+                            folderMenuRows = out.toList();
+                            tabMgr->setFolderAgentModeChoice(slice3GroupId, QStringLiteral("interactive"));
+                            QMetaObject::invokeMethod(shareUiObj, "modeMenuRows", Q_RETURN_ARG(QVariant, out),
+                                Q_ARG(QVariant, QStringLiteral("tab:") + QString::number(lightS3Id)));
+                            tabMenuRows = out.toList();
+                            tabMgr->setFolderAgentModeChoice(slice3GroupId, QString());
+                        }
+                        auto hasRowLabel = [](QVariantList const& rows, QString const& sub) {
+                            for (auto const& v : rows) {
+                                auto const m = v.toMap();
+                                if (m.value("label").toString().contains(sub) || m.value("caption").toString().contains(sub))
+                                    return true;
+                            }
+                            return false;
+                        };
+                        bool const menuInheritanceOk = hasRowLabel(folderMenuRows, QStringLiteral("Use Space setting (Smart)"))
+                            && hasRowLabel(folderMenuRows, QStringLiteral("Access stays the same"))
+                            && hasRowLabel(tabMenuRows, QStringLiteral("Use folder setting (Interactive)"))
+                            && hasRowLabel(tabMenuRows, QStringLiteral("Access stays the same"));
+
+                        // Open real right-click Agents menu for screenshot
+                        auto* sidebarListObj = findVisualItem(winContent, QStringLiteral("sidebarList"));
+                        QQuickItem* lightRowItem = nullptr;
+                        QQuickItem* interRowItem = nullptr;
+                        QQuickItem* folderRowItem = nullptr;
+                        auto findRowForTab = [&](int tid) -> QQuickItem* {
+                            QQuickItem* found = nullptr;
+                            std::function<void(QQuickItem*)> walk = [&](QQuickItem* it) {
+                                if (!it || found)
+                                    return;
+                                if (it->isVisible() && it->property("tabId").toInt() == tid && it->property("rowKey").isValid()) {
+                                    found = it;
+                                    return;
+                                }
+                                for (auto* c : it->childItems())
+                                    walk(c);
+                            };
+                            walk(sidebarListObj);
+                            return found;
+                        };
+                        auto findRowForGroup = [&](QString const& gid) -> QQuickItem* {
+                            QQuickItem* found = nullptr;
+                            std::function<void(QQuickItem*)> walk = [&](QQuickItem* it) {
+                                if (!it || found)
+                                    return;
+                                if (it->isVisible() && it->property("groupId").toString() == gid
+                                        && it->property("detailKey").toString() == QStringLiteral("folder:") + gid) {
+                                    found = it;
+                                    return;
+                                }
+                                for (auto* c : it->childItems())
+                                    walk(c);
+                            };
+                            walk(sidebarListObj);
+                            return found;
+                        };
+                        waitUntil([&] {
+                            lightRowItem = findRowForTab(lightS3Id);
+                            interRowItem = findRowForTab(interS3Id);
+                            folderRowItem = findRowForGroup(slice3GroupId);
+                            return lightRowItem && interRowItem && folderRowItem;
+                        }, 2000);
+                        if (sidebarListObj && lightRowItem) {
+                            QMetaObject::invokeMethod(sidebarListObj, "openTabContextMenu",
+                                Q_ARG(QVariant, lightS3Id), Q_ARG(QVariant, false), Q_ARG(QVariant, QString()),
+                                Q_ARG(QVariant, 80.0), Q_ARG(QVariant, 16.0),
+                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(lightRowItem))));
+                            waitUntil([] { return false; }, 140);
+                            if (auto* tabCtx = findObject(sidebarListObj, QStringLiteral("tabContextMenu"))) {
+                                QVariant sharingData;
+                                for (auto const& itemVar : tabCtx->property("menuItems").toList()) {
+                                    if (itemVar.toMap().value(QStringLiteral("id")).toString() == QStringLiteral("sharing")) {
+                                        sharingData = itemVar;
+                                        break;
+                                    }
+                                }
+                                if (auto* agentsRow = findVisualItem(itemProp(tabCtx, "contentItem"), QStringLiteral("menuRow_sharing"))) {
+                                    QMetaObject::invokeMethod(tabCtx, "openSubmenuForRow",
+                                        Q_ARG(QVariant, sharingData),
+                                        Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(agentsRow))));
+                                }
+                                waitUntil([] { return false; }, 180);
+                                saveShot(QStringLiteral("agents-menu-mode.png"));
+                                QMetaObject::invokeMethod(tabCtx, "closeFromHost", Q_ARG(QVariant, true));
+                                waitUntil([] { return false; }, 80);
+                            }
+                        }
+                        reportStep("29.agents-menu-mode", menuInheritanceOk,
+                            QStringLiteral("folderRows=%1 tabRows=%2").arg(folderMenuRows.size()).arg(tabMenuRows.size()));
+
+                        // Tab hover card: Lightweight active tab -> [Show full page | Smart | Pause], meter Lightweight, status Rune is reading
+                        bool lightHoverOk = false;
+                        if (hoverCard && lightRowItem) {
+                            QMetaObject::invokeMethod(hoverCard, "openForRow",
+                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(lightRowItem))));
+                            waitUntil([] { return false; }, 120);
+                            hoverContent = itemProp(hoverCard, "contentItem");
+                            auto* showFull = findVisualItem(hoverContent, QStringLiteral("tabHoverTile_showFullPage"));
+                            auto* modeTile = findVisualItem(hoverContent, QStringLiteral("tabHoverTile_agentMode"));
+                            auto* ctrlTile = findVisualItem(hoverContent, QStringLiteral("tabHoverTile_agentControl"));
+                            auto* pinTile = findVisualItem(hoverContent, QStringLiteral("tabHoverTile_pin"));
+                            auto* meterLeft = findVisualItem(hoverContent, QStringLiteral("tabHoverMeterLeft"));
+                            auto* statusLbl = findVisualItem(hoverContent, QStringLiteral("tabHoverAgentStatus"));
+                            lightHoverOk = showFull && showFull->isVisible() && showFull->isEnabled()
+                                && modeTile && modeTile->isVisible() && modeTile->property("label").toString() == QStringLiteral("Smart")
+                                && ctrlTile && ctrlTile->isVisible() && ctrlTile->property("label").toString() == QStringLiteral("Pause")
+                                && (!pinTile || !pinTile->isVisible())
+                                && meterLeft && meterLeft->property("text").toString().contains(QStringLiteral("Lightweight"))
+                                && !meterLeft->property("text").toString().contains(QStringLiteral("MB"))
+                                && statusLbl && statusLbl->isVisible()
+                                && statusLbl->property("text").toString() == QStringLiteral("Rune is reading");
+                            saveShot(QStringLiteral("tab-hover-lightweight.png"));
+                            QMetaObject::invokeMethod(hoverCard, "dismiss", Q_ARG(bool, true));
+                            waitUntil([] { return false; }, 60);
+                        }
+
+                        // Tab hover card: Smart escalated to Interactive -> tile Smart, meter Interactive, status Rune is checking times
+                        bool interHoverOk = false;
+                        QString interDiag;
+                        if (hoverCard && interRowItem && escalatedInter) {
+                            QMetaObject::invokeMethod(hoverCard, "openForRow",
+                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(interRowItem))));
+                            waitUntil([] { return false; }, 220);
+                            hoverContent = itemProp(hoverCard, "contentItem");
+                            auto* modeTile = findVisualItem(hoverContent, QStringLiteral("tabHoverTile_agentMode"));
+                            auto* meterLeft = findVisualItem(hoverContent, QStringLiteral("tabHoverMeterLeft"));
+                            auto* statusLbl = findVisualItem(hoverContent, QStringLiteral("tabHoverAgentStatus"));
+                            interHoverOk = modeTile && modeTile->isVisible() && modeTile->property("label").toString() == QStringLiteral("Smart")
+                                && meterLeft && meterLeft->property("text").toString().contains(QStringLiteral("Interactive"))
+                                && statusLbl && statusLbl->isVisible()
+                                && statusLbl->property("text").toString() == QStringLiteral("Rune is checking times");
+                            interDiag = QStringLiteral("esc=%1 mode=%2 meter=%3 status=%4")
+                                .arg(escalatedInter)
+                                .arg(modeTile ? modeTile->property("label").toString() : QStringLiteral("null"))
+                                .arg(meterLeft ? meterLeft->property("text").toString() : QStringLiteral("null"))
+                                .arg(statusLbl ? statusLbl->property("text").toString() : QStringLiteral("null"));
+                            saveShot(QStringLiteral("tab-hover-interactive.png"));
+                            QMetaObject::invokeMethod(hoverCard, "dismiss", Q_ARG(bool, true));
+                            waitUntil([] { return false; }, 60);
+                        }
+
+                        // Click Show full page -> Visual while Rune stays live -> userInteracted -> standard [Pin | Essential | Split] restored + You're in control
+                        bool showFullAndTakeoverOk = false;
+                        if (hoverCard && interS3Id > 0) {
+                            bool const promoted = tabMgr->showFullPageForTab(interS3Id)
+                                && tabMgr->tabById(interS3Id) && tabMgr->tabById(interS3Id)->agentPage
+                                && tabMgr->tabById(interS3Id)->agentPage->backing == AgentMode::Visual
+                                && !tabMgr->isTabAgentPaused(interS3Id) && !tabMgr->isTabAgentTakenOver(interS3Id);
+                            if (auto* v = tabMgr->webViewForTab(interS3Id))
+                                emit v->userInteracted();
+                            waitUntil([] { return false; }, 100);
+                            interRowItem = findRowForTab(interS3Id);
+                            if (interRowItem) {
+                                QMetaObject::invokeMethod(hoverCard, "openForRow",
+                                    Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(interRowItem))));
+                                waitUntil([] { return false; }, 120);
+                            }
+                            hoverContent = itemProp(hoverCard, "contentItem");
+                            auto* pinTile = findVisualItem(hoverContent, QStringLiteral("tabHoverTile_pin"));
+                            auto* essTile = findVisualItem(hoverContent, QStringLiteral("tabHoverTile_essential"));
+                            auto* splitTile = findVisualItem(hoverContent, QStringLiteral("tabHoverTile_split"));
+                            auto* showFull = findVisualItem(hoverContent, QStringLiteral("tabHoverTile_showFullPage"));
+                            auto* statusLbl = findVisualItem(hoverContent, QStringLiteral("tabHoverAgentStatus"));
+                            showFullAndTakeoverOk = promoted && tabMgr->isTabAgentTakenOver(interS3Id)
+                                && pinTile && pinTile->isVisible()
+                                && essTile && essTile->isVisible()
+                                && splitTile && splitTile->isVisible()
+                                && (!showFull || !showFull->isVisible())
+                                && statusLbl && statusLbl->isVisible()
+                                && statusLbl->property("text").toString() == QStringLiteral("You're in control");
+                            saveShot(QStringLiteral("tab-hover-taken-over.png"));
+                            QMetaObject::invokeMethod(hoverCard, "dismiss", Q_ARG(bool, true));
+                            waitUntil([] { return false; }, 60);
+                        }
+                        reportStep("29.hover-cards-and-takeover", lightHoverOk && interHoverOk && showFullAndTakeoverOk,
+                            QStringLiteral("light=%1 inter=%2(%3) takeover=%4").arg(lightHoverOk).arg(interHoverOk).arg(interDiag).arg(showFullAndTakeoverOk));
+
+                        // Folder hover card + quiet finished-picks notice without stealing focus
+                        bool folderCardOk = false;
+                        bool picksNoticeOk = false;
+                        if (hoverCard && folderRowItem) {
+                            QMetaObject::invokeMethod(hoverCard, "openForRow",
+                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(folderRowItem))));
+                            waitUntil([] { return false; }, 140);
+                            hoverContent = itemProp(hoverCard, "contentItem");
+                            auto* folderModeBtn = findVisualItem(hoverContent, QStringLiteral("folderHoverAgentMode"));
+                            auto* folderMem = findVisualItem(hoverContent, QStringLiteral("sharingMemory"));
+                            folderCardOk = folderModeBtn && folderModeBtn->isVisible()
+                                && folderModeBtn->property("text").toString() == QStringLiteral("Agent mode · Smart")
+                                && folderMem && folderMem->isVisible();
+                        }
+                        // Switch back to user's prior Space, emit 3 picks notice, verify NO focus steal, then click to reveal.
+                        emit tabMgr->visualPicksNoticeReady(3, slice3GroupId, QStringLiteral("Weekend trip"), pick3S3Id);
+                        waitUntil([] { return false; }, 140);
+                        saveShot(QStringLiteral("folder-hover-and-picks-notice.png"));
+                        if (hoverCard)
+                            QMetaObject::invokeMethod(hoverCard, "dismiss", Q_ARG(bool, true));
+
+                        tabMgr->switchWorkspace(priorSpace);
+                        if (prior > 0)
+                            tabMgr->activateTab(prior);
+                        waitUntil([] { return false; }, 60);
+                        emit tabMgr->visualPicksNoticeReady(3, slice3GroupId, QStringLiteral("Weekend trip"), pick3S3Id);
+                        waitUntil([] { return false; }, 100);
+                        bool const noFocusSteal = tabMgr->activeWorkspaceId() == priorSpace && tabMgr->activeTabId() == prior
+                            && actionToast && actionToast->isVisible()
+                            && actionToast->property("message").toString() == QStringLiteral("Three picks ready · Weekend trip")
+                            && actionToast->property("clickableBody").toBool();
+                        if (actionToast)
+                            QMetaObject::invokeMethod(actionToast, "bodyClicked");
+                        waitUntil([] { return false; }, 100);
+                        bool const clickedRevealed = tabMgr->activeWorkspaceId() == space && tabMgr->activeTabId() == pick3S3Id;
+                        picksNoticeOk = noFocusSteal && clickedRevealed;
+                        reportStep("29.folder-hover-and-picks-notice", folderCardOk && picksNoticeOk,
+                            QStringLiteral("folderCard=%1 noSteal=%2 revealed=%3").arg(folderCardOk).arg(noFocusSteal).arg(clickedRevealed));
+
+                        // 29e. Blocker #3 regression: keyboard Enter/Space/Escape + focus restoration on tab & folder mode pickers
+                        bool tabPickerKbOk = false;
+                        bool folderPickerKbOk = false;
+                        QString kbDiag;
+                        auto sendKey = [&](Qt::Key key) {
+                            if (!qwin)
+                                return;
+                            QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier);
+                            QKeyEvent release(QEvent::KeyRelease, key, Qt::NoModifier);
+                            QCoreApplication::sendEvent(qwin, &press);
+                            QCoreApplication::sendEvent(qwin, &release);
+                            waitUntil([] { return false; }, 60);
+                        };
+                        tabMgr->switchWorkspace(space);
+                        tabMgr->activateTab(restingAutoTab);
+                        tabMgr->setGroupExpanded(slice3GroupId, true);
+                        waitUntil([&] {
+                            lightRowItem = findRowForTab(lightS3Id);
+                            folderRowItem = findRowForGroup(slice3GroupId);
+                            return lightRowItem && folderRowItem;
+                        }, 2000);
+                        if (!lightRowItem || !folderRowItem) {
+                            kbDiag += QStringLiteral("rows(light=%1 folder=%2) ")
+                                .arg(lightRowItem != nullptr).arg(folderRowItem != nullptr);
+                        }
+                        if (hoverCard && qwin && lightRowItem) {
+                            QMetaObject::invokeMethod(hoverCard, "openForRow",
+                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(lightRowItem))));
+                            waitUntil([] { return false; }, 100);
+                            hoverContent = itemProp(hoverCard, "contentItem");
+                            auto* modeTile = findVisualItem(hoverContent, QStringLiteral("tabHoverTile_agentMode"));
+                            if (modeTile)
+                                modeTile->forceActiveFocus();
+                            waitUntil([] { return false; }, 40);
+                            sendKey(Qt::Key_Return);
+                            bool const tabOpened = hoverCard->property("visible").toBool()
+                                && hoverCard->property("modePickerOpen").toBool();
+                            auto* tabFirstOpt = findVisualItem(hoverContent, QStringLiteral("tabHoverModeOption_inherit"));
+                            bool const tabOptFocused = tabFirstOpt && tabFirstOpt->hasActiveFocus();
+                            sendKey(Qt::Key_Escape);
+                            bool const tabEscRestored = hoverCard->property("visible").toBool()
+                                && !hoverCard->property("modePickerOpen").toBool()
+                                && modeTile && modeTile->hasActiveFocus();
+                            sendKey(Qt::Key_Space);
+                            bool const tabReopened = hoverCard->property("visible").toBool()
+                                && hoverCard->property("modePickerOpen").toBool();
+                            auto* lightOpt = findVisualItem(hoverContent, QStringLiteral("tabHoverModeOption_lightweight"));
+                            if (lightOpt) {
+                                lightOpt->forceActiveFocus();
+                                waitUntil([] { return false; }, 30);
+                                sendKey(Qt::Key_Return);
+                            }
+                            bool const tabSelectedRestored = hoverCard->property("visible").toBool()
+                                && !hoverCard->property("modePickerOpen").toBool()
+                                && tabMgr->tabAgentModeInfo(lightS3Id).value("override").toString() == QStringLiteral("lightweight")
+                                && modeTile && modeTile->hasActiveFocus();
+                            tabPickerKbOk = tabOpened && tabOptFocused && tabEscRestored && tabReopened && tabSelectedRestored;
+                            kbDiag += QStringLiteral("tab(open=%1 opt=%2 esc=%3 reopen=%4 sel=%5) ")
+                                .arg(tabOpened).arg(tabOptFocused).arg(tabEscRestored).arg(tabReopened).arg(tabSelectedRestored);
+                            tabMgr->setTabAgentModeChoice(lightS3Id, QString());
+                            QMetaObject::invokeMethod(hoverCard, "dismiss", Q_ARG(bool, true));
+                            waitUntil([] { return false; }, 60);
+                        }
+                        if (hoverCard && qwin && folderRowItem) {
+                            QMetaObject::invokeMethod(hoverCard, "openForRow",
+                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(folderRowItem))));
+                            waitUntil([] { return false; }, 100);
+                            QMetaObject::invokeMethod(hoverCard, "enterDetails");
+                            waitUntil([] { return false; }, 50);
+                            hoverContent = itemProp(hoverCard, "contentItem");
+                            auto* folderToggle = findVisualItem(hoverContent, QStringLiteral("folderHoverAgentMode"));
+                            bool const toggleFocused = folderToggle && folderToggle->hasActiveFocus();
+                            sendKey(Qt::Key_Return);
+                            bool const folderOpened = hoverCard->property("visible").toBool()
+                                && hoverCard->property("modePickerOpen").toBool();
+                            auto* firstOpt = findVisualItem(hoverContent, QStringLiteral("folderHoverModeOption_inherit"));
+                            bool const optFocused = firstOpt && firstOpt->hasActiveFocus();
+                            sendKey(Qt::Key_Escape);
+                            bool const folderEscRestored = hoverCard->property("visible").toBool()
+                                && !hoverCard->property("modePickerOpen").toBool()
+                                && folderToggle && folderToggle->hasActiveFocus();
+                            sendKey(Qt::Key_Space);
+                            auto* interOpt = findVisualItem(hoverContent, QStringLiteral("folderHoverModeOption_interactive"));
+                            if (interOpt) {
+                                interOpt->forceActiveFocus();
+                                waitUntil([] { return false; }, 30);
+                                sendKey(Qt::Key_Return);
+                            }
+                            bool const folderSelectedRestored = hoverCard->property("visible").toBool()
+                                && !hoverCard->property("modePickerOpen").toBool()
+                                && tabMgr->folderAgentModeInfo(slice3GroupId).value("override").toString() == QStringLiteral("interactive")
+                                && folderToggle && folderToggle->hasActiveFocus();
+                            folderPickerKbOk = toggleFocused && folderOpened && optFocused && folderEscRestored && folderSelectedRestored;
+                            kbDiag += QStringLiteral("folder(foc=%1 open=%2 opt=%3 esc=%4 sel=%5)")
+                                .arg(toggleFocused).arg(folderOpened).arg(optFocused).arg(folderEscRestored).arg(folderSelectedRestored);
+                            tabMgr->setFolderAgentModeChoice(slice3GroupId, QString());
+                            QMetaObject::invokeMethod(hoverCard, "dismiss", Q_ARG(bool, true));
+                            waitUntil([] { return false; }, 60);
+                        }
+                        reportStep("29.hover-mode-picker-keyboard", tabPickerKbOk && folderPickerKbOk, kbDiag);
+
+                        // Cleanup Slice 3 tabs/folder
+                        for (int tid : { lightS3Id, interS3Id, pick3S3Id, restingAutoTab }) {
+                            if (tid > 0 && tabMgr->tabById(tid))
+                                tabMgr->closeTab(tid);
+                        }
+                        if (!slice3GroupId.isEmpty())
+                            tabMgr->closeGroup(slice3GroupId);
+                        Q_UNUSED(sidebarObj);
+                    }
+
+                    for (auto tid : ids) {
+                        if (tid > 0)
+                            tabMgr->closeTab(tid);
+                    }
+                    tabMgr->switchWorkspace(priorSpace);
+                };
+                if (qEnvironmentVariableIsSet("RAVEL_TEST_RESEARCH_ONLY")) {
+                    verifyResearch();
+                    config->setAutomationEnabled(false);
+                    QCoreApplication::exit(abFailures ? 1 : 0);
+                    return;
+                }
                 {
                     QString const redirect = baseUrl + QStringLiteral("/prewire-redirect");
                     auto const result = sendAutomationJson(QJsonObject {
@@ -406,8 +1170,31 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     AuthReadPolicy::clearHostCacheForTesting();
                     auto expired = askNetworkPolicy(probeView ? probeView->pageViewPtr() : nullptr,
                         QStringLiteral("https://cdn.rav514.example/app.js"), "script");
+                    if (probeView) {
+                        auto const* page = probeView->pageViewPtr();
+                        QString const asset = "https://cdn.rav514.example/app.js";
+                        probeView->setInteractiveAgentPage(true);
+                        bool const light = askNetworkPolicy(page, asset, "image")->answered(false, true)
+                            && askNetworkPolicy(page, asset, "font")->answered(false, true)
+                            && askNetworkPolicy(page, asset, "media")->answered(false, true);
+                        probeView->setInteractiveAgentPage(false);
+                        reportStep("interactive-heavy-resources", light, "Same URL, three resource types");
+                    }
                     bool const refreshed = cached->answered(true, true)
                         && waitUntil([&] { return expired->calls > 0; }, 3000) && expired->answered(true, false);
+
+                    if (probeView) {
+                        auto const* page = probeView->pageViewPtr();
+                        QString const asset = "https://cdn.rav514.example/icon.png";
+                        probeView->setInteractiveAgentPage(true);
+                        bool const allowed = askNetworkPolicy(page, asset, "script")->answered(true, true)
+                            && askNetworkPolicy(page, asset, "stylesheet")->answered(true, true)
+                            && askNetworkPolicy(page, asset, "xmlhttprequest")->answered(true, true)
+                            && askNetworkPolicy(page, asset, "sub_frame")->answered(true, true);
+                        probeView->setInteractiveAgentPage(false);
+                        reportStep("interactive-dependencies", allowed && askNetworkPolicy(page, asset, "image")->answered(true, true),
+                            "Visual restores image loading on the same page");
+                    }
 
                     // Find the offscreen read's new view before processing events.
                     QSet<quint64> existing;
@@ -1751,6 +2538,25 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                 bool const noLeakBackToShared = personalCookiesAfter.contains(QStringLiteral("ravel42=shared"))
                     && !personalCookiesAfter.contains(QStringLiteral("sandbox"));
 
+                // Exercise the explicit private-to-shared wake while the
+                // Automation tab still owns a valid private session.
+                // Wake on a read-only endpoint so the fixture cannot overwrite the shared cookie.
+                sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("navigate") },
+                    { QStringLiteral("tab_id"), sbTabId },
+                    { QStringLiteral("url"), echoCookieUrl },
+                });
+                waitTabReady(sbTabId, QStringLiteral("/echo-cookie"));
+
+                auto* sbViewBeforeSwitch = tabMgr->webViewForTab(sbTabId);
+                quint64 const navGenBeforeSharedSwitch = sbViewBeforeSwitch ? sbViewBeforeSwitch->navigationGeneration() : 0;
+                config->setSpaceLoginsMode(autoId, QStringLiteral("shared"));
+                config->flushPendingWrites();
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 60);
+                bool const recreatedOnSharedSwitch = wakeAfterLoginChange(sbTabId, navGenBeforeSharedSwitch, false, echoCookieUrl);
+                bool const autoSeesSharedAfterSwitch = recreatedOnSharedSwitch
+                    && readCookiesViaJs(sbTabId).contains(QStringLiteral("ravel42=shared"));
+
                 // A second Sandboxed Space denies agent access and never sees the shared cookie.
                 QString const sandbox2Id = tabMgr->createWorkspace(QStringLiteral("SandboxTwo"));
                 config->setSpaceAutomationTrust(sandbox2Id, QStringLiteral("full-control"));
@@ -1769,23 +2575,6 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                 bool const secondSandboxDenied = !sb2Open.value(QStringLiteral("ok")).toBool()
                     && sb2Open.value(QStringLiteral("reason")).toString() == QStringLiteral("auth_not_allowed")
                     && !readCookiesViaJs(sb2TabId).contains(QStringLiteral("ravel42=shared"));
-
-                // Wake on a read-only endpoint so the fixture cannot overwrite the shared cookie.
-                sendAutomationJson(QJsonObject {
-                    { QStringLiteral("type"), QStringLiteral("navigate") },
-                    { QStringLiteral("tab_id"), sbTabId },
-                    { QStringLiteral("url"), echoCookieUrl },
-                });
-                waitTabReady(sbTabId, QStringLiteral("/echo-cookie"));
-
-                auto* sbViewBeforeSwitch = tabMgr->webViewForTab(sbTabId);
-                quint64 const navGenBeforeSharedSwitch = sbViewBeforeSwitch ? sbViewBeforeSwitch->navigationGeneration() : 0;
-                config->setSpaceLoginsMode(autoId, QStringLiteral("shared"));
-                config->flushPendingWrites();
-                QCoreApplication::processEvents(QEventLoop::AllEvents, 60);
-                bool const recreatedOnSharedSwitch = wakeAfterLoginChange(sbTabId, navGenBeforeSharedSwitch, false, echoCookieUrl);
-                bool const autoSeesSharedAfterSwitch = recreatedOnSharedSwitch
-                    && readCookiesViaJs(sbTabId).contains(QStringLiteral("ravel42=shared"));
 
                 // AuthRead `read --auth` in Sandboxed Space returns no ravel42=shared.
                 QJsonObject const sbAuthRead = sendAutomationJson(QJsonObject {
@@ -1806,11 +2595,16 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     && !credMgr->isTabEligibleForAutofill(sb2TabId, echoCookieUrl)
                     && credMgr->isTabEligibleForAutofill(personalTabId, echoCookieUrl);
 
+                // Release the private session before testing Automation again.
+                tabMgr->closeTab(sb2TabId);
+                tabMgr->deleteWorkspace(sandbox2Id);
+                config->flushPendingWrites();
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 60);
+
                 sendAutomationJson(QJsonObject {
                     { QStringLiteral("type"), QStringLiteral("close_tab") },
                     { QStringLiteral("tab_id"), sbTabId },
                 });
-                tabMgr->closeTab(sb2TabId);
 
                 bool const step10Ok = personalHasShared && sandboxIsolatedFromShared && noLeakBackToShared
                     && secondSandboxDenied && recreatedOnSharedSwitch && autoSeesSharedAfterSwitch
@@ -8434,6 +9228,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     tabMgr->switchWorkspace(personalId);
                 }
 
+                verifyResearch();
                 // Check 7: Disable automation -> socket unlinked, 0 QML warnings, 0 pending/busy ops, real XDG/runtime untouched
                 config->setAutomationEnabled(false);
                 config->flushPendingWrites();

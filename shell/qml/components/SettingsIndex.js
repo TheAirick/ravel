@@ -520,6 +520,7 @@ var templates = [
     { prefix: "action_", page: "shortcuts", card: "Right-Click Actions", key: "actions.disabled", kind: "toggle" },
     { prefix: "customAction_", page: "shortcuts", card: "Right-Click Actions", key: "actions.disabled", kind: "toggle" },
     { prefix: "space_trust_", page: "automation", card: "Spaces", key: "automation.spaces.<id>.trust", kind: "segmented", title: "Access" },
+    { prefix: "space_agent_mode_", page: "automation", card: "Spaces", key: "automation.spaces.<id>.agent_mode", kind: "dropdown", title: "Agent mode" },
     { prefix: "space_shared_only_", page: "automation", card: "Spaces", key: "automation.spaces.<id>.shared_only", kind: "toggle", title: "Only what I share" },
     { prefix: "space_public_web_", page: "automation", card: "Spaces", key: "automation.spaces.<id>.web", kind: "toggle", title: "Let agents browse public websites" },
     { prefix: "space_logins_", page: "automation", card: "Spaces", key: "automation.spaces.<id>.allow_agent_auth", kind: "segmented", title: "Logins" },
@@ -623,6 +624,11 @@ function expandTemplates(ctx) {
         var sname = String(spaces[i].name || sid)
         out.push({ id: "space_trust_" + sid, page: "automation", card: sname, title: "Access for " + sname,
                    desc: "", keywords: ["automation", "agent", "read-only", "control site"], key: "automation.spaces." + sid + ".trust", kind: "segmented" })
+        if (spaces[i].hasAgentMode)
+            out.push({ id: "space_agent_mode_" + sid, page: "automation", card: sname, title: "Agent mode for " + sname,
+                       desc: "Choose Smart, Lightweight, Interactive, or Visual. Access stays the same.",
+                       keywords: ["automation", "agent", "mode", "smart", "lightweight", "interactive", "visual", "memory"],
+                       key: "automation.spaces." + sid + ".agent_mode", kind: "dropdown" })
         if (spaces[i].canShare)
             out.push({ id: "space_shared_only_" + sid, page: "automation", card: sname, title: "Only what I share in " + sname,
                        desc: "Limit agents to shared folders and Essentials.", keywords: ["automation", "agent", "sharing", "pinned"],
@@ -832,15 +838,18 @@ function hiddenHint(entry, cfg) {
             return "Shown when Fallback browser is Custom command"
     }
     if (id.indexOf("space_trust_") === 0
+            || id.indexOf("space_agent_mode_") === 0
             || id.indexOf("space_public_web_") === 0
             || id.indexOf("space_sign_out_") === 0
             || id.indexOf("space_domains_") === 0) {
         if (cfg.automationEnabled === false)
             return "Shown when Allow local scripts & assistants is on"
         var spaceId = id.indexOf("space_public_web_") === 0 ? id.slice(17)
-            : (id.indexOf("space_domains_") === 0 ? id.slice(14)
-                : (id.indexOf("space_sign_out_") === 0 ? id.slice(15) : ""))
-        if (spaceId.length > 0 && cfg.spaceAutomationTrust
+            : (id.indexOf("space_agent_mode_") === 0 ? id.slice(17)
+                : (id.indexOf("space_domains_") === 0 ? id.slice(14)
+                    : (id.indexOf("space_sign_out_") === 0 ? id.slice(15) : "")))
+        if (spaceId.length > 0 && !(id.indexOf("space_agent_mode_") === 0 && spaceId === "automation")
+                && cfg.spaceAutomationTrust
                 && String(cfg.spaceAutomationTrust(spaceId) || "off") === "off")
             return "Shown when Space access is on"
         if (id.indexOf("space_sign_out_") === 0 && cfg.spaceEffectiveLoginsMode
@@ -993,6 +1002,10 @@ function valueText(entry, cfg, launcher) {
         return ""
     if (String(entry.id || "").indexOf("space_shared_only_") === 0 && cfg.spaceSharedOnly)
         return onOff(cfg.spaceSharedOnly(String(entry.id).slice("space_shared_only_".length)))
+    if (String(entry.id || "").indexOf("space_agent_mode_") === 0 && cfg.spaceAgentMode) {
+        var amSid = String(entry.id).slice("space_agent_mode_".length)
+        return labelFor(String(cfg.spaceAgentMode(amSid) || ""), ["smart", "Smart", "lightweight", "Lightweight", "interactive", "Interactive", "visual", "Visual"])
+    }
     if (String(entry.id || "").indexOf("space_logins_") === 0) {
         var sid = String(entry.id).slice(13)
         var mode = ""

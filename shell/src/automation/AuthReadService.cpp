@@ -3,6 +3,7 @@
 #include "automation/AuthReadPolicy.h"
 #include "automation/NetworkRequestDecision.h"
 #include "config/RavelConfig.h"
+#include "engine/PrivateSessionOwner.h"
 #include "engine/AgentSessionGate.h"
 #include "engine/ContentBlockerBridge.h"
 #include "engine/EmbeddedMetadata.h"
@@ -89,6 +90,8 @@ struct AuthReadService::ActiveJob {
     QStringList allowedDomains;
     bool startedHttps { false };
     bool includeEmbedded { false };
+    bool indexed { false };
+    QJsonObject indexData;
     bool surfaceOnAuth { false };
     bool attentionRequested { false };
     int maxChars { 0 };
@@ -488,7 +491,15 @@ QJsonObject AuthReadService::buildOpenVisibleRateLimitedJson(QString const& spac
         url);
 }
 
-QString AuthReadService::buildAuthReadExtractScript(bool includeEmbedded)
+bool AuthReadService::reserveVisualPick()
+{
+    if (isOpenVisibleRateLimited())
+        return false;
+    recordOpenVisibleSuccess();
+    return true;
+}
+
+QString AuthReadService::buildAuthReadExtractScript(bool includeEmbedded, bool indexed)
 {
     QString const mdScript = qstring_from_ak_string(kMarkdownExtractScript);
     QString const visHelper = AuthReadPolicy::sharedTextVisibilityJs();
@@ -499,6 +510,7 @@ QString AuthReadService::buildAuthReadExtractScript(bool includeEmbedded)
     QString script = QStringLiteral(R"RAVEL_JS(
 (() => {
     const INCLUDE_EMBEDDED = %1;
+    const INDEXED = %6;
     %4
     %5
     return ravelWithCaptchaContext((R, captcha) => {
@@ -561,9 +573,29 @@ QString AuthReadService::buildAuthReadExtractScript(bool includeEmbedded)
         } catch (_) {}
     }
 
+    // Only the trusted broker receives destinations. Never click an
+    // element or use page-supplied reference numbers.
+    const anchors = [];
+    let omitted = false;
+    if (INDEXED) {
+        const list = R.apply(R.docQsa, document, ['a[href]']);
+        let bytes = 0;
+        for (let i = 0; i < R.listLength(list); ++i) {
+            if (anchors.length >= 256 || i >= 4096 || bytes > 512 * 1024) { omitted = true; break; }
+            const a = R.listAt(list, i);
+            if (!ravelCaptchaElVisible(R, a, 1) || a.closest('[hidden],[inert],[aria-hidden="true"],[contenteditable],form')
+                || a.hasAttribute('download') || a.hasAttribute('onclick') || !a.getAttribute('href').trim()) continue;
+            const label = ravelStripInvisible(a.innerText || '', false).replace(/\s+/g,' ').trim().slice(0,160);
+            const href = a.href;
+            if (!label || typeof href !== 'string' || href.length > 8192) continue;
+            bytes += href.length + label.length;
+            anchors.push({label,href});
+        }
+    }
     return R.jsonStringify({
         _kind: 'extract',
         href: curHref,
+        anchors, omitted,
         title: mdTitle || ravelStripInvisible(R.apply(R.docTitle, document, []), false).slice(0, 300),
         markdown,
         text: plainText,
@@ -578,7 +610,7 @@ QString AuthReadService::buildAuthReadExtractScript(bool includeEmbedded)
     }, '{"_kind":"extract","captcha_state":"interstitial","failed_closed":true}');
 })()
 )RAVEL_JS")
-                         .arg(includeEmbedded ? QStringLiteral("true") : QStringLiteral("false"), mdScript, embeddedExpr, visHelper, capHelper);
+                         .arg(includeEmbedded ? QStringLiteral("true") : QStringLiteral("false"), mdScript, embeddedExpr, visHelper, capHelper, indexed ? QStringLiteral("true") : QStringLiteral("false"));
     return script;
 }
 
@@ -741,6 +773,17 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
         return;
     }
 
+    // The store's reservation can lag behind a Space change. A refused read
+    // must never claim an as-yet unowned private session for Automation.
+    bool const conflict = separateLogins && m_tabManager && m_tabManager->isAutomationWorkspace(spaceId)
+        && m_tabManager->hasSandboxedSpaceBesidesAutomation();
+    auto const owner = separateLogins && !conflict ? PrivateSessionOwner::claim(spaceId) : nullptr;
+    if (separateLogins && !owner) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson("denied", "session_unavailable",
+            tr("Another Space is using private logins."), spaceName, decision.normalizedUrl));
+        return;
+    }
+
     // Create a short-lived offscreen HeadlessWebView bound to the live RavelWebApplication
     // BrowsingSession (IsPrivate::No for shared Spaces, IsPrivate::Yes for sandboxed Spaces).
     // Note: pinned Ladybird exposes two sessions at a time (shared default jar + one temporary
@@ -771,6 +814,7 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
     job->allowedDomains = decision.allowedDomains;
     job->startedHttps = decision.normalizedUrl.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive);
     job->includeEmbedded = params.includeEmbedded;
+    job->indexed = params.indexed;
     job->surfaceOnAuth = params.surfaceOnAuth;
     job->maxChars = params.maxChars > 0 ? params.maxChars : 0;
     job->callback = std::move(callback);
@@ -1310,7 +1354,7 @@ void AuthReadService::triggerFullExtraction(JobPtr job, bool isFinalExtract)
     job->extractRequested = true;
     job->isFinalExtract = isFinalExtract;
 
-    QString const script = buildAuthReadExtractScript(job->includeEmbedded);
+    QString const script = buildAuthReadExtractScript(job->includeEmbedded, job->indexed);
     QByteArray const utf8 = script.toUtf8();
     auto akScript = AK::String::from_utf8(AK::StringView(utf8.constData(), static_cast<size_t>(utf8.size())));
     if (akScript.is_error()) {
@@ -1479,6 +1523,8 @@ void AuthReadService::handleInitialExtractionResult(JobPtr job, QString const& j
     truncated = mdTrunc || txtTrunc;
 
     job->extractedTitle = title;
+    if (job->indexed)
+        job->indexData = { { "anchors", obj.value("anchors") }, { "omitted", obj.value("omitted") }, { "href", obj.value("href") } };
     job->extractedMarkdown = markdown;
     job->extractedText = text;
     job->extractedEmbedded = sanitizedEmbedded;
@@ -1772,6 +1818,8 @@ void AuthReadService::finishJob(JobPtr job, QJsonObject const& result)
 
     if (cb) {
         QJsonObject finalResult = result;
+        if (job->indexed && result.value("ok").toBool())
+            finalResult.insert("_index", job->indexData);
         if (finalResult.value(QStringLiteral("ok")).toBool(false) && !finalResult.contains(QStringLiteral("source")))
             finalResult.insert(QStringLiteral("source"), QStringLiteral("auth_read"));
         if (!loginsMode.isEmpty() && !finalResult.contains(QStringLiteral("logins")))

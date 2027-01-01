@@ -3822,6 +3822,11 @@ bool runVerifySettings(VerifyContext& ctx)
                                     check(room() == 0.0, "no room left at the top");
 
                                     // The pointer on one switch, the keyboard on another.
+                                    // Keep both switches in view after adding per-Space Agent mode.
+                                    if (flick && rootWindow->height() < 1120) {
+                                        rootWindow->resize(1600, 1120);
+                                        pumpMs(160);
+                                    }
                                     openSearch(smooth);
                                     openSearch(automationId);
                                     check(tabTo("automation_enabled"), "Tab reaches the assistants switch when on");
@@ -3886,11 +3891,11 @@ bool runVerifySettings(VerifyContext& ctx)
                                         "focus and place survive a new Space");
                                     tabMgr->deleteWorkspace(extra);
                                     pumpMs(160);
-                                    // Include the new per-Space sharing result and the expanded login
+                                    // Include the per-Space sharing & Agent mode results and the expanded login
                                     // question. Leave room below the scrolled row while the results
                                     // still extend beyond the viewport at the top.
                                     if (flick)
-                                        rootWindow->resize(1600, rootWindow->height() + 1140 - qRound(flick->height()));
+                                        rootWindow->resize(1600, rootWindow->height() + 1250 - qRound(flick->height()));
                                     pumpMs(600);
                                     editsStay();
                                     reportStep(QStringLiteral("19a.changing-results"), problems.isEmpty(), problems.join(QStringLiteral("; ")));

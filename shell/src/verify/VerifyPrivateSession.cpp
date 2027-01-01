@@ -1,10 +1,13 @@
 #include "automation/AuthReadService.h"
 #include "config/RavelConfig.h"
 #include "engine/PrivateSessionKeeper.h"
+#include "engine/PrivateSessionOwner.h"
+#include "engine/RavelWebApplication.h"
 #include "engine/RavelWebViewItem.h"
 #include "model/AgentSessionStore.h"
 #include "model/DownloadsManager.h"
 #include "model/TabManager.h"
+#include "verify/AgentModeBenchmark.h"
 #include "verify/LoopbackVerifyHttpServer.h"
 #include "verify/VerifyContext.h"
 #include "verify/VerifyGates.h"
@@ -68,6 +71,18 @@ bool runVerifyPrivateSession(VerifyContext& ctx)
                 if (!tabMgr || !verifyConfigSandboxDir) {
                     std::cerr << "ravel-shell: verify-private-session FAILED: missing shell components or sandbox\n";
                     QCoreApplication::exit(1);
+                    return;
+                }
+                if (qEnvironmentVariableIsSet("RAVEL_BENCH_PORT")) {
+                    auto const space = tabMgr->activeWorkspaceId();
+                    config->setAutomationEnabled(true);
+                    config->setSpaceAutomationTrust(space, "full-control");
+                    config->setSpaceAutomationAllowAuth(space, true);
+                    config->addSpaceAutomationDomain(space, "127.0.0.1");
+                    applyConfig();
+                    bool const ok = benchmarkAgentPages(*tabMgr, qEnvironmentVariableIntValue("RAVEL_BENCH_PORT"));
+                    std::cout << (ok ? "BENCH OK" : "BENCH FAILED") << std::endl;
+                    QCoreApplication::exit(ok && qmlWarnings.isEmpty() ? 0 : 1);
                     return;
                 }
                 if (!verifyPeekHttpServer.start()) {
@@ -187,13 +202,45 @@ bool runVerifyPrivateSession(VerifyContext& ctx)
                     config->setSpaceAutomationTrust(privateId, "full-control");
                     config->setSpaceAutomationAllowAuth(privateId, true);
                     config->addSpaceAutomationDomain(privateId, "127.0.0.1");
+                    // Simulate a read before the store has published the reservation.
+                    // Hold the same fresh jar across denial and the person's claim.
+                    {
+                        RavelWebApplication::the().reset_private_browsing_session();
+                        auto session = WebView::Application::session_for_new_view(WebView::IsPrivate::Yes);
+                        PrivateSessionOwner::reserveForPerson(false);
+                        int const requests = verifyPeekHttpServer.requestCount();
+                        auto const result = authRead(autoId, whoUrl);
+                        PrivateSessionOwner::reserveForPerson(true);
+                        auto const owner = PrivateSessionOwner::claim(privateId);
+                        reportStep("2.denied-read-leaves-owner-free", result.value("reason") == "session_unavailable"
+                                && owner.ptr() == session.ptr() && requests == verifyPeekHttpServer.requestCount(),
+                            QString("denied=%1 sameSession=%2").arg(result.value("reason").toString()).arg(owner.ptr() == session.ptr()));
+                    }
                     int const id = tabMgr->createTabInWorkspace(privateId, whoUrl, false);
                     auto const group = tabMgr->addTabToNewGroup(id, "Private");
                     reportStep("2.private-sharing-refused", !group.isEmpty() && tabMgr->isWorkspaceSandboxed(privateId)
                             && !tabMgr->grantAutomation("folder:" + group, "read-only", "5m")
                             && tabMgr->effectiveTabAutomationPolicy(id) == TabManager::AutomationAccess::Denied,
                         QStringLiteral("private=%1").arg(tabMgr->isWorkspaceSandboxed(privateId)));
+                    int const login = tabMgr->createTabInWorkspace(privateId, setUrl, true);
+                    bool const signedIn = waitUntil([&] {
+                        auto* view = tabMgr->webViewForTab(login);
+                        return view && view->privateSession() && !view->isLoading() && view->committedUrl().contains("/rav54-set");
+                    }, 8000);
+                    settle(200);
+                    int const before = verifyPeekHttpServer.requestCount();
+                    auto const blocked = authRead(autoId, whoUrl);
+                    int const probe = tabMgr->createTabInWorkspace(autoId, whoUrl, true);
+                    settle(400);
+                    auto const* page = tabMgr->webViewForTab(probe);
+                    reportStep("2.no-cross-space-private-cookie", signedIn && probe > 0
+                            && (!page || !page->hasLivePageView()) && blocked.value("reason") == "session_unavailable"
+                            && before == verifyPeekHttpServer.requestCount(),
+                        QString("privateLogin=%1 denied=%2 requests=%3").arg(signedIn).arg(blocked.value("reason").toString())
+                            .arg(verifyPeekHttpServer.requestCount() - before));
                     tabMgr->switchWorkspace(personalId);
+                    tabMgr->closeTab(probe);
+                    tabMgr->closeTab(login);
                     tabMgr->closeTab(id);
                     tabMgr->deleteWorkspace(privateId);
                 }

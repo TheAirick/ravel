@@ -470,6 +470,9 @@ bool TabManager::wakeTabInBackground(int tabId)
     int const row = findIndexById(tabId);
     if (row < 0 || !m_tabs[row].internalPage.isEmpty())
         return false;
+    if (m_tabs[row].agentPage && (m_tabs[row].agentPage->backing == AgentMode::Lightweight
+            || m_tabs[row].agentPage->stopped || m_tabs[row].agentPaused))
+        return false;
     if (m_tabs[row].isLoaded) {
         // Thaws a frozen (or dozing) tab at once (< 5 ms); nothing to do for an awake one.
         notifyBeforeTabWake(tabId);

@@ -31,9 +31,24 @@ GlassPopup {
     readonly property bool details: detailKey.length > 0
     readonly property var info: !sharing ? null : details ? sharing.summary(detailKey)
         : tabId >= 0 ? sharing.tab(tabId) : null
+    readonly property var agentModeInfo: RavelConfig.automationEnabled && sharing && !details && tabId >= 0
+        ? sharing.agentModeInfo("tab:" + tabId) : ({})
+    readonly property var folderModeInfo: RavelConfig.automationEnabled && sharing && folderDetails
+        ? sharing.agentModeInfo(detailKey) : ({})
+    readonly property bool isAgentManagedTab: Boolean(RavelConfig.automationEnabled && !details && !isSplitCard
+        && agentModeInfo && agentModeInfo.agentManaged && !agentModeInfo.takenOver)
+    readonly property bool showAgentStatusRow: Boolean(RavelConfig.automationEnabled && !details
+        && agentModeInfo && String(agentModeInfo.statusText || "").length > 0)
+    property bool modePickerOpen: false
+    readonly property bool agentTileFocused: agentTilesRow.visible
+        && (showFullPageTile.activeFocus || agentModeTile.activeFocus || agentControlTile.activeFocus)
+    readonly property real agentStatusExtraH: showAgentStatusRow ? (Theme.hoverMeterH + 4) : 0
+    readonly property real modePickerExtraH: (!details && modePickerOpen && tabModePickerLoader.active)
+        ? (tabModePickerLoader.implicitHeight + Theme.glassPad) : 0
     readonly property bool waiting: !!(info && info.waitingTabId >= 0 && !info.paused)
     readonly property bool reply: !!(info && sharing && sharing.hasReply(info))
-    readonly property bool showStrip: !!(info && (waiting || reply || info.shared || info.excluded || info.agentCreated && details))
+    readonly property bool showStrip: !!(info && (waiting || reply || info.shared || info.excluded
+        || ((info.agentCreated || info.isAutomationSpace) && details)))
     readonly property real stripHeight: shareLoader.active ? shareLoader.implicitHeight + Theme.hoverCardPad : 0
     readonly property string actionIdentity: info ? JSON.stringify([detailKey, tabId, info.target,
         info.generation, info.waitingTabId, info.comments && info.comments.threadId]) : ""
@@ -46,6 +61,27 @@ GlassPopup {
     function enterDetails() {
         if (shareLoader.item)
             shareLoader.item.focusFirst()
+    }
+    function closeModePicker() {
+        hoverCard.modePickerOpen = false
+        if (hoverCard.folderDetails) {
+            if (shareLoader.item)
+                shareLoader.item.focusModeToggle()
+        } else if (agentModeTile.visible) {
+            agentModeTile.forceActiveFocus(Qt.BacktabFocusReason)
+        }
+    }
+    function chooseAgentMode(target, value, isFolder) {
+        if (!hoverCard.sharing)
+            return
+        hoverCard.modePickerOpen = false
+        if (isFolder) {
+            if (shareLoader.item)
+                shareLoader.item.focusModeToggle()
+        } else if (agentModeTile.visible) {
+            agentModeTile.forceActiveFocus(Qt.BacktabFocusReason)
+        }
+        hoverCard.sharing.applyMode(target, value)
     }
     function reveal(thread) {
         const fresh = details ? sharing.summary(detailKey) : sharing.tab(tabId)
@@ -94,12 +130,20 @@ GlassPopup {
         onPressed: pressedFor = card.actionIdentity + text
         onCanceled: pressedFor = ""
         onClicked: {
-            if (card.visible && card.sharing && pressedFor === card.actionIdentity + text)
-                chosen()
+            const ok = card.visible && card.sharing && pressedFor === card.actionIdentity + text
             pressedFor = ""
+            if (ok)
+                chosen()
         }
-        Keys.onReturnPressed: event => { if (!event.isAutoRepeat) click() }
-        Keys.onEnterPressed: event => { if (!event.isAutoRepeat) click() }
+        function activateFromKey() {
+            if (!card.visible || !card.sharing)
+                return
+            pressedFor = card.actionIdentity + text
+            click()
+        }
+        Keys.onReturnPressed: event => { if (!event.isAutoRepeat) { activateFromKey(); event.accepted = true } }
+        Keys.onEnterPressed: event => { if (!event.isAutoRepeat) { activateFromKey(); event.accepted = true } }
+        Keys.onSpacePressed: event => { if (!event.isAutoRepeat) { activateFromKey(); event.accepted = true } }
         contentItem: Text {
             id: label
             text: action.text
@@ -179,14 +223,40 @@ GlassPopup {
     property var meterInfo: ({})
     property var meterMemory: ({})
     readonly property string meterState: String(hoverCard.meterInfo.state || "awake")
-    readonly property string meterGlyph: String(hoverCard.meterInfo.glyph || IconSet.awake)
-    readonly property string meterNumber: hoverCard.meterState === "unloaded"
-        ? "0 MB"
-        : (hoverCard.meterMemory.known ? String(hoverCard.meterMemory.text || "") : "")
-    readonly property string meterCpu: hoverCard.meterState === "awake" || hoverCard.meterState === "dozing"
-        ? String(hoverCard.meterMemory.cpuText || "")
-        : ""
+    readonly property string meterGlyph: {
+        if (hoverCard.isAgentManagedTab && hoverCard.sharing) {
+            const b = String(hoverCard.agentModeInfo.backing || "")
+            if (b.length > 0)
+                return hoverCard.sharing.modeIcon(b)
+        }
+        return String(hoverCard.meterInfo.glyph || IconSet.awake)
+    }
+    readonly property string meterNumber: {
+        if (hoverCard.isAgentManagedTab) {
+            const b = String(hoverCard.agentModeInfo.backing || "")
+            if (!hoverCard.tabIsLoaded || b === "lightweight")
+                return ""
+            return hoverCard.meterMemory.known ? String(hoverCard.meterMemory.text || "") : ""
+        }
+        return hoverCard.meterState === "unloaded"
+            ? "0 MB"
+            : (hoverCard.meterMemory.known ? String(hoverCard.meterMemory.text || "") : "")
+    }
+    readonly property string meterCpu: hoverCard.isAgentManagedTab
+        ? ""
+        : (hoverCard.meterState === "awake" || hoverCard.meterState === "dozing"
+            ? String(hoverCard.meterMemory.cpuText || "")
+            : "")
     readonly property string meterStateText: {
+        if (hoverCard.isAgentManagedTab) {
+            const b = String(hoverCard.agentModeInfo.backing || "")
+            const running = (b.length > 0 && hoverCard.sharing) ? hoverCard.sharing.modeLabel(b) : ""
+            if (!hoverCard.tabIsLoaded)
+                return running.length > 0 ? (qsTr("Unloaded") + " \u00B7 " + running) : qsTr("Unloaded")
+            if (!hoverCard.meterMemory.known)
+                return running.length > 0 ? (qsTr("Measuring...") + " \u00B7 " + running) : qsTr("Measuring...")
+            return running.length > 0 ? running : qsTr("Visual")
+        }
         var t = String(hoverCard.meterInfo.stateWord || qsTr("Awake"))
         if (hoverCard.meterCpu.length > 0)
             t += " \u00B7 " + hoverCard.meterCpu
@@ -195,7 +265,17 @@ GlassPopup {
     readonly property string meterLeftText: hoverCard.meterNumber.length > 0
         ? hoverCard.meterNumber + " \u00B7 " + hoverCard.meterStateText
         : hoverCard.meterStateText
-    readonly property string meterRightText: String(hoverCard.meterInfo.nextStep || "")
+    readonly property string meterRightText: {
+        if (hoverCard.isAgentManagedTab) {
+            if (hoverCard.info && hoverCard.info.shared && Number(hoverCard.info.remainingMs) >= 0) {
+                const ms = Number(hoverCard.info.remainingMs)
+                return ms < 60000 ? qsTr("%1s left").arg(Math.ceil(ms / 1000))
+                    : qsTr("%1m left").arg(Math.ceil(ms / 60000))
+            }
+            return ""
+        }
+        return String(hoverCard.meterInfo.nextStep || "")
+    }
 
     signal focusUrlBarRequested()
 
@@ -211,7 +291,7 @@ GlassPopup {
     readonly property int zoomFooterExtraH: hoverCard.showZoomReadout ? (Theme.hoverMeterH + 4) : 0
     height: Math.min(canvasItem ? Math.max(0, canvasItem.height - Theme.popoutGap * 2) : baseHeight + stripHeight,
         (details ? Theme.hoverCardPad : baseHeight) + stripHeight)
-    readonly property real baseHeight: Theme.hoverCardPad * 2 + 18 + 2 + 15 + 8 + Theme.hoverTileH + Theme.hoverMeterGap + Theme.hoverMeterH + hoverCard.zoomFooterExtraH + hoverCard.splitLineExtraH
+    readonly property real baseHeight: Theme.hoverCardPad * 2 + 18 + 2 + 15 + 8 + Theme.hoverTileH + Theme.hoverMeterGap + Theme.hoverMeterH + hoverCard.agentStatusExtraH + hoverCard.modePickerExtraH + hoverCard.zoomFooterExtraH + hoverCard.splitLineExtraH
     onHeightChanged: if (hoverCard.visible) hoverCard.updatePlacement()
     transformOrigin: hoverCard.side === "right" ? Item.Right : Item.Left
 
@@ -262,6 +342,7 @@ GlassPopup {
         const splitBefore = hoverCard.visible && hoverCard.isSplitCard ? hoverCard.splitInfo : null
         const other = hoverCard.tabId !== Number(rowItem.tabId) || !!rowItem.detailKey
         if (other) {
+            hoverCard.modePickerOpen = false
             miniButton.pressedTab = -1
             if (miniButton.activeFocus)
                 miniButton.focus = false
@@ -730,6 +811,7 @@ GlassPopup {
 
     function forgetTab(): void {
         detailKey = ""
+        modePickerOpen = false
         tabId = -1
         tabTitle = ""
         tabUrl = ""
@@ -862,7 +944,8 @@ GlassPopup {
         interval: Motion.tabHoverGraceDelay
         repeat: false
         onTriggered: {
-            if (hoverCard.stateName === "grace" && !shareLoader.activeFocus && !hoverCard._pointerInsideCard && !cardHover.hovered)
+            if (hoverCard.stateName === "grace" && !shareLoader.activeFocus && !tabModePickerLoader.activeFocus
+                    && !hoverCard.agentTileFocused && !hoverCard._pointerInsideCard && !cardHover.hovered)
                 hoverCard.dismiss(false)
         }
     }
@@ -872,7 +955,8 @@ GlassPopup {
         interval: Motion.tabHoverBridgeMaxDelay
         repeat: false
         onTriggered: {
-            if (hoverCard.stateName === "grace" && !shareLoader.activeFocus && !hoverCard._pointerInsideCard && !cardHover.hovered)
+            if (hoverCard.stateName === "grace" && !shareLoader.activeFocus && !tabModePickerLoader.activeFocus
+                    && !hoverCard.agentTileFocused && !hoverCard._pointerInsideCard && !cardHover.hovered)
                 hoverCard.dismiss(false)
         }
     }
@@ -898,7 +982,23 @@ GlassPopup {
         target: ((hoverCard.visible || hoverCard.stateName === "arming") && hoverCard.pointerTracker) ? hoverCard.pointerTracker : null
         ignoreUnknownSignals: true
         function onKeyPressed(key, modifiers) {
-            if (shareLoader.activeFocus && key !== Qt.Key_Escape)
+            if (hoverCard.modePickerOpen && key === Qt.Key_Escape) {
+                if (shareLoader.activeFocus || tabModePickerLoader.activeFocus)
+                    return
+                hoverCard.modePickerOpen = false
+                if (hoverCard.folderDetails && shareLoader.item)
+                    Qt.callLater(shareLoader.item.focusModeToggle)
+                else if (agentModeTile.visible)
+                    Qt.callLater(function() {
+                        if (hoverCard.visible && agentModeTile.visible)
+                            agentModeTile.forceActiveFocus(Qt.BacktabFocusReason)
+                    })
+                return
+            }
+            if ((shareLoader.activeFocus || tabModePickerLoader.activeFocus) && key !== Qt.Key_Escape)
+                return
+            if (hoverCard.agentTileFocused && (key === Qt.Key_Return || key === Qt.Key_Enter
+                    || key === Qt.Key_Space || key === Qt.Key_Tab || key === Qt.Key_Backtab))
                 return
             // Only an explicit Tab over the card moves focus away from the page.
             if (hoverCard.visible && key === Qt.Key_Tab && !modifiers && miniButton.enabled
@@ -1046,10 +1146,28 @@ GlassPopup {
                 readonly property bool full: hoverCard.details
                 readonly property bool showReply: hoverCard.reply && (full || !hoverCard.waiting)
                 function focusFirst() {
-                    const first = [jump, thread, manage, levels.itemAt(0), extend, pause, stop, archive].find(b => b && b.visible)
+                    const first = [jump, thread, manage, levels.itemAt(0), folderModeToggle, extend, pause, stop, archive].find(b => b && b.visible)
                     if (first) first.forceActiveFocus(Qt.TabFocusReason)
                 }
-                Keys.onEscapePressed: hoverCard.dismiss(true)
+                function focusModeToggle() {
+                    if (folderModeToggle && folderModeToggle.visible)
+                        folderModeToggle.forceActiveFocus(Qt.BacktabFocusReason)
+                }
+                function focusFirstModeOption() {
+                    const firstOpt = folderModeRepeater.itemAt(0)
+                    if (firstOpt && firstOpt.visible)
+                        firstOpt.forceActiveFocus(Qt.TabFocusReason)
+                }
+                Keys.onEscapePressed: function(event) {
+                    if (hoverCard.modePickerOpen) {
+                        hoverCard.modePickerOpen = false
+                        scroll.focusModeToggle()
+                        event.accepted = true
+                        return
+                    }
+                    hoverCard.dismiss(true)
+                    event.accepted = true
+                }
                 Column {
                     id: column
                     width: scroll.width
@@ -1145,6 +1263,67 @@ GlassPopup {
                         color: scroll.dataMap.remainingMs >= 0 && scroll.dataMap.remainingMs < 60000
                             ? Theme.agentAttention : Theme.textSecondary
                         wrapMode: Text.Wrap
+                    }
+                    Column {
+                        id: folderModeSection
+                        objectName: "folderHoverAgentModeSection"
+                        visible: hoverCard.folderDetails && RavelConfig.automationEnabled
+                            && Boolean(hoverCard.folderModeInfo && hoverCard.folderModeInfo.canChooseMode)
+                        Accessible.ignored: !visible
+                        width: parent.width
+                        spacing: Theme.glassPad
+
+                        ShareAction {
+                            id: folderModeToggle
+                            objectName: "folderHoverAgentMode"
+                            card: hoverCard
+                            width: parent.width
+                            text: hoverCard.sharing && hoverCard.folderModeInfo
+                                ? qsTr("Agent mode · %1").arg(hoverCard.sharing.modeLabel(hoverCard.folderModeInfo.resolved))
+                                : qsTr("Agent mode")
+                            onChosen: {
+                                hoverCard.modePickerOpen = !hoverCard.modePickerOpen
+                                if (hoverCard.modePickerOpen)
+                                    Qt.callLater(scroll.focusFirstModeOption)
+                                else
+                                    scroll.focusModeToggle()
+                            }
+                        }
+
+                        Column {
+                            id: folderModePicker
+                            objectName: "folderHoverModePicker"
+                            visible: hoverCard.modePickerOpen && folderModeSection.visible
+                            Accessible.ignored: !visible
+                            width: parent.width
+                            spacing: 2
+
+                            Repeater {
+                                id: folderModeRepeater
+                                model: folderModePicker.visible && hoverCard.sharing ? [
+                                    { value: "", label: qsTr("Use Space setting (%1)").arg(hoverCard.sharing.modeLabel(hoverCard.folderModeInfo.inherited)),
+                                      checked: !hoverCard.folderModeInfo.override },
+                                    { value: "smart", label: qsTr("Smart"), checked: hoverCard.folderModeInfo.override === "smart" },
+                                    { value: "lightweight", label: qsTr("Lightweight"), checked: hoverCard.folderModeInfo.override === "lightweight" },
+                                    { value: "interactive", label: qsTr("Interactive"), checked: hoverCard.folderModeInfo.override === "interactive" },
+                                    { value: "visual", label: qsTr("Visual"), checked: hoverCard.folderModeInfo.override === "visual" }
+                                ] : []
+                                delegate: ShareAction {
+                                    required property var modelData
+                                    card: hoverCard
+                                    objectName: "folderHoverModeOption_" + (modelData.value || "inherit")
+                                    width: folderModePicker.width
+                                    text: (modelData.checked ? "\u2713 " : "") + modelData.label
+                                    onChosen: hoverCard.chooseAgentMode(hoverCard.detailKey, String(modelData.value), true)
+                                }
+                            }
+
+                            ShareText {
+                                text: qsTr("Access stays the same.")
+                                font.pixelSize: Theme.fontSmall
+                                color: Theme.textTertiary
+                            }
+                        }
                     }
                     ShareText {
                         visible: !scroll.full && !!scroll.dataMap.excluded && !scroll.showReply
@@ -1507,13 +1686,13 @@ GlassPopup {
         // ---- 3 quick-action tiles: Pin · Essential · Split (§4.5) ----
         Row {
             id: tilesRow
-            visible: !hoverCard.isSplitCard && !hoverCard.details
+            visible: !hoverCard.isSplitCard && !hoverCard.details && !hoverCard.isAgentManagedTab
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
             anchors.leftMargin: Theme.hoverCardPad
             anchors.rightMargin: Theme.hoverCardPad
-            anchors.bottomMargin: hoverCard.stripHeight + Theme.hoverCardPad + Theme.hoverMeterH + Theme.hoverMeterGap + hoverCard.zoomFooterExtraH + hoverCard.splitLineExtraH
+            anchors.bottomMargin: hoverCard.stripHeight + Theme.hoverCardPad + Theme.hoverMeterH + Theme.hoverMeterGap + hoverCard.agentStatusExtraH + hoverCard.modePickerExtraH + hoverCard.zoomFooterExtraH + hoverCard.splitLineExtraH
             height: Theme.hoverTileH
             spacing: 6
 
@@ -1583,6 +1762,88 @@ GlassPopup {
                         hoverCard.tabManager.splitTabs(hoverCard.tabManager.activeTabId, hoverCard.tabId)
                         hoverCard.tabManager.activateTab(hoverCard.tabId)
                         hoverCard.finishTileAction()
+                    }
+                }
+            }
+        }
+
+        // ---- RAV-568: active Automation tab tiles: Show full page · <Mode> · Pause/Resume/Close ----
+        Row {
+            id: agentTilesRow
+            objectName: "tabHoverAgentTiles"
+            visible: hoverCard.isAgentManagedTab
+            Accessible.ignored: !visible
+            anchors.fill: tilesRow
+            spacing: tilesRow.spacing
+
+            readonly property int tileW: Math.floor((width - 2 * spacing) / 3)
+
+            PopoutTile {
+                id: showFullPageTile
+                objectName: "tabHoverTile_showFullPage"
+                width: agentTilesRow.tileW
+                height: Theme.hoverTileH
+                radius: Theme.hoverTileRadius
+                iconName: "eye"
+                label: qsTr("Show full page")
+                enabled: Boolean(hoverCard.agentModeInfo && hoverCard.agentModeInfo.canShowFullPage)
+                actionIdentity: hoverCard.actionIdentity + "|show-full"
+                tooltipText: enabled
+                    ? qsTr("Show the full page while the agent keeps working")
+                    : qsTr("Already showing full page")
+                onClicked: {
+                    if (!hoverCard.tabManager || hoverCard.tabId < 0 || !enabled)
+                        return
+                    showFullPageTile.pulseConfirm()
+                    hoverCard.tabManager.showFullPageForTab(hoverCard.tabId)
+                    hoverCard.finishTileAction()
+                }
+            }
+
+            PopoutTile {
+                id: agentModeTile
+                objectName: "tabHoverTile_agentMode"
+                width: agentTilesRow.tileW
+                height: Theme.hoverTileH
+                radius: Theme.hoverTileRadius
+                iconName: hoverCard.sharing && hoverCard.agentModeInfo
+                    ? hoverCard.sharing.modeIcon(hoverCard.agentModeInfo.resolved) : "sparkle"
+                label: hoverCard.sharing && hoverCard.agentModeInfo
+                    ? hoverCard.sharing.modeLabel(hoverCard.agentModeInfo.resolved) : qsTr("Smart")
+                active: hoverCard.modePickerOpen || Boolean(hoverCard.agentModeInfo && hoverCard.agentModeInfo.override)
+                activeColor: Theme.sharingViolet
+                actionIdentity: hoverCard.actionIdentity + "|agent-mode"
+                tooltipText: qsTr("Choose Agent mode for this tab")
+                onClicked: {
+                    hoverCard.modePickerOpen = !hoverCard.modePickerOpen
+                    if (hoverCard.modePickerOpen && tabModePickerLoader.item)
+                        tabModePickerLoader.item.focusFirst()
+                }
+            }
+
+            PopoutTile {
+                id: agentControlTile
+                objectName: "tabHoverTile_agentControl"
+                readonly property bool attentionClose: Boolean(hoverCard.agentModeInfo && hoverCard.agentModeInfo.needsAttention)
+                readonly property bool paused: Boolean(hoverCard.agentModeInfo && hoverCard.agentModeInfo.paused)
+                width: Math.max(agentTilesRow.tileW, agentTilesRow.width - 2 * (agentTilesRow.tileW + agentTilesRow.spacing))
+                height: Theme.hoverTileH
+                radius: Theme.hoverTileRadius
+                iconName: attentionClose ? "close" : (paused ? "play" : "pause")
+                label: attentionClose ? qsTr("Close") : (paused ? qsTr("Resume") : qsTr("Pause"))
+                actionIdentity: hoverCard.actionIdentity + "|" + label
+                tooltipText: attentionClose ? qsTr("Close tab") : (paused ? qsTr("Resume agent") : qsTr("Pause agent"))
+                onClicked: {
+                    if (!hoverCard.tabManager || hoverCard.tabId < 0)
+                        return
+                    agentControlTile.pulseConfirm()
+                    if (attentionClose) {
+                        hoverCard.tabManager.requestCloseTab(hoverCard.tabId)
+                        hoverCard.finishTileAction()
+                    } else if (paused) {
+                        hoverCard.tabManager.resumeAgentOnTab(hoverCard.tabId)
+                    } else {
+                        hoverCard.tabManager.pauseAgentOnTab(hoverCard.tabId)
                     }
                 }
             }
@@ -1688,7 +1949,7 @@ GlassPopup {
             anchors.bottom: parent.bottom
             anchors.leftMargin: Theme.hoverCardPad
             anchors.rightMargin: Theme.hoverCardPad
-            anchors.bottomMargin: hoverCard.stripHeight + Theme.hoverCardPad + hoverCard.zoomFooterExtraH + hoverCard.splitLineExtraH
+            anchors.bottomMargin: hoverCard.stripHeight + Theme.hoverCardPad + hoverCard.agentStatusExtraH + hoverCard.modePickerExtraH + hoverCard.zoomFooterExtraH + hoverCard.splitLineExtraH
             height: Theme.hoverMeterH
 
             // What is on screen; swapped mid cross-fade so the old text fades out first.
@@ -1708,6 +1969,7 @@ GlassPopup {
                 const retarget = meterRow.shownTabId !== hoverCard.tabId
                 const firstNumber = meterRow.shownNumber.length === 0 && hoverCard.meterNumber.length > 0
                 const same = !stateChanged && !retarget
+                    && meterRow.shownGlyph === hoverCard.meterGlyph
                     && meterRow.shownNumber === hoverCard.meterNumber
                     && meterRow.shownStateText === hoverCard.meterStateText
                     && meterRow.shownRight === hoverCard.meterRightText
@@ -1744,6 +2006,7 @@ GlassPopup {
                 function onMeterLeftTextChanged() { meterRow.sync() }
                 function onMeterRightTextChanged() { meterRow.sync() }
                 function onMeterStateChanged() { meterRow.sync() }
+                function onMeterGlyphChanged() { meterRow.sync() }
                 function onTabIdChanged() { meterRow.sync() }
             }
 
@@ -1841,6 +2104,104 @@ GlassPopup {
                     color: Theme.textTertiary
                     fontPixelSize: Theme.fontSmall
                     fontWeight: Theme.fontWeightRegular
+                }
+            }
+        }
+
+        // ---- RAV-568: plain status/reason directly under meter (active Automation & post-takeover tabs) ----
+        Item {
+            id: agentStatusRow
+            objectName: "tabHoverAgentStatusRow"
+            visible: hoverCard.showAgentStatusRow
+            Accessible.ignored: !visible
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.leftMargin: Theme.hoverCardPad
+            anchors.rightMargin: Theme.hoverCardPad
+            anchors.bottomMargin: hoverCard.stripHeight + Theme.hoverCardPad + hoverCard.modePickerExtraH + hoverCard.zoomFooterExtraH + hoverCard.splitLineExtraH
+            height: Theme.hoverMeterH
+
+            Text {
+                id: agentStatusText
+                objectName: "tabHoverAgentStatus"
+                x: Theme.favicon + 7
+                width: Math.max(0, parent.width - x)
+                anchors.verticalCenter: parent.verticalCenter
+                text: hoverCard.agentModeInfo ? String(hoverCard.agentModeInfo.statusText || "") : ""
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                color: (hoverCard.agentModeInfo && hoverCard.agentModeInfo.needsAttention)
+                    ? Theme.agentAttention : Theme.textSecondary
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSmall
+                font.weight: (hoverCard.agentModeInfo && hoverCard.agentModeInfo.needsAttention)
+                    ? Theme.fontWeightMedium : Theme.fontWeightRegular
+                font.hintingPreference: Font.PreferNoHinting
+                Accessible.role: Accessible.StaticText
+                Accessible.name: text
+            }
+        }
+
+        // ---- RAV-568: inline frosted Agent Mode picker inside TabHoverPopover ----
+        Loader {
+            id: tabModePickerLoader
+            objectName: "tabHoverModePickerLoader"
+            active: hoverCard.isAgentManagedTab && hoverCard.modePickerOpen
+            onLoaded: Qt.callLater(function() {
+                if (hoverCard.visible && hoverCard.modePickerOpen && tabModePickerLoader.item)
+                    tabModePickerLoader.item.focusFirst()
+            })
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.leftMargin: Theme.hoverCardPad
+            anchors.rightMargin: Theme.hoverCardPad
+            anchors.bottomMargin: hoverCard.stripHeight + Theme.hoverCardPad + hoverCard.zoomFooterExtraH + hoverCard.splitLineExtraH
+            sourceComponent: Column {
+                id: tabModeCol
+                objectName: "tabHoverModePicker"
+                width: parent ? parent.width : 0
+                spacing: 2
+
+                function focusFirst() {
+                    const first = tabModeRepeater.itemAt(0)
+                    if (first)
+                        first.forceActiveFocus(Qt.TabFocusReason)
+                }
+
+                Keys.onEscapePressed: function(event) {
+                    event.accepted = true
+                    hoverCard.closeModePicker()
+                }
+
+                Repeater {
+                    id: tabModeRepeater
+                    model: hoverCard.sharing && hoverCard.agentModeInfo ? [
+                        { value: "",
+                          label: hoverCard.agentModeInfo.inheritedFrom === "folder"
+                              ? qsTr("Use folder setting (%1)").arg(hoverCard.sharing.modeLabel(hoverCard.agentModeInfo.inherited))
+                              : qsTr("Use Space setting (%1)").arg(hoverCard.sharing.modeLabel(hoverCard.agentModeInfo.inherited)),
+                          checked: !hoverCard.agentModeInfo.override },
+                        { value: "smart", label: qsTr("Smart"), checked: hoverCard.agentModeInfo.override === "smart" },
+                        { value: "lightweight", label: qsTr("Lightweight"), checked: hoverCard.agentModeInfo.override === "lightweight" },
+                        { value: "interactive", label: qsTr("Interactive"), checked: hoverCard.agentModeInfo.override === "interactive" },
+                        { value: "visual", label: qsTr("Visual"), checked: hoverCard.agentModeInfo.override === "visual" }
+                    ] : []
+                    delegate: ShareAction {
+                        required property var modelData
+                        card: hoverCard
+                        objectName: "tabHoverModeOption_" + (modelData.value || "inherit")
+                        width: tabModeCol.width
+                        text: (modelData.checked ? "\u2713 " : "") + modelData.label
+                        onChosen: hoverCard.chooseAgentMode("tab:" + hoverCard.tabId, String(modelData.value), false)
+                    }
+                }
+
+                ShareText {
+                    text: qsTr("Access stays the same.")
+                    font.pixelSize: Theme.fontSmall
+                    color: Theme.textTertiary
                 }
             }
         }

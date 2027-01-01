@@ -338,6 +338,8 @@ QJsonObject TabManager::sessionSnapshotToJson(SessionSnapshot const& snap)
         obj.insert(QStringLiteral("parentGroupId"), grp.parentGroupId);
         obj.insert(QStringLiteral("workspaceId"), grp.workspaceId);
         obj.insert(QStringLiteral("viewMode"), grp.viewMode);
+        if (grp.agentMode)
+            obj.insert(QStringLiteral("agentMode"), agentModeName(*grp.agentMode));
         if (!grp.sleepLevel.isEmpty()) {
             obj.insert(QStringLiteral("sleep"), grp.sleepLevel);
             if (!grp.sleepUnloadAfter.isEmpty())
@@ -599,6 +601,8 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         grp.parentGroupId = obj.value(QStringLiteral("parentGroupId")).toString().trimmed();
         QString const wsId = obj.value(QStringLiteral("workspaceId")).toString().trimmed();
         grp.workspaceId = seenWorkspaceIds.contains(wsId) ? wsId : fallbackWorkspaceId;
+        if (grp.workspaceId == wsId)
+            grp.agentMode = parseAgentMode(obj.value(QStringLiteral("agentMode")).toString());
         grp.viewMode = normalizeGroupViewMode(obj.value(QStringLiteral("viewMode")).toString());
         if (!normalizeSleepPair(obj.value(QStringLiteral("sleep")).toString(),
                 obj.value(QStringLiteral("unloadAfter")).toString(), grp.sleepLevel, grp.sleepUnloadAfter)) {

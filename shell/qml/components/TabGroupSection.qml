@@ -10,8 +10,9 @@ Item {
     property string groupId: ""
     property string title: ""
     property var sharing: null
-    readonly property var shareInfo: sharing && isPinned && !pooled ? sharing.summary("folder:" + groupId) : null
+    readonly property var shareInfo: sharing && (isPinned || (sharing.manager && sharing.manager.isAutomationWorkspace(sharing.manager.activeWorkspaceId))) && !pooled ? sharing.summary("folder:" + groupId) : null
     readonly property string detailKey: shareInfo && sharing && (shareInfo.shared || shareInfo.agentCreated
+        || shareInfo.isAutomationSpace
         || sharing.hasReply(shareInfo) || sharing.attention(shareInfo)) ? shareInfo.target : ""
     readonly property bool alert: !isExpanded && !!(shareInfo && sharing && sharing.attention(shareInfo))
     readonly property bool glowing: !isExpanded && !!(shareInfo && shareInfo.working && !shareInfo.paused)
@@ -408,7 +409,7 @@ Item {
 
     Rectangle {
         objectName: "sharingFolderDot_" + groupRow.groupId
-        visible: groupRow.alert || !!(groupRow.shareInfo && groupRow.shareInfo.shared)
+        visible: groupRow.alert || !!(groupRow.shareInfo && (groupRow.shareInfo.shared || groupRow.glowing))
         opacity: groupRow.shareInfo && groupRow.shareInfo.paused ? 0.5 : 1
         x: groupRow.iconX + Theme.favicon - width / 2
         y: folderIcon.y - height / 2

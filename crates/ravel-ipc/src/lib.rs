@@ -5,9 +5,11 @@ pub mod auth_read;
 pub mod build_info;
 pub mod config;
 pub mod launchers;
+pub mod lightweight;
 pub mod paths;
 pub mod protocol;
 pub mod public_web;
+pub mod research;
 pub mod rules;
 pub mod terminal;
 

@@ -535,6 +535,81 @@ void RavelConfig::setSpaceLoginsMode(QString const& spaceKey, QString const& mod
         [cleanKey, mode](ConfigState& s) { s.automationSpaces[cleanKey].logins = mode; });
 }
 
+QString RavelConfig::spaceAgentMode(QString const& spaceKey) const
+{
+    auto const policy = rawSpaceAutomationPolicy(spaceKey);
+    if (policy.has_value() && policy->agentMode.has_value())
+        return agentModeName(*policy->agentMode);
+    return isAutomationSpaceKey(spaceKey) ? QStringLiteral("smart") : QStringLiteral("visual");
+}
+
+QString RavelConfig::rawSpaceAgentMode(QString const& spaceKey) const
+{
+    auto const policy = rawSpaceAutomationPolicy(spaceKey);
+    if (policy.has_value() && policy->agentMode.has_value())
+        return agentModeName(*policy->agentMode);
+    return {};
+}
+
+bool RavelConfig::setSpaceAgentModeName(QString const& spaceKey, QString const& mode)
+{
+    bool valid = false;
+    auto const key = normalizeSpaceAutomationKey(spaceKey, &valid);
+    if (!valid)
+        return false;
+    QString const trimmed = mode.trimmed().toLower();
+    std::optional<AgentMode> parsed;
+    if (!trimmed.isEmpty()) {
+        parsed = parseAgentMode(trimmed);
+        if (!parsed.has_value())
+            return false;
+    }
+    if (m_persistenceEnabled && !m_lastConfigFileValid)
+        return false;
+
+    auto const previous = m_state.automationSpaces.value(key).agentMode;
+    bool const hadEntry = m_state.automationSpaces.contains(key);
+    if (previous == parsed)
+        return true;
+
+    QString const section = QStringLiteral("automation.spaces.") + key;
+    ConfigEditKey const editKey { section, QStringLiteral("agent_mode") };
+    bool const hadPending = m_pendingEdits.contains(editKey);
+    ConfigTomlValue const prevPending = hadPending ? m_pendingEdits.value(editKey) : ConfigTomlValue {};
+
+    setSpaceAgentMode(key, parsed);
+    if (!m_persistenceEnabled)
+        return true;
+
+    flushPendingWrites();
+    if (m_saveState == QStringLiteral("error") || m_saveState == QStringLiteral("blocked") || m_readOnlyConfig) {
+        if (hadEntry)
+            m_state.automationSpaces[key].agentMode = previous;
+        else
+            m_state.automationSpaces.remove(key);
+        if (hadPending)
+            m_pendingEdits.insert(editKey, prevPending);
+        else
+            m_pendingEdits.remove(editKey);
+        m_sessionOverrides.remove(editKey);
+        ++m_automationRevision;
+        emit configChanged();
+        return false;
+    }
+    return true;
+}
+
+void RavelConfig::setSpaceAgentMode(QString const& spaceKey, std::optional<AgentMode> mode)
+{
+    bool valid = false;
+    auto const key = normalizeSpaceAutomationKey(spaceKey, &valid);
+    if (!valid || (mode && agentModeName(*mode).isEmpty()) || m_state.automationSpaces.value(key).agentMode == mode)
+        return;
+    auto const value = mode ? ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(agentModeName(*mode))) : ConfigTomlValue::remove();
+    commitSetting(QStringLiteral("automation.spaces.") + key, QStringLiteral("agent_mode"), value,
+        [key, mode](ConfigState& state) { state.automationSpaces[key].agentMode = mode; });
+}
+
 void RavelConfig::setSpaceWebMode(QString const& spaceKey, QString const& mode)
 {
     bool ok = false;
@@ -665,6 +740,7 @@ bool RavelConfig::removeSpaceAutomationPolicy(QString const& spaceKey)
         { section, QStringLiteral("allowed_domains") },
         { section, QStringLiteral("logins") },
         { section, QStringLiteral("web") },
+        { section, QStringLiteral("agent_mode") },
     };
     commitRemovals(keys);
     return true;
@@ -747,6 +823,9 @@ bool RavelConfig::migrateSpaceAutomationPolicy(QString const& fromSpaceKey, QStr
     targetMap.insert({ fromSec, QStringLiteral("allowed_domains") }, ConfigTomlValue::remove());
     targetMap.insert({ fromSec, QStringLiteral("logins") }, ConfigTomlValue::remove());
     targetMap.insert({ fromSec, QStringLiteral("web") }, ConfigTomlValue::remove());
+    targetMap.insert({ fromSec, QStringLiteral("agent_mode") }, ConfigTomlValue::remove());
+    if (policy.agentMode)
+        targetMap.insert({ toSec, QStringLiteral("agent_mode") }, ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(agentModeName(*policy.agentMode))));
     if (policy.trust.has_value())
         targetMap.insert({ toSec, QStringLiteral("trust") }, ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(*policy.trust)));
     if (policy.sharedOnly)
