@@ -650,7 +650,11 @@ void ResearchCall::readTab()
         b.preference = agentModeName(tabs->resolvedAgentMode(b.tab));
         if (b.preference.isEmpty())
             b.preference = QStringLiteral("visual");
-        if (!tab->isLoaded || !tabs->isTabAwake(b.tab))
+        bool const canWakeShared = operation == QStringLiteral("read")
+            && !tabs->sharedAutomationOrigin(b.tab, b.grant).isEmpty()
+            && !tab->agentPaused && !tab->agentTakenOver
+            && !(tab->webView && tab->webView->crashed());
+        if ((!tab->isLoaded || !tabs->isTabAwake(b.tab)) && !canWakeShared)
             return complete(denied());
     }
     if (target.link && (target.link->binding.preference != b.preference || target.index >= target.link->destinations.size()))
@@ -1072,6 +1076,7 @@ void ResearchCall::frame()
         }
     }
     b.document = t->automationDocument;
+    QString const originBefore = AuthReadPolicy::originFromUrl(view->committedUrl());
     // Use the ordinary guarded extraction for challenge and sign-in checks.
     QScopedValueRollback jobScope(automationJob, job);
     QScopedValueRollback clientScope(automationClient, itemScope);
@@ -1079,22 +1084,40 @@ void ResearchCall::frame()
         { "timeout_ms", std::max(1, timer.remainingTime()) }, { "_direct_live", true } };
     if (target.domSettled)
         readCmd.insert(QStringLiteral("_allow_loading"), true);
-    service->handleCommand("read", readCmd, [self = QPointer(this), seq = position](QJsonObject result) {
+    service->handleCommand("read", readCmd, [self = QPointer(this), seq = position, originBefore](QJsonObject result) {
         if (!self || !self->live(seq))
             return;
-        auto const& cur = self->current();
-        auto const& pick = cur.binding;
-        auto const* tab = self->member(pick);
-        if (!self->valid() || !tab || !owned(self->tabs, *tab, self->job)
-            || !result.value("ok").toBool() || result.value("status") != "ok"
+        auto& cur = self->current();
+        auto& pick = cur.binding;
+        auto const* tab = self->member(pick, /*checkDocument=*/false);
+        if (!self->valid() || !tab)
+            return self->complete(denied());
+        QString const readStatus = result.value("status").toString();
+        QString const readReason = result.value("reason").toString();
+        if (readStatus == QStringLiteral("needs_attention")
+            || readReason == QStringLiteral("login_required")
+            || readReason == QStringLiteral("captcha")) {
+            if (tab->agentOpened && tab->researchJob == self->job
+                && self->tabs->ownsResearchFolder(tab->groupId, self->job)
+                && self->tabs->isAutomationWorkspace(tab->workspaceId)) {
+                return self->complete({ { "ok", false }, { "status", "needs_attention" },
+                    { "reason", readReason.isEmpty() ? QStringLiteral("needs_attention") : readReason } });
+            }
+            return self->complete(denied());
+        }
+        if (!owned(self->tabs, *tab, self->job)
+            || !result.value("ok").toBool() || readStatus != QStringLiteral("ok")
             || !tab->webView || tab->webView->crashed() || tab->webView->hasTlsOrLoadError()
             || tab->webView->committedUrl().isEmpty()
             || tab->webView->committedUrl() == QStringLiteral("about:blank")
+            || originBefore.isEmpty()
+            || AuthReadPolicy::originFromUrl(tab->webView->committedUrl()) != originBefore
             || (!cur.domSettled && tab->webView->isLoading())
             || !AuthReadPolicy::evaluateOpenVisiblePolicy(
                 self->cfg, true, self->space, self->name, tab->webView->committedUrl(),
                 AuthReadPolicy::LiveHostCheck::Syntactic).allowed)
             return self->complete(denied());
+        pick.document = tab->automationDocument;
         self->picks.append(pick);
         self->complete({ { "status", "ready" }, { "ok", true }, { "mode", "visual" }, { "tab_id", pick.handle } });
     });

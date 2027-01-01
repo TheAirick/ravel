@@ -509,6 +509,9 @@ public:
     // Production WebContent crash handler invoked from m_pageView->on_web_content_crashed.
     void handleWebContentCrashed(QString const& crashReasonName);
     void bumpNavigationGenerationForTesting() { ++m_navigationGeneration; }
+#if RAVEL_BUILD_TESTS
+    void flushPageMetadataForTesting() { flushPageMetadata(); }
+#endif
     bool beforeUnloadPending() const { return m_beforeUnloadPending; }
     bool editableFieldFocused() const { return m_editableFieldFocused; }
     Q_INVOKABLE bool hasLivePage() const;

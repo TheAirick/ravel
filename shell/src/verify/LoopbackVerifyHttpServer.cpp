@@ -918,6 +918,11 @@ document.addEventListener("click", () => { window.clicks++; ask().then(r => { wi
                     "<body><div id=\"root\"></div>"
                     "<script>document.getElementById('root').innerHTML='<h1>Hydrated SPA Content</h1><p>Loaded in Interactive mode.</p><a href=\"/lightweight-next\">Continue</a>';</script>"
                     "</body></html>"));
+            } else if (req.contains("/present-replacestate")) {
+                resp = httpHtmlResponse(QByteArrayLiteral(
+                    "<!doctype html><html lang=\"en\"><head><title>Live News Present</title></head>"
+                    "<body><main><h1>Breaking Headline</h1><p>Visible article content ready to present.</p></main>"
+                    "</body></html>"));
             } else if (req.contains("/research-index")) {
                 resp = httpHtmlResponse(QByteArrayLiteral(
                     "<!doctype html><html><head><base href='/routes/'><title>Local guide</title></head>"

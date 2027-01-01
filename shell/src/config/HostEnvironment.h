@@ -398,6 +398,22 @@ inline void restoreHostLimitsOf(pid_t pid)
     restoreCoreLimitOf(pid);
 }
 
+inline QString& launchWrapperPathStorage()
+{
+    static auto& stored = *new QString;
+    return stored;
+}
+
+inline void setLaunchWrapperPath(QString const& path)
+{
+    launchWrapperPathStorage() = path;
+}
+
+inline QString launchWrapperPath()
+{
+    return launchWrapperPathStorage();
+}
+
 // Tests only: put this process's own variables back and forget them.
 inline void resetForTesting()
 {
@@ -408,6 +424,7 @@ inline void resetForTesting()
             qunsetenv(v.name.constData());
     }
     savedVariables().clear();
+    launchWrapperPathStorage().clear();
 }
 
 inline void restoreHostLimitsForDetachedAppInChild() noexcept
@@ -416,31 +433,45 @@ inline void restoreHostLimitsForDetachedAppInChild() noexcept
     restoreTerminalSignalsInChild();
 }
 
+// Resolves the packaged raveld worker binary. Uses the validated launch wrapper path recorded in
+// main() (before takeForRavel unsets RAVEL_LAUNCH_WRAPPER) so Nix packages find raveld beside the
+// outer wrapper, then falls back to appDir/raveld for non-Nix layouts.
+inline QString resolvedSignedOutWorkerPath(QString const& appDir = QCoreApplication::applicationDirPath())
+{
+    QString const wrapper = launchWrapperPath();
+    QString program;
+    if (wrapper.startsWith('/')) {
+        QString const besideWrapper = QFileInfo(wrapper).absolutePath() + QStringLiteral("/raveld");
+        if (QFileInfo::exists(besideWrapper) || !QFileInfo::exists(appDir + QStringLiteral("/raveld")))
+            program = besideWrapper;
+    }
+    if (program.isEmpty())
+        program = appDir + QStringLiteral("/raveld");
+#if RAVEL_BUILD_TESTS
+    if (!QFileInfo::exists(program)) {
+        auto const cli = qEnvironmentVariable("RAVEL_CLI_BIN");
+        if (cli.startsWith('/')) {
+            QString const sibling = QFileInfo(cli).absolutePath() + QStringLiteral("/raveld");
+            if (QFileInfo::exists(sibling))
+                program = sibling;
+        }
+    }
+    if (!QFileInfo::exists(program)) {
+        QString const devDaemon = QDir(appDir).filePath(QStringLiteral("../../target/debug/raveld"));
+        if (QFileInfo::exists(devDaemon))
+            program = QFileInfo(devDaemon).canonicalFilePath();
+    }
+#endif
+    return program;
+}
+
 // Only launch the packaged worker. Never use a caller-supplied executable.
 class SignedOutWorker final : public QProcess {
 public:
     explicit SignedOutWorker(QObject* owner)
         : QProcess(owner)
     {
-        auto const wrapper = qEnvironmentVariable("RAVEL_LAUNCH_WRAPPER");
-        auto const dir = wrapper.startsWith('/') ? QFileInfo(wrapper).absolutePath() : QCoreApplication::applicationDirPath();
-        QString program = dir + "/raveld";
-#if RAVEL_BUILD_TESTS
-        if (!QFileInfo::exists(program)) {
-            auto const cli = qEnvironmentVariable("RAVEL_CLI_BIN");
-            if (cli.startsWith('/')) {
-                QString const sibling = QFileInfo(cli).absolutePath() + "/raveld";
-                if (QFileInfo::exists(sibling))
-                    program = sibling;
-            }
-        }
-        if (!QFileInfo::exists(program)) {
-            QString const devDaemon = QDir(QCoreApplication::applicationDirPath()).filePath("../../target/debug/raveld");
-            if (QFileInfo::exists(devDaemon))
-                program = QFileInfo(devDaemon).canonicalFilePath();
-        }
-#endif
-        setProgram(program);
+        setProgram(resolvedSignedOutWorkerPath());
         setArguments({ "--signed-out-worker" });
         setChildProcessModifier(restoreFileLimitInChild);
         auto const host = forHostPrograms();

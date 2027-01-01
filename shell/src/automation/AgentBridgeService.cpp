@@ -4748,6 +4748,7 @@ void AgentBridgeService::readLiveTab(QJsonObject const& cmdObj, CompletionCallba
 
     bool const includeEmbedded = cmdObj.value(QStringLiteral("include_embedded")).toBool(false);
     bool const indexed = cmdObj.value("_indexed").toBool();
+    bool const directLive = cmdObj.value(QStringLiteral("_direct_live")).toBool(false);
     bool const allowSettledLoading = cmdObj.value(QStringLiteral("_allow_loading")).toBool(false);
     int const requestedMaxChars = cmdObj.value(QStringLiteral("max_chars")).toInt(0);
     constexpr int kMaxLiveReadChars = 512 * 1024;
@@ -4763,12 +4764,13 @@ void AgentBridgeService::readLiveTab(QJsonObject const& cmdObj, CompletionCallba
             if (cb)
                 cb(res);
         },
-        [safeThis, target, includeEmbedded, effectiveLimit, indexed](
+        [safeThis, target, includeEmbedded, effectiveLimit, indexed, directLive, allowSettledLoading](
             RavelWebViewItem* view,
             CompletionCallback wrappedCb) {
             if (!safeThis || !view)
                 return;
             quint64 const navGenBefore = view->navigationGeneration();
+            QString const originBefore = AuthReadPolicy::originFromUrl(view->committedUrl());
 
             auto op = std::make_unique<PendingOp>();
             quint64 const opId = safeThis->m_nextOpId++;
@@ -4776,6 +4778,7 @@ void AgentBridgeService::readLiveTab(QJsonObject const& cmdObj, CompletionCallba
             op->tabId = target.tabId;
             op->spaceId = target.spaceId;
             op->spaceName = target.spaceName;
+            op->followsNavigation = directLive;
             op->callback = [cb = std::move(wrappedCb)](QJsonObject res) {
                 res.insert(QStringLiteral("type"), QStringLiteral("auth_read"));
                 if (cb)
@@ -4789,7 +4792,7 @@ void AgentBridgeService::readLiveTab(QJsonObject const& cmdObj, CompletionCallba
             bool const opWoke = safeThis->currentOpWoke();
             view->evaluateJavaScriptIsolated(
                 script,
-                [safeThis, opId, target, navGenBefore, includeEmbedded, effectiveLimit, opWoke, indexed](
+                [safeThis, opId, target, navGenBefore, originBefore, includeEmbedded, effectiveLimit, opWoke, indexed, directLive, allowSettledLoading](
                     QString const& rawJson) {
                     if (!safeThis || !safeThis->findOpById(opId))
                         return;
@@ -4819,12 +4822,19 @@ void AgentBridgeService::readLiveTab(QJsonObject const& cmdObj, CompletionCallba
                         return;
                     }
                     if (curView->navigationGeneration() != navGenBefore) {
-                        safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                            QStringLiteral("denied"),
-                            QStringLiteral("domain_not_allowed"),
-                            QStringLiteral("Tab navigated before live read completed."),
-                            target.spaceName));
-                        return;
+                        bool const sameOriginDirectTick = directLive
+                            && !originBefore.isEmpty()
+                            && AuthReadPolicy::originFromUrl(curView->committedUrl()) == originBefore
+                            && (!curView->isLoading() || allowSettledLoading)
+                            && !curView->crashed() && !curView->hasTlsOrLoadError();
+                        if (!sameOriginDirectTick) {
+                            safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                                QStringLiteral("denied"),
+                                QStringLiteral("domain_not_allowed"),
+                                QStringLiteral("Tab navigated before live read completed."),
+                                target.spaceName));
+                            return;
+                        }
                     }
                     if (rawJson.isEmpty()) {
                         if (opWoke) {
@@ -4855,10 +4865,11 @@ void AgentBridgeService::readLiveTab(QJsonObject const& cmdObj, CompletionCallba
                     // an expired one), wait for it off the GUI thread and then re-check.
                     safeThis->checkLiveTabPolicy(
                         safeThis->liveTabCheckFor(target, liveHref.isEmpty() ? target.tabUrl : liveHref, /*requireFullControl=*/false, opId, /*checkPaused=*/true),
-                        [safeThis, opId, target, includeEmbedded, effectiveLimit, obj, indexed](PolicyDecision const& recheck) {
+                        [safeThis, opId, target, navGenBefore, originBefore, includeEmbedded, effectiveLimit, obj, indexed, directLive, allowSettledLoading](PolicyDecision const& recheck) {
                     if (!safeThis || !safeThis->findOpById(opId))
                         return;
                     auto const* curTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr;
+                    auto* curViewAfterPolicy = safeThis->m_tabManager ? safeThis->m_tabManager->webViewForTab(target.tabId) : nullptr;
                     if (!curTab) {
                         safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
                             QStringLiteral("error"),
@@ -4866,6 +4877,30 @@ void AgentBridgeService::readLiveTab(QJsonObject const& cmdObj, CompletionCallba
                             QStringLiteral("Tab closed before live read completed."),
                             target.spaceName));
                         return;
+                    }
+                    if (!curViewAfterPolicy) {
+                        safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                            QStringLiteral("error"),
+                            QStringLiteral("tab_not_found"),
+                            QStringLiteral("Tab closed before live read completed."),
+                            target.spaceName));
+                        return;
+                    }
+                    if (curViewAfterPolicy->navigationGeneration() != navGenBefore) {
+                        bool const sameOriginDirectTick = directLive
+                            && !originBefore.isEmpty()
+                            && AuthReadPolicy::originFromUrl(curViewAfterPolicy->committedUrl()) == originBefore
+                            && AuthReadPolicy::originFromUrl(recheck.normalizedUrl) == originBefore
+                            && (!curViewAfterPolicy->isLoading() || allowSettledLoading)
+                            && !curViewAfterPolicy->crashed() && !curViewAfterPolicy->hasTlsOrLoadError();
+                        if (!sameOriginDirectTick) {
+                            safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                                QStringLiteral("denied"),
+                                QStringLiteral("domain_not_allowed"),
+                                QStringLiteral("Tab navigated before live read completed."),
+                                target.spaceName));
+                            return;
+                        }
                     }
                     if (isOnlyForUser(*curTab, safeThis->m_tabManager)) {
                         safeThis->finishOpById(opId, buildEssentialTabDeniedJson());

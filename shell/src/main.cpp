@@ -378,6 +378,7 @@ int main(int argc, char* argv[])
         Ravel::BuildInfo::engineRev());
     QString const launchWrapperBinary = Ravel::UpdateWatcher::validatedLaunchWrapperPath(
         QString::fromLocal8Bit(Ravel::HostEnvironment::takeForRavel("RAVEL_LAUNCH_WRAPPER")));
+    Ravel::HostEnvironment::setLaunchWrapperPath(launchWrapperBinary);
     // RAV-103: the Nix wrapper sets RAVEL_QML_SKIP_AOT_VALIDATION=1 (same Qt closure as
     // qmlcachegen). Apply QV4_SKIP_AOT_VALIDATION=1 via HostEnvironment::setForRavelOnly so
     // host programs Ravel launches (xdg-open, context actions, editors) never inherit it.

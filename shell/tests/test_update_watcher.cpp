@@ -1,3 +1,4 @@
+#include "config/HostEnvironment.h"
 #include "config/UpdateWatcher.h"
 
 #include <QCoreApplication>
@@ -795,6 +796,70 @@ int main(int argc, char* argv[])
             "PrepareRestart fail: aborted launch emits restartFailed without saving/stopping or marking restarted");
 
         uw->resetForTesting();
+    }
+
+    // -------------------------------------------------------------------------
+    // 9. RAV-576: SignedOutWorker resolves raveld beside validated RAVEL_LAUNCH_WRAPPER
+    //    even after takeForRavel("RAVEL_LAUNCH_WRAPPER") unsets the env var in main().
+    // -------------------------------------------------------------------------
+    {
+        QTemporaryDir pkgRoot;
+        check(pkgRoot.isValid(), "RAV-576 worker path: QTemporaryDir valid");
+        QString const storePrefix = pkgRoot.filePath(QStringLiteral("store"));
+        QString const innerShellDir = pkgRoot.filePath(QStringLiteral("store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-ravel-shell-0.1.0/bin"));
+        QString const innerShellBin = innerShellDir + QStringLiteral("/ravel-shell");
+        QString const outerDir = pkgRoot.filePath(QStringLiteral("store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-ravel-0.1.0/bin"));
+        QString const outerWrapper = outerDir + QStringLiteral("/ravel-shell");
+        QString const outerRaveld = outerDir + QStringLiteral("/raveld");
+        QString const archBinDir = pkgRoot.filePath(QStringLiteral("usr/bin"));
+        QString const archRaveld = archBinDir + QStringLiteral("/raveld");
+        QString const untrustedWrapper = pkgRoot.filePath(QStringLiteral("untrusted/bin/ravel-shell"));
+        QString const untrustedRaveld = pkgRoot.filePath(QStringLiteral("untrusted/bin/raveld"));
+
+        writeFakeBinary(innerShellBin, elfV1, true);
+        writeFakeBinary(outerWrapper, shellWrapper, true);
+        writeFakeBinary(outerRaveld, elfV1, true);
+        writeFakeBinary(archRaveld, elfV1, true);
+        writeFakeBinary(untrustedWrapper, shellWrapper, true);
+        writeFakeBinary(untrustedRaveld, elfV1, true);
+
+        // Exact main.cpp startup sequence: takeForRavel unsets RAVEL_LAUNCH_WRAPPER,
+        // validatedLaunchWrapperPath verifies it, setLaunchWrapperPath records it.
+        qputenv("RAVEL_LAUNCH_WRAPPER", QFile::encodeName(outerWrapper));
+        QString const validated = Ravel::UpdateWatcher::validatedLaunchWrapperPath(
+            QString::fromLocal8Bit(Ravel::HostEnvironment::takeForRavel("RAVEL_LAUNCH_WRAPPER")),
+            storePrefix);
+        Ravel::HostEnvironment::setLaunchWrapperPath(validated);
+        QString const resolvedNix = Ravel::HostEnvironment::resolvedSignedOutWorkerPath(innerShellDir);
+        QString const expectedOuterRaveld = QFileInfo(outerRaveld).canonicalFilePath();
+        check(qEnvironmentVariable("RAVEL_LAUNCH_WRAPPER").isEmpty()
+                && !validated.isEmpty()
+                && Ravel::HostEnvironment::launchWrapperPath() == QFileInfo(outerWrapper).canonicalFilePath()
+                && resolvedNix == expectedOuterRaveld
+                && resolvedNix != innerShellDir + QStringLiteral("/raveld"),
+            "RAV-576 worker path: finds outer packaged raveld after takeForRavel unsets RAVEL_LAUNCH_WRAPPER");
+
+        // Non-Nix layout (Arch /usr/bin/ravel-shell + /usr/bin/raveld): empty wrapper falls back to appDir/raveld.
+        Ravel::HostEnvironment::resetForTesting();
+        QString const resolvedArch = Ravel::HostEnvironment::resolvedSignedOutWorkerPath(archBinDir);
+        check(Ravel::HostEnvironment::launchWrapperPath().isEmpty()
+                && resolvedArch == archRaveld,
+            "RAV-576 worker path: falls back to appDir/raveld for non-Nix layouts");
+
+        // Untrusted wrapper outside the Nix store is rejected and never used for worker lookup.
+        qputenv("RAVEL_LAUNCH_WRAPPER", QFile::encodeName(untrustedWrapper));
+        QString const rejected = Ravel::UpdateWatcher::validatedLaunchWrapperPath(
+            QString::fromLocal8Bit(Ravel::HostEnvironment::takeForRavel("RAVEL_LAUNCH_WRAPPER")),
+            storePrefix);
+        Ravel::HostEnvironment::setLaunchWrapperPath(rejected);
+        QString const resolvedAfterReject = Ravel::HostEnvironment::resolvedSignedOutWorkerPath(archBinDir);
+        check(rejected.isEmpty()
+                && qEnvironmentVariable("RAVEL_LAUNCH_WRAPPER").isEmpty()
+                && resolvedAfterReject == archRaveld
+                && resolvedAfterReject != untrustedRaveld,
+            "RAV-576 worker path: rejects untrusted RAVEL_LAUNCH_WRAPPER outside store prefix");
+
+        Ravel::HostEnvironment::resetForTesting();
     }
 
     // -------------------------------------------------------------------------

@@ -1315,6 +1315,191 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                                 .arg(personalPrefLoaded).arg(personalGranted).arg(prefSet).arg(personalTabListedOk)
                                 .arg(detail(personalRead).left(180)));
 
+                        // 30f. RAV-576: Unloaded explicitly-shared Personal tab auto-wakes on single indexed read,
+                        // NEVER wakes via read_batch or explicit lightweight mode, and non-shared Personal tab never wakes.
+                        int const personalWakeTab = tabMgr->createTabInWorkspace(priorSpace, baseUrl + QStringLiteral("/research-index?personal-wake=1"), false);
+                        bool const personalWakeInit = personalWakeTab > 0
+                            && tabMgr->wakeTabInBackground(personalWakeTab)
+                            && waitTabReady(personalWakeTab, QStringLiteral("personal-wake=1"));
+                        bool const personalWakeGranted = personalWakeInit
+                            && tabMgr->grantAutomation(QStringLiteral("tab:") + QString::number(personalWakeTab), QStringLiteral("read-only"), QStringLiteral("5m"));
+                        bool const personalWakePrefSet = personalWakeGranted
+                            && tabMgr->setTabAgentModeChoice(personalWakeTab, QStringLiteral("lightweight")).value("ok").toBool();
+                        int const personalWakeHandle = (personalWakeTab > 0 && tabMgr->tabById(personalWakeTab))
+                            ? tabMgr->tabById(personalWakeTab)->automationHandle : -1;
+                        bool const personalWakeUnloaded = personalWakePrefSet
+                            && tabMgr->unloadTab(personalWakeTab)
+                            && tabMgr->tabById(personalWakeTab)
+                            && !tabMgr->tabById(personalWakeTab)->isLoaded
+                            && !tabMgr->isTabAwake(personalWakeTab);
+                        auto const personalBatchNoWake = call({ { "type", "read_batch" }, { "space", priorSpace },
+                            { "items", QJsonArray { QJsonObject { { "tab_id", QString::number(personalWakeHandle) } } } } });
+                        bool const batchKeptUnloaded = personalWakeUnloaded
+                            && !personalBatchNoWake.value("ok").toBool()
+                            && tabMgr->tabById(personalWakeTab)
+                            && !tabMgr->tabById(personalWakeTab)->isLoaded;
+                        auto const personalLightRefused = call({ { "type", "read" },
+                            { "tab_id", QString::number(personalWakeHandle) }, { "indexed", true }, { "mode", "lightweight" } });
+                        bool const lightKeptUnloaded = batchKeptUnloaded
+                            && !personalLightRefused.value("ok").toBool()
+                            && personalLightRefused.value("reason") == QStringLiteral("lightweight_unavailable")
+                            && tabMgr->tabById(personalWakeTab)
+                            && !tabMgr->tabById(personalWakeTab)->isLoaded;
+                        auto const personalIndexedWake = call({ { "type", "read" },
+                            { "tab_id", QString::number(personalWakeHandle) }, { "indexed", true } });
+                        bool const singleIndexedWoke = lightKeptUnloaded
+                            && personalIndexedWake.value("ok").toBool()
+                            && personalIndexedWake.value("mode") == QStringLiteral("visual")
+                            && personalIndexedWake.value("preference") == QStringLiteral("lightweight")
+                            && !personalIndexedWake.value("links").toArray().isEmpty()
+                            && personalIndexedWake.value("markdown").toString().contains(QStringLiteral("[2] Express"))
+                            && tabMgr->tabById(personalWakeTab)
+                            && tabMgr->tabById(personalWakeTab)->isLoaded;
+
+                        // Non-shared unloaded ordinary tab in Personal Space (spaceSharedOnly=false, no tab grant) still must NOT wake.
+                        config->setSpaceSharedOnly(priorSpace, false);
+                        config->flushPendingWrites();
+                        int const nonSharedPersonalTab = tabMgr->createTabInWorkspace(priorSpace, baseUrl + QStringLiteral("/research-index?non-shared-wake=1"), false);
+                        bool const nonSharedInit = nonSharedPersonalTab > 0
+                            && tabMgr->wakeTabInBackground(nonSharedPersonalTab)
+                            && waitTabReady(nonSharedPersonalTab, QStringLiteral("non-shared-wake=1"))
+                            && tabMgr->unloadTab(nonSharedPersonalTab)
+                            && tabMgr->tabById(nonSharedPersonalTab)
+                            && !tabMgr->tabById(nonSharedPersonalTab)->isLoaded;
+                        auto const nonSharedIndexed = call({ { "type", "read" },
+                            { "tab_id", QString::number(nonSharedPersonalTab) }, { "indexed", true } });
+                        bool const nonSharedKeptUnloaded = nonSharedInit
+                            && !nonSharedIndexed.value("ok").toBool()
+                            && tabMgr->tabById(nonSharedPersonalTab)
+                            && !tabMgr->tabById(nonSharedPersonalTab)->isLoaded;
+                        reportStep("30.personal-indexed-autowake-and-batch-no-wake",
+                            singleIndexedWoke && nonSharedKeptUnloaded,
+                            QStringLiteral("unloaded=%1 batch=%2 light=%3 wake=%4 nonShared=%5 wakeResp=%6")
+                                .arg(personalWakeUnloaded).arg(batchKeptUnloaded).arg(lightKeptUnloaded)
+                                .arg(singleIndexedWoke).arg(nonSharedKeptUnloaded)
+                                .arg(detail(personalIndexedWake).left(180)));
+
+                        if (personalWakeTab > 0 && tabMgr->tabById(personalWakeTab))
+                            tabMgr->closeTab(personalWakeTab);
+                        if (nonSharedPersonalTab > 0 && tabMgr->tabById(nonSharedPersonalTab))
+                            tabMgr->closeTab(nonSharedPersonalTab);
+
+                        // 30g. RAV-576: ravel_present succeeds across harmless same-origin history.replaceState ticks,
+                        // surfaces needs_attention on CAPTCHA, and still fails closed on takeover, cross-site nav, or close during probe.
+                        ctx.authReadService->resetOpenVisibleRateLimitForTesting();
+                        auto const openReplace = call({ { "type", "open_folder_tab" },
+                            { "folder_id", rav572Folder }, { "url", baseUrl + QStringLiteral("/present-replacestate") },
+                            { "mode", "interactive" } });
+                        int const replaceHandle = openReplace.value("tab_id").toInt(-1);
+                        int const replaceId = find(replaceHandle);
+                        bool const replaceLoaded = replaceId > 0 && waitTabReady(replaceId, QStringLiteral("/present-replacestate"));
+                        bool replaceQueued = false;
+                        if (replaceLoaded) {
+                            if (auto* v = tabMgr->webViewForTab(replaceId)) {
+                                quint64 const navBeforeQueue = v->navigationGeneration();
+                                v->evaluateJavaScriptIsolated(
+                                    QStringLiteral("history.replaceState(null,'','/present-replacestate?probe=1')"),
+                                    [](QString const&) {}, 1000);
+                                replaceQueued = waitUntil([&]() { return v->navigationGeneration() > navBeforeQueue; }, 2000);
+                            }
+                        }
+                        quint64 const replaceDocBefore = (replaceId > 0 && tabMgr->tabById(replaceId))
+                            ? tabMgr->tabById(replaceId)->automationDocument : 0;
+                        quint64 const replaceNavBefore = (replaceId > 0 && tabMgr->webViewForTab(replaceId))
+                            ? tabMgr->webViewForTab(replaceId)->navigationGeneration() : 0;
+                        bool replaceTickScheduled = false;
+                        auto replaceTickConn = QObject::connect(tabMgr, &TabManager::automationSharingChanged, [&]() {
+                            if (replaceTickScheduled || replaceId <= 0)
+                                return;
+                            auto const* t = tabMgr->tabById(replaceId);
+                            if (t && t->agentPage && t->agentPage->backing == AgentMode::Visual) {
+                                replaceTickScheduled = true;
+                                // Flush the queued same-origin replaceState mid-probe so both navigationGeneration
+                                // and automationDocument increment while the async 512-char challenge read is in flight.
+                                QTimer::singleShot(0, tabMgr, [tabMgr, replaceId]() {
+                                    if (auto* v = tabMgr->webViewForTab(replaceId))
+                                        v->flushPageMetadataForTesting();
+                                });
+                            }
+                        });
+                        auto const replacePresented = call({ { "type", "present" },
+                            { "tab_ids", QJsonArray { QString::number(replaceHandle) } } });
+                        QObject::disconnect(replaceTickConn);
+                        quint64 const replaceDocAfter = (replaceId > 0 && tabMgr->tabById(replaceId))
+                            ? tabMgr->tabById(replaceId)->automationDocument : 0;
+                        quint64 const replaceNavAfter = (replaceId > 0 && tabMgr->webViewForTab(replaceId))
+                            ? tabMgr->webViewForTab(replaceId)->navigationGeneration() : 0;
+                        bool const replacePresentOk = replaceLoaded
+                            && replaceQueued
+                            && replaceTickScheduled
+                            && replacePresented.value("ok").toBool()
+                            && replacePresented.value("items").toArray().size() == 1
+                            && replacePresented.value("items").toArray().at(0).toObject().value("status") == QStringLiteral("ready")
+                            && replacePresented.value("items").toArray().at(0).toObject().value("mode") == QStringLiteral("visual")
+                            && replaceDocAfter > replaceDocBefore
+                            && replaceNavAfter > replaceNavBefore;
+
+                        auto const openCaptchaPick = call({ { "type", "open_folder_tab" },
+                            { "folder_id", rav572Folder }, { "url", baseUrl + QStringLiteral("/auth-captcha?present=1") },
+                            { "mode", "interactive" } });
+                        int const captchaHandle = openCaptchaPick.value("tab_id").toInt(-1);
+                        int const captchaId = find(captchaHandle);
+                        bool const captchaLoaded = captchaId > 0 && waitTabReady(captchaId, QStringLiteral("/auth-captcha"));
+                        auto const captchaPresented = call({ { "type", "present" },
+                            { "tab_ids", QJsonArray { QString::number(captchaHandle) } } });
+                        bool const captchaNeedsAttention = captchaLoaded
+                            && !captchaPresented.value("ok").toBool()
+                            && captchaPresented.value("items").toArray().size() == 1
+                            && captchaPresented.value("items").toArray().at(0).toObject().value("status") == QStringLiteral("needs_attention");
+
+                        auto runPresentProbeInterrupt = [&](QString const& queryTag, std::function<void(int tid)> const& disrupt) {
+                            ctx.authReadService->resetOpenVisibleRateLimitForTesting();
+                            auto const openedTab = call({ { "type", "open_folder_tab" },
+                                { "folder_id", rav572Folder }, { "url", baseUrl + QStringLiteral("/agent-split?") + queryTag },
+                                { "mode", "interactive" } });
+                            int const h = openedTab.value("tab_id").toInt(-1);
+                            int const tid = find(h);
+                            bool const loaded = tid > 0 && waitTabReady(tid, queryTag);
+                            bool fired = false;
+                            auto conn = QObject::connect(tabMgr, &TabManager::automationSharingChanged, [&]() {
+                                if (fired || tid <= 0)
+                                    return;
+                                auto const* t = tabMgr->tabById(tid);
+                                if (t && t->agentPage && t->agentPage->backing == AgentMode::Visual) {
+                                    fired = true;
+                                    QTimer::singleShot(0, tabMgr, [tid, disrupt]() { disrupt(tid); });
+                                }
+                            });
+                            auto const resp = call({ { "type", "present" }, { "tab_ids", QJsonArray { QString::number(h) } } });
+                            QObject::disconnect(conn);
+                            if (tid > 0 && tabMgr->tabById(tid))
+                                tabMgr->closeTab(tid);
+                            return loaded && fired && !resp.value("ok").toBool();
+                        };
+                        bool const takeoverBlocked = runPresentProbeInterrupt(QStringLiteral("present-takeover=1"), [&](int tid) {
+                            if (auto* v = tabMgr->webViewForTab(tid))
+                                emit v->userInteracted();
+                        });
+                        bool const crossSiteBlocked = runPresentProbeInterrupt(QStringLiteral("present-cross=1"), [&](int tid) {
+                            if (auto* v = tabMgr->webViewForTab(tid))
+                                v->loadUrlFromAgent(QStringLiteral("https://example.invalid/"));
+                        });
+                        bool const closeBlocked = runPresentProbeInterrupt(QStringLiteral("present-close=1"), [&](int tid) {
+                            tabMgr->closeTab(tid);
+                        });
+                        reportStep("30.present-replacestate-and-fail-closed",
+                            replacePresentOk && captchaNeedsAttention && takeoverBlocked && crossSiteBlocked && closeBlocked,
+                            QStringLiteral("replace=%1(doc %2->%3 %4) captcha=%5(%6) takeover=%7 cross=%8 close=%9")
+                                .arg(replacePresentOk).arg(replaceDocBefore).arg(replaceDocAfter)
+                                .arg(detail(replacePresented).left(140))
+                                .arg(captchaNeedsAttention).arg(detail(captchaPresented).left(140))
+                                .arg(takeoverBlocked).arg(crossSiteBlocked).arg(closeBlocked));
+
+                        for (int tid : { replaceId, captchaId }) {
+                            if (tid > 0 && tabMgr->tabById(tid))
+                                tabMgr->closeTab(tid);
+                        }
+
                         if (personalPrefTab > 0 && tabMgr->tabById(personalPrefTab))
                             tabMgr->closeTab(personalPrefTab);
                         config->setSpaceAutomationTrust(priorSpace, origPriorTrust);
