@@ -132,6 +132,25 @@ int parentOf(int pid)
     return end > 0 ? line.mid(end + 4).split(' ').value(0).toInt() : -1;
 }
 
+bool isSubreaperOrSessionManager(int pid)
+{
+    if (pid <= 1)
+        return true;
+    QFile commFile(QStringLiteral("/proc/%1/comm").arg(pid));
+    if (!commFile.open(QIODevice::ReadOnly))
+        return true;
+    QByteArray const comm = commFile.readAll().trimmed();
+    if (AutomationServer::isUnsafeParentJobComm(comm))
+        return true;
+    QFile cmdlineFile(QStringLiteral("/proc/%1/cmdline").arg(pid));
+    if (cmdlineFile.open(QIODevice::ReadOnly)) {
+        QByteArray const argv0 = cmdlineFile.readAll().split('\0').value(0);
+        if (argv0 == "systemd" || argv0.endsWith("/systemd"))
+            return true;
+    }
+    return false;
+}
+
 class ProcessJob final : public QObject {
 public:
     explicit ProcessJob(int descriptor, QObject* parent)
@@ -165,15 +184,65 @@ bool automationJobAlive(QObject const* job)
     return ::poll(&descriptor, 1, 0) == 0;
 }
 
+bool AutomationServer::isUnsafeParentJobComm(QByteArray const& comm)
+{
+    QByteArray const lower = comm.trimmed().toLower();
+    if (lower.isEmpty())
+        return true;
+    static QSet<QByteArray> const kSubreapersAndSessionManagers = {
+        "systemd",
+        "init",
+        "dbus-daemon",
+        "dbus-broker",
+        "gnome-session",
+        "gnome-session-b",
+        "gnome-session-binary",
+        "plasma-session",
+        "startplasma-way",
+        "startplasma-x11",
+        "ksmserver",
+        "sddm",
+        "gdm",
+        "hyprland",
+        "sway",
+        "niri",
+        "wayfire",
+        "river",
+        "kwin_wayland",
+        "mutter",
+        "xfce4-session",
+        "mate-session",
+        "cinnamon-sessio",
+        "cinnamon-session",
+        "lxsession",
+        "openbox",
+        "i3",
+        "supervisord",
+        "runit",
+        "s6-svscan",
+        "openrc-init",
+        "dumb-init",
+        "tini",
+        "reaper",
+    };
+    return kSubreapersAndSessionManagers.contains(lower);
+}
+
 QObject* AutomationServer::jobForPeer(int pid, bool parent, bool create)
 {
     if (pid <= 1)
         return nullptr;
-    int const owner = parent ? parentOf(pid) : pid;
+    bool useParent = parent;
+    int owner = parent ? parentOf(pid) : pid;
+    if (useParent && (owner <= 1 || QFileInfo(QStringLiteral("/proc/%1").arg(owner)).ownerId() != ::geteuid()
+            || isSubreaperOrSessionManager(owner))) {
+        owner = pid;
+        useParent = false;
+    }
     if (owner <= 1 || QFileInfo(QStringLiteral("/proc/%1").arg(owner)).ownerId() != ::geteuid())
         return nullptr;
     // Keep CLI sibling calls separate from the parent's own MCP session.
-    int const key = parent ? -owner : owner;
+    int const key = useParent ? -owner : owner;
     if (auto* existing = m_jobs.value(key))
         return automationJobAlive(existing) ? existing : nullptr;
     if (!create || m_jobs.size() >= 64)
@@ -182,11 +251,11 @@ QObject* AutomationServer::jobForPeer(int pid, bool parent, bool create)
     if (fd < 0)
         return nullptr;
     auto* job = new ProcessJob(fd, this);
-    if (!automationJobAlive(job) || (parent && parentOf(pid) != owner)) {
+    if (!automationJobAlive(job) || (useParent && parentOf(pid) != owner)) {
         delete job;
         return nullptr;
     }
-    job->setObjectName(parent ? "Ravel CLI" : "Ravel client");
+    job->setObjectName(useParent ? "Ravel CLI" : "Ravel client");
     m_jobs.insert(key, job);
     auto* watch = new QSocketNotifier(fd, QSocketNotifier::Read, job);
     connect(watch, &QSocketNotifier::activated, job, [this, key, watch, job] {
@@ -747,10 +816,38 @@ void AutomationServer::dispatchRequestLine(PendingClient* client, QByteArray con
 
         quint64 const targetClientId = client->clientId;
         QPointer<AutomationServer> safeThis(this);
-        m_authReadService->startAuthRead(params, [safeThis, targetClientId, reqId](QJsonObject const& result) {
+        int const capturedRevision = cfg->automationRevision();
+        m_authReadService->startAuthRead(params, [safeThis, targetClientId, reqId, capturedRevision, params](QJsonObject const& result) {
             if (!safeThis)
                 return;
             QJsonObject payload = result;
+            if (auto* pending = safeThis->findClientById(targetClientId); pending && result.value(QStringLiteral("ok")).toBool()) {
+                std::function<bool()> backendGuard = safeThis->m_authReadService
+                    ? safeThis->m_authReadService->deliveryGuard(params, result)
+                    : std::function<bool()>{};
+                QPointer<RavelConfig> cfgPtr = safeThis->m_config ? safeThis->m_config : QPointer<RavelConfig>(RavelConfig::instance());
+                QString const spaceQuery = params.space;
+                QString const reqUrl = params.url;
+                QString const finalUrl = result.value(QStringLiteral("final_url")).toString();
+                pending->canDeliver = [cfgPtr, capturedRevision, spaceQuery, reqUrl, finalUrl, backendGuard = std::move(backendGuard)]() -> bool {
+                    if (!cfgPtr || !cfgPtr->automationEnabled() || cfgPtr->automationRevision() != capturedRevision)
+                        return false;
+                    if (backendGuard)
+                        return backendGuard();
+                    QString const slug = RavelConfig::slugifySpaceName(spaceQuery);
+                    QString const effectiveSpace = slug.isEmpty() ? spaceQuery.trimmed() : slug;
+                    if (effectiveSpace.isEmpty())
+                        return false;
+                    if (!cfgPtr->automationSpaceEnabled() && RavelConfig::isAutomationSpaceKey(effectiveSpace))
+                        return false;
+                    if (!AuthReadPolicy::evaluateSpaceReadPolicy(cfgPtr, true, effectiveSpace, spaceQuery, reqUrl).allowed)
+                        return false;
+                    if (!finalUrl.isEmpty() && finalUrl != reqUrl
+                        && !AuthReadPolicy::evaluateSpaceReadPolicy(cfgPtr, true, effectiveSpace, spaceQuery, finalUrl).allowed)
+                        return false;
+                    return true;
+                };
+            }
             payload.insert(QStringLiteral("type"), QStringLiteral("auth_read"));
             safeThis->respondToClientId(targetClientId, encodeOkEnvelope(reqId, payload));
         });

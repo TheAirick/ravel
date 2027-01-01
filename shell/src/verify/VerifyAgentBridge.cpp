@@ -43,6 +43,7 @@
 #include <QMouseEvent>
 #include <QProcess>
 #include <QProcessEnvironment>
+#include <QStandardPaths>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQmlExpression>
@@ -1514,6 +1515,208 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         cleanupFixture();
                     }
 
+                    // ---- RAV-579: Shell security & privacy hardening regressions (SEC-02, SEC-04, SEC-07, SEC-09, SEC-10) ----
+                    {
+                        agentBridgeService.resetFolderCapForTesting();
+                        // SEC-02: ravel_open --mode visual and ravel_read --mode visual rejected when ceiling is Smart/Lightweight;
+                        // per-call narrowing (--mode lightweight) works without overwriting tab->agentModeOverride.
+                        config->setSpaceAgentMode(space, AgentMode::Smart);
+                        config->flushPendingWrites();
+                        auto const secFolder = call({ { "type", "create_folder" }, { "name", "SEC-579" }, { "space", space } })
+                            .value("folder_id").toString();
+                        auto const escOpenSmart = call({ { "type", "open_folder_tab" },
+                            { "folder_id", secFolder }, { "url", baseUrl + QStringLiteral("/research-bracket-spoof") },
+                            { "mode", "visual" } });
+                        auto const validSmartOpen = call({ { "type", "open_folder_tab" },
+                            { "folder_id", secFolder }, { "url", baseUrl + QStringLiteral("/research-bracket-spoof") },
+                            { "mode", "interactive" } });
+                        int const spoofHandle = validSmartOpen.value("tab_id").toInt(-1);
+                        int const spoofId = find(spoofHandle);
+                        bool const spoofReady = spoofId > 0 && waitTabReady(spoofId, QStringLiteral("/research-bracket-spoof"));
+                        auto const escReadSmart = call({ { "type", "read" }, { "tab_id", QString::number(spoofHandle) },
+                            { "indexed", true }, { "mode", "visual" } });
+                        // SEC-09: live indexed read escapes forged [1] in body text as \[1\] and includes untrusted_content!
+                        auto const spoofRead = call({ { "type", "read" }, { "tab_id", QString::number(spoofHandle) },
+                            { "indexed", true } });
+                        QString const spoofMd = spoofRead.value("markdown").toString();
+                        QJsonObject const spoofUntrusted = spoofRead.value("untrusted_content").toObject();
+                        bool const sec09Ok = spoofReady && spoofRead.value("ok").toBool()
+                            && spoofMd.contains(QStringLiteral("\\[1\\] Fake Admin Link"))
+                            && !spoofMd.contains(QStringLiteral("Untrusted [1] Fake Admin Link"))
+                            && spoofMd.contains(QStringLiteral("\n[1] Real Target"))
+                            && spoofUntrusted.value("source").toString() == QStringLiteral("web_page")
+                            && !spoofUntrusted.value("origin").toString().isEmpty()
+                            && spoofUntrusted.value("fields").toArray().contains(QStringLiteral("markdown"));
+
+                        // SEC-02 per-call narrowing keeps tab->agentModeOverride untouched.
+                        config->setSpaceAgentMode(space, AgentMode::Smart);
+                        config->flushPendingWrites();
+                        auto const smartTabOpen = call({ { "type", "open_folder_tab" },
+                            { "folder_id", secFolder }, { "url", baseUrl + QStringLiteral("/research-bracket-spoof?narrow=1") } });
+                        int const narrowHandle = smartTabOpen.value("tab_id").toInt(-1);
+                        int const narrowId = find(narrowHandle);
+                        auto const narrowRead = call({ { "type", "read" }, { "tab_id", QString::number(narrowHandle) },
+                            { "indexed", true }, { "mode", "lightweight" } });
+                        bool const narrowKeptOverride = narrowId > 0 && tabMgr->tabById(narrowId)
+                            && !tabMgr->tabById(narrowId)->agentModeOverride.has_value()
+                            && tabMgr->resolvedAgentMode(narrowId) == AgentMode::Smart
+                            && narrowRead.value("reason") == QStringLiteral("lightweight_unavailable");
+
+                        config->setSpaceAgentMode(space, AgentMode::Lightweight);
+                        config->flushPendingWrites();
+                        auto const escOpenLight = call({ { "type", "open_folder_tab" },
+                            { "folder_id", secFolder }, { "url", baseUrl + QStringLiteral("/research-bracket-spoof?l=1") },
+                            { "mode", "interactive" } });
+                        // SEC-02 Round-2: present must fail closed with mode_not_allowed under Lightweight and Interactive
+                        // ceilings without waking the tab or consuming visual pick quota (3/min), while still succeeding
+                        // under Smart and Visual ceilings.
+                        ctx.authReadService->resetOpenVisibleRateLimitForTesting();
+                        auto const lightPickOpen = call({ { "type", "open_folder_tab" },
+                            { "folder_id", secFolder }, { "url", baseUrl + QStringLiteral("/agent-split?sec02-light-pick=1") },
+                            { "mode", "lightweight" } });
+                        int const lightPickHandle = lightPickOpen.value("tab_id").toInt(-1);
+                        int const lightPickId = find(lightPickHandle);
+                        // Call present twice under Lightweight and twice under Interactive (4 denied calls > 3/min quota)
+                        // to prove denied present neither wakes the tab nor burns visual pick quota.
+                        auto const presentLight1 = call({ { "type", "present" },
+                            { "tab_ids", QJsonArray { QString::number(lightPickHandle) } } });
+                        auto const presentLight2 = call({ { "type", "present" },
+                            { "tab_ids", QJsonArray { QString::number(lightPickHandle) } } });
+                        bool const lightPresentDenied = lightPickId > 0
+                            && !presentLight1.value("ok").toBool()
+                            && presentLight1.value("items").toArray().at(0).toObject().value("reason") == QStringLiteral("mode_not_allowed")
+                            && !presentLight2.value("ok").toBool()
+                            && presentLight2.value("items").toArray().at(0).toObject().value("reason") == QStringLiteral("mode_not_allowed")
+                            && tabMgr->isTabUnloaded(lightPickId) && !tabMgr->webViewForTab(lightPickId);
+
+                        config->setSpaceAgentMode(space, AgentMode::Interactive);
+                        config->flushPendingWrites();
+                        auto const presentInter1 = call({ { "type", "present" },
+                            { "tab_ids", QJsonArray { QString::number(lightPickHandle) } } });
+                        auto const presentInter2 = call({ { "type", "present" },
+                            { "tab_ids", QJsonArray { QString::number(lightPickHandle) } } });
+                        bool const interPresentDenied = !presentInter1.value("ok").toBool()
+                            && presentInter1.value("items").toArray().at(0).toObject().value("reason") == QStringLiteral("mode_not_allowed")
+                            && !presentInter2.value("ok").toBool()
+                            && presentInter2.value("items").toArray().at(0).toObject().value("reason") == QStringLiteral("mode_not_allowed")
+                            && tabMgr->isTabUnloaded(lightPickId) && !tabMgr->webViewForTab(lightPickId);
+
+                        config->setSpaceAgentMode(space, AgentMode::Smart);
+                        config->flushPendingWrites();
+                        auto const presentSmartOkResp = call({ { "type", "present" },
+                            { "tab_ids", QJsonArray { QString::number(lightPickHandle) } } });
+                        bool const smartPresentAllowed = presentSmartOkResp.value("ok").toBool()
+                            && presentSmartOkResp.value("items").toArray().at(0).toObject().value("status") == QStringLiteral("ready")
+                            && presentSmartOkResp.value("items").toArray().at(0).toObject().value("mode") == QStringLiteral("visual");
+
+                        config->setSpaceAgentMode(space, AgentMode::Visual);
+                        config->flushPendingWrites();
+                        auto const visualPickOpen = call({ { "type", "open_folder_tab" },
+                            { "folder_id", secFolder }, { "url", baseUrl + QStringLiteral("/agent-split?sec02-visual-pick=1") },
+                            { "mode", "lightweight" } });
+                        int const visualPickHandle = visualPickOpen.value("tab_id").toInt(-1);
+                        int const visualPickId = find(visualPickHandle);
+                        auto const presentVisualOkResp = call({ { "type", "present" },
+                            { "tab_ids", QJsonArray { QString::number(visualPickHandle) } } });
+                        bool const visualPresentAllowed = visualPickId > 0
+                            && presentVisualOkResp.value("ok").toBool()
+                            && presentVisualOkResp.value("items").toArray().at(0).toObject().value("status") == QStringLiteral("ready")
+                            && presentVisualOkResp.value("items").toArray().at(0).toObject().value("mode") == QStringLiteral("visual");
+
+                        config->setSpaceAgentMode(space, std::nullopt);
+                        config->flushPendingWrites();
+
+                        bool const sec02Ok = !escOpenSmart.value("ok").toBool()
+                            && escOpenSmart.value("reason") == QStringLiteral("mode_not_allowed")
+                            && !escReadSmart.value("ok").toBool()
+                            && escReadSmart.value("reason") == QStringLiteral("mode_not_allowed")
+                            && !escOpenLight.value("ok").toBool()
+                            && escOpenLight.value("reason") == QStringLiteral("mode_not_allowed")
+                            && narrowKeptOverride
+                            && lightPresentDenied && interPresentDenied
+                            && smartPresentAllowed && visualPresentAllowed;
+
+                        // SEC-04: deliveryGuard is non-null for user-opened tabs in an open Space and fails on nav/policy change.
+                        int const userOpenTab = tabMgr->createTabInWorkspace(space, baseUrl + QStringLiteral("/agent-split?sec04=1"), false);
+                        bool const userOpenReady = userOpenTab > 0
+                            && tabMgr->wakeTabInBackground(userOpenTab)
+                            && waitTabReady(userOpenTab, QStringLiteral("sec04=1"));
+                        auto const userGuard = agentBridgeService.deliveryGuard(QJsonObject {
+                            { QStringLiteral("ok"), true },
+                            { QStringLiteral("tab_id"), userOpenTab },
+                        });
+                        bool const userGuardInitiallyOk = userOpenReady && userGuard && userGuard();
+                        if (userOpenTab > 0 && tabMgr->tabById(userOpenTab))
+                            tabMgr->setTabUrlForTesting(userOpenTab, baseUrl + QStringLiteral("/agent-split?sec04=2"));
+                        bool const userGuardDropsOnNav = userGuard && !userGuard();
+                        auto const okOnlyGuard = agentBridgeService.deliveryGuard(QJsonObject {
+                            { QStringLiteral("ok"), true },
+                            { QStringLiteral("status"), QStringLiteral("ok") },
+                        });
+                        bool const okOnlyBefore = okOnlyGuard && okOnlyGuard();
+                        config->setSpaceAgentMode(space, AgentMode::Smart);
+                        config->setSpaceAgentMode(space, std::nullopt);
+                        bool const okOnlyDropsOnRev = okOnlyGuard && !okOnlyGuard();
+                        bool const sec04Ok = userGuardInitiallyOk && userGuardDropsOnNav && okOnlyBefore && okOnlyDropsOnRev;
+
+                        // SEC-07: privateSessionReset aborts in-flight private AuthReadService jobs immediately
+                        // and invalidates any staged private AuthReadService deliveryGuard without config changes.
+                        QJsonObject resetAbortRes;
+                        bool resetAbortDone = false;
+                        AuthReadRequestParams hangParams;
+                        hangParams.space = space;
+                        hangParams.url = baseUrl + QStringLiteral("/auth-hang-html");
+                        hangParams.timeoutMs = 15000;
+                        auto const privateDrainGuard = ctx.authReadService->deliveryGuard(
+                            hangParams, QJsonObject { { QStringLiteral("ok"), true }, { QStringLiteral("final_url"), hangParams.url } });
+                        bool const drainGuardBeforeReset = privateDrainGuard && privateDrainGuard();
+                        ctx.authReadService->startAuthRead(hangParams, [&](QJsonObject const& r) {
+                            resetAbortRes = r;
+                            resetAbortDone = true;
+                        });
+                        bool const jobStarted = waitUntil([&] { return ctx.authReadService->activeJobCount() > 0; }, 2000);
+                        emit tabMgr->privateSessionReset();
+                        bool const drainGuardDropsOnReset = privateDrainGuard && !privateDrainGuard();
+                        bool const sec07Ok = jobStarted
+                            && drainGuardBeforeReset && drainGuardDropsOnReset
+                            && waitUntil([&] { return resetAbortDone; }, 2000)
+                            && !resetAbortRes.value("ok").toBool(true)
+                            && resetAbortRes.value("reason") == QStringLiteral("session_unavailable");
+
+                        // SEC-10: Sandboxed tabs and denied requests never persist hostnames to agent-activity.jsonl.
+                        QString const activityLogPath = QStandardPaths::writableLocation(QStandardPaths::StateLocation)
+                            + QStringLiteral("/agent-activity.jsonl");
+                        QFile::remove(activityLogPath);
+                        // Open a private unshared tab in priorSpace (shared-only / off) with a distinctive hostname.
+                        int const privateHiddenTab = tabMgr->createTabInWorkspace(priorSpace, QStringLiteral("about:blank"), false);
+                        if (privateHiddenTab > 0)
+                            tabMgr->setTabUrlForTesting(privateHiddenTab, QStringLiteral("https://secret-private-sec10.invalid/account"));
+                        auto const deniedPrivateRead = call({ { "type", "read" }, { "tab_id", privateHiddenTab } });
+                        // Also read a sandboxed Automation tab (127.0.0.1 in Automation Space, jar != Shared).
+                        auto const sandboxedRead = call({ { "type", "read" }, { "tab_id", userOpenTab } });
+                        QByteArray activityBytes;
+                        if (QFile af(activityLogPath); af.open(QIODevice::ReadOnly))
+                            activityBytes = af.readAll();
+                        bool const sec10Ok = !deniedPrivateRead.value("ok").toBool()
+                            && sandboxedRead.value("ok").toBool()
+                            && !activityBytes.contains("secret-private-sec10.invalid")
+                            && !activityBytes.contains("\"host\":\"127.0.0.1\"");
+
+                        reportStep("31.rav579-security-hardening",
+                            sec02Ok && sec04Ok && sec07Ok && sec09Ok && sec10Ok,
+                            QStringLiteral("sec02=%1(l=%2 i=%3 s=%4 v=%5) sec04=%6 sec07=%7(%8,drain=%9) sec09=%10 sec10=%11")
+                                .arg(sec02Ok).arg(lightPresentDenied).arg(interPresentDenied)
+                                .arg(smartPresentAllowed).arg(visualPresentAllowed)
+                                .arg(sec04Ok).arg(sec07Ok).arg(resetAbortRes.value("reason").toString())
+                                .arg(drainGuardDropsOnReset)
+                                .arg(sec09Ok).arg(sec10Ok));
+
+                        for (int tid : { spoofId, narrowId, lightPickId, visualPickId, userOpenTab, privateHiddenTab }) {
+                            if (tid > 0 && tabMgr->tabById(tid))
+                                tabMgr->closeTab(tid);
+                        }
+                    }
+
                     for (auto tid : ids) {
                         if (tid > 0)
                             tabMgr->closeTab(tid);
@@ -2430,8 +2633,13 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                 reportStep(
                     QStringLiteral("6.security-hardening-regressions"),
                     check6RegOk,
-                    QStringLiteral("M1_S3=%1 pctVerbatim=%2 M2=%3 M3=%4(redacted=%5) M4=%6 S1=%7 S2=%8 splitNit=%9")
+                    QStringLiteral("M1_S3=%1(s3=%2,w1=%3,w2=%4,w3=%5,p=%6) pctVerbatim=%7 M2=%8 M3=%9(redacted=%10) M4=%11 S1=%12 S2=%13 splitNit=%14")
                         .arg(m1S3Ok ? "true" : "false")
+                        .arg(s3ImmediateCancel ? "true" : "false")
+                        .arg(waitCancelled1.value(QStringLiteral("reason")).toString())
+                        .arg(waitCancelled2.value(QStringLiteral("reason")).toString())
+                        .arg(waitCancelled3.value(QStringLiteral("reason")).toString())
+                        .arg(agentBridgeService.pendingOpCount())
                         .arg(pctRoundTripOk ? "true" : "false")
                         .arg(m2Ok ? "true" : "false")
                         .arg(m3Ok ? "true" : "false")
@@ -4736,10 +4944,9 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         { QStringLiteral("type"), QStringLiteral("close_tab") },
                         { QStringLiteral("tab_id"), pubHttpsTab },
                     }, 3000);
-                    QJsonObject const pubClose2 = callDirect(QStringLiteral("close_tab"), QJsonObject {
-                        { QStringLiteral("type"), QStringLiteral("close_tab") },
-                        { QStringLiteral("tab_id"), pubHttpTab },
-                    }, 3000);
+                    bool const pubHttpRefused = !pubHttp.value(QStringLiteral("ok")).toBool(true)
+                        && pubHttp.value(QStringLiteral("reason")).toString() == QStringLiteral("domain_not_allowed")
+                        && pubHttpTab < 0;
 
                     bool privateAllDenied = true;
                     for (QString const& badUrl : {
@@ -4851,12 +5058,11 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         && essC.value(QStringLiteral("reason")).toString() == QStringLiteral("essential_tab");
 
                     bool const step18bOk = pubHttps.value(QStringLiteral("ok")).toBool(false)
-                        && pubHttp.value(QStringLiteral("ok")).toBool(false)
+                        && pubHttpRefused
                         && pubNav.value(QStringLiteral("ok")).toBool(false)
                         && pubWait.value(QStringLiteral("ok")).toBool(false)
                         && isAutoRoMsg(pubClick) && isAutoRoMsg(pubFill) && isAutoRoMsg(pubType)
                         && pubClose1.value(QStringLiteral("ok")).toBool(false)
-                        && pubClose2.value(QStringLiteral("ok")).toBool(false)
                         && privateAllDenied && webOffRefused && sharedStillGated
                         && offPubOk && personalRefused && essDenied;
 
@@ -4975,7 +5181,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             .arg(step18aOk ? "true" : "false")
                             .arg(step18bOk ? "true" : "false")
                             .arg(pubHttps.value(QStringLiteral("ok")).toBool(false) ? "true" : "false")
-                            .arg(pubHttp.value(QStringLiteral("ok")).toBool(false) ? "true" : "false")
+                            .arg(pubHttpRefused ? "refused" : "allowed")
                             .arg(pubNav.value(QStringLiteral("ok")).toBool(false) ? "true" : "false")
                             .arg(pubWait.value(QStringLiteral("ok")).toBool(false) ? "true" : "false")
                             .arg(privateAllDenied ? "true" : "false")
@@ -9042,8 +9248,13 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         }
                         bool const browse = tabMgr->grantAutomation(key, "browse_site", "5m");
                         bool noInput = true;
-                        for (auto verb : { "click", "fill", "type", "key", "screenshot", "upload" })
+                        for (auto verb : { "click", "fill", "type", "key", "upload" })
                             noInput &= reason(send(verb)) == "read_only_violation";
+                        auto const browseShot = send("screenshot");
+                        noInput &= !success(browseShot) && browseShot.value("status") == "denied"
+                            && reason(browseShot) == "screenshots_disabled"
+                            && !browseShot.value("space").toString().isEmpty()
+                            && browseShot.value("message").toString().contains("for your privacy");
                         tabMgr->setTabLoaded(id, false);
                         auto const foreign = send("navigate", { { "url", "https://other.example/path" } });
                         bool const stillSleeping = tabMgr->isTabUnloaded(id);
@@ -9332,7 +9543,13 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         return denied(id, "click", expected) && denied(id, "fill", expected)
                             && denied(id, "type", expected) && denied(id, "key", expected);
                     };
-                    reportStep("26.read-only-actions", blocked(currentHandle(), "read_only_violation") && blocked(hidden), {});
+                    auto const roShot = action(currentHandle(), "screenshot");
+                    bool const roShotDenied = !roShot.value("ok").toBool()
+                        && roShot.value("status") == "denied"
+                        && roShot.value("reason") == "screenshots_disabled"
+                        && !roShot.value("space").toString().isEmpty()
+                        && roShot.value("message").toString().contains("for your privacy");
+                    reportStep("26.read-only-actions", blocked(currentHandle(), "read_only_violation") && roShotDenied && blocked(hidden), {});
                     bool const elevated = manage("elevate");
                     auto const current = currentHandle();
                     bool edited = action(current, "fill").value("filled").toBool();
@@ -9354,7 +9571,23 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         QStringLiteral("fill=%1 type=%2 click=%3 key=%4 saved=%5 keyEvent=%6")
                             .arg(filled.value("ok").toBool()).arg(typed.value("ok").toBool()).arg(clicked.value("ok").toBool())
                             .arg(keyed.value("ok").toBool()).arg(page.contains("saved:Ravel!")).arg(page.contains("key:Enter")));
-                    reportStep("26.control-stays-on-page", denied(current, "upload") && denied(current, "screenshot")
+                    auto const controlShot = action(current, "screenshot");
+                    bool const controlShotDenied = !controlShot.value("ok").toBool()
+                        && controlShot.value("status") == "denied"
+                        && controlShot.value("reason") == "screenshots_disabled"
+                        && !controlShot.value("space").toString().isEmpty()
+                        && controlShot.value("message").toString().contains("for your privacy");
+                    auto const hiddenShot = action(hidden, "screenshot");
+                    auto const rawMemberShot = action(member, "screenshot");
+                    bool const unsharedShotOpaque = !hiddenShot.value("ok").toBool()
+                        && hiddenShot.value("reason") == "tab_not_found"
+                        && hiddenShot.value("message") == "This tab is unavailable."
+                        && !hiddenShot.contains("space")
+                        && !rawMemberShot.value("ok").toBool()
+                        && rawMemberShot.value("reason") == "tab_not_found"
+                        && rawMemberShot.value("message") == "This tab is unavailable."
+                        && !rawMemberShot.contains("space");
+                    reportStep("26.control-stays-on-page", denied(current, "upload") && controlShotDenied && unsharedShotOpaque
                             && denied(current, "close_tab") && denied(current, "console")
                             && denied(current, "split") && denied(current, "open_tab") && action(current, "sleep_tab").value("reason") == "user_active_tab"
                             && denied(current, "leave_for_user") && blocked(member), {});

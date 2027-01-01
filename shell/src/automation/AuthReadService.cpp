@@ -357,7 +357,103 @@ void AuthReadService::setConfig(RavelConfig* config)
 
 void AuthReadService::setTabManager(TabManager* tabManager)
 {
+    if (m_tabManagerConn) {
+        QObject::disconnect(m_tabManagerConn);
+        m_tabManagerConn = {};
+    }
     m_tabManager = tabManager;
+    if (!m_tabManager)
+        return;
+    m_tabManagerConn = QObject::connect(m_tabManager, &TabManager::privateSessionReset, this, [this]() {
+        handlePrivateSessionReset();
+    });
+}
+
+void AuthReadService::handlePrivateSessionReset()
+{
+    ++m_privateSessionGeneration;
+    std::vector<JobPtr> toAbort;
+    for (auto const& job : m_jobs) {
+        if (job && !job->finished && job->loginsMode != QStringLiteral("shared"))
+            toAbort.push_back(job);
+    }
+    for (auto const& jobPtr : toAbort) {
+        if (jobPtr->finished)
+            continue;
+        finishJob(
+            jobPtr,
+            AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("denied"),
+                QStringLiteral("session_unavailable"),
+                QStringLiteral("The private session was reset before the read completed."),
+                jobPtr->spaceName,
+                jobPtr->requestedUrl,
+                jobPtr->finalUrl));
+    }
+
+    if (!m_pendingStartupReads.empty()) {
+        std::vector<PendingStartupRead> kept;
+        std::vector<PendingStartupRead> dropped;
+        for (auto& req : m_pendingStartupReads) {
+            if (req.loginsMode != QStringLiteral("shared"))
+                dropped.push_back(std::move(req));
+            else
+                kept.push_back(std::move(req));
+        }
+        m_pendingStartupReads = std::move(kept);
+        for (auto& req : dropped) {
+            if (req.callback) {
+                req.callback(AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("denied"),
+                    QStringLiteral("session_unavailable"),
+                    QStringLiteral("The private session was reset before the read started."),
+                    req.spaceName,
+                    req.normalizedUrl));
+            }
+        }
+    }
+}
+
+std::function<bool()> AuthReadService::deliveryGuard(AuthReadRequestParams const& params, QJsonObject const& result) const
+{
+    if (!result.value(QStringLiteral("ok")).toBool())
+        return {};
+    RavelConfig* cfg = m_config ? m_config.data() : RavelConfig::instance();
+    if (!cfg)
+        return {};
+    int const capturedRevision = cfg->automationRevision();
+    QString capturedSpaceId;
+    QString capturedSpaceName;
+    bool const capturedFound = resolveSpace(params.space, capturedSpaceId, capturedSpaceName);
+    bool const privateRead = !capturedFound
+        || cfg->spaceEffectiveLoginsMode(capturedSpaceId) != QStringLiteral("shared");
+    quint64 const capturedPrivateGen = m_privateSessionGeneration;
+    QPointer<AuthReadService const> safeThis(this);
+    QPointer<RavelConfig> cfgPtr(cfg);
+    QString const spaceQuery = params.space;
+    QString const reqUrl = params.url;
+    QString const finalUrl = result.value(QStringLiteral("final_url")).toString();
+    return [safeThis, cfgPtr, capturedRevision, privateRead, capturedPrivateGen, spaceQuery, reqUrl, finalUrl]() -> bool {
+        if (!safeThis || !cfgPtr || !cfgPtr->automationEnabled() || cfgPtr->automationRevision() != capturedRevision)
+            return false;
+        if (privateRead && safeThis->m_privateSessionGeneration != capturedPrivateGen)
+            return false;
+        QString spaceId;
+        QString spaceName;
+        bool const found = safeThis->resolveSpace(spaceQuery, spaceId, spaceName);
+        if (!found)
+            return false;
+        if (!cfgPtr->automationSpaceEnabled()
+            && ((safeThis->m_tabManager && safeThis->m_tabManager->isAutomationWorkspace(spaceId))
+                || RavelConfig::isAutomationSpaceKey(spaceId)))
+            return false;
+        if (!AuthReadPolicy::evaluateSpaceReadPolicy(cfgPtr, true, spaceId, spaceName, reqUrl).allowed)
+            return false;
+        if (!finalUrl.isEmpty() && finalUrl != reqUrl
+            && !AuthReadPolicy::evaluateSpaceReadPolicy(cfgPtr, true, spaceId, spaceName, finalUrl).allowed)
+            return false;
+        return true;
+    };
 }
 
 bool AuthReadService::resolveSpace(
@@ -758,6 +854,7 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
             .callback = std::move(callback),
             .spaceName = spaceName,
             .normalizedUrl = decision.normalizedUrl,
+            .loginsMode = loginsMode,
         });
         return;
     }

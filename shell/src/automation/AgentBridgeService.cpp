@@ -1577,6 +1577,17 @@ void AgentBridgeService::setTabManager(TabManager* tabManager)
         connect(m_tabManager, &TabManager::tabAgentTakenOver, this, [this](int tabId) {
             syncConsoleCaptureForTab(tabId);
             clearTabAgentTimer(tabId);
+            for (auto token : m_hostWaits.keys()) {
+                if (m_hostWaits.value(token).tabId != tabId)
+                    continue;
+                auto wait = m_hostWaits.take(token);
+                if (wait.timer) {
+                    wait.timer->stop();
+                    wait.timer->deleteLater();
+                }
+                if (wait.onCancel)
+                    wait.onCancel();
+            }
             // S3: Immediately cancel all in-flight/queued ops & JS evals on this tab when user clicks Take Over!
             cancelOpsForTab(
                 tabId,
@@ -1584,8 +1595,10 @@ void AgentBridgeService::setTabManager(TabManager* tabManager)
                 QStringLiteral("User took over this tab."),
                 true);
             if (m_tabManager) {
-                if (auto* view = m_tabManager->webViewForTab(tabId))
+                if (auto* view = m_tabManager->webViewForTab(tabId)) {
+                    view->disarmAgentFilePicker();
                     view->cancelPendingJsEvaluations();
+                }
             }
         });
         connect(m_tabManager, &TabManager::tabLeftForUserChanged, this, [this](int tabId, bool leftForUser) {
@@ -2062,7 +2075,7 @@ void AgentBridgeService::registerPendingOp(std::unique_ptr<PendingOp> op)
     if (m_tabManager && tabId >= 0) {
         auto const* tab = m_tabManager->tabById(tabId);
         auto* view = m_tabManager->webViewForTab(tabId);
-        op->admission = tab ? tab->automationGeneration : 0;
+        op->admission = (tab && m_tabManager->automationRestricted(tabId)) ? tab->automationGeneration : 0;
         op->document = tab ? tab->automationDocument : 0;
         op->startedPrivate = (view && view->hasLivePageView())
             ? view->isPageViewPrivate()
@@ -3288,10 +3301,16 @@ void AgentBridgeService::checkLiveTabPolicy(LiveTabCheck check, std::function<vo
 
 std::function<bool()> AgentBridgeService::deliveryGuard(QJsonObject const& result) const
 {
+    struct OrdinarySnap {
+        quint64 generation { 0 };
+        quint64 document { 0 };
+        bool wasPaused { false };
+    };
     QHash<int, quint64> handles;
     QSet<QString> folders;
-    QHash<int, QPair<quint64, quint64>> ordinary;
+    QHash<int, OrdinarySnap> ordinary;
     bool negotiated = result.value("type") == "agent_mode_v1";
+    bool const okResponse = result.value("ok").toBool();
     std::function<void(QJsonObject const&)> include = [&](QJsonObject const& item) {
         if (item.value("type") == "agent_mode_v1")
             negotiated = true;
@@ -3303,10 +3322,11 @@ std::function<bool()> AgentBridgeService::deliveryGuard(QJsonObject const& resul
             folders.insert(item.value("folder_id").toString());
         int const handle = item.value("tab_id").toInt(-1);
         if (handle > 0 && handle < 1100000000 && m_tabManager) {
-            if (auto* tab = m_tabManager->tabById(handle); tab && (negotiated || tab->agentOpened))
-                ordinary.insert(handle, { tab->automationGeneration, tab->automationDocument });
+            if (auto* tab = m_tabManager->tabById(handle); tab)
+                ordinary.insert(handle, { tab->automationGeneration, tab->automationDocument,
+                    item.value(QStringLiteral("agent_paused")).toBool() && tab->agentPaused });
             else if (negotiated)
-                ordinary.insert(handle, { 0, 0 });
+                ordinary.insert(handle, { 0, 0, false });
         }
         if (handle >= 1100000000 && m_tabManager) {
             handles.insert(handle, 0);
@@ -3323,7 +3343,7 @@ std::function<bool()> AgentBridgeService::deliveryGuard(QJsonObject const& resul
         include(item.toObject());
     for (auto const& item : result.value("folders").toArray())
         include(item.toObject());
-    if (handles.isEmpty() && ordinary.isEmpty() && folders.isEmpty() && !negotiated)
+    if (handles.isEmpty() && ordinary.isEmpty() && folders.isEmpty() && !negotiated && !okResponse)
         return {};
 
     // Explicit background reloads and navigation retain their grant handle.
@@ -3338,8 +3358,8 @@ std::function<bool()> AgentBridgeService::deliveryGuard(QJsonObject const& resul
             return false;
         for (auto it = ordinary.cbegin(); it != ordinary.cend(); ++it) {
             auto const* t = tabs->tabById(it.key());
-            if (!t || t->agentPaused || t->agentTakenOver || t->automationDocument != it->second
-                || t->automationGeneration != it->first || tabs->automationRestricted(t->id)
+            if (!t || (!it->wasPaused && t->agentPaused) || t->agentTakenOver || t->automationDocument != it->document
+                || t->automationGeneration != it->generation || tabs->automationRestricted(t->id)
                 || tabs->effectiveTabAutomationPolicy(t->id, job) == TabManager::AutomationAccess::Denied)
                 return false;
         }
@@ -3535,12 +3555,40 @@ void AgentBridgeService::handleCommand(QString const& cmdType, QJsonObject const
                 callback(pausedShare());
                 return;
             }
+            if (tab && handle == tab->id && tab->agentTakenOver
+                && !m_config->spaceSharedOnly(tab->workspaceId)
+                && !tab->isEssential && !tab->inMiniRavel && !tab->miniRavelLink
+                && m_tabManager->jarForTab(*tab) != TabManager::SessionJar::PrivateSandbox
+                && m_config->spaceAutomationTrust(tab->workspaceId) != QStringLiteral("off")
+                && (!m_tabManager->isAutomationWorkspace(tab->workspaceId) || m_config->automationSpaceEnabled())
+                && !m_tabManager->tabAutomationSummary(tab->id).value(QStringLiteral("agentCreated")).toBool()
+                && !m_tabManager->tabAutomationSummary(tab->id).value(QStringLiteral("shared")).toBool()) {
+                auto const* ws = m_tabManager->workspaceById(tab->workspaceId);
+                QJsonObject err = AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("denied"),
+                    QStringLiteral("paused_by_user"),
+                    QStringLiteral("Assistant control is paused or taken over by the user on this tab."),
+                    ws ? ws->name : tab->workspaceId);
+                err.insert(QStringLiteral("taken_over"), true);
+                callback(err);
+                return;
+            }
             if (!tab || handle != tab->automationHandle || access == Access::Denied
                 || !currentAdmission(m_tabManager, tab->id, tab->automationGeneration, false)) {
                 callback(unavailableTab());
                 return;
             }
             bool const human = !m_tabManager->sharedAutomationOrigin(tab->id, tab->automationGeneration).isEmpty();
+            if (human && verb == QStringLiteral("screenshot")) {
+                auto const* ws = m_tabManager->workspaceById(tab->workspaceId);
+                QString const spaceLabel = (ws && !ws->name.trimmed().isEmpty()) ? ws->name.trimmed() : tab->workspaceId;
+                callback(AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("denied"),
+                    QStringLiteral("screenshots_disabled"),
+                    QStringLiteral("Screenshots are turned off for shared tabs in %1 for your privacy. Use read or snapshot instead.").arg(spaceLabel),
+                    spaceLabel));
+                return;
+            }
             bool const linkOnly = human && access == Access::Browse && verb == "click"
                 && (cmdObj.contains("ref") || cmdObj.contains("selector"));
             budget.needsControl = (verb == "click" && !linkOnly) || verb == "fill" || verb == "type" || verb == "key";
@@ -3591,13 +3639,28 @@ void AgentBridgeService::handleCommand(QString const& cmdType, QJsonObject const
 
     // Include the number of refused downloads with the command result.
     CompletionCallback inner = std::move(callback);
-    callback = [inner = std::move(inner), tabs = m_tabManager, cmdType, requested = cmdObj.value("tab_id").toInt(-1),
+    callback = [inner = std::move(inner), tabs = m_tabManager, cmdType,
                    length = cmdObj.value("value").toString(cmdObj.value("text").toString()).size()](QJsonObject const& res) {
         QJsonValue const tabId = res.value(QStringLiteral("tab_id"));
-        auto const id = tabId.toInt(requested);
-        auto const* tab = tabs ? tabs->tabById(id) : nullptr;
-        if (tab && cmdType != QStringLiteral("close_tab"))
-            recordAgentActivity(cmdType, id, tab->workspaceId, QUrl(tab->url).host(), length, res.value("ok").toBool());
+        bool const ok = res.value(QStringLiteral("ok")).toBool();
+        if (ok && tabs && cmdType != QStringLiteral("close_tab") && tabId.isDouble()) {
+            int const id = tabId.toInt(-1);
+            TabEntry const* tab = tabs->tabById(id);
+            if (!tab && id >= 1100000000) {
+                for (auto const& candidate : tabs->tabs()) {
+                    if (candidate.automationHandle == id) {
+                        tab = &candidate;
+                        break;
+                    }
+                }
+            }
+            if (tab) {
+                bool const privateOrSandboxed = tabs->isTabSandboxedSession(*tab)
+                    || tabs->jarForTab(*tab) != TabManager::SessionJar::Shared;
+                QString const host = privateOrSandboxed ? QString() : QUrl(tab->url).host();
+                recordAgentActivity(cmdType, id, tab->workspaceId, host, length, true);
+            }
+        }
         if (tabId.isDouble()) {
             if (int const blocked = DownloadGuard::instance()->downloadsBlockedForTab(tabId.toInt()); blocked > 0) {
                 QJsonObject withBlocked = res;
@@ -4163,6 +4226,17 @@ void AgentBridgeService::handleOpenTab(QJsonObject const& cmdObj, CompletionCall
     if (mode && (!isAutoSpace || !m_tabManager->ownsResearchFolder(groupId, automationJob))) {
         callback(unavailableFolder());
         return;
+    }
+    if (mode) {
+        AgentMode const ceiling = m_tabManager->resolvedFolderAgentMode(spaceId, groupId);
+        if (TabManager::agentModeMaxBackingRank(*mode) > TabManager::agentModeMaxBackingRank(ceiling)) {
+            callback(AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("denied"),
+                QStringLiteral("mode_not_allowed"),
+                QStringLiteral("Requested mode exceeds this Space or folder's allowed agent mode."),
+                spaceName));
+            return;
+        }
     }
     int const tabId = folder.isEmpty() ? m_tabManager->createAgentTab(spaceId, dec.normalizedUrl)
         : m_tabManager->createAgentFolderTab(groupId, folder, automationJob, dec.normalizedUrl, mode);

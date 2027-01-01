@@ -779,6 +779,8 @@ public:
     QString automationFolderHandle(QString const& groupId, QObject const* job, QString* level = nullptr) const;
     // Internal only. No QML, socket or command-line opt-in before negotiation.
     void enableAgentModes() { m_agentModesEnabled = true; }
+    static int agentModeMaxBackingRank(AgentMode mode);
+    AgentMode resolvedFolderAgentMode(QString const& spaceId, QString const& groupId) const;
     AgentMode resolvedAgentMode(int tabId) const;
     bool setTabAgentMode(int tabId, std::optional<AgentMode>);
     bool setFolderAgentMode(QString const&, std::optional<AgentMode>);
@@ -789,7 +791,8 @@ public:
     Q_INVOKABLE QVariantMap setSpaceAgentModeChoice(QString const& spaceKey, QString const& modeName);
     Q_INVOKABLE bool showFullPageForTab(int tabId);
     Q_INVOKABLE void setTabAgentActivityStatus(int tabId, QString const& status);
-    AgentPage::Decision advanceAgentPage(int tabId, QObject* job, AgentPage::Signal);
+    AgentPage::Decision advanceAgentPage(int tabId, QObject* job, AgentPage::Signal,
+        std::optional<AgentMode> callMode = std::nullopt);
     int createAgentFolderTab(QString const& groupId, QString const& handle, QObject* job, QString const& url,
         std::optional<AgentMode> mode = {});
     bool prepareAgentMode(int id, QObject* job, std::optional<AgentMode>);

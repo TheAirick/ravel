@@ -89,7 +89,7 @@ QString TabManager::admittedOrigin(TabEntry const& tab, QString const& space, bo
 {
     auto* cfg = effectiveConfig();
     if (!cfg || tab.workspaceId != space || tab.inMiniRavel || tab.miniRavelLink || (!humanShare && !tab.isPinned)
-        || !tab.internalPage.isEmpty() || tab.leftForUser
+        || !tab.internalPage.isEmpty() || tab.leftForUser || tab.agentTakenOver
         || jarForTab(tab) == SessionJar::PrivateSandbox || (tab.isEssential && jarForTab(tab) != SessionJar::Shared))
         return {};
     QString normalized;
@@ -409,7 +409,7 @@ void TabManager::invalidateAutomation(QSet<int> const& ids)
             if (tab->agentPage)
                 tab->agentPage->stopped = true;
             auto const grant = m_grants.constFind(automationTarget(*tab));
-            tab->pausedAutomationHandle = grant != m_grants.cend() && (grant->paused || tab->agentPaused)
+            tab->pausedAutomationHandle = grant != m_grants.cend() && grant->origins.contains(id) && (grant->paused || tab->agentPaused)
                 ? tab->automationHandle : -1;
             issueAutomationHandle(*tab);
         }
@@ -567,7 +567,7 @@ void TabManager::refreshAutomationShares()
         }
         for (int id : grant.origins.keys()) {
             auto const* tab = tabById(id);
-            if (!tab || automationTarget(*tab) != target || tab->stackId != grant.stacks.value(id)
+            if (!tab || tab->agentTakenOver || automationTarget(*tab) != target || tab->stackId != grant.stacks.value(id)
                 || admittedOrigin(*tab, grant.space, !grant.freshFolderPages.contains(id)) != grant.origins.value(id))
                 withdrawAutomation(id);
         }
@@ -917,8 +917,14 @@ void TabManager::finishAutomationSession()
         if (it->deadline || !currentGrant(it.key(), *it) || (it->origins.isEmpty() && !it.key().startsWith("folder:")))
             continue;
         QJsonObject members;
-        for (auto id = it->origins.cbegin(); id != it->origins.cend(); ++id)
+        for (auto id = it->origins.cbegin(); id != it->origins.cend(); ++id) {
+            auto const* tab = tabById(id.key());
+            if (!tab || tab->agentTakenOver)
+                continue;
             members.insert(QString::number(id.key()), id.value());
+        }
+        if (members.isEmpty() && !it.key().startsWith("folder:"))
+            continue;
         items.append(QJsonObject { { "target", it.key() }, { "space", it->space }, { "profile", it->profile },
             { "level", it->level }, { "paused", it->paused }, { "login", it->login }, { "trust", it->trust },
             { "domains", QJsonArray::fromStringList(it->domains) }, { "members", members } });

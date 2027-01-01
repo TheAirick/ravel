@@ -16288,6 +16288,133 @@ struct AutomationGrantTests {
         TabManager failed;
         check(restore(failed) && failed.effectiveTabAutomationPolicy(member) == Access::Denied,
             "RAV-546 failed receipt write requires reapproval");
+
+        // RAV-579 SEC-01 & SEC-05: taking over an indefinitely shared tab withdraws it permanently so
+        // it never resurrects across clean session save/restore, and always rotates handle/doc/generation.
+        {
+            QTemporaryDir secDir;
+            auto const secPath = secDir.filePath("sec01-session.json");
+            RavelConfig secCfg(false);
+            secCfg.setAutomationEnabled(true);
+            secCfg.setAutomationSpaceEnabled(true);
+            secCfg.setSpaceSharedOnly("default", true);
+            secCfg.setSpaceAutomationTrust("default", "full-control");
+            secCfg.setSpaceAutomationAllowAuth("default", true);
+            secCfg.setSpaceLoginsMode("default", "shared");
+            secCfg.setSpaceAutomationAllowedDomains("default", { "example.com" });
+
+            TabManager secTabs;
+            secTabs.setConfigForTesting(&secCfg);
+            secTabs.setSessionPathForTesting(secPath);
+            int const sharedTab = secTabs.createTab("https://example.com/private-share", false);
+            QString const shareTarget = "tab:" + QString::number(sharedTab);
+            check(secTabs.grantAutomation(shareTarget, "full-control", "indefinite")
+                    && secTabs.effectiveTabAutomationPolicy(sharedTab) == Access::Control,
+                "RAV-579 SEC-01 setup indefinite individual share");
+            quint64 const docBefore = secTabs.tabById(sharedTab)->automationDocument;
+            quint64 const genBefore = secTabs.tabById(sharedTab)->automationGeneration;
+            int const handleBefore = secTabs.tabById(sharedTab)->automationHandle;
+            int endedId = -1;
+            auto endConn = QObject::connect(&secTabs, &TabManager::automationAccessEnded, [&](int id) { endedId = id; });
+            secTabs.takeOverAgentTab(sharedTab);
+            QObject::disconnect(endConn);
+            auto const* afterTakeOver = secTabs.tabById(sharedTab);
+            check(afterTakeOver && afterTakeOver->agentTakenOver && afterTakeOver->automationUserOnly
+                    && afterTakeOver->automationDocument > docBefore
+                    && afterTakeOver->automationGeneration > genBefore
+                    && afterTakeOver->automationHandle != handleBefore
+                    && endedId == sharedTab
+                    && secTabs.effectiveTabAutomationPolicy(sharedTab) == Access::Denied
+                    && secTabs.admittedOrigin(*afterTakeOver, afterTakeOver->workspaceId, true).isEmpty(),
+                "RAV-579 SEC-01/SEC-05 takeOverAgentTab withdraws share, rotates handle/doc/gen, and emits automationAccessEnded");
+            secTabs.finishAutomationSession();
+            TabManager secRestored;
+            secRestored.setConfigForTesting(&secCfg);
+            secRestored.setSessionPathForTesting(secPath);
+            check(secRestored.loadSession(true)
+                    && secRestored.effectiveTabAutomationPolicy(sharedTab) == Access::Denied,
+                "RAV-579 SEC-01 taken-over indefinite share never resurrects after restart");
+
+            // SEC-05: watched-research userInteracted also bumps document+generation, rotates handle,
+            // sets automationUserOnly, clears researchJob, and emits automationAccessEnded.
+            TabManager secTabs2;
+            secTabs2.setConfigForTesting(&secCfg);
+            QString const autoWs = secTabs2.ensureAutomationSpace();
+            secCfg.setSpaceSharedOnly(autoWs, false);
+            secCfg.setSpaceAutomationTrust(autoWs, "full-control");
+            secCfg.setSpaceLoginsMode(autoWs, "own");
+            secCfg.setSpaceAutomationAllowedDomains(autoWs, { "example.com" });
+            QObject researchJob;
+            QString const rFolder = secTabs2.createResearchFolder(autoWs, "SEC05", &researchJob, "Rune");
+            QString const rHandle = secTabs2.automationFolderHandle(rFolder, &researchJob);
+            secTabs2.enableAgentModes();
+            int const rTab = secTabs2.createAgentFolderTab(rFolder, rHandle, &researchJob, "https://example.com/watched", AgentMode::Smart);
+            RavelWebViewItem rView;
+            secTabs2.attachWebView(rTab, &rView);
+            secTabs2.mutableTabById(rTab)->agentPage.emplace().backing = AgentMode::Visual;
+            quint64 const rDocBefore = secTabs2.tabById(rTab)->automationDocument;
+            quint64 const rGenBefore = secTabs2.tabById(rTab)->automationGeneration;
+            int const rHandleBefore = secTabs2.tabById(rTab)->automationHandle;
+            int rEndedId = -1;
+            auto rEndConn = QObject::connect(&secTabs2, &TabManager::automationAccessEnded, [&](int id) { rEndedId = id; });
+            emit rView.userInteracted();
+            QObject::disconnect(rEndConn);
+            auto const* rAfter = secTabs2.tabById(rTab);
+            check(rAfter && rAfter->agentTakenOver && rAfter->automationUserOnly && !rAfter->researchJob
+                    && rAfter->automationDocument > rDocBefore
+                    && rAfter->automationGeneration > rGenBefore
+                    && rAfter->automationHandle != rHandleBefore
+                    && rEndedId == rTab,
+                "RAV-579 SEC-05 watched-research userInteracted bumps doc+gen, rotates handle, sets userOnly, emits automationAccessEnded");
+
+            // RAV-579 SEC-02: enforce user's Agent Mode ceiling on open and prepareAgentMode without overwriting override.
+            secCfg.setSpaceAgentMode(autoWs, AgentMode::Lightweight);
+            check(secTabs2.createAgentFolderTab(rFolder, rHandle, &researchJob, "https://example.com/l1", AgentMode::Visual) < 0
+                    && secTabs2.createAgentFolderTab(rFolder, rHandle, &researchJob, "https://example.com/l2", AgentMode::Interactive) < 0
+                    && secTabs2.createAgentFolderTab(rFolder, rHandle, &researchJob, "https://example.com/l3", AgentMode::Smart) < 0,
+                "RAV-579 SEC-02 createAgentFolderTab rejects escalating above Lightweight Space ceiling");
+            int const lightTab = secTabs2.createAgentFolderTab(rFolder, rHandle, &researchJob, "https://example.com/l4", AgentMode::Lightweight);
+            check(lightTab > 0
+                    && !secTabs2.prepareAgentMode(lightTab, &researchJob, AgentMode::Visual)
+                    && !secTabs2.prepareAgentMode(lightTab, &researchJob, AgentMode::Interactive)
+                    && secTabs2.prepareAgentMode(lightTab, &researchJob, AgentMode::Lightweight),
+                "RAV-579 SEC-02 prepareAgentMode enforces Lightweight ceiling");
+            check(secTabs2.advanceAgentPage(lightTab, &researchJob, AgentPage::Signal::Present) == AgentPage::Decision::Stop
+                    && !secTabs2.tabById(lightTab)->isLoaded
+                    && secTabs2.tabById(lightTab)->agentPage
+                    && secTabs2.tabById(lightTab)->agentPage->backing == AgentMode::Lightweight,
+                "RAV-579 SEC-02 advanceAgentPage refuses Signal::Present under Lightweight ceiling without waking tab");
+
+            secCfg.setSpaceAgentMode(autoWs, AgentMode::Interactive);
+            int const interTab = secTabs2.createAgentFolderTab(rFolder, rHandle, &researchJob, "https://example.com/i1", AgentMode::Lightweight);
+            check(interTab > 0
+                    && secTabs2.advanceAgentPage(interTab, &researchJob, AgentPage::Signal::Present) == AgentPage::Decision::Stop
+                    && !secTabs2.tabById(interTab)->isLoaded
+                    && secTabs2.tabById(interTab)->agentPage
+                    && secTabs2.tabById(interTab)->agentPage->backing == AgentMode::Lightweight,
+                "RAV-579 SEC-02 advanceAgentPage refuses Signal::Present under Interactive ceiling without waking tab");
+
+            secCfg.setSpaceAgentMode(autoWs, AgentMode::Smart);
+            check(secTabs2.createAgentFolderTab(rFolder, rHandle, &researchJob, "https://example.com/s1", AgentMode::Visual) < 0,
+                "RAV-579 SEC-02 createAgentFolderTab rejects Visual above Smart Space ceiling");
+            int const smartTab = secTabs2.createAgentFolderTab(rFolder, rHandle, &researchJob, "https://example.com/s2", std::nullopt);
+            check(smartTab > 0
+                    && secTabs2.resolvedAgentMode(smartTab) == AgentMode::Smart
+                    && !secTabs2.prepareAgentMode(smartTab, &researchJob, AgentMode::Visual)
+                    && secTabs2.prepareAgentMode(smartTab, &researchJob, AgentMode::Lightweight)
+                    && !secTabs2.tabById(smartTab)->agentModeOverride.has_value()
+                    && secTabs2.resolvedAgentMode(smartTab) == AgentMode::Smart,
+                "RAV-579 SEC-02 prepareAgentMode allows per-call narrowing without overwriting tab->agentModeOverride");
+            int const smartPickTab = secTabs2.createAgentFolderTab(rFolder, rHandle, &researchJob, "https://example.com/s3", AgentMode::Lightweight);
+            check(smartPickTab > 0
+                    && secTabs2.advanceAgentPage(smartPickTab, &researchJob, AgentPage::Signal::Present) == AgentPage::Decision::ShowVisual,
+                "RAV-579 SEC-02 advanceAgentPage allows Signal::Present on Lightweight tab under Smart Space ceiling");
+            secCfg.setSpaceAgentMode(autoWs, AgentMode::Visual);
+            int const visualPickTab = secTabs2.createAgentFolderTab(rFolder, rHandle, &researchJob, "https://example.com/v1", AgentMode::Lightweight);
+            check(visualPickTab > 0
+                    && secTabs2.advanceAgentPage(visualPickTab, &researchJob, AgentPage::Signal::Present) == AgentPage::Decision::ShowVisual,
+                "RAV-579 SEC-02 advanceAgentPage allows Signal::Present under Visual Space ceiling");
+        }
     }
 };
 
