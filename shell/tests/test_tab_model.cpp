@@ -16823,6 +16823,47 @@ void test_rav580_ux_craft_and_state_machine()
         tabs.detachWebView(asleep, &view);
     }
 
+    // RAV-581: an assistant's new tab starts as its mode allows, before anything sees the row.
+    {
+        bool limitedFirst = true;
+        auto const seen = QObject::connect(&tabs, &QAbstractItemModel::rowsInserted, [&](QModelIndex const&, int row, int) {
+            auto const& tab = tabs.tabs().at(row);
+            limitedFirst &= tab.agentPage && tab.agentPage->backing == AgentMode::Interactive && tab.isLoaded;
+        });
+        QString const url = QStringLiteral("https://example.com/new");
+        int const smart = tabs.createAgentTab(personalWs, url, false, {}, AgentMode::Smart);
+        int const interactive = tabs.createAgentTab(personalWs, url, false, {}, AgentMode::Interactive);
+        int const beside = tabs.createSplitWithNewTab(smart, url, false, true, AgentMode::Smart);
+        QObject::disconnect(seen);
+        int const visual = tabs.createAgentTab(personalWs, url, false, {}, AgentMode::Visual);
+        int const light = tabs.createAgentTab(personalWs, url, false, {}, AgentMode::Lightweight);
+        int const person = tabs.createTabInWorkspace(personalWs, url, false);
+        check(smart > 0 && interactive > 0 && beside > 0 && limitedFirst, "RAV-581: Smart and Interactive tabs and splits start without pictures");
+        check(tabs.tabById(visual)->isLoaded && !tabs.tabById(visual)->agentPage && tabs.tabById(person)->isLoaded && !tabs.tabById(person)->agentPage
+                && tabs.isTabUnloaded(light) && !tabs.tabById(light)->agentPage && tabs.isTabAgentOpened(light) && !tabs.isTabLeftForUser(light),
+            "RAV-581: Visual tabs and the person's start in full, Lightweight ones asleep");
+        for (int id : { beside, smart, interactive, visual, light, person })
+            tabs.closeTab(id);
+
+        // A research tab that goes to sleep is parked again, whatever it had opened as.
+        QObject reader;
+        QString const parking = tabs.createResearchFolder(autoWs, QStringLiteral("Parking"), &reader, QStringLiteral("Rune"));
+        int const parked = tabs.createAgentFolderTab(parking, tabs.automationFolderHandle(parking, &reader), &reader, url, std::nullopt);
+        bool again = parked > 0;
+        for (int i = 0; i < 2; ++i) {
+            again &= tabs.advanceAgentPage(parked, &reader, AgentPage::Signal::ScriptShell) == AgentPage::Decision::LoadInteractive
+                && tabs.tabById(parked)->agentPage->backing == AgentMode::Interactive;
+            tabs.setTabLoaded(parked, false);
+            again &= tabs.tabById(parked)->agentPage && tabs.tabById(parked)->agentPage->backing == AgentMode::Lightweight
+                && !tabs.wakeTabInBackground(parked);
+        }
+        check(again, "RAV-581: an unloaded research tab is parked, and can open again");
+        QString const next = QStringLiteral("https://example.com/next");
+        check(tabs.navigateParkedAgentTab(parked, &reader, next) && tabs.tabById(parked)->initialUrl == next && tabs.isTabUnloaded(parked),
+            "RAV-581: a parked research tab moves on without a page");
+        tabs.closeTab(parked);
+    }
+
     // H6 + M1: Space-level Personal reads trigger noteSharedActivity & WorkspacesModel agentBusy + trimSharedActivity
     cfg.setSpaceSharedOnly(personalWs, false);
     int const openPTab = tabs.createTabInWorkspace(personalWs, QStringLiteral("https://example.com/cnn"), false);

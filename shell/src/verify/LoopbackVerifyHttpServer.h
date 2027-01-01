@@ -29,6 +29,7 @@ public:
     std::atomic<int> foreignSecretHits { 0 };
     std::atomic<int> lightweightJsCanaryHits { 0 };
     std::atomic<int> smartPictures { 0 };
+    std::atomic<int> smartPosts { 0 };
     std::atomic<int> smartSignedOut { 0 };
     std::atomic<int> smartSignedIn { 0 };
     int requestCount() const { return m_requestCount.load(std::memory_order_acquire); }

@@ -914,6 +914,8 @@ document.addEventListener("click", () => { window.clicks++; ask().then(r => { wi
                 resp = httpHtmlResponse(bodyBytes);
             } else if (req.startsWith("GET /smart-picture.png")) {
                 smartPictures.fetch_add(1, std::memory_order_relaxed);
+                if (req.contains("slow"))
+                    std::this_thread::sleep_for(std::chrono::milliseconds(700)); // Holds the page's load open.
                 QImage img(160, 90, QImage::Format_ARGB32);
                 img.fill(QColor(QStringLiteral("#3B82F6")));
                 QByteArray pngBytes;
@@ -929,8 +931,18 @@ document.addEventListener("click", () => { window.clicks++; ask().then(r => { wi
                 resp = httpHtmlResponse(QByteArrayLiteral(
                     "<!doctype html><html lang=\"en\"><head><title>Gallery</title></head><body><div id=\"root\"></div>"
                     "<script>document.getElementById('root').innerHTML='<h1>Gallery Text</h1><p>Written by the page.</p>"
-                    "<img src=\"/smart-picture.png?'+Date.now()+'\" width=160 height=90><a href=\"/lightweight-next\">Continue</a>';</script>"
+                    "<img src=\"/smart-picture.png?'+(location.search.includes('slow')?'slow':'')+Date.now()+'\" width=160 height=90><a href=\"/lightweight-next\">Continue</a>';</script>"
                     "</body></html>"));
+            } else if (req.startsWith("GET /smart-form")) {
+                resp = httpHtmlResponse(QByteArrayLiteral(
+                    "<!doctype html><html lang=\"en\"><head><title>Order</title></head><body><h1>Order form</h1><img src=\"/smart-picture.png?form\" width=160 height=90>"
+                    "<form id=\"order\" method=\"post\" action=\"/smart-form\"><textarea id=\"note\" name=\"note\"></textarea>"
+                    "<input id=\"file\" type=\"file\"></form></body></html>"));
+            } else if (req.startsWith("POST /smart-form")) {
+                smartPosts.fetch_add(1, std::memory_order_relaxed);
+                resp = httpHtmlResponse(QByteArrayLiteral(
+                    "<!doctype html><html lang=\"en\"><head><title>Sent</title></head><body><h1>Order received</h1>"
+                    "<img src=\"/smart-picture.png?sent\" width=160 height=90></body></html>"));
             } else if (req.startsWith("GET /smart-sign-in")) {
                 resp = httpHtmlResponse(QByteArrayLiteral("<!doctype html><html><head><title>Signed in</title></head><body><p>Signed in</p></body></html>"),
                     QByteArrayLiteral("Set-Cookie: smart_member=yes; Path=/; HttpOnly\r\n"));

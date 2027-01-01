@@ -33,6 +33,7 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QIODevice>
 #include <QImage>
 #include <QJsonArray>
@@ -134,6 +135,48 @@ bool verifyUncachedRequests(WebView::ViewImplementation const* view)
     return verifyWaitUntil([&] { return redirect->calls && script->calls && local->calls; }, 3000)
         && redirect->answered(true, false) && script->answered(true, false)
         && local->answered(false, false) && forbidden->answered(false, true);
+}
+
+// Every page process below this one, asked of the kernel rather than of the shell.
+QSet<qint64> pageProcesses()
+{
+    QHash<qint64, qint64> parents;
+    QSet<qint64> pages;
+    for (auto const& name : QDir(QStringLiteral("/proc")).entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        bool number = false;
+        qint64 const pid = name.toLongLong(&number);
+        QFile stat(QStringLiteral("/proc/%1/stat").arg(name));
+        if (!number || !stat.open(QIODevice::ReadOnly))
+            continue;
+        auto const line = stat.readAll();
+        auto const end = line.lastIndexOf(')');
+        auto const fields = line.mid(end + 2).split(' ');
+        if (end < 0 || fields.size() < 2 || fields.at(0) == "Z")
+            continue;
+        parents.insert(pid, fields.at(1).toLongLong());
+        if (line.contains("ladybird-rende") || line.contains("(WebContent")) // Names stop at 15 letters.
+            pages.insert(pid);
+    }
+    QSet<qint64> mine;
+    for (qint64 const page : pages) {
+        for (qint64 at = page; at > 1; at = parents.value(at, 0)) {
+            if (at == ::getpid()) {
+                mine.insert(page);
+                break;
+            }
+        }
+    }
+    return mine;
+}
+
+int openPageViews()
+{
+    int count = 0;
+    WebView::ViewImplementation::for_each_view([&](auto&) {
+        ++count;
+        return IterationDecision::Continue;
+    });
+    return count;
 }
 
 } // namespace
@@ -2224,6 +2267,431 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                                 && reasonOf(picture) == QStringLiteral("screenshots_disabled") && reasonOf(click) == QStringLiteral("read_only_violation"),
                             detail(liveRead).left(140) + detail(liveLight) + detail(liveAbove) + detail(picture) + detail(click));
 
+                        // ---- A new page follows the same choice, by whichever route an assistant opens it ----
+                        config->setSpaceSharedOnly(priorSpace, false);
+                        config->setSpaceAutomationAllowedDomains(priorSpace, { QStringLiteral("127.0.0.1") });
+                        config->setSpaceAgentMode(priorSpace, std::nullopt);
+                        config->flushPendingWrites();
+                        auto startsNothing = [&](auto&& act) {
+                            // Whatever earlier pages started has to be over first.
+                            auto before = pageProcesses();
+                            for (int i = 0; i < 10; ++i) {
+                                waitUntil([] { return false; }, 100);
+                                auto const now = pageProcesses();
+                                if (now == before && !now.isEmpty())
+                                    break;
+                                before = now;
+                            }
+                            int const views = openPageViews();
+                            act();
+                            waitUntil([] { return false; }, 250);
+                            auto after = pageProcesses();
+                            after.subtract(before);
+                            return !before.isEmpty() && after.isEmpty() && openPageViews() <= views;
+                        };
+                        auto stateOf = [&](int id) {
+                            auto const* tab = tabMgr->tabById(id);
+                            auto* view = tabMgr->webViewForTab(id);
+                            return QStringLiteral("[%1 loaded=%2 view=%3 live=%4 loading=%5 crashed=%6 error=%7 at=%8] ").arg(id).arg(tab && tab->isLoaded).arg(view != nullptr)
+                                .arg(view && view->hasLivePageView()).arg(view && view->isLoading()).arg(view && view->crashed()).arg(view && view->hasTlsOrLoadError())
+                                .arg(view ? view->committedUrl() : QString());
+                        };
+                        // Opens in one mode and says what is wrong, or nothing.
+                        auto startsAs = [&](AgentMode mode, QString const& path, std::function<QJsonObject(QString const&)> const& send) {
+                            auto const name = agentModeName(mode);
+                            QString const url = baseUrl + path + name;
+                            int const tabsBefore = tabMgr->tabs().size();
+                            int asked = 0;
+                            int const seen = verifyPeekHttpServer.smartPictures.load();
+                            QJsonObject reply;
+                            if (mode == AgentMode::Lightweight) {
+                                bool const none = startsNothing([&] {
+                                    asked = verifyPeekHttpServer.requestCount();
+                                    reply = send(url);
+                                });
+                                return none && reasonOf(reply) == QStringLiteral("lightweight_unavailable") && tabMgr->tabs().size() == tabsBefore
+                                        && verifyPeekHttpServer.requestCount() == asked
+                                    ? QString() : QStringLiteral("%1 none=%2 ").arg(name).arg(none) + detail(reply);
+                            }
+                            reply = send(url);
+                            int const handle = reply.value("tab_id").toInt(-1);
+                            int const id = tabMgr->tabById(handle) ? handle : find(handle);
+                            bool const ready = waitTabReady(id, path);
+                            bool const visual = mode == AgentMode::Visual;
+                            bool const pictures = waitUntil([&] { return verifyPeekHttpServer.smartPictures.load() > seen; }, visual ? 3000 : 250);
+                            auto* view = tabMgr->webViewForTab(id);
+                            bool const counted = view && pageProcesses().contains(view->webContentPid());
+                            bool const ok = ready && counted && pictures == visual && limited(id) == !visual
+                                && reply.value("mode") == (visual ? QStringLiteral("visual") : QStringLiteral("interactive"))
+                                && reply.value("preference") == name && tabMgr->activeTabId() != id;
+                            auto const why = QStringLiteral("%1 ready=%2 counted=%3 pictures=%4 limited=%5 ").arg(name).arg(ready).arg(counted)
+                                .arg(pictures).arg(limited(id)) + stateOf(id) + detail(reply).left(200);
+                            if (id > 0)
+                                tabMgr->closeTab(id);
+                            return ok ? QString() : why;
+                        };
+                        QList<AgentMode> const modes { AgentMode::Lightweight, AgentMode::Smart, AgentMode::Interactive, AgentMode::Visual };
+                        QStringList wrong;
+                        for (auto const mode : modes) {
+                            config->setSpaceAgentMode(priorSpace, mode);
+                            wrong += startsAs(mode, QStringLiteral("/smart-gallery?open="), [&](QString const& url) {
+                                return call({ { "type", "open_tab" }, { "space", priorSpace }, { "url", url } });
+                            });
+                        }
+                        // What the person opens, or is left for them, is not an assistant's page.
+                        config->setSpaceAgentMode(priorSpace, AgentMode::Lightweight);
+                        int const own = tabMgr->createTabInWorkspace(priorSpace, baseUrl + QStringLiteral("/agent-split?own=1"), false);
+                        bool const ownFull = waitTabReady(own, QStringLiteral("own=1")) && !limited(own);
+                        auto const left = call({ { "type", "open_tab" }, { "space", priorSpace }, { "url", baseUrl + QStringLiteral("/agent-split?left=1") }, { "leave_for_user", true } });
+                        int const leftId = left.value("tab_id").toInt(-1);
+                        bool const leftAsleep = left.value("left_for_user").toBool() && tabMgr->isTabUnloaded(leftId) && tabMgr->isTabLeftForUser(leftId);
+                        mine << own << leftId;
+                        wrong.removeAll({});
+                        reportStep("34.open-follows-space-mode", wrong.isEmpty() && ownFull && leftAsleep,
+                            QStringLiteral("own=%1 left=%2 ").arg(ownFull).arg(leftAsleep) + wrong.join(" | "));
+
+                        wrong.clear();
+                        for (auto const mode : modes) {
+                            config->setSpaceAgentMode(priorSpace, mode);
+                            int const beside = tabMgr->createTabInWorkspace(priorSpace, baseUrl + QStringLiteral("/agent-split?beside=") + agentModeName(mode), false);
+                            waitTabReady(beside, QStringLiteral("beside="));
+                            wrong += startsAs(mode, QStringLiteral("/smart-gallery?split="), [&](QString const& url) {
+                                return call({ { "type", "split" }, { "space", priorSpace }, { "tab_id", beside }, { "url", url } });
+                            });
+                            if (!tabMgr->tabById(beside)->splitGroupId.isEmpty())
+                                wrong += QStringLiteral("%1 left a split behind").arg(agentModeName(mode));
+                            tabMgr->closeTab(beside);
+                        }
+                        wrong.removeAll({});
+                        reportStep("34.split-follows-space-mode", wrong.isEmpty(), wrong.join(" | "));
+
+                        config->setSpaceAgentMode(priorSpace, std::nullopt);
+
+                        // Where an address can be read signed out, a new Lightweight tab waits asleep.
+                        auto const autoDomains = config->spaceAutomationAllowedDomains(space);
+                        config->setSpaceAutomationAllowedDomains(space, {});
+                        config->setSpaceWebMode(space, QStringLiteral("public"));
+                        config->setSpaceAgentMode(space, AgentMode::Lightweight);
+                        config->flushPendingWrites();
+                        QJsonObject waiting, waitingRead;
+                        bool const waitingNone = startsNothing([&] {
+                            waiting = call({ { "type", "open_tab" }, { "space", space }, { "url", baseUrl + QStringLiteral("/lightweight-article?new=1") } });
+                            agentBridgeService.resetReadCapForTesting();
+                            waitingRead = call({ { "type", "read" }, { "tab_id", waiting.value("tab_id") } });
+                        });
+                        int const waitingId = waiting.value("tab_id").toInt(-1);
+                        mine.append(waitingId);
+                        reportStep("34.open-lightweight-asleep", waitingNone && waiting.value("ok").toBool() && waiting.value("mode") == QStringLiteral("lightweight")
+                                && tabMgr->isTabUnloaded(waitingId) && tabMgr->isTabAgentOpened(waitingId)
+                                && waitingRead.value("markdown").toString().contains(QStringLiteral("Fast inert extraction")),
+                            QStringLiteral("none=%1 ").arg(waitingNone) + detail(waiting) + detail(waitingRead).left(200));
+
+                        config->setSpaceAutomationAllowedDomains(space, { QStringLiteral("127.0.0.1") });
+                        config->flushPendingWrites();
+                        // A folder the person shared in the Automation Space: its own choice wins over its Space's.
+                        tabMgr->switchWorkspace(space);
+                        config->setSpaceAgentMode(space, AgentMode::Visual);
+                        QString const work = tabMgr->createGroup(QStringLiteral("Shared work"), true);
+                        int const member = tabMgr->createTabInWorkspace(space, baseUrl + QStringLiteral("/agent-split?member=1"), false);
+                        mine.append(member);
+                        bool const memberReady = waitTabReady(member, QStringLiteral("member=1"));
+                        tabMgr->setTabGroup(member, work);
+                        bool const workShared = memberReady && tabMgr->grantAutomation(QStringLiteral("folder:") + work, QStringLiteral("full-control"), QStringLiteral("5m"));
+                        QString workId;
+                        auto const shownFolders = call({ { "type", "list_folders" }, { "space", space } });
+                        for (auto const& row : shownFolders.value("folders").toArray()) {
+                            if (row.toObject().value("name") == QStringLiteral("Shared work"))
+                                workId = row.toObject().value("folder_id").toString();
+                        }
+                        wrong.clear();
+                        for (auto const mode : modes) {
+                            tabMgr->setFolderAgentModeChoice(work, agentModeName(mode));
+                            wrong += startsAs(mode, QStringLiteral("/smart-gallery?folder="), [&](QString const& url) {
+                                return call({ { "type", "open_folder_tab" }, { "folder_id", workId }, { "url", url } });
+                            });
+                        }
+                        wrong.removeAll({});
+                        reportStep("34.shared-folder-open-follows-mode", workShared && !workId.isEmpty() && wrong.isEmpty(),
+                            QStringLiteral("shared=%1 ").arg(workShared) + detail(shownFolders) + stateOf(member) + wrong.join(" | "));
+                        tabMgr->closeTab(member);
+                        tabMgr->closeGroup(work);
+                        tabMgr->switchWorkspace(priorSpace);
+
+                        // ---- A research tab that went to sleep is parked again, so Lightweight holds for every command ----
+                        config->setSpaceAgentMode(space, std::nullopt);
+                        config->setSpaceAutomationAllowedDomains(space, { QStringLiteral("127.0.0.1") });
+                        config->flushPendingWrites();
+                        agentBridgeService.resetFolderCapForTesting();
+                        auto const parkFolder = call({ { "type", "create_folder" }, { "name", "Parking" }, { "space", space } }).value("folder_id").toString();
+                        auto parked = [&](int id) {
+                            auto const* tab = tabMgr->tabById(id);
+                            return tab && !tab->isLoaded && tab->agentPage && tab->agentPage->backing == AgentMode::Lightweight
+                                && (!tab->webView || !tab->webView->hasLivePageView());
+                        };
+                        wrong.clear();
+                        for (auto const& from : { QStringLiteral("interactive"), QStringLiteral("visual") }) {
+                            config->setSpaceAgentMode(space, parseAgentMode(from));
+                            auto const openedPage = call({ { "type", "open_folder_tab" }, { "folder_id", parkFolder }, { "url", baseUrl + QStringLiteral("/agent-split?park=") + from } });
+                            int const handleNow = openedPage.value("tab_id").toInt(-1);
+                            int const id = find(handleNow);
+                            QString const refNow = QString::number(handleNow);
+                            bool const wasOpen = waitTabReady(id, QStringLiteral("park=")) && limited(id) == (from == QStringLiteral("interactive"));
+                            auto const firstState = stateOf(id);
+                            tabMgr->unloadTab(id);
+                            bool const parkedOnce = parked(id);
+                            // Still able to open while its mode allows a page.
+                            auto const again = call({ { "type", "navigate" }, { "tab_id", refNow }, { "url", baseUrl + QStringLiteral("/agent-split?reopened=") + from } });
+                            bool const reopened = again.value("ok").toBool() && waitTabReady(id, QStringLiteral("reopened=")) && limited(id) == (from == QStringLiteral("interactive"));
+                            tabMgr->unloadTab(id);
+                            auto const groupNow = tabMgr->tabById(id)->groupId;
+                            QStringList leaks;
+                            int asked = 0;
+                            bool const none = startsNothing([&] {
+                                asked = verifyPeekHttpServer.requestCount();
+                                for (auto const& scope : { QStringLiteral("space"), QStringLiteral("folder"), QStringLiteral("tab") }) {
+                                    config->setSpaceAgentMode(space, scope == QStringLiteral("space") ? AgentMode::Lightweight : AgentMode::Visual);
+                                    tabMgr->setFolderAgentModeChoice(groupNow, scope == QStringLiteral("folder") ? QStringLiteral("lightweight") : QString());
+                                    tabMgr->setTabAgentModeChoice(id, scope == QStringLiteral("tab") ? QStringLiteral("lightweight") : QString());
+                                    for (QJsonObject command : { QJsonObject { { "type", "snapshot" } },
+                                             QJsonObject { { "type", "click" }, { "selector", "a" } },
+                                             QJsonObject { { "type", "fill" }, { "selector", "input" }, { "value", "x" } },
+                                             QJsonObject { { "type", "type" }, { "text", "x" } },
+                                             QJsonObject { { "type", "key" }, { "key", "Enter" } },
+                                             QJsonObject { { "type", "scroll" }, { "dy", 100 } },
+                                             QJsonObject { { "type", "wait" }, { "text", "Split" }, { "timeout_ms", 1000 } } }) {
+                                        command.insert("tab_id", refNow);
+                                        auto const refused = call(command);
+                                        if (reasonOf(refused) != QStringLiteral("lightweight_unavailable") || !parked(id))
+                                            leaks += scope + detail(refused).left(160);
+                                    }
+                                }
+                            });
+                            // Going elsewhere moves the sleeping tab and still opens nothing.
+                            QJsonObject moved;
+                            bool const movedNone = startsNothing([&] {
+                                moved = call({ { "type", "navigate" }, { "tab_id", refNow }, { "url", baseUrl + QStringLiteral("/agent-split?moved=") + from } });
+                            });
+                            bool const stillParked = parked(id) && verifyPeekHttpServer.requestCount() == asked && !tabMgr->tabById(id)->discardSnapshot;
+                            tabMgr->setTabAgentModeChoice(id, {});
+                            agentBridgeService.resetReadCapForTesting();
+                            auto const there = call({ { "type", "read" }, { "tab_id", refNow }, { "indexed", true } });
+                            bool const arrived = there.value("ok").toBool() && tabMgr->webViewForTab(id)
+                                && tabMgr->webViewForTab(id)->committedUrl().contains(QStringLiteral("moved=") + from);
+                            if (!wasOpen || !parkedOnce || !reopened || !none || !leaks.isEmpty() || !movedNone
+                                || moved.value("mode") != QStringLiteral("lightweight") || !stillParked || !arrived)
+                                wrong += QStringLiteral("%1 open=%2 parked=%3 again=%4 none=%5 moved=%6 still=%7 arrived=%8 ").arg(from).arg(wasOpen).arg(parkedOnce)
+                                    .arg(reopened).arg(none).arg(movedNone).arg(stillParked).arg(arrived) + firstState + leaks.join(" ").left(400) + detail(openedPage).left(200) + detail(again).left(160) + detail(moved) + detail(there).left(160);
+                            tabMgr->closeTab(id);
+                        }
+                        reportStep("34.sleeping-research-tab-stays-lightweight", wrong.isEmpty(), wrong.join(" | "));
+
+                        // ---- A crashed page is not started again either ----
+                        config->setSpaceAgentMode(space, std::nullopt);
+                        auto crash = [&](int id) {
+                            auto* view = tabMgr->webViewForTab(id);
+                            qint64 const pid = view ? view->webContentPid() : 0;
+                            if (pid > 1)
+                                ::kill(static_cast<pid_t>(pid), SIGKILL);
+                            return pid > 1 && waitUntil([&] { return view->crashed(); }, 6000);
+                        };
+                        wrong.clear();
+                        for (auto const& kind : { QStringLiteral("loose"), QStringLiteral("research") }) {
+                            QString const url = baseUrl + QStringLiteral("/agent-split?crash=") + kind;
+                            auto const openedPage = kind == QStringLiteral("loose") ? call({ { "type", "open_tab" }, { "space", space }, { "url", url } })
+                                : call({ { "type", "open_folder_tab" }, { "folder_id", parkFolder }, { "url", url }, { "mode", "interactive" } });
+                            int const handleNow = openedPage.value("tab_id").toInt(-1);
+                            int const id = tabMgr->tabById(handleNow) ? handleNow : find(handleNow);
+                            QString const refNow = QString::number(handleNow);
+                            bool const crashed = waitTabReady(id, QStringLiteral("crash=")) && crash(id);
+                            auto const firstState = stateOf(id);
+                            tabMgr->setTabAgentModeChoice(id, QStringLiteral("lightweight"));
+                            QStringList leaks;
+                            bool const none = startsNothing([&] {
+                                for (QJsonObject command : { QJsonObject { { "type", "snapshot" } }, QJsonObject { { "type", "click" }, { "selector", "a" } },
+                                         QJsonObject { { "type", "navigate" }, { "url", baseUrl + QStringLiteral("/agent-split?crash=next") } } }) {
+                                    command.insert("tab_id", refNow);
+                                    auto const refused = call(command);
+                                    if (reasonOf(refused) != QStringLiteral("lightweight_unavailable"))
+                                        leaks += detail(refused).left(200);
+                                }
+                            });
+                            auto* view = tabMgr->webViewForTab(id);
+                            bool const stillDown = view && view->crashed();
+                            tabMgr->setTabAgentModeChoice(id, QStringLiteral("smart"));
+                            auto const back = call({ { "type", "snapshot" }, { "tab_id", refNow } });
+                            // A crashed research tab is opened fresh instead, as before.
+                            bool const recovered = kind == QStringLiteral("research") || (back.value("ok").toBool() && !view->crashed() && limited(id));
+                            if (!crashed || !none || !leaks.isEmpty() || !stillDown || !recovered)
+                                wrong += QStringLiteral("%1 crashed=%2 none=%3 down=%4 limited=%5 ").arg(kind).arg(crashed).arg(none).arg(stillDown).arg(limited(id))
+                                    + firstState + leaks.join(" ") + detail(back).left(200);
+                            tabMgr->closeTab(id);
+                        }
+                        reportStep("34.crashed-tab-stays-lightweight", wrong.isEmpty(), wrong.join(" | "));
+
+                        // ---- The one reload that brings the pictures never costs anyone their work ----
+                        auto openLimited = [&](QString const& path) {
+                            int const id = call({ { "type", "open_tab" }, { "space", priorSpace }, { "url", baseUrl + path } }).value("tab_id").toInt(-1);
+                            mine.append(id);
+                            return waitTabReady(id, path) && limited(id) ? id : -1;
+                        };
+                        auto pageSays = [&](int id, QString const& script) {
+                            QString said;
+                            bool done = false;
+                            if (auto* view = tabMgr->webViewForTab(id)) {
+                                view->evaluateJavaScript(script, [&](QString const& raw) { said = raw; done = true; });
+                                waitUntil([&] { return done; }, 2000);
+                            }
+                            return said;
+                        };
+                        QString const formPicture = QDir(verifyConfigSandboxDir->filePath(QStringLiteral("home/Pictures"))).filePath(QStringLiteral("rav581.png"));
+                        if (QFile file(formPicture); file.open(QIODevice::WriteOnly))
+                            file.write("RAVEL-RAV581");
+                        config->setAutomationUploadFolders(RavelConfig::defaultAutomationUploadFolders());
+                        config->setSpaceSilentUpload(priorSpace, true);
+                        config->flushPendingWrites();
+                        wrong.clear();
+                        for (auto const& kind : { QStringLiteral("fill"), QStringLiteral("person"), QStringLiteral("file"), QStringLiteral("sent"), QStringLiteral("nothing") }) {
+                            int const id = openLimited(QStringLiteral("/smart-form?") + kind);
+                            auto* view = tabMgr->webViewForTab(id);
+                            if (!view) {
+                                wrong += kind + QStringLiteral(" did not open");
+                                continue;
+                            }
+                            QJsonObject acted;
+                            if (kind == QStringLiteral("fill")) {
+                                acted = call({ { "type", "fill" }, { "tab_id", id }, { "selector", "#note" }, { "value", "kept words" } });
+                            } else if (kind == QStringLiteral("file")) {
+                                acted = call({ { "type", "upload" }, { "tab_id", id }, { "selector", "#file" }, { "paths", QJsonArray { formPicture } } });
+                            } else if (kind == QStringLiteral("sent")) {
+                                int const posts = verifyPeekHttpServer.smartPosts.load();
+                                view->runJavaScript(QStringLiteral("document.getElementById('order').submit();"));
+                                waitUntil([&] { return verifyPeekHttpServer.smartPosts.load() > posts && !view->isLoading() && view->showsPostResult(); }, 5000);
+                            }
+                            waitUntil([&] { return !tabMgr->tabById(id)->agentBusy; }, 1000);
+                            quint64 const page = view->navigationGeneration();
+                            int const posts = verifyPeekHttpServer.smartPosts.load();
+                            bool const lacks = view->lacksPageAssets();
+                            if (kind == QStringLiteral("person")) {
+                                // The reload waits for an assistant. The person types before it is done.
+                                tabMgr->setTabAgentBusy(id, true);
+                                tabMgr->activateTab(id);
+                                waitUntil([] { return false; }, 100);
+                                view->forceActiveFocus(Qt::OtherFocusReason);
+                                pageSays(id, QStringLiteral("document.getElementById('note').focus()"));
+                                for (QChar const c : QStringLiteral("kept words")) {
+                                    QKeyEvent down(QEvent::KeyPress, c.toUpper().unicode(), Qt::NoModifier, QString(c));
+                                    QCoreApplication::sendEvent(view, &down);
+                                    QKeyEvent up(QEvent::KeyRelease, c.toUpper().unicode(), Qt::NoModifier, QString(c));
+                                    QCoreApplication::sendEvent(view, &up);
+                                }
+                                waitUntil([&] { return pageSays(id, QStringLiteral("document.getElementById('note').value")).contains(QStringLiteral("kept words")); }, 3000);
+                                tabMgr->setTabAgentBusy(id, false);
+                            } else {
+                                tabMgr->activateTab(id);
+                            }
+                            waitUntil([] { return false; }, 500);
+                            waitUntil([&] { return !view->isLoading(); }, 3000);
+                            bool const reloaded = view->navigationGeneration() != page;
+                            QString const holds = pageSays(id, kind == QStringLiteral("sent") ? QStringLiteral("document.title")
+                                : kind == QStringLiteral("file") ? QStringLiteral("String(document.getElementById('file').files.length)")
+                                : QStringLiteral("document.getElementById('note').value"));
+                            QString const expected = kind == QStringLiteral("sent") ? QStringLiteral("Sent")
+                                : kind == QStringLiteral("file") ? QStringLiteral("1") : QStringLiteral("kept words");
+                            bool const control = kind == QStringLiteral("nothing");
+                            if (!lacks || reloaded != control || (!control && !holds.contains(expected)) || verifyPeekHttpServer.smartPosts.load() != posts
+                                || tabMgr->tabById(id)->agentPageRefresh != PageRefresh::None || tabMgr->tabById(id)->agentOpeningFullPage)
+                                wrong += QStringLiteral("%1 lacks=%2 reloaded=%3 holds=%4 ").arg(kind).arg(lacks).arg(reloaded).arg(holds) + detail(acted).left(200);
+                            tabMgr->activateTab(front);
+                            tabMgr->closeTab(id);
+                        }
+                        config->setSpaceSilentUpload(priorSpace, false);
+                        // A page with no pictures of its own has nothing to fetch.
+                        int const bare = openLimited(QStringLiteral("/agent-split?bare=1"));
+                        auto* bareView = tabMgr->webViewForTab(bare);
+                        waitUntil([] { return false; }, 200);
+                        quint64 const barePage = bareView ? bareView->navigationGeneration() : 0;
+                        tabMgr->activateTab(bare);
+                        waitUntil([] { return false; }, 300);
+                        bool const bareKept = bareView && bareView->navigationGeneration() == barePage && !bareView->interactiveAgentPage();
+                        reportStep("34.picture-reload-keeps-work", wrong.isEmpty() && bareKept, QStringLiteral("bare=%1 ").arg(bareKept) + wrong.join(" | "));
+
+                        // An assistant's read that arrives during the reload waits for the page it brings.
+                        int const slow = openLimited(QStringLiteral("/smart-gallery?slow=1"));
+                        int const slowBefore = verifyPeekHttpServer.smartPictures.load();
+                        tabMgr->activateTab(slow);
+                        bool const underway = waitUntil([&] { return tabMgr->tabById(slow) && tabMgr->tabById(slow)->agentPageRefresh == PageRefresh::Started; }, 2000);
+                        agentBridgeService.resetReadCapForTesting();
+                        auto const during = call({ { "type", "read" }, { "tab_id", QString::number(slow) }, { "indexed", true } });
+                        auto const* slowTab = tabMgr->tabById(slow);
+                        bool const waited = slowTab && slowTab->agentPageRefresh == PageRefresh::None && slowTab->webView && !slowTab->webView->isLoading();
+                        reportStep("34.read-waits-for-picture-reload", underway && waited && during.value("mode") == QStringLiteral("visual")
+                                && during.value("markdown").toString().contains(QStringLiteral("Gallery Text")) && verifyPeekHttpServer.smartPictures.load() == slowBefore + 1,
+                            QStringLiteral("underway=%1 waited=%2 pictures=%3 ").arg(underway).arg(waited).arg(verifyPeekHttpServer.smartPictures.load() - slowBefore) + detail(during).left(200));
+
+                        // The cue times out by itself. The pictures it announced still come.
+                        tabMgr->activateTab(front);
+                        int const late = openLimited(QStringLiteral("/smart-gallery?late=1"));
+                        int const lateBefore = verifyPeekHttpServer.smartPictures.load();
+                        tabMgr->setFullPageCueMsForTesting(200);
+                        tabMgr->setTabAgentBusy(late, true);
+                        tabMgr->activateTab(late);
+                        auto const cueOf = [&] { return tabMgr->tabAgentModeInfo(late).value("openingFullPage").toBool(); };
+                        bool const cueGone = waitUntil([&] { return !cueOf(); }, 1500);
+                        waitUntil([] { return false; }, 300); // Past the cue's own time, painted or not.
+                        bool const stillDue = tabMgr->tabById(late)->agentPageRefresh == PageRefresh::Wanted && verifyPeekHttpServer.smartPictures.load() == lateBefore;
+                        tabMgr->setTabAgentBusy(late, false);
+                        bool const lateCame = waitUntil([&] { return verifyPeekHttpServer.smartPictures.load() == lateBefore + 1; }, 4000);
+                        tabMgr->setFullPageCueMsForTesting(15000);
+                        reportStep("34.cue-timeout-keeps-reload", cueGone && stillDue && lateCame,
+                            QStringLiteral("gone=%1 due=%2 came=%3").arg(cueGone).arg(stillDue).arg(lateCame));
+                        tabMgr->activateTab(front);
+
+                        // ---- Signed-out reading and following are logged, with a site's name only for normal Spaces ----
+                        config->setSpaceAutomationAllowedDomains(priorSpace, {});
+                        config->setSpaceAutomationAllowedDomains(space, {});
+                        config->setSpaceSharedOnly(priorSpace, true);
+                        config->flushPendingWrites();
+                        QString const logPath = QStandardPaths::writableLocation(QStandardPaths::StateLocation) + QStringLiteral("/agent-activity.jsonl");
+                        auto logged = [&](int handleNow) {
+                            QStringList lines;
+                            QFile log(logPath);
+                            if (log.open(QIODevice::ReadOnly)) {
+                                for (auto const& line : log.readAll().split('\n')) {
+                                    auto const o = QJsonDocument::fromJson(line).object();
+                                    if (o.value("tab_id").toInt() == handleNow)
+                                        lines += o.value("action").toString() + QLatin1Char('@') + o.value("host").toString();
+                                }
+                            }
+                            return lines.join(QLatin1Char(' '));
+                        };
+                        QString followed581;
+                        auto readAndFollow = [&](QString const& refNow) {
+                            agentBridgeService.resetReadCapForTesting();
+                            auto const first = call({ { "type", "read" }, { "tab_id", refNow }, { "indexed", true } });
+                            auto const next = call({ { "type", "follow" }, { "tab_id", refNow }, { "read_id", first.value("read_id") }, { "index", 1 } });
+                            followed581 += detail(first).left(160) + detail(next).left(160);
+                            return next.value("navigated").toBool() && next.value("mode") == QStringLiteral("lightweight");
+                        };
+                        int const logTab = asleep(QStringLiteral("/lightweight-article?log=1"), QStringLiteral("browse_site"));
+                        bool const sharedMoved = readAndFollow(refOf(logTab));
+                        auto const sharedLog = logged(tabMgr->tabById(logTab)->automationHandle);
+                        int const quietHandle = call({ { "type", "open_folder_tab" }, { "folder_id", parkFolder },
+                            { "url", baseUrl + QStringLiteral("/lightweight-article?log=2") }, { "mode", "smart" } }).value("tab_id").toInt(-1);
+                        bool const quietMoved = readAndFollow(QString::number(quietHandle));
+                        auto const quietLog = logged(quietHandle);
+                        reportStep("34.signed-out-activity-log", sharedMoved && quietMoved && sharedLog == QStringLiteral("read@127.0.0.1 navigate@127.0.0.1")
+                                && !quietLog.contains(QStringLiteral("127.0.0.1")) && quietLog.contains(QStringLiteral("read@")) && quietLog.contains(QStringLiteral("navigate@")),
+                            QStringLiteral("moved=%1/%2 shared=%3 quiet=%4").arg(sharedMoved).arg(quietMoved).arg(sharedLog, quietLog) + followed581);
+                        config->setSpaceAutomationAllowedDomains(space, autoDomains);
+                        for (auto const& tab : QList<TabEntry>(tabMgr->tabs())) {
+                            if (tab.automationHandle == quietHandle) {
+                                auto const group = tab.groupId;
+                                tabMgr->closeTab(tab.id);
+                                tabMgr->closeGroup(group);
+                                break;
+                            }
+                        }
+
                         // 6. Visual asks for the whole page, and a Private Space's tab is never fetched at all.
                         int const visual = asleep(QStringLiteral("/smart-gallery?visual=1"), QStringLiteral("read-only"), QStringLiteral("visual"));
                         int const beforeVisual = verifyPeekHttpServer.smartPictures.load();
@@ -2351,6 +2819,8 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         addr.v4 = host == QStringLiteral("private.rav514.example") ? 0x7f000001u : 0x5db8d822u;
                         return std::vector<AuthReadPolicy::ResolvedAddress> { addr };
                     });
+                    if (probeView)
+                        probeView->setInteractiveAgentPage(false); // Smart opened it without pictures.
                     bool const liveDns = probeReady && probeView && verifyUncachedRequests(probeView->pageViewPtr());
                     auto cached = askNetworkPolicy(probeView ? probeView->pageViewPtr() : nullptr,
                         QStringLiteral("https://cdn.rav514.example/app.js"), "script");
