@@ -57,6 +57,65 @@ fn is_css_ident(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+fn advance_css_escape(bytes: &[u8], i: usize, in_string: bool) -> usize {
+    if i + 1 >= bytes.len() {
+        return bytes.len();
+    }
+    if in_string && bytes[i + 1] == b'\r' && bytes.get(i + 2) == Some(&b'\n') {
+        return i + 3;
+    }
+    if !in_string && matches!(bytes[i + 1], b'\n' | b'\r' | 0x0c) {
+        return i + 1;
+    }
+    let mut next = i + 2;
+    while next < bytes.len() && (bytes[next] & 0xC0) == 0x80 {
+        next += 1;
+    }
+    next
+}
+
+fn find_css_at_keyword_end(s: &str) -> usize {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() || b == b'(' {
+            return i;
+        }
+        if b == b'\\' {
+            if i + 1 >= bytes.len() {
+                return bytes.len();
+            }
+            if bytes[i + 1].is_ascii_hexdigit() {
+                let mut j = i + 1;
+                let max = (j + 6).min(bytes.len());
+                while j < max && bytes[j].is_ascii_hexdigit() {
+                    j += 1;
+                }
+                if j < bytes.len() {
+                    if bytes[j] == b'\r' && bytes.get(j + 1) == Some(&b'\n') {
+                        j += 2;
+                    } else if matches!(bytes[j], b' ' | b'\t' | b'\n' | b'\r' | 0x0c) {
+                        j += 1;
+                    }
+                }
+                i = j;
+            } else if matches!(bytes[i + 1], b'\n' | b'\r' | 0x0c) {
+                i += 1;
+            } else {
+                let mut next = i + 2;
+                while next < bytes.len() && (bytes[next] & 0xC0) == 0x80 {
+                    next += 1;
+                }
+                i = next;
+            }
+            continue;
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
 fn strip_css_comments(css: &str) -> String {
     let bytes = css.as_bytes();
     let mut out = String::with_capacity(css.len());
@@ -65,12 +124,12 @@ fn strip_css_comments(css: &str) -> String {
     let mut seg_start = 0;
     while i < bytes.len() {
         let b = bytes[i];
+        if b == b'\\' {
+            i = advance_css_escape(bytes, i, quote.is_some());
+            continue;
+        }
         if let Some(q) = quote {
-            if b == b'\\' && i + 1 < bytes.len() {
-                i += 2;
-                continue;
-            }
-            if b == q {
+            if b == q || matches!(b, b'\n' | b'\r' | 0x0c) {
                 quote = None;
             }
             i += 1;
@@ -359,15 +418,12 @@ fn skip_balanced_braces(bytes: &[u8], mut i: usize) -> usize {
     let mut quote: Option<u8> = None;
     while i < bytes.len() && depth > 0 {
         let b = bytes[i];
-        if b == b'\\' && i + 1 < bytes.len() {
-            i += 2;
-            while i < bytes.len() && (bytes[i] & 0xC0) == 0x80 {
-                i += 1;
-            }
+        if b == b'\\' {
+            i = advance_css_escape(bytes, i, quote.is_some());
             continue;
         }
         if let Some(q) = quote {
-            if b == q {
+            if b == q || matches!(b, b'\n' | b'\r' | 0x0c) {
                 quote = None;
             }
             i += 1;
@@ -438,15 +494,12 @@ fn scan_css_hiding(css: &str, out: &mut HiddenCss) -> Result<()> {
         let mut quote: Option<u8> = None;
         while i < bytes.len() {
             let b = bytes[i];
-            if b == b'\\' && i + 1 < bytes.len() {
-                i += 2;
-                while i < bytes.len() && (bytes[i] & 0xC0) == 0x80 {
-                    i += 1;
-                }
+            if b == b'\\' {
+                i = advance_css_escape(bytes, i, quote.is_some());
                 continue;
             }
             if let Some(q) = quote {
-                if b == q {
+                if b == q || matches!(b, b'\n' | b'\r' | 0x0c) {
                     quote = None;
                 }
                 i += 1;
@@ -478,10 +531,7 @@ fn scan_css_hiding(css: &str, out: &mut HiddenCss) -> Result<()> {
         let prelude = clean[start..i].trim();
         i += 1; // consume '{'
         if let Some(at_rest) = prelude.strip_prefix('@') {
-            let kw_end = at_rest
-                .bytes()
-                .position(|b| b.is_ascii_whitespace() || b == b'(')
-                .unwrap_or(at_rest.len());
+            let kw_end = find_css_at_keyword_end(at_rest);
             let kw = unescape_css_token(&at_rest[..kw_end]).to_ascii_lowercase();
             let cond = unescape_css_token(at_rest[kw_end..].trim()).to_ascii_lowercase();
             if matches!(

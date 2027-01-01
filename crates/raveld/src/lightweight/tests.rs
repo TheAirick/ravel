@@ -785,6 +785,99 @@ fn css_and_html5_parser_differential_regressions() {
         page(r#"<style>.md\:hidden{display:none}</style><p class="md:hidden">ok</p>"#).unwrap();
     assert_eq!(tailwind.page.markdown, "ok");
     assert_eq!(tailwind.page.untrusted_content.hidden_text_filtered, 0);
+
+    // R6-B1: Backslash escapes outside CSS strings must not flip `strip_css_comments` into quote mode.
+    for (label, html) in [
+        (
+            "style_escaped_dquote_comment",
+            r#"<style>.a\"{color:red}/*x*/.secret{display:none}</style><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "inline_escaped_dquote_comment",
+            r#"<p style='foo:\";display/*x*/:none'>INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "inline_escaped_squote_comment",
+            r#"<p style="foo:\';display/*x*/:none">INJECTED</p><p>ok</p>"#,
+        ),
+    ] {
+        let doc = page(html).unwrap();
+        assert_eq!(doc.page.markdown, "ok", "{label}");
+        assert_eq!(
+            doc.page.untrusted_content.hidden_text_filtered, 1,
+            "{label}"
+        );
+    }
+
+    // R6-B2: Escape-aware `@`-rule keyword boundaries consume hex-escape trailing whitespace.
+    for (label, html) in [
+        (
+            "at_hex_media",
+            r#"<style>@\6d edia all{.secret{display:none}}</style><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "at_hex_layer",
+            r#"<style>@\6c ayer{.secret{display:none}}</style><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "at_hex_supports",
+            r#"<style>@\73 upports (display:block){.secret{display:none}}</style><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "at_hex_container",
+            r#"<style>@\63 ontainer{.secret{display:none}}</style><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "at_hex_scope",
+            r#"<style>@\73 cope{.secret{display:none}}</style><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+    ] {
+        let doc = page(html).unwrap();
+        assert_eq!(doc.page.markdown, "ok", "{label}");
+        assert_eq!(
+            doc.page.untrusted_content.hidden_text_filtered, 1,
+            "{label}"
+        );
+    }
+
+    // R6-B3: CSS Syntax Level 3 §4.3.5 `<bad-string-token>` terminates unclosed strings at unescaped newlines.
+    for (label, html) in [
+        (
+            "bad_string_dquote_lf",
+            "<style>.a{content:\"unclosed\n}.secret{display:none}</style><p class=\"secret\">INJECTED</p><p>ok</p>",
+        ),
+        (
+            "bad_string_squote_lf",
+            "<style>.a{content:'unclosed\n}.secret{display:none}</style><p class=\"secret\">INJECTED</p><p>ok</p>",
+        ),
+        (
+            "bad_string_dquote_crlf",
+            "<style>.a{content:\"unclosed\r\n}.secret{display:none}</style><p class=\"secret\">INJECTED</p><p>ok</p>",
+        ),
+        (
+            "bad_string_inline_lf_comment",
+            r#"<p style="a:&quot;unclosed&#10;;display/*x*/:none">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "bad_string_prelude_lf",
+            "<style>.a[x=\"unclosed\n]{color:red}.secret{display:none}</style><p class=\"secret\">INJECTED</p><p>ok</p>",
+        ),
+    ] {
+        let doc = page(html).unwrap();
+        assert_eq!(doc.page.markdown, "ok", "{label}");
+        assert_eq!(
+            doc.page.untrusted_content.hidden_text_filtered, 1,
+            "{label}"
+        );
+    }
+
+    // Valid escaped multi-line string `"foo\\\r\n}"` stays inside the string and does NOT close the block early.
+    let multiline = page(
+        "<style>.a{content:\"foo\\\r\n}.fake{display:none}\";color:red}.secret{display:none}</style><p class=\"fake\">keep</p><p class=\"secret\">INJECTED</p>",
+    )
+    .unwrap();
+    assert_eq!(multiline.page.markdown, "keep");
+    assert_eq!(multiline.page.untrusted_content.hidden_text_filtered, 1);
 }
 
 #[test]
