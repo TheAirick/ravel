@@ -965,8 +965,7 @@ void RavelWebViewItem::ensurePageView()
     };
 
     m_pageView->on_favicon_change = [this](Optional<Gfx::Bitmap const&> bitmap, Optional<URL::URL const&>) {
-        if (bitmap.has_value() && (bitmap->height() <= 0 || bitmap->width() <= 0
-                || bitmap->pitch() > (4 * 1024 * 1024ULL) / static_cast<u64>(bitmap->height())))
+        if (bitmap.has_value() && !RavelWebViewItemInternal::isBoundedRawFavicon(*bitmap))
             return;
         queueFavicon(bitmap);
     };

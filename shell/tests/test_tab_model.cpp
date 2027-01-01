@@ -16377,12 +16377,24 @@ struct PageMetadataTest {
         QObject::connect(&view, &RavelWebViewItem::urlChanged, [&] { ++urls; });
         QObject::connect(&view, &RavelWebViewItem::faviconSourceChanged, [&] { ++icons; });
         auto small = MUST(Gfx::Bitmap::create(Gfx::BitmapFormat::BGRA8888, { 128, 128 }));
-        auto big = MUST(Gfx::Bitmap::create(Gfx::BitmapFormat::BGRA8888, { 129, 1 }));
+        auto tooWide = MUST(Gfx::Bitmap::create(Gfx::BitmapFormat::BGRA8888, { 1025, 1 }));
+        auto tooTall = MUST(Gfx::Bitmap::create(Gfx::BitmapFormat::BGRA8888, { 1, 1025 }));
+        QByteArray oversizedRaw(4 * 1024 * 1024 + 4, '\0');
+        auto tooManyBytes = MUST(Gfx::Bitmap::create_wrapper(
+            Gfx::BitmapFormat::BGRA8888,
+            Gfx::AlphaType::Premultiplied,
+            { 1, 1 },
+            static_cast<size_t>(oversizedRaw.size()),
+            oversizedRaw.data()));
         view.findInPage(QString(1000, QChar('z')), false);
         check(view.findQuery().size() == 512, "RAV-521 direct find queries are bounded");
         view.endFindInPage();
-        view.queueFavicon(*big);
-        check(!view.m_faviconTimer.isActive(), "RAV-506 rejects oversized favicon before encoding");
+        view.queueFavicon(*tooWide);
+        check(!view.m_faviconTimer.isActive(), "RAV-506/RAV-569 rejects >1024px wide favicon before encoding");
+        view.queueFavicon(*tooTall);
+        check(!view.m_faviconTimer.isActive(), "RAV-506/RAV-569 rejects >1024px tall favicon before encoding");
+        view.queueFavicon(*tooManyBytes);
+        check(!view.m_faviconTimer.isActive(), "RAV-506/RAV-569 rejects >4 MiB favicon backing store before encoding");
         for (int i = 0; i < 100; ++i) {
             view.queuePageUrl(QStringLiteral("https://example.org/%1").arg(i));
             view.queuePageTitle(utf16_string_from_qstring(QStringLiteral("\n\u061c\u202e\u2066Title%1\u007f").arg(i)), {});
@@ -16407,6 +16419,65 @@ struct PageMetadataTest {
         emit view.pageViewUnloaded();
         view.flushPageMetadata();
         check(titles == 2, "RAV-506 unloaded pages cannot deliver a late title");
+
+        // RAV-569: standard high-res favicons (192x192, 512x512, including NullBee-style
+        // #D4AE60 gold monoline on transparent) are downscaled to <=64x64 instead of dropped,
+        // pass validation/decoding, stay <=64 KiB, and extract a warm gold Essential accent.
+        auto makeGoldMonoline = [](int w, int h) {
+            auto bmp = MUST(Gfx::Bitmap::create(Gfx::BitmapFormat::BGRA8888, { w, h }));
+            int const inset = std::max(1, std::min(w, h) / 6);
+            int const stroke = std::max(2, std::min(w, h) / 14);
+            Gfx::Color const gold(0xD4, 0xAE, 0x60, 0xFF);
+            for (int y = inset; y < h - inset; ++y) {
+                for (int x = inset; x < w - inset; ++x) {
+                    bool const onBorder = (x - inset < stroke) || ((w - inset - 1 - x) < stroke)
+                        || (y - inset < stroke) || ((h - inset - 1 - y) < stroke);
+                    if (onBorder)
+                        bmp->set_pixel(x, y, gold);
+                }
+            }
+            return bmp;
+        };
+        for (int const dim : { 192, 512 }) {
+            RavelWebViewItem hiResView;
+            hiResView.queuePageUrl(QStringLiteral("https://nullbee.com/"));
+            auto hiResIcon = makeGoldMonoline(dim, dim);
+            hiResView.queueFavicon(*hiResIcon);
+            check(hiResView.m_faviconTimer.isActive(),
+                dim == 192
+                    ? "RAV-569 queues 192x192 high-res favicon for encoding"
+                    : "RAV-569 queues 512x512 high-res favicon for encoding");
+            hiResView.flushFavicon();
+            QString const encoded = hiResView.faviconSource();
+            QImage const decoded = FaviconPalette::decodeFaviconDataUrl(encoded);
+            FaviconPalette paletteCache;
+            auto const palette = paletteCache.sampleForOrigin(
+                FaviconPalette::originKeyForUrl(QStringLiteral("https://nullbee.com/")),
+                encoded,
+                QColor(),
+                QColor(QStringLiteral("#7AA2F7")));
+            check(!encoded.isEmpty() && encoded.size() <= 65536 && isValidFaviconDataUrl(encoded)
+                    && !decoded.isNull() && decoded.width() == 64 && decoded.height() == 64,
+                dim == 192
+                    ? "RAV-569 192x192 favicon downscales cleanly to 64x64 bounded PNG"
+                    : "RAV-569 512x512 favicon downscales cleanly to 64x64 bounded PNG");
+            check(palette.mode == FaviconPalette::Mode::Solid
+                    && palette.fillA.isValid() && palette.ringA.isValid()
+                    && palette.fillA.hslHue() >= 25 && palette.fillA.hslHue() <= 60
+                    && palette.ringA.hslHue() >= 20 && palette.ringA.hslHue() <= 65,
+                dim == 192
+                    ? "RAV-569 192x192 gold-on-transparent favicon extracts warm gold Essential accent"
+                    : "RAV-569 512x512 gold-on-transparent favicon extracts warm gold Essential accent");
+        }
+        RavelWebViewItem wideHiResView;
+        wideHiResView.queuePageUrl(QStringLiteral("https://nullbee.com/wide"));
+        auto wideHiResIcon = makeGoldMonoline(512, 256);
+        wideHiResView.queueFavicon(*wideHiResIcon);
+        wideHiResView.flushFavicon();
+        QImage const wideDecoded = FaviconPalette::decodeFaviconDataUrl(wideHiResView.faviconSource());
+        check(isValidFaviconDataUrl(wideHiResView.faviconSource()) && !wideDecoded.isNull()
+                && wideDecoded.width() == 64 && wideDecoded.height() == 32,
+            "RAV-569 non-square 512x256 high-res favicon preserves aspect ratio at 64x32");
     }
 };
 

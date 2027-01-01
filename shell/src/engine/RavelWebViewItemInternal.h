@@ -3,6 +3,7 @@
 #include "DmaBufTextureImporter.h"
 #include "RavelWebViewItem.h"
 
+#include <LibGfx/Bitmap.h>
 #include <LibURL/Origin.h>
 #include <LibURL/URL.h>
 #include <LibWebView/ExternalURLHandler.h>
@@ -37,6 +38,22 @@ namespace RavelWebViewItemInternal {
 
 // Shared visibility and Space checks for page prompts and the user's file picker.
 bool isForegroundPage(RavelWebViewItem const&);
+
+// Raw incoming favicon bitmap limits shared across on_favicon_change, queueFavicon,
+// and encode_favicon_data_url (RAV-569). Allows standard high-res site icons (e.g. 192x192,
+// 256x256, 512x512, up to 1024x1024 @ 32bpp = 4 MiB) to reach the 64x64 downscaler while
+// rejecting oversized backing stores before retaining or encoding.
+inline constexpr int kMaxRawFaviconDim = 1024;
+inline constexpr u64 kMaxRawFaviconBytes = 4ULL * 1024ULL * 1024ULL;
+
+inline bool isBoundedRawFavicon(Gfx::Bitmap const& bitmap)
+{
+    int const width = bitmap.width();
+    int const height = bitmap.height();
+    return width > 0 && height > 0
+        && width <= kMaxRawFaviconDim && height <= kMaxRawFaviconDim
+        && static_cast<u64>(bitmap.pitch()) <= kMaxRawFaviconBytes / static_cast<u64>(height);
+}
 
 #ifdef RAVEL_SCROLL_BENCH
 inline double scroll_bench_trace_ms()
