@@ -349,6 +349,7 @@ fn scan_css_hiding(css: &str, out: &mut HiddenCss) -> Result<()> {
     let bytes = clean.as_bytes();
     let mut i = 0;
     let mut at_skip_stack: Vec<bool> = Vec::new();
+    let mut at_skip_count: usize = 0;
     while i < bytes.len() {
         while i < bytes.len() {
             if bytes[i].is_ascii_whitespace() || bytes[i] == b';' {
@@ -365,7 +366,9 @@ fn scan_css_hiding(css: &str, out: &mut HiddenCss) -> Result<()> {
             break;
         }
         if bytes[i] == b'}' {
-            at_skip_stack.pop();
+            if at_skip_stack.pop() == Some(true) {
+                at_skip_count -= 1;
+            }
             i += 1;
             continue;
         }
@@ -401,7 +404,9 @@ fn scan_css_hiding(css: &str, out: &mut HiddenCss) -> Result<()> {
             continue;
         }
         if bytes[i] == b'}' {
-            at_skip_stack.pop();
+            if at_skip_stack.pop() == Some(true) {
+                at_skip_count -= 1;
+            }
             i += 1;
             continue;
         }
@@ -418,11 +423,17 @@ fn scan_css_hiding(css: &str, out: &mut HiddenCss) -> Result<()> {
                 kw.as_str(),
                 "media" | "supports" | "layer" | "container" | "scope"
             ) {
+                if at_skip_stack.len() >= MAX_DEPTH {
+                    return Err(Refusal::BudgetExceeded);
+                }
                 let skip_inner = if kw == "media" {
                     should_skip_media_query(&cond)
                 } else {
                     false
                 };
+                if skip_inner {
+                    at_skip_count += 1;
+                }
                 at_skip_stack.push(skip_inner);
             } else {
                 i = skip_balanced_braces(bytes, i);
@@ -437,9 +448,7 @@ fn scan_css_hiding(css: &str, out: &mut HiddenCss) -> Result<()> {
             after_block
         };
         i = after_block;
-        if !at_skip_stack.iter().any(|&skip| skip)
-            && has_hiding_css_declarations(&clean[block_start..block_end])
-        {
+        if at_skip_count == 0 && has_hiding_css_declarations(&clean[block_start..block_end]) {
             for selector in prelude.split(',') {
                 record_simple_selector(selector.trim(), out)?;
             }
@@ -704,23 +713,23 @@ fn emit_sanitized_open_tag(
     needs_sanitize: bool,
     out: &mut String,
 ) {
-    let end_before_gt =
-        if strip_self_close && self_closing && gt > name_end && body.as_bytes()[gt - 1] == b'/' {
-            gt - 1
-        } else {
-            gt
-        };
+    let bytes = body.as_bytes();
     if !needs_sanitize {
+        let end_before_gt =
+            if strip_self_close && self_closing && gt > name_end && bytes[gt - 1] == b'/' {
+                gt - 1
+            } else {
+                gt
+            };
         out.push_str(&body[tag_start..end_before_gt]);
         out.push('>');
         return;
     }
     out.push_str(&body[tag_start..name_end]);
-    let bytes = body.as_bytes();
     let mut i = name_end;
     let mut seg_start = name_end;
     let mut state = TagState::BeforeAttrName;
-    while i < end_before_gt {
+    while i < gt {
         let b = bytes[i];
         match state {
             TagState::BeforeAttrName => {
@@ -844,15 +853,39 @@ fn emit_sanitized_open_tag(
             }
         }
     }
-    if seg_start < end_before_gt {
-        out.push_str(&body[seg_start..end_before_gt]);
-    }
-    if !self_closing && end_before_gt > name_end && bytes[end_before_gt - 1] == b'/' {
-        // Prevent quick_xml from misparsing a non-self-closing trailing `/`
-        // (e.g. unquoted `<title data-x=a/>`) as Event::Empty.
+    if state == TagState::SelfClosing && strip_self_close {
+        // Drop the trailing self-closing `/` on non-void/raw-text tags (even after
+        // repeated slashes like `<title a="1"//>` or `<title //>`).
+        out.push_str(&body[seg_start..gt - 1]);
         out.push(' ');
+    } else {
+        if seg_start < gt {
+            out.push_str(&body[seg_start..gt]);
+        }
+        if !self_closing && gt > name_end && bytes[gt - 1] == b'/' {
+            // Prevent quick_xml from misparsing a non-self-closing trailing `/`
+            // (e.g. unquoted `<title data-x=a/>`) as Event::Empty.
+            out.push(' ');
+        }
     }
     out.push('>');
+}
+
+fn is_void_tag_bytes(tag: &[u8]) -> bool {
+    tag.eq_ignore_ascii_case(b"area")
+        || tag.eq_ignore_ascii_case(b"base")
+        || tag.eq_ignore_ascii_case(b"br")
+        || tag.eq_ignore_ascii_case(b"col")
+        || tag.eq_ignore_ascii_case(b"embed")
+        || tag.eq_ignore_ascii_case(b"hr")
+        || tag.eq_ignore_ascii_case(b"img")
+        || tag.eq_ignore_ascii_case(b"input")
+        || tag.eq_ignore_ascii_case(b"link")
+        || tag.eq_ignore_ascii_case(b"meta")
+        || tag.eq_ignore_ascii_case(b"param")
+        || tag.eq_ignore_ascii_case(b"source")
+        || tag.eq_ignore_ascii_case(b"track")
+        || tag.eq_ignore_ascii_case(b"wbr")
 }
 
 fn push_escaped_lt(raw: &str, out: &mut String) {
@@ -1009,29 +1042,82 @@ fn find_script_close(bytes: &[u8], mut i: usize) -> Option<(usize, usize)> {
 enum ForeignNs {
     Svg,
     Math,
-    HtmlIntegration,
 }
 
-fn is_svg_html_integration_tag(tag: &[u8]) -> bool {
-    tag.eq_ignore_ascii_case(b"foreignobject")
-        || tag.eq_ignore_ascii_case(b"desc")
+/// HTML5 §13.2.6.5 foreign-content breakout start tags. Encountering any of these
+/// inside `<svg>` or `<math>` triggers fail-closed `VisibilityUnknown` so Lightweight
+/// mode never guesses at W3C foreign-content tree-builder breakouts (and Smart mode
+/// escalates cleanly to Ladybird).
+fn is_foreign_breakout_tag(tag: &[u8]) -> bool {
+    let Ok(s) = std::str::from_utf8(tag) else {
+        return false;
+    };
+    matches!(
+        s.to_ascii_lowercase().as_str(),
+        "b" | "big"
+            | "blockquote"
+            | "body"
+            | "br"
+            | "center"
+            | "code"
+            | "dd"
+            | "div"
+            | "dl"
+            | "dt"
+            | "em"
+            | "embed"
+            | "font"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "head"
+            | "hr"
+            | "i"
+            | "img"
+            | "li"
+            | "listing"
+            | "menu"
+            | "meta"
+            | "nobr"
+            | "ol"
+            | "p"
+            | "pre"
+            | "ruby"
+            | "s"
+            | "small"
+            | "span"
+            | "strong"
+            | "strike"
+            | "sub"
+            | "sup"
+            | "table"
+            | "tt"
+            | "u"
+            | "ul"
+            | "var"
+    )
+}
+
+fn is_plain_text_foreign_integration_tag(tag: &[u8]) -> bool {
+    tag.eq_ignore_ascii_case(b"desc")
         || tag.eq_ignore_ascii_case(b"title")
-}
-
-fn is_math_html_integration_tag(tag: &[u8]) -> bool {
-    tag.eq_ignore_ascii_case(b"mtext")
+        || tag.eq_ignore_ascii_case(b"mtext")
         || tag.eq_ignore_ascii_case(b"mi")
         || tag.eq_ignore_ascii_case(b"mo")
         || tag.eq_ignore_ascii_case(b"mn")
         || tag.eq_ignore_ascii_case(b"ms")
-        || tag.eq_ignore_ascii_case(b"annotation-xml")
 }
 
-/// Single-pass O(N) foreign-content scanner for `<svg>` and `<math>` roots
-/// (HTML5 §13.2.6.5). Tracks a namespace stack (`Svg`, `Math`, `HtmlIntegration`),
-/// scans document-scoped `<style>` blocks into `hidden`, consumes `<![CDATA[...]]>`,
-/// comments, bogus declarations, scripts, and HTML RCDATA/RAWTEXT elements inside
-/// integration points, and returns the byte index after the matching root close tag.
+/// Fail-closed, bounded O(N) foreign-content scanner for `<svg>` and `<math>`.
+/// Everyday SVG icons and plain MathML pass cleanly (including plain-text
+/// `<title>`/`<desc>`/`<mi>`/`<mo>`/`<mn>` and plain `<style>` CSS), while any
+/// exotic foreign-content construct (breakout tags, `<foreignObject>`,
+/// `<annotation-xml>`, `<template>`, `<script>`, `<![CDATA[`, or nested `<` inside
+/// `<style>` / integration-point tags) returns `Err(Refusal::VisibilityUnknown)`.
+/// Nesting depth is strictly capped at `MAX_DEPTH` (`Err(Refusal::BudgetExceeded)`).
 fn scan_foreign_content(
     body: &str,
     mut i: usize,
@@ -1042,15 +1128,13 @@ fn scan_foreign_content(
     let root_tag: &'static [u8] = match root_ns {
         ForeignNs::Svg => b"svg",
         ForeignNs::Math => b"math",
-        ForeignNs::HtmlIntegration => b"svg",
     };
-    let mut ns_stack: Vec<(ForeignNs, &'static [u8])> = vec![(root_ns, root_tag)];
-    while i < bytes.len() && !ns_stack.is_empty() {
+    let mut stack: Vec<&'static [u8]> = vec![root_tag];
+    while i < bytes.len() && !stack.is_empty() {
         let Some(rel_lt) = bytes[i..].iter().position(|&b| b == b'<') else {
             return Ok(None);
         };
         i += rel_lt;
-        let cur_ns = ns_stack.last().map(|(ns, _)| *ns).unwrap_or(root_ns);
         if bytes[i..].starts_with(b"<!--") {
             let Some(next) = find_html_comment_end(bytes, i) else {
                 return Ok(None);
@@ -1058,12 +1142,8 @@ fn scan_foreign_content(
             i = next;
             continue;
         }
-        if cur_ns != ForeignNs::HtmlIntegration && bytes[i..].starts_with(b"<![CDATA[") {
-            let Some(end) = bytes[i + 9..].windows(3).position(|w| w == b"]]>") else {
-                return Ok(None);
-            };
-            i += 9 + end + 3;
-            continue;
+        if bytes[i..].starts_with(b"<![CDATA[") {
+            return Err(UNKNOWN);
         }
         if is_bogus_or_decl(bytes, i) {
             let Some(next) = skip_bogus_or_decl(bytes, i) else {
@@ -1078,12 +1158,12 @@ fn scan_foreign_content(
             let Some((gt, _, _)) = scan_tag(bytes, name_end) else {
                 return Ok(None);
             };
-            if let Some(pos) = ns_stack
+            if let Some(pos) = stack
                 .iter()
-                .rposition(|(_, open_tag)| tag_name.eq_ignore_ascii_case(open_tag))
+                .rposition(|open_tag| tag_name.eq_ignore_ascii_case(open_tag))
             {
-                ns_stack.truncate(pos);
-                if ns_stack.is_empty() {
+                stack.truncate(pos);
+                if stack.is_empty() {
                     return Ok(Some(gt + 1));
                 }
             }
@@ -1093,118 +1173,62 @@ fn scan_foreign_content(
         if i + 1 < bytes.len() && bytes[i + 1].is_ascii_alphabetic() {
             let name_end = scan_tag_name(bytes, i + 1);
             let tag_name = &bytes[i + 1..name_end];
-            let Some((gt, self_closing, _)) = scan_tag(bytes, name_end) else {
+            let Some((gt, self_closing, needs_sanitize)) = scan_tag(bytes, name_end) else {
                 return Ok(None);
             };
-            if cur_ns == ForeignNs::HtmlIntegration {
-                if tag_name.eq_ignore_ascii_case(b"svg") {
-                    if !self_closing {
-                        ns_stack.push((ForeignNs::Svg, b"svg"));
-                    }
-                    i = gt + 1;
-                } else if tag_name.eq_ignore_ascii_case(b"math") {
-                    if !self_closing {
-                        ns_stack.push((ForeignNs::Math, b"math"));
-                    }
-                    i = gt + 1;
-                } else if tag_name.eq_ignore_ascii_case(b"style") {
-                    let content_start = gt + 1;
-                    if let Some((close_start, close_end)) =
-                        find_raw_close(bytes, content_start, b"style")
-                    {
-                        scan_css_hiding(&body[content_start..close_start], hidden)?;
-                        i = close_end + 1;
-                    } else {
-                        scan_css_hiding(&body[content_start..], hidden)?;
-                        return Ok(None);
-                    }
-                } else if tag_name.eq_ignore_ascii_case(b"script") {
-                    if let Some((_, close_end)) = find_script_close(bytes, gt + 1) {
-                        i = close_end + 1;
-                    } else {
-                        return Ok(None);
-                    }
-                } else if tag_name.eq_ignore_ascii_case(b"plaintext") {
-                    return Ok(None);
-                } else if is_html_raw_skip_tag(tag_name) || is_html_raw_text_tag(tag_name) {
-                    if let Some((_, close_end)) = find_raw_close(bytes, gt + 1, tag_name) {
-                        i = close_end + 1;
-                    } else {
-                        return Ok(None);
-                    }
-                } else {
-                    i = gt + 1;
-                }
-            } else if cur_ns == ForeignNs::Svg && tag_name.eq_ignore_ascii_case(b"svg") {
+            if is_foreign_breakout_tag(tag_name)
+                || tag_name.eq_ignore_ascii_case(b"foreignobject")
+                || tag_name.eq_ignore_ascii_case(b"annotation-xml")
+                || tag_name.eq_ignore_ascii_case(b"template")
+                || tag_name.eq_ignore_ascii_case(b"script")
+            {
+                return Err(UNKNOWN);
+            }
+            if tag_name.eq_ignore_ascii_case(b"svg") {
                 if !self_closing {
-                    ns_stack.push((ForeignNs::Svg, b"svg"));
+                    if stack.len() >= MAX_DEPTH {
+                        return Err(Refusal::BudgetExceeded);
+                    }
+                    stack.push(b"svg");
                 }
                 i = gt + 1;
-            } else if cur_ns == ForeignNs::Math && tag_name.eq_ignore_ascii_case(b"math") {
+            } else if tag_name.eq_ignore_ascii_case(b"math") {
                 if !self_closing {
-                    ns_stack.push((ForeignNs::Math, b"math"));
+                    if stack.len() >= MAX_DEPTH {
+                        return Err(Refusal::BudgetExceeded);
+                    }
+                    stack.push(b"math");
                 }
                 i = gt + 1;
-            } else if cur_ns == ForeignNs::Svg && is_svg_html_integration_tag(tag_name) {
-                if !self_closing {
-                    let static_name: &'static [u8] = if tag_name.eq_ignore_ascii_case(b"desc") {
-                        b"desc"
-                    } else if tag_name.eq_ignore_ascii_case(b"title") {
-                        b"title"
-                    } else {
-                        b"foreignobject"
-                    };
-                    ns_stack.push((ForeignNs::HtmlIntegration, static_name));
-                }
-                i = gt + 1;
-            } else if cur_ns == ForeignNs::Math && is_math_html_integration_tag(tag_name) {
-                if !self_closing {
-                    let static_name: &'static [u8] = if tag_name.eq_ignore_ascii_case(b"mtext") {
-                        b"mtext"
-                    } else if tag_name.eq_ignore_ascii_case(b"mi") {
-                        b"mi"
-                    } else if tag_name.eq_ignore_ascii_case(b"mo") {
-                        b"mo"
-                    } else if tag_name.eq_ignore_ascii_case(b"mn") {
-                        b"mn"
-                    } else if tag_name.eq_ignore_ascii_case(b"ms") {
-                        b"ms"
-                    } else {
-                        b"annotation-xml"
-                    };
-                    ns_stack.push((ForeignNs::HtmlIntegration, static_name));
-                }
-                i = gt + 1;
-            } else if tag_name.eq_ignore_ascii_case(b"style") {
+            } else if is_plain_text_foreign_integration_tag(tag_name) {
                 if self_closing {
                     i = gt + 1;
                 } else {
-                    let content_start = gt + 1;
-                    let (css_slice, next_i) = if let Some((close_start, close_end)) =
-                        find_raw_close(bytes, content_start, b"style")
-                    {
-                        (&body[content_start..close_start], Some(close_end + 1))
-                    } else {
-                        (&body[content_start..], None)
+                    let Some((close_start, close_end)) = find_raw_close(bytes, gt + 1, tag_name)
+                    else {
+                        return Err(UNKNOWN);
                     };
-                    if css_slice.contains("<![CDATA[") {
-                        let unwrapped = css_slice.replace("<![CDATA[", " ").replace("]]>", " ");
-                        scan_css_hiding(&unwrapped, hidden)?;
-                    } else {
-                        scan_css_hiding(css_slice, hidden)?;
+                    if bytes[gt + 1..close_start].contains(&b'<') {
+                        return Err(UNKNOWN);
                     }
-                    let Some(next) = next_i else {
-                        return Ok(None);
-                    };
-                    i = next;
-                }
-            } else if tag_name.eq_ignore_ascii_case(b"script") {
-                if self_closing {
-                    i = gt + 1;
-                } else if let Some((_, close_end)) = find_raw_close(bytes, gt + 1, b"script") {
                     i = close_end + 1;
+                }
+            } else if tag_name.eq_ignore_ascii_case(b"style") {
+                if needs_sanitize {
+                    return Err(UNKNOWN);
+                }
+                if self_closing {
+                    i = gt + 1;
                 } else {
-                    return Ok(None);
+                    let Some((close_start, close_end)) = find_raw_close(bytes, gt + 1, b"style")
+                    else {
+                        return Err(UNKNOWN);
+                    };
+                    if bytes[gt + 1..close_start].contains(&b'<') {
+                        return Err(UNKNOWN);
+                    }
+                    scan_css_hiding(&body[gt + 1..close_start], hidden)?;
+                    i = close_end + 1;
                 }
             } else {
                 i = gt + 1;
@@ -1416,15 +1440,17 @@ fn preprocess_html(body: &str) -> Result<(String, HiddenCss)> {
                 i = gt + 1;
                 continue;
             }
-            // Ordinary start tag: sanitize any HTML5-vs-quick_xml differentials and
-            // advance past the entire tag so quoted attributes are never scanned as markup.
+            // Ordinary start tag: strip trailing `/` on non-void HTML elements so
+            // `<div/>` opens normally (never `Event::Empty`), sanitize any HTML5-vs-quick_xml
+            // differentials, and advance past the entire tag so quoted attributes are
+            // never scanned as markup.
             emit_sanitized_open_tag(
                 body,
                 i,
                 name_end,
                 gt,
                 self_closing,
-                false,
+                !is_void_tag_bytes(tag),
                 needs_sanitize,
                 &mut out,
             );
@@ -1827,10 +1853,7 @@ pub(super) fn extract(body: &str, url: &Url, html: bool, limit: usize) -> Result
                             | "marquee"
                     );
                 if empty && !void {
-                    if skip {
-                        continue;
-                    }
-                    if invisible {
+                    if skip || invisible {
                         return Err(UNKNOWN);
                     }
                     continue;

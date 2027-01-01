@@ -345,14 +345,44 @@ fn css_and_html5_parser_differential_regressions() {
         );
     }
 
-    // Hardening note: `<svg><foreignObject>` switches back to HTML namespace where `<style/>`
-    // does not self-close.
-    let fo = page(
-        r#"<svg><foreignObject><style/>.secret{display:none}</style></foreignObject></svg><p class="secret">INJECTED_FO</p><p>ok</p>"#,
-    )
-    .unwrap();
-    assert_eq!(fo.page.markdown, "ok");
-    assert!(fo.page.untrusted_content.hidden_text_filtered >= 2);
+    // Exotic foreign-content integration points (`<svg><foreignObject>`, `<svg><desc><style/>`,
+    // `<svg><title><style/>`, `<math><![CDATA[...]]>`) fail closed with VisibilityUnknown.
+    for (label, html) in [
+        (
+            "fo_style_sc",
+            r#"<svg><foreignObject><style/>.secret{display:none}</style></foreignObject></svg><p class="secret">INJECTED_FO</p><p>ok</p>"#,
+        ),
+        (
+            "fo_script_double_escaped",
+            r#"<svg><foreignObject><script><!--<script></script></foreignObject></svg><p>INJECTED</p></script></foreignObject></svg><p>ok</p>"#,
+        ),
+        (
+            "math_cdata_comment",
+            r#"<math><![CDATA[<!--]]></math><style>.secret{display:none}</style><math><![CDATA[-->]]></math><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "math_cdata_script",
+            r#"<math><![CDATA[<script>]]></math><style>.secret{display:none}</style><math><![CDATA[</script>]]></math><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "svg_desc_style_sc",
+            r#"<svg><desc><style/>.secret{display:none}</style></desc></svg><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "svg_title_style_sc",
+            r#"<svg><title><style/>.secret{display:none}</style></title></svg><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "svg_desc_textarea",
+            r#"<svg><desc><textarea><!--</textarea><style>.secret{display:none}</style><textarea>--></textarea></desc></svg><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+    ] {
+        assert_eq!(
+            page(html).err(),
+            Some(Refusal::VisibilityUnknown),
+            "{label}"
+        );
+    }
 
     // R3-B1: HTML5 `<script>` double-escaped state and `<plaintext>` EOF semantics.
     for (label, html) in [
@@ -363,10 +393,6 @@ fn css_and_html5_parser_differential_regressions() {
         (
             "script_double_escaped_bare",
             r#"<script><!--<script></script><p>INJECTED</p></script><p>ok</p>"#,
-        ),
-        (
-            "fo_script_double_escaped",
-            r#"<svg><foreignObject><script><!--<script></script></foreignObject></svg><p>INJECTED</p></script></foreignObject></svg><p>ok</p>"#,
         ),
         (
             "plaintext_trailing",
@@ -381,10 +407,7 @@ fn css_and_html5_parser_differential_regressions() {
         Some(Refusal::PageEmpty)
     );
 
-    // R3-B2: Unconsumed DOCTYPE/PI/bogus tags, `<math><![CDATA[...]]>`, and SVG/MathML integration points.
-    // Per HTML5 §13.2.5.41 & §13.2.5.59, `<!...>`, `<?...>`, and `</non-alpha...>` terminate at
-    // the first `>`, so the closing `-->` payload's trailing bytes may appear as text, while
-    // `<style>.secret{display:none}</style>` MUST still filter `INJECTED`.
+    // R3-B2: Unconsumed DOCTYPE/PI/bogus tags; plain SVG/MathML elements still pass cleanly.
     for (label, html) in [
         (
             "doctype_comment",
@@ -425,24 +448,12 @@ fn css_and_html5_parser_differential_regressions() {
             r#"<svg><?xml a="<!--"?><style>.secret{display:none}</style><?x a="-->"?></svg><p class="secret">INJECTED</p><p>ok</p>"#,
         ),
         (
-            "math_cdata_comment",
-            r#"<math><![CDATA[<!--]]></math><style>.secret{display:none}</style><math><![CDATA[-->]]></math><p class="secret">INJECTED</p><p>ok</p>"#,
+            "svg_plain_title_desc",
+            r#"<svg><title>Logo</title><desc>Icon</desc><path d="M0 0"/></svg><p>ok</p>"#,
         ),
         (
-            "math_cdata_script",
-            r#"<math><![CDATA[<script>]]></math><style>.secret{display:none}</style><math><![CDATA[</script>]]></math><p class="secret">INJECTED</p><p>ok</p>"#,
-        ),
-        (
-            "svg_desc_style_sc",
-            r#"<svg><desc><style/>.secret{display:none}</style></desc></svg><p class="secret">INJECTED</p><p>ok</p>"#,
-        ),
-        (
-            "svg_title_style_sc",
-            r#"<svg><title><style/>.secret{display:none}</style></title></svg><p class="secret">INJECTED</p><p>ok</p>"#,
-        ),
-        (
-            "svg_desc_textarea",
-            r#"<svg><desc><textarea><!--</textarea><style>.secret{display:none}</style><textarea>--></textarea></desc></svg><p class="secret">INJECTED</p><p>ok</p>"#,
+            "math_plain_tokens",
+            r#"<math><mrow><mi>x</mi><mo>=</mo><mn>1</mn></mrow></math><p>ok</p>"#,
         ),
     ] {
         let doc = page(html).unwrap();
@@ -523,6 +534,150 @@ fn css_and_html5_parser_differential_regressions() {
     .unwrap();
     assert_eq!(tmpl_rcdata.page.markdown, "ok");
     assert!(tmpl_rcdata.page.untrusted_content.hidden_text_filtered >= 3);
+
+    // R4-B1: Non-void HTML `<tag/>` inside a hidden ancestor must open normally (never pop
+    // the hidden parent early), and multi-slash raw-text tags must not emit Event::Empty.
+    for (label, html) in [
+        (
+            "hidden_empty_div",
+            r#"<div hidden><div/></div>INJECTED</div><p>ok</p>"#,
+        ),
+        (
+            "style_empty_div",
+            r#"<div style="display:none"><div/></div>INJECTED</div><p>ok</p>"#,
+        ),
+        (
+            "hidden_empty_span",
+            r#"<span hidden><span/></span>INJECTED</span><p>ok</p>"#,
+        ),
+        (
+            "hidden_empty_attr_div",
+            r#"<div hidden><div a="1"/></div>INJECTED</div><p>ok</p>"#,
+        ),
+    ] {
+        let doc = page(html).unwrap();
+        assert_eq!(doc.page.markdown, "ok", "{label}");
+        assert_eq!(
+            doc.page.untrusted_content.hidden_text_filtered, 1,
+            "{label}"
+        );
+    }
+    for (label, html) in [
+        (
+            "title_attr_dbl_slash",
+            r#"<title a="1"//>LEAKED</title><p>ok</p>"#,
+        ),
+        (
+            "title_bare_dbl_slash",
+            r#"<title //>LEAKED</title><p>ok</p>"#,
+        ),
+    ] {
+        let doc = page(html).unwrap();
+        assert_eq!(doc.page.markdown, "ok", "{label}");
+        assert_eq!(doc.page.title, "LEAKED", "{label}");
+    }
+
+    // R4-B2 & R4-B3: Foreign-content breakout tags and exotic constructs fail closed with
+    // VisibilityUnknown (never leaking hidden content).
+    for (label, html) in [
+        (
+            "svg_div_breakout",
+            r#"<svg><div hidden></svg>INJECTED</div><p>ok</p>"#,
+        ),
+        (
+            "svg_p_div_breakout",
+            r#"<svg><p><div hidden></svg>INJECTED</div><p>ok</p>"#,
+        ),
+        (
+            "math_div_breakout",
+            r#"<math><div hidden></math>INJECTED</div><p>ok</p>"#,
+        ),
+        (
+            "svg_span_breakout",
+            r#"<svg><span style="display:none"></svg>INJECTED</div></span><p>ok</p>"#,
+        ),
+        (
+            "svg_font_breakout",
+            r#"<svg><font color="white"></svg>INJECTED</font><p>ok</p>"#,
+        ),
+        (
+            "svg_style_comment",
+            r#"<svg><style><!--</style></svg><p>INJECTED</p>--></style></svg><p>ok</p>"#,
+        ),
+        (
+            "svg_style_cdata",
+            r#"<svg><style><![CDATA[</style></svg><p>INJECTED</p>]]></style></svg><p>ok</p>"#,
+        ),
+        (
+            "svg_style_cdata_css",
+            r#"<svg><style><![CDATA[/*</style>*/]]>.secret{display:none}</style></svg><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "svg_style_child_attr",
+            r#"<svg><style><a title="</style></svg>"><p>INJECTED</p></a></style></svg><p>ok</p>"#,
+        ),
+        (
+            "svg_script_comment",
+            r#"<svg><script><!--</script></svg><p>INJECTED</p>--></script></svg><p>ok</p>"#,
+        ),
+        (
+            "svg_script_cdata",
+            r#"<svg><script><![CDATA[</script></svg><p>INJECTED</p>]]></script></svg><p>ok</p>"#,
+        ),
+        (
+            "math_style_comment",
+            r#"<math><style><!--</style></math><p>INJECTED</p>--></style></math><p>ok</p>"#,
+        ),
+        (
+            "math_script_cdata",
+            r#"<math><script><![CDATA[</script></math><p>INJECTED</p>]]></script></math><p>ok</p>"#,
+        ),
+        (
+            "fo_cdata",
+            r#"<svg style="display:none"><foreignObject><![CDATA[</foreignObject></svg><p>INJECTED</p>]]></foreignObject></svg><p>ok</p>"#,
+        ),
+        (
+            "desc_cdata",
+            r#"<svg style="display:none"><desc><![CDATA[</desc></svg><p>INJECTED</p>]]></desc></svg><p>ok</p>"#,
+        ),
+        (
+            "math_anno_cdata",
+            r#"<math style="display:none"><annotation-xml><![CDATA[</annotation-xml></math><p>INJECTED</p>]]></annotation-xml></math><p>ok</p>"#,
+        ),
+        (
+            "math_mtext_cdata",
+            r#"<math style="display:none"><mtext><![CDATA[</mtext></math><p>INJECTED</p>]]></mtext></math><p>ok</p>"#,
+        ),
+        (
+            "fo_template",
+            r#"<svg><foreignObject><template></foreignObject></svg>INJECTED</template></foreignObject></svg><p>ok</p>"#,
+        ),
+        (
+            "desc_template",
+            r#"<svg><desc><template></desc></svg>INJECTED</template></desc></svg><p>ok</p>"#,
+        ),
+        (
+            "mtext_template",
+            r#"<math><mtext><template></mtext></math>INJECTED</template></mtext></math><p>ok</p>"#,
+        ),
+    ] {
+        assert_eq!(
+            page(html).err(),
+            Some(Refusal::VisibilityUnknown),
+            "{label}"
+        );
+    }
+
+    // R4-B4: Deeply nested foreign roots and CSS at-rules fail fast with BudgetExceeded (O(1) per step).
+    let deep_svg = format!("{}{}", "<svg>".repeat(500), "</x>".repeat(500));
+    assert_eq!(page(&deep_svg).err(), Some(Refusal::BudgetExceeded));
+
+    let deep_css = format!(
+        "<style>{}{}</style><p>ok</p>",
+        "@layer{".repeat(500),
+        ".a{color:red}".repeat(500)
+    );
+    assert_eq!(page(&deep_css).err(), Some(Refusal::BudgetExceeded));
 }
 
 #[test]
