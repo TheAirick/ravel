@@ -506,12 +506,29 @@ bool AuthReadPolicy::validateLiveTabUrl(RavelConfig const* config, QString const
         QString message;
         return checkPublicWebUrl(rawUrl, outNormalizedUrl, outHost, message) == PublicWebCheck::Ok;
     }
-    if (validateAuthHttpUrl(rawUrl, outNormalizedUrl, outHost))
+    if (validateAuthHttpUrl(rawUrl, outNormalizedUrl, outHost)) {
+        if (!outNormalizedUrl.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive)) {
+#if RAVEL_BUILD_TESTS
+            if (outHost == QStringLiteral("127.0.0.1") || outHost == QStringLiteral("localhost"))
+                return true;
+#endif
+            outNormalizedUrl.clear();
+            outHost.clear();
+            return false;
+        }
         return true;
+    }
     if (config && config->spacePublicWebEffective(spaceId)
         && (is_logged_out_agent_session(config, spaceId) || config->spaceKeepsLogins(spaceId))) {
         QString msg;
-        return checkPublicWebUrl(rawUrl, outNormalizedUrl, outHost, msg) == PublicWebCheck::Ok;
+        if (checkPublicWebUrl(rawUrl, outNormalizedUrl, outHost, msg) != PublicWebCheck::Ok)
+            return false;
+        if (!outNormalizedUrl.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive)) {
+            outNormalizedUrl.clear();
+            outHost.clear();
+            return false;
+        }
+        return true;
     }
     return false;
 }
@@ -578,7 +595,8 @@ bool AuthReadPolicy::allowSharedSubresource(RavelConfig const* config, QString c
         && config && config->spaceAutomationAllowedDomains(spaceId).contains(host))
         return true;
 #endif
-    if (checkPublicWebUrl(url, normalized, host, message) != PublicWebCheck::Ok)
+    if (checkPublicWebUrl(url, normalized, host, message) != PublicWebCheck::Ok
+        || !normalized.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive))
         return false;
     bool pending = false;
     bool const allowed = spaceAllowsLiveHost(config, spaceId, {}, host, LiveHostCheck::Resolve, &pending, LiveScope::SharedOrigin);

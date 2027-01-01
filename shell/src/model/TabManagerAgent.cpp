@@ -10,17 +10,6 @@ namespace Ravel {
 
 namespace {
 
-int agentModeMaxBackingRank(AgentMode mode)
-{
-    switch (mode) {
-    case AgentMode::Lightweight: return 0;
-    case AgentMode::Smart: return 1;
-    case AgentMode::Interactive: return 1;
-    case AgentMode::Visual: return 2;
-    }
-    return 2;
-}
-
 bool tabHasUnsentWorkForModeChange(RavelWebViewItem const* view)
 {
     if (!view)
@@ -33,6 +22,31 @@ bool tabHasUnsentWorkForModeChange(RavelWebViewItem const* view)
 
 } // namespace
 
+int TabManager::agentModeMaxBackingRank(AgentMode mode)
+{
+    switch (mode) {
+    case AgentMode::Lightweight: return 0;
+    case AgentMode::Smart: return 1;
+    case AgentMode::Interactive: return 1;
+    case AgentMode::Visual: return 2;
+    }
+    return 2;
+}
+
+AgentMode TabManager::resolvedFolderAgentMode(QString const& spaceId, QString const& groupId) const
+{
+    auto* cfg = effectiveConfig();
+    if (!cfg || !cfg->automationEnabled())
+        return AgentMode::Visual;
+    if (!groupId.isEmpty()) {
+        if (auto const* group = groupById(groupId); group && group->workspaceId == spaceId && group->agentMode)
+            return *group->agentMode;
+    }
+    if (auto policy = cfg->rawSpaceAutomationPolicy(spaceId); policy && policy->agentMode)
+        return *policy->agentMode;
+    return isAutomationWorkspace(spaceId) ? AgentMode::Smart : AgentMode::Visual;
+}
+
 AgentMode TabManager::resolvedAgentMode(int id) const
 {
     auto const* tab = tabById(id);
@@ -41,11 +55,7 @@ AgentMode TabManager::resolvedAgentMode(int id) const
         return AgentMode::Visual;
     if (tab->agentModeOverride)
         return *tab->agentModeOverride;
-    if (auto const* group = groupById(tab->groupId); group && group->workspaceId == tab->workspaceId && group->agentMode)
-        return *group->agentMode;
-    if (auto policy = cfg->rawSpaceAutomationPolicy(tab->workspaceId); policy && policy->agentMode)
-        return *policy->agentMode;
-    return isAutomationWorkspace(tab->workspaceId) ? AgentMode::Smart : AgentMode::Visual;
+    return resolvedFolderAgentMode(tab->workspaceId, tab->groupId);
 }
 
 bool TabManager::setTabAgentMode(int id, std::optional<AgentMode> choice)
@@ -413,9 +423,8 @@ bool TabManager::prepareAgentMode(int id, QObject* job, std::optional<AgentMode>
             tab->agentPage->backing = AgentMode::Visual;
     }
     if (mode) {
-        if (resolvedAgentMode(id) == AgentMode::Lightweight && *mode != AgentMode::Lightweight)
+        if (agentModeMaxBackingRank(*mode) > agentModeMaxBackingRank(resolvedAgentMode(id)))
             return false;
-        tab->agentModeOverride = mode;
     }
     return !tab->agentPage->stopped;
 }
@@ -508,7 +517,7 @@ bool TabManager::handOffResearchTab(int id, QObject* job, quint64 grant, quint64
     return true;
 }
 
-AgentPage::Decision TabManager::advanceAgentPage(int id, QObject* job, AgentPage::Signal signal)
+AgentPage::Decision TabManager::advanceAgentPage(int id, QObject* job, AgentPage::Signal signal, std::optional<AgentMode> callMode)
 {
     using Signal = AgentPage::Signal;
     using Decision = AgentPage::Decision;
@@ -522,8 +531,11 @@ AgentPage::Decision TabManager::advanceAgentPage(int id, QObject* job, AgentPage
         return Decision::Stop;
     if (input && effectiveConfig()->spaceAutomationTrust(tab->workspaceId) != "full-control")
         return Decision::Stop;
+    AgentMode const ceiling = resolvedAgentMode(id);
+    if (callMode && agentModeMaxBackingRank(*callMode) > agentModeMaxBackingRank(ceiling))
+        return Decision::Stop;
     auto& page = *tab->agentPage;
-    auto const decision = page.decide(resolvedAgentMode(id), signal, true, tab->isActive);
+    auto const decision = page.decide(callMode.value_or(ceiling), signal, true, tab->isActive);
     if (decision == Decision::LoadInteractive || decision == Decision::ShowVisual) {
         QPointer<QObject> owner(job);
         auto const generation = tab->automationGeneration;
@@ -902,9 +914,19 @@ void TabManager::takeOverAgentTab(int tabId)
     int const row = findIndexById(tabId);
     if (row < 0)
         return;
-    if (m_tabs[row].automationUserOnly)
+    quint64 const oldGeneration = m_tabs[row].automationGeneration;
+    ++m_tabs[row].automationDocument;
+    withdrawAutomation(tabId, /*userOnly=*/true);
+    int const afterWithdraw = findIndexById(tabId);
+    if (afterWithdraw < 0)
+        return;
+    if (m_tabs[afterWithdraw].automationGeneration == oldGeneration)
         invalidateAutomation({ tabId });
-    resetAgentState(row, AgentReset::TakeOver);
+    int const afterInvalidate = findIndexById(tabId);
+    if (afterInvalidate < 0)
+        return;
+    resetAgentState(afterInvalidate, AgentReset::TakeOver);
+    publishSharingChange();
     emit tabAgentTakenOver(tabId);
     activateTab(tabId);
     focusActiveWebView();
@@ -918,6 +940,12 @@ void TabManager::clearAgentTakeOver(int tabId)
         return;
     bool const wasPaused = std::exchange(m_tabs[row].agentPaused, false);
     m_tabs[row].agentTakenOver = false;
+    auto* cfg = effectiveConfig();
+    if (cfg && !cfg->spaceSharedOnly(m_tabs[row].workspaceId)
+        && !m_researchOwners.contains(m_tabs[row].groupId)
+        && !m_grants.contains(automationTarget(m_tabs[row]))) {
+        m_tabs[row].automationUserOnly = false;
+    }
     if (wasPaused) {
         emitRowDataChanged(row, { AgentPausedRole });
         emit tabAgentPausedChanged(tabId, false);

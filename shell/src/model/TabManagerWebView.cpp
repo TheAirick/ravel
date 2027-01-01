@@ -251,18 +251,22 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
             pauseAgentOnTab(tabId);
         if (watchedResearch) {
             if (auto* current = mutableTabById(tabId)) {
+                ++current->automationDocument;
                 current->agentTakenOver = true;
                 current->agentOpeningFullPage = false;
                 current->agentActivityStatus.clear();
                 if (current->webView)
                     current->webView->setInteractiveAgentPage(false);
-                current->researchJob.clear();
-                current->agentPage.reset();
                 current->agentActive = false;
                 current->agentLive = false;
                 current->agentBusy = false;
                 m_activity.remove(tabId);
                 current->agentAttention.clear();
+                invalidateAutomation({ tabId });
+                if (auto* after = mutableTabById(tabId)) {
+                    after->researchJob.clear();
+                    after->agentPage.reset();
+                }
                 int const row = findIndexById(tabId);
                 if (row >= 0)
                     emitRowDataChanged(row, { AgentActiveRole, AgentLiveRole, AgentPausedRole });

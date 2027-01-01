@@ -117,13 +117,14 @@ public:
     {
         m_createdFolders.clear();
         m_folderTotal = 0;
+        m_openTimes.clear();
     }
 
 private:
     friend class ResearchCall;
     ResearchStore m_research;
     QPointer<AuthReadService> m_authReads;
-    QSet<QPair<QObject*, qint64>> m_presenting;
+    QSet<QObject*> m_presenting;
     struct PendingOp;
     struct ResolvedTarget;
 

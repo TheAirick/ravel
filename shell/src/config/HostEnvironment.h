@@ -43,6 +43,9 @@
 #include <iostream>
 #include <sched.h>
 #include <sys/resource.h>
+#ifdef __linux__
+#    include <sys/prctl.h>
+#endif
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -473,7 +476,16 @@ public:
     {
         setProgram(resolvedSignedOutWorkerPath());
         setArguments({ "--signed-out-worker" });
-        setChildProcessModifier(restoreFileLimitInChild);
+        pid_t const parentPid = ::getpid();
+        setChildProcessModifier([parentPid]() noexcept {
+            restoreFileLimitInChild();
+#ifdef __linux__
+            if (::prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || ::getppid() != parentPid)
+                ::_exit(127);
+#else
+            Q_UNUSED(parentPid);
+#endif
+        });
         auto const host = forHostPrograms();
         QProcessEnvironment env;
         for (auto const& name : { "PATH", "SSL_CERT_FILE", "http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY" }) {

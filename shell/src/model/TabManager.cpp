@@ -972,6 +972,11 @@ int TabManager::createTabInternal(CreateTabOptions const& opts)
         emitRowDataChanged(prevActiveRow, { IsActiveRole, LifecycleStateRole });
     }
 
+    if (opts.requestedMode && !opts.folderHandle.isEmpty()) {
+        AgentMode const ceiling = resolvedFolderAgentMode(entry.workspaceId, entry.groupId);
+        if (agentModeMaxBackingRank(*opts.requestedMode) > agentModeMaxBackingRank(ceiling))
+            return -1;
+    }
     if (!opts.folderHandle.isEmpty() && !admitNewFolderTab(entry, opts))
         return -1;
     if ((opts.requestedMode || m_agentModesEnabled) && entry.researchJob && isAutomationWorkspace(entry.workspaceId)) {

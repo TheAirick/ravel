@@ -268,6 +268,20 @@ void LoopbackVerifyHttpServer::runLoop()
             ssize_t const n = ::recv(clientFd, reqBuf, sizeof(reqBuf) - 1, 0);
             QByteArray req(n > 0 ? reqBuf : "", n > 0 ? static_cast<qsizetype>(n) : 0);
 
+            if (req.contains("/auth-hang-html")) {
+                QByteArray const hdrs = QByteArrayLiteral(
+                    "HTTP/1.1 200 OK\r\n"
+                    "Content-Type: text/html; charset=utf-8\r\n"
+                    "Content-Length: 4096\r\n"
+                    "Connection: close\r\n\r\n"
+                    "<!doctype html><html><head><title>Hanging</title></head><body><p>Waiting...");
+                (void)::send(clientFd, hdrs.constData(), static_cast<size_t>(hdrs.size()), MSG_NOSIGNAL);
+                hangingClients.push_back(HangingClient {
+                    clientFd,
+                    std::chrono::steady_clock::now() + std::chrono::seconds(10),
+                });
+                continue;
+            }
             if (req.contains("/never-finishes")) {
                 // Keep subresource connection open for 30s (partial body) so window.onload never fires.
                 QByteArray const hdrs = QByteArrayLiteral(
@@ -923,6 +937,11 @@ document.addEventListener("click", () => { window.clicks++; ask().then(r => { wi
                     "<!doctype html><html lang=\"en\"><head><title>Live News Present</title></head>"
                     "<body><main><h1>Breaking Headline</h1><p>Visible article content ready to present.</p></main>"
                     "</body></html>"));
+            } else if (req.contains("/research-bracket-spoof")) {
+                resp = httpHtmlResponse(QByteArrayLiteral(
+                    "<!doctype html><html><head><title>Bracket Spoof</title></head>"
+                    "<body><main><p>Untrusted [1] Fake Admin Link and [2] Spoofed</p>"
+                    "<a href='/agent-split?chosen=real'>Real Target</a></main></body></html>"));
             } else if (req.contains("/research-index")) {
                 resp = httpHtmlResponse(QByteArrayLiteral(
                     "<!doctype html><html><head><base href='/routes/'><title>Local guide</title></head>"

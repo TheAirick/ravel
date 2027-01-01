@@ -43,6 +43,7 @@ public:
     void setTabManager(TabManager* tabManager);
 
     void startAuthRead(AuthReadRequestParams const& params, CompletionCallback callback) override;
+    std::function<bool()> deliveryGuard(AuthReadRequestParams const& params, QJsonObject const& result) const override;
     void handleOpenVisibleAsync(QString const& spaceQuery, QString const& rawUrl, CompletionCallback callback) override;
     QJsonObject handleSpaceAction(QString const& spaceQuery, QString const& action) override;
 
@@ -65,6 +66,7 @@ private:
         CompletionCallback callback;
         QString spaceName;
         QString normalizedUrl;
+        QString loginsMode;
     };
 
     bool resolveSpace(QString const& spaceQuery, QString& outId, QString& outName) const;
@@ -81,6 +83,7 @@ private:
     bool evaluateNavigationTarget(JobPtr job, QString const& targetUrl);
     void ensureDownloadGuardInstalled();
     void handleBlockedDownloadAttempt();
+    void handlePrivateSessionReset();
     void startReadinessPolling(JobPtr job, int initialDelayMs, int intervalMs);
     void sendReadinessProbe(JobPtr job);
     void handleReadinessProbeResult(JobPtr job, QJsonObject const& probeObj);
@@ -96,6 +99,7 @@ private:
     QPointer<RavelConfig> m_config;
     QPointer<TabManager> m_tabManager;
     QMetaObject::Connection m_configConn;
+    QMetaObject::Connection m_tabManagerConn;
     std::vector<JobPtr> m_jobs;
     std::vector<PendingStartupRead> m_pendingStartupReads;
     uint64_t m_startupPolicyListenerId { 0 };

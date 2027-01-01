@@ -188,6 +188,13 @@ public:
         timer.setSingleShot(true);
         connect(&timer, &QTimer::timeout, this, [this] { complete(denied("timeout")); });
     }
+    ~ResearchCall() override
+    {
+        if (service && presenting) {
+            service->m_presenting.remove(presenting);
+            presenting = nullptr;
+        }
+    }
 
     void begin(QJsonObject command);
 
@@ -214,7 +221,7 @@ private:
     qint64 itemDeadline {};
     int position {};
     bool done {};
-    std::optional<QPair<QObject*, qint64>> presenting;
+    QObject* presenting { nullptr };
 
     bool valid() const
     {
@@ -424,7 +431,7 @@ void ResearchCall::begin(QJsonObject command)
         targets.append(target);
     }
     if (operation == "present") {
-        QPair<QObject*, qint64> const key { job.data(), automationEnvelopeId };
+        QObject* const key = job.data();
         if (service->m_presenting.contains(key))
             return finish(denied("busy"));
         service->m_presenting.insert(key);
@@ -459,8 +466,10 @@ void ResearchCall::stop()
         return;
     done = true;
     stopItem();
-    if (service && presenting)
-        service->m_presenting.remove(*presenting);
+    if (service && presenting) {
+        service->m_presenting.remove(presenting);
+        presenting = nullptr;
+    }
     deleteLater();
 }
 
@@ -552,8 +561,10 @@ void ResearchCall::next()
     if (cfg->spaceAutomationTrust(space) == "off" || cfg->spaceSharedOnly(space)
         || (tabs->isAutomationWorkspace(space) && !cfg->automationSpaceEnabled()))
         return complete(denied());
-    auto policy = cfg->rawSpaceAutomationPolicy(space);
-    auto mode = target.choice.value_or(policy && policy->agentMode ? *policy->agentMode : AgentMode::Smart);
+    AgentMode const ceiling = tabs->resolvedFolderAgentMode(space, {});
+    if (target.choice && TabManager::agentModeMaxBackingRank(*target.choice) > TabManager::agentModeMaxBackingRank(ceiling))
+        return complete(denied("mode_not_allowed"));
+    auto mode = target.choice.value_or(ceiling);
     b.preference = agentModeName(mode);
     if (b.login == "public")
         return readPublic();
@@ -613,12 +624,15 @@ void ResearchCall::readTab()
         return complete(denied());
     bool const research = tab->agentOpened && tab->researchJob == job && tabs->ownsResearchFolder(tab->groupId, job)
         && tabs->isAutomationWorkspace(space);
+    AgentMode const ceiling = tabs->resolvedAgentMode(b.tab);
+    if (target.choice && TabManager::agentModeMaxBackingRank(*target.choice) > TabManager::agentModeMaxBackingRank(ceiling))
+        return complete(denied("mode_not_allowed"));
     if (target.choice && !research && *target.choice != AgentMode::Visual)
         return complete(denied("lightweight_unavailable"));
     if (research) {
         if (!tabs->prepareAgentMode(b.tab, job, target.choice))
             return complete(denied());
-        auto const mode = tabs->resolvedAgentMode(b.tab);
+        auto const mode = target.choice.value_or(ceiling);
         b.preference = agentModeName(mode);
         if (target.link && (target.link->binding.preference != b.preference || target.index >= target.link->destinations.size()))
             return complete(denied("stale_read"));
@@ -639,7 +653,7 @@ void ResearchCall::readTab()
             auto const event = mode == AgentMode::Visual
                 ? AgentPage::Signal::Watch
                 : (mode == AgentMode::Smart ? AgentPage::Signal::ScriptShell : AgentPage::Signal::Read);
-            if (tabs->advanceAgentPage(b.tab, job, event) == AgentPage::Decision::Stop)
+            if (tabs->advanceAgentPage(b.tab, job, event, target.choice) == AgentPage::Decision::Stop)
                 return complete(denied());
             service->markTabAgentDriven(b.tab);
             tabs->noteSharedActivity(b.tab, job);
@@ -744,7 +758,9 @@ void ResearchCall::extracted(QJsonObject raw)
     if (!raw.value("ok").toBool() || raw.value("status") == "needs_attention") {
         QString const reason = raw.value("reason").toString("unavailable");
         if (b.tab > 0 && target.usedPublicWorker && !target.escalated && b.preference == QStringLiteral("smart")
-            && (reason == QStringLiteral("interactive_required") || reason == QStringLiteral("visibility_unknown"))) {
+            && (reason == QStringLiteral("interactive_required")
+                || reason == QStringLiteral("visibility_unknown")
+                || reason == QStringLiteral("budget_exceeded"))) {
             target.escalated = true;
             target.usedPublicWorker = false;
             if (worker) {
@@ -800,6 +816,7 @@ void ResearchCall::extracted(QJsonObject raw)
         return complete(denied());
     QJsonObject page = outside ? raw.value("page").toObject() : QJsonObject {};
     QStringList destinations;
+    std::optional<qsizetype> linkTableStart;
     if (outside) {
         for (auto const& url : raw.value("targets").toArray())
             destinations.append(url.toString());
@@ -813,15 +830,21 @@ void ResearchCall::extracted(QJsonObject raw)
         auto text = raw.value("text").toString();
         if (text.isEmpty())
             return complete(denied("page_empty"));
+        // Escape brackets in untrusted page text so malicious page content cannot forge [N] link markers.
+        text.replace(QLatin1Char('['), QStringLiteral("\\["));
+        text.replace(QLatin1Char(']'), QStringLiteral("\\]"));
+        linkTableStart = text.size();
         QString const mode = tab ? (tab->agentPage ? agentModeName(tab->agentPage->backing) : QString("visual")) : QString("interactive");
         QJsonArray links;
         bool omitted = data.value("omitted").toBool();
         for (auto const& value : data.value("anchors").toArray()) {
             auto const anchor = value.toObject();
             auto const url = anchor.value("href").toString();
-            auto const label = AuthReadPolicy::truncateChars(AuthReadPolicy::stripControlChars(anchor.value("label").toString(), false), 160);
+            auto label = AuthReadPolicy::truncateChars(AuthReadPolicy::stripControlChars(anchor.value("label").toString(), false), 160);
             if (url.toUtf8().size() > 8192 || label.isEmpty() || destinations.contains(url))
                 continue;
+            label.replace(QLatin1Char('['), QStringLiteral("\\["));
+            label.replace(QLatin1Char(']'), QStringLiteral("\\]"));
             auto const shared = tab ? tabs->sharedAutomationOrigin(b.tab, b.grant) : QString();
             auto const policy = tab ? AuthReadPolicy::evaluateLiveTabPolicy(cfg, true, space, name, url, false, false,
                 AuthReadPolicy::LiveHostCheck::Syntactic, shared) : AuthReadPolicy::evaluateSpaceReadPolicy(cfg, true, space, name, url);
@@ -837,8 +860,19 @@ void ResearchCall::extracted(QJsonObject raw)
             destinations.append(url);
             links.append(QJsonObject { { "index", index }, { "label", label }, { "site", QUrl(url).host() } });
         }
-        page = { { "title", raw.value("title") }, { "markdown", text }, { "links", links }, { "mode", mode },
-            { "truncated", raw.value("truncated").toBool() }, { "links_truncated", omitted } };
+        int const hiddenFiltered = raw.value(QStringLiteral("untrusted")).toObject()
+            .value(QStringLiteral("hidden_text_filtered")).toInt(0);
+        page = {
+            { "title", raw.value("title") },
+            { "markdown", text },
+            { "links", links },
+            { "mode", mode },
+            { "truncated", raw.value("truncated").toBool() },
+            { "links_truncated", omitted },
+            { "untrusted_content", AuthReadPolicy::buildUntrustedMeta(address,
+                { QStringLiteral("title"), QStringLiteral("markdown"), QStringLiteral("links") },
+                hiddenFiltered) },
+        };
     }
     if (operation == "follow") {
         auto const& old = *target.link;
@@ -860,10 +894,11 @@ void ResearchCall::extracted(QJsonObject raw)
         page.insert("links_truncated", true);
         page.insert("links", QJsonArray {});
         destinations.clear();
-        int const first = text.indexOf(QRegularExpression("(^|\\n)\\[1\\]"));
-        if (first >= 0)
-            text.truncate(first);
-        text.remove(QRegularExpression("\\[[1-9][0-9]*\\] "));
+        if (linkTableStart.has_value()) {
+            text.truncate(*linkTableStart);
+        } else {
+            text.remove(QRegularExpression(QStringLiteral("(?<!\\\\)\\[[1-9][0-9]*\\] ")));
+        }
         do {
             auto const end = text.lastIndexOf('\n', text.size() / 2);
             text.truncate(std::max<qsizetype>(0, end));

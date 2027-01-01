@@ -998,7 +998,8 @@ bool TabManager::closeTabFromAgent(int tabId)
 {
     auto const* tab = tabById(tabId);
     auto const space = tab ? tab->workspaceId : QString();
-    auto const host = tab ? QUrl(tab->url).host() : QString();
+    bool const privateOrSandboxed = !tab || isTabSandboxedSession(*tab) || jarForTab(*tab) != SessionJar::Shared;
+    auto const host = privateOrSandboxed ? QString() : QUrl(tab->url).host();
     bool const closed = closeTabInternal(tabId, /*quiet=*/true);
     recordAgentActivity(QStringLiteral("close_tab"), tabId, space, host, 0, closed);
     return closed;

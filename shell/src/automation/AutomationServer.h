@@ -46,6 +46,8 @@ public:
     virtual ~AuthReadBackend() = default;
 
     virtual void startAuthRead(AuthReadRequestParams const& params, CompletionCallback callback) = 0;
+    // Revalidate a staged auth_read response before each nonblocking socket write.
+    virtual std::function<bool()> deliveryGuard(AuthReadRequestParams const&, QJsonObject const&) const { return {}; }
     // Synchronous backends can override this fallback. The live service
     // implements only the asynchronous path so it can wait for DNS.
     virtual QJsonObject handleOpenVisible(QString const&, QString const&)
@@ -101,6 +103,7 @@ public:
     // How long a client waits for an agent-bridge command before it is answered `timeout`
     // (requested timeout_ms, or wait's ms, + 3 s, clamped to 5..35 s).
     static int clientTimeoutMsFor(QString const& cmdType, QJsonObject const& cmdObj);
+    static bool isUnsafeParentJobComm(QByteArray const& comm);
 
     void setConfig(RavelConfig* config);
     void setAuthReadService(AuthReadBackend* service);

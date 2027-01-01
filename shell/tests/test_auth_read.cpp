@@ -733,6 +733,10 @@ void testSlowNonReadingClientWriteDeadlineClosesCleanly()
 
     RavelConfig cfg(false);
     cfg.setAutomationEnabled(true);
+    cfg.setSpaceAutomationTrust(QStringLiteral("automation"), QStringLiteral("read-only"));
+    cfg.setSpaceAutomationAllowAuth(QStringLiteral("automation"), true);
+    cfg.setSpaceLoginsMode(QStringLiteral("automation"), QStringLiteral("own"));
+    cfg.setSpaceAutomationAllowedDomains(QStringLiteral("automation"), { QStringLiteral("example.com") });
     LargePayloadStubBackend stub;
     AutomationServer server;
     server.setConfig(&cfg);
@@ -818,6 +822,53 @@ void testSlowNonReadingClientWriteDeadlineClosesCleanly()
     ::close(slowFd);
     expect(hitEof, QStringLiteral("slow client socket hit EOF after server write deadline"));
     expect(!drained.isEmpty(), QStringLiteral("slow client received partial response prefix before cutoff"));
+
+    // RAV-579 SEC-04: changing automation policy while an auth_read response is queued/writing
+    // must immediately abort chunk delivery via AutomationServer's canDeliver guard!
+    server.setWriteTimeoutForTesting(2000);
+    int const policyAbortFd = connectSlowClient();
+    expect(policyAbortFd >= 0, QStringLiteral("SEC-04 connected slow client for mid-write policy revocation"));
+    QElapsedTimer abortTimer;
+    abortTimer.start();
+    bool enteredWrite = false;
+    while (abortTimer.elapsed() < 200) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        if (server.activeClientCount() == 1) {
+            enteredWrite = true;
+            break;
+        }
+        ::usleep(5000);
+    }
+    expect(enteredWrite, QStringLiteral("SEC-04 slow auth_read client entered active writing state"));
+    cfg.setSpaceAutomationAllowedDomains(QStringLiteral("automation"), {});
+    QElapsedTimer revokeTimer;
+    revokeTimer.start();
+    // Drain slightly so socket becomes writable again and triggers flushClientWrite -> canDeliver().
+    char scratch[4096];
+    while (server.activeClientCount() > 0 && revokeTimer.elapsed() < 800) {
+        (void)::recv(policyAbortFd, scratch, sizeof(scratch), MSG_DONTWAIT);
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        ::usleep(5000);
+    }
+    ::close(policyAbortFd);
+    expect(server.activeClientCount() == 0 && revokeTimer.elapsed() < 800,
+        QStringLiteral("SEC-04 mid-write Space allowlist revocation aborts auth_read delivery before 2s write timeout"));
+    cfg.setSpaceAutomationAllowedDomains(QStringLiteral("automation"), { QStringLiteral("example.com") });
+    server.setWriteTimeoutForTesting(150);
+
+    // RAV-579 SEC-06: subreapers & session managers must never be used as shared parent_job owners.
+    expect(AutomationServer::isUnsafeParentJobComm("systemd")
+            && AutomationServer::isUnsafeParentJobComm("init")
+            && AutomationServer::isUnsafeParentJobComm("dbus-daemon")
+            && AutomationServer::isUnsafeParentJobComm("gnome-session-b")
+            && AutomationServer::isUnsafeParentJobComm("plasma-session")
+            && AutomationServer::isUnsafeParentJobComm("Hyprland")
+            && AutomationServer::isUnsafeParentJobComm("")
+            && !AutomationServer::isUnsafeParentJobComm("bash")
+            && !AutomationServer::isUnsafeParentJobComm("zsh")
+            && !AutomationServer::isUnsafeParentJobComm("claude")
+            && !AutomationServer::isUnsafeParentJobComm("ravel-cli"),
+        QStringLiteral("SEC-06 isUnsafeParentJobComm rejects subreapers/session managers and allows normal shells/clients"));
     expect(!drained.contains("automation request timed out") && !drained.contains("\"code\":\"timeout\""),
         QStringLiteral("no spliced timeout JSON envelope written onto half-sent response"));
 
@@ -1763,9 +1814,19 @@ void testRav49ResearchAndOpenVisiblePolicy()
 
     QString norm;
     QString host;
-    expect(AuthReadPolicy::validateLiveTabUrl(&cfg, QStringLiteral("automation"), QStringLiteral("Automation"), QStringLiteral("http://public-research.example/page"), norm, host)
+    // RAV-579 SEC-08: plain http:// is rejected on Automation public-web live tabs and shared subresources; https:// is accepted.
+    expect(!AuthReadPolicy::validateLiveTabUrl(&cfg, QStringLiteral("automation"), QStringLiteral("Automation"), QStringLiteral("http://public-research.example/page"), norm, host),
+        QStringLiteral("SEC-08 validateLiveTabUrl refuses plain http:// in sandboxed web=public Space"));
+    expect(AuthReadPolicy::validateLiveTabUrl(&cfg, QStringLiteral("automation"), QStringLiteral("Automation"), QStringLiteral("https://public-research.example/page"), norm, host)
             && host == QStringLiteral("public-research.example"),
-        QStringLiteral("validateLiveTabUrl accepts public http:// in sandboxed web=public Space"));
+        QStringLiteral("SEC-08 validateLiveTabUrl accepts public https:// in sandboxed web=public Space"));
+    QString cdnMsg;
+    AuthReadPolicy::resolvePublicWebHost(QStringLiteral("cdn.public-research.example"), cdnMsg);
+    QString pendingAssetHost;
+    expect(!AuthReadPolicy::allowSharedSubresource(&cfg, QStringLiteral("automation"), QStringLiteral("http://cdn.public-research.example/app.js"), pendingAssetHost)
+            && pendingAssetHost.isEmpty()
+            && AuthReadPolicy::allowSharedSubresource(&cfg, QStringLiteral("automation"), QStringLiteral("https://cdn.public-research.example/app.js"), pendingAssetHost),
+        QStringLiteral("SEC-08 allowSharedSubresource refuses plain http:// and accepts https://"));
     expect(!AuthReadPolicy::validateLiveTabUrl(&cfg, QStringLiteral("shared_pub"), QStringLiteral("SharedPub"), QStringLiteral("http://public-research.example/page"), norm, host),
         QStringLiteral("validateLiveTabUrl refuses public http:// in Share saved logins Space"));
     expect(!AuthReadPolicy::validateLiveTabUrl(&cfg, QStringLiteral("restricted"), QStringLiteral("Restricted"), QStringLiteral("http://public-research.example/page"), norm, host),
