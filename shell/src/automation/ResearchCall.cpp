@@ -84,6 +84,13 @@ struct Target {
     std::optional<AgentMode> choice;
     std::optional<ResearchStore::Entry> link;
     int index {};
+    bool usedPublicWorker { false };
+    bool escalated { false };
+    qint64 frameStartMs { 0 };
+    bool domSettled { false };
+    bool checkingDomReady { false };
+    bool checkingAsyncFrame { false };
+    bool frameVerified { false };
 };
 
 bool validItem(QJsonObject const& item, bool batch)
@@ -111,8 +118,46 @@ bool validItem(QJsonObject const& item, bool batch)
 
 bool publicTarget(QString const& url)
 {
+#if RAVEL_BUILD_TESTS
+    if (!AuthReadPolicy::publicLightweightFixtureOrigin.isEmpty()
+        && AuthReadPolicy::originFromUrl(url) == AuthReadPolicy::publicLightweightFixtureOrigin)
+        return true;
+#endif
     QString norm, host, message;
     return url.startsWith("https://") && AuthReadPolicy::checkPublicWebUrl(url, norm, host, message) == PublicWebCheck::Ok;
+}
+
+bool isSignedInAllowedDomain(RavelConfig const* cfg, QString const& space, QString const& url)
+{
+    if (!cfg)
+        return false;
+    QString const logins = cfg->spaceEffectiveLoginsMode(space);
+    bool const hasSignedInSession = logins != QStringLiteral("off") && logins != QStringLiteral("sandboxed");
+    return hasSignedInSession && !cfg->spaceAutomationMatchingDomain(space, url).isEmpty();
+}
+
+bool canUsePublicLightweightUrl(RavelConfig const* cfg, QString const& space, QString const& url)
+{
+    return cfg && cfg->spacePublicWebEffective(space)
+        && !ContentBlockerBridge::isStartupPolicyPending()
+        && publicTarget(url)
+        && !isSignedInAllowedDomain(cfg, space, url);
+}
+
+bool canUsePublicLightweightTab(RavelConfig const* cfg, TabEntry const& tab, QString const& space)
+{
+    return !tab.isLoaded && tab.agentPage && tab.agentPage->backing == AgentMode::Lightweight
+        && canUsePublicLightweightUrl(cfg, space, tab.url);
+}
+
+QString actorLabelForTab(TabManager const* tabs, int tabId)
+{
+    if (tabs) {
+        QString const creator = tabs->tabAgentModeInfo(tabId).value(QStringLiteral("creator")).toString().trimmed();
+        if (!creator.isEmpty())
+            return creator;
+    }
+    return QStringLiteral("Agent");
 }
 
 QString origin(QString const& url)
@@ -279,7 +324,7 @@ void ResearchCall::begin(QJsonObject command)
         b.job = job;
         b.policy = revision;
         b.limit = item.value("max_chars").toInt(16000);
-        target.timeout = item.value("timeout_ms").toInt(15000);
+        target.timeout = operation == "present" ? 25000 : item.value("timeout_ms").toInt(15000);
         target.since = item.value("since").toString();
         target.choice = parseAgentMode(item.value("mode").toString());
         auto link = operation == "follow" ? command : item;
@@ -575,24 +620,43 @@ void ResearchCall::readTab()
             return complete(denied());
         auto const mode = tabs->resolvedAgentMode(b.tab);
         b.preference = agentModeName(mode);
-        if (mode == AgentMode::Lightweight || (tab->agentPage->backing == AgentMode::Lightweight && mode == AgentMode::Smart))
+        if (target.link && (target.link->binding.preference != b.preference || target.index >= target.link->destinations.size()))
+            return complete(denied("stale_read"));
+        bool const usePublicLightweight = (mode == AgentMode::Lightweight || mode == AgentMode::Smart)
+            && canUsePublicLightweightTab(cfg, *tab, space);
+        if (usePublicLightweight) {
+            tabs->noteSharedActivity(b.tab, job);
+            tabs->setTabAgentActivityStatus(b.tab, QStringLiteral("%1 is reading").arg(actorLabelForTab(tabs, b.tab)));
+            target.url = tab->url;
+            target.usedPublicWorker = true;
+            return readPublic();
+        }
+        if (mode == AgentMode::Lightweight)
             return complete(denied("lightweight_unavailable"));
         if (tab->agentPage->backing == AgentMode::Lightweight || mode == AgentMode::Visual) {
             if (!tab->isLoaded && service->checkAgentOpenCaps(space, name))
                 return complete(denied("agent_tab_limit"));
-            auto const event = mode == AgentMode::Visual ? AgentPage::Signal::Watch : AgentPage::Signal::Read;
+            auto const event = mode == AgentMode::Visual
+                ? AgentPage::Signal::Watch
+                : (mode == AgentMode::Smart ? AgentPage::Signal::ScriptShell : AgentPage::Signal::Read);
             if (tabs->advanceAgentPage(b.tab, job, event) == AgentPage::Decision::Stop)
                 return complete(denied());
+            service->markTabAgentDriven(b.tab);
+            tabs->noteSharedActivity(b.tab, job);
+            if (mode == AgentMode::Smart || mode == AgentMode::Interactive)
+                tabs->setTabAgentActivityStatus(b.tab, QStringLiteral("%1 is checking this page").arg(actorLabelForTab(tabs, b.tab)));
         }
     } else {
-        b.preference = "visual";
+        b.preference = agentModeName(tabs->resolvedAgentMode(b.tab));
+        if (b.preference.isEmpty())
+            b.preference = QStringLiteral("visual");
         if (!tab->isLoaded || !tabs->isTabAwake(b.tab))
             return complete(denied());
     }
     if (target.link && (target.link->binding.preference != b.preference || target.index >= target.link->destinations.size()))
         return complete(denied("stale_read"));
     QJsonObject cmd { { "tab_id", QString::number(b.handle) }, { "space", space }, { "max_chars", b.limit },
-        { "_indexed", true }, { "timeout_ms", timer.remainingTime() } };
+        { "_indexed", true }, { "timeout_ms", std::max(1, timer.remainingTime()) } };
     service->handleCommand("read", cmd, [self = QPointer(this), seq = position](QJsonObject data) {
         if (self && self->live(seq))
             self->extracted(data);
@@ -602,13 +666,15 @@ void ResearchCall::readTab()
 void ResearchCall::readPublic()
 {
     auto const& target = current();
+    bool const forTab = target.binding.tab > 0;
     if (!cfg->spacePublicWebEffective(space) || ContentBlockerBridge::isStartupPolicyPending()
-        || !publicTarget(target.url) || target.binding.preference == "visual")
+        || !publicTarget(target.url) || target.binding.preference == "visual"
+        || (forTab && isSignedInAllowedDomain(cfg, space, target.url)))
         return complete(denied());
     auto* p = new Worker(this);
     worker = p;
     int const seq = position;
-    auto drain = [this, p, seq] {
+    auto drain = [this, p, seq, forTab] {
         while (live(seq) && p->canReadLine()) {
             if (p->bytesAvailable() > 4 * 1024 * 1024) {
                 complete(denied("budget_exceeded"));
@@ -621,10 +687,14 @@ void ResearchCall::readPublic()
             }
             if (reply.contains("check") || reply.contains("escalate")) {
                 bool permit = cfg->spacePublicWebEffective(space) && !ContentBlockerBridge::isStartupPolicyPending();
-                if (reply.contains("check"))
-                    permit &= publicTarget(reply.value("check").toString());
-                else
-                    permit &= service->m_research.reserve(job, space, 1, ResearchStore::now());
+                if (reply.contains("check")) {
+                    QString const checkUrl = reply.value("check").toString();
+                    permit &= publicTarget(checkUrl);
+                    if (forTab)
+                        permit &= !isSignedInAllowedDomain(cfg, space, checkUrl);
+                } else {
+                    permit &= !forTab && service->m_research.reserve(job, space, 1, ResearchStore::now());
+                }
                 p->write(permit ? "yes\n" : "no\n");
                 continue;
             }
@@ -649,7 +719,10 @@ void ResearchCall::readPublic()
             complete(denied("unavailable"));
     });
     p->start();
-    p->write(QJsonDocument(QJsonObject { { "url", target.url }, { "mode", target.binding.preference },
+    // For a research folder tab, keep the Rust worker strictly in Lightweight mode so Smart
+    // escalation promotes this tab in-shell via advanceAgentPage (never spawning a separate shell).
+    QString const workerMode = forTab ? QStringLiteral("lightweight") : target.binding.preference;
+    p->write(QJsonDocument(QJsonObject { { "url", target.url }, { "mode", workerMode },
         { "limit", std::min(target.binding.limit, 64000) } }).toJson(QJsonDocument::Compact) + '\n');
 }
 
@@ -661,16 +734,53 @@ void ResearchCall::extracted(QJsonObject raw)
         return complete(denied());
     if (!raw.value("ok").toBool() || raw.value("status") == "needs_attention") {
         QString const reason = raw.value("reason").toString("unavailable");
+        if (b.tab > 0 && target.usedPublicWorker && !target.escalated && b.preference == QStringLiteral("smart")
+            && (reason == QStringLiteral("interactive_required") || reason == QStringLiteral("visibility_unknown"))) {
+            target.escalated = true;
+            target.usedPublicWorker = false;
+            if (worker) {
+                auto* p = worker.data();
+                worker.clear();
+                p->disconnect(this);
+                if (p->state() != Worker::NotRunning)
+                    p->kill();
+                p->deleteLater();
+            }
+            auto const* tab = member(b);
+            if (!tab || tab->agentBusy || !service->isTabAuthAllowed(b.tab, space))
+                return complete(denied());
+            if (!tab->isLoaded && service->checkAgentOpenCaps(space, name))
+                return complete(denied("agent_tab_limit"));
+            if (tabs->advanceAgentPage(b.tab, job, AgentPage::Signal::ScriptShell) == AgentPage::Decision::Stop)
+                return complete(denied());
+            service->markTabAgentDriven(b.tab);
+            tabs->noteSharedActivity(b.tab, job);
+            tabs->setTabAgentActivityStatus(b.tab, QStringLiteral("%1 is checking this page").arg(actorLabelForTab(tabs, b.tab)));
+            QScopedValueRollback jobScope(automationJob, job);
+            QScopedValueRollback clientScope(automationClient, itemScope);
+            QJsonObject cmd { { "tab_id", QString::number(b.handle) }, { "space", space }, { "max_chars", b.limit },
+                { "_indexed", true }, { "timeout_ms", std::max(1, timer.remainingTime()) } };
+            service->handleCommand("read", cmd, [self = QPointer(this), seq = position](QJsonObject data) {
+                if (self && self->live(seq))
+                    self->extracted(data);
+            });
+            return;
+        }
         if (raw.value("status") == "needs_attention" || reason == "login_required" || reason == "captcha")
             return complete({ { "ok", false }, { "status", "needs_attention" }, { "reason", reason } });
         return complete(denied(reason));
     }
-    bool const outside = b.login == "public";
+    bool const outside = b.login == "public" || target.usedPublicWorker;
     auto const* tab = b.tab > 0 ? member(b, false) : nullptr;
     if (b.tab > 0) {
-        if (!tab || !tab->webView || tab->webView->crashed() || tab->webView->isLoading()
-            || !tab->agentAttention.isEmpty())
+        if (!tab || !tab->agentAttention.isEmpty())
             return complete(denied());
+        if (target.usedPublicWorker) {
+            if (tab->isLoaded || !tab->agentPage || tab->agentPage->backing != AgentMode::Lightweight)
+                return complete(denied());
+        } else if (!tab->webView || tab->webView->crashed() || tab->webView->isLoading()) {
+            return complete(denied());
+        }
         if (target.link && tab->automationDocument != b.document)
             return complete(denied("stale_read"));
         b.document = tab->automationDocument;
@@ -686,6 +796,10 @@ void ResearchCall::extracted(QJsonObject raw)
             destinations.append(url.toString());
         if (destinations.size() != page.value("links").toArray().size())
             return complete(denied());
+        if (tab && target.usedPublicWorker && operation != "follow") {
+            tabs->updateLightweightTabMetadata(
+                b.tab, job, page.value("title").toString(), AuthReadPolicy::sanitizePublicUrl(address));
+        }
     } else {
         auto text = raw.value("text").toString();
         if (text.isEmpty())
@@ -757,14 +871,53 @@ void ResearchCall::extracted(QJsonObject raw)
 
 void ResearchCall::navigate(QString const& destination)
 {
-    auto const& b = current().binding;
+    auto& b = current().binding;
     auto const* t = member(b);
-    if (!t || !t->webView || tabs->effectiveTabAutomationPolicy(b.tab, job) == Access::Read)
+    if (!t || tabs->effectiveTabAutomationPolicy(b.tab, job) == Access::Read)
+        return complete(denied());
+    if (!t->isLoaded && t->agentPage && t->agentPage->backing == AgentMode::Lightweight) {
+        auto const dec = AuthReadPolicy::evaluateLiveTabPolicy(cfg, true, space, name, destination, /*requireFullControl=*/false);
+        if (!dec.allowed) {
+            if (dec.reason == QStringLiteral("address_check_pending") && timer.remainingTime() >= 200) {
+                auto const pendingHosts = AuthReadPolicy::takeHostsAwaitingLookup();
+                if (!pendingHosts.isEmpty()) {
+                    AuthReadPolicy::resolvePublicWebHostsInBackground(pendingHosts, itemScope, [self = QPointer(this), seq = position, destination] {
+                        if (self && self->live(seq))
+                            self->navigate(destination);
+                    });
+                    return;
+                }
+            }
+            return complete(denied());
+        }
+        QString const normDest = dec.normalizedUrl.isEmpty() ? destination : dec.normalizedUrl;
+        if (canUsePublicLightweightUrl(cfg, space, normDest)) {
+            if (!tabs->navigateParkedAgentTab(b.tab, job, normDest))
+                return complete(denied());
+            tabs->noteSharedActivity(b.tab, job);
+            if (auto const* updated = tabs->tabById(b.tab))
+                b.document = updated->automationDocument;
+            return complete({ { "ok", true }, { "status", "ok" }, { "tab_id", b.handle }, { "navigated", true },
+                { "mode", "lightweight" } });
+        }
+        auto const mode = tabs->resolvedAgentMode(b.tab);
+        if (mode == AgentMode::Lightweight)
+            return complete(denied("lightweight_unavailable"));
+        if (service->checkAgentOpenCaps(space, name))
+            return complete(denied("agent_tab_limit"));
+        if (tabs->advanceAgentPage(b.tab, job, AgentPage::Signal::ScriptShell) == AgentPage::Decision::Stop)
+            return complete(denied());
+        service->markTabAgentDriven(b.tab);
+        t = member(b, false);
+        if (!t || !t->webView)
+            return complete(denied());
+    }
+    if (!t->webView)
         return complete(denied());
     QScopedValueRollback jobScope(automationJob, job);
     QScopedValueRollback clientScope(automationClient, itemScope);
     service->handleCommand("navigate", { { "tab_id", QString::number(b.handle) }, { "space", space },
-        { "url", destination }, { "_follow", true }, { "timeout_ms", timer.remainingTime() } },
+        { "url", destination }, { "_follow", true }, { "timeout_ms", std::max(1, timer.remainingTime()) } },
         [self = QPointer(this), seq = position](QJsonObject result) {
             if (!self || !self->live(seq))
                 return;
@@ -784,10 +937,25 @@ void ResearchCall::present()
     auto const* t = member(b);
     if (!t || !owned(tabs, *t, job) || !service->m_authReads || !service->isTabAuthAllowed(b.tab, space)
         || tabs->leftForUserTabCount() + picks.size() >= AgentBridgeService::kMaxLeftForUserTabs
-        || !AuthReadPolicy::evaluateOpenVisiblePolicy(cfg, true, space, name, t->url).allowed
         || (!t->isLoaded && service->checkAgentOpenCaps(space, name))
         || (t->webView && t->webView->crashed()))
         return complete(denied());
+    auto const openPolicy = AuthReadPolicy::evaluateOpenVisiblePolicy(cfg, true, space, name, t->url);
+    if (!openPolicy.allowed) {
+        if (openPolicy.reason == QStringLiteral("address_check_pending") && timer.remainingTime() >= 200) {
+            auto const pendingHosts = AuthReadPolicy::takeHostsAwaitingLookup();
+            if (!pendingHosts.isEmpty()) {
+                AuthReadPolicy::resolvePublicWebHostsInBackground(pendingHosts, itemScope, [self = QPointer(this), seq = position] {
+                    if (self && self->live(seq))
+                        self->present();
+                });
+                return;
+            }
+            QTimer::singleShot(80, itemScope, [this] { present(); });
+            return;
+        }
+        return complete(denied());
+    }
     if (!tabs->prepareAgentMode(b.tab, job, {}))
         return complete(denied());
     if (!service->m_authReads->reserveVisualPick())
@@ -800,33 +968,125 @@ void ResearchCall::present()
 
 void ResearchCall::frame()
 {
-    auto& b = current().binding;
+    auto& target = current();
+    auto& b = target.binding;
+    if (target.frameStartMs == 0)
+        target.frameStartMs = ResearchStore::now();
+    if (target.checkingDomReady || target.checkingAsyncFrame)
+        return;
     auto const* t = member(b, false);
     if (!valid() || !t || !owned(tabs, *t, job) || !t->agentPage || t->agentPage->backing != AgentMode::Visual)
         return complete(denied());
     auto* view = tabs->webViewForTab(b.tab);
-    if (!view || !view->hasLivePageView() || view->isLoading() || view->hasTlsOrLoadError() || view->committedUrl().isEmpty()
-        || view->committedUrl() != view->url() || view->captureDisplayedFrameImage().isNull()) {
-        if (timer.remainingTime() < 150 || (view && view->crashed()))
+    if (view && view->crashed())
+        return complete({ { "ok", false }, { "status", "not_ready" } });
+    if (!view || !view->hasLivePageView() || view->hasTlsOrLoadError() || view->committedUrl().isEmpty()) {
+        if (timer.remainingTime() < 150)
             return complete({ { "ok", false }, { "status", "not_ready" } });
         QTimer::singleShot(80, itemScope, [this] { frame(); });
         return;
     }
-    if (!AuthReadPolicy::evaluateOpenVisiblePolicy(cfg, true, space, name, view->committedUrl()).allowed)
+    if (view->isLoading() && !target.domSettled) {
+        qint64 const elapsed = ResearchStore::now() - target.frameStartMs;
+        if (elapsed >= 4000 && timer.remainingTime() >= 300) {
+            target.checkingDomReady = true;
+            int const probeTimeout = std::min(2000, std::max(250, timer.remainingTime()));
+            view->evaluateJavaScriptIsolated(QStringLiteral("document.readyState"),
+                [self = QPointer(this), seq = position](QString const& state) {
+                    if (!self || !self->live(seq))
+                        return;
+                    auto& cur = self->current();
+                    cur.checkingDomReady = false;
+                    QString const clean = state.trimmed().remove(QLatin1Char('"'));
+                    if (clean == QLatin1String("interactive") || clean == QLatin1String("complete")) {
+                        cur.domSettled = true;
+                        self->frame();
+                        return;
+                    }
+                    if (self->timer.remainingTime() < 150) {
+                        self->complete({ { "ok", false }, { "status", "not_ready" } });
+                        return;
+                    }
+                    QTimer::singleShot(120, self->itemScope, [self, seq] {
+                        if (self && self->live(seq))
+                            self->frame();
+                    });
+                },
+                probeTimeout);
+            return;
+        }
+        if (timer.remainingTime() < 150)
+            return complete({ { "ok", false }, { "status", "not_ready" } });
+        QTimer::singleShot(80, itemScope, [this] { frame(); });
+        return;
+    }
+    auto const openPolicy = AuthReadPolicy::evaluateOpenVisiblePolicy(cfg, true, space, name, view->committedUrl());
+    if (!openPolicy.allowed) {
+        if (openPolicy.reason == QStringLiteral("address_check_pending") && timer.remainingTime() >= 200) {
+            auto const pendingHosts = AuthReadPolicy::takeHostsAwaitingLookup();
+            if (!pendingHosts.isEmpty()) {
+                AuthReadPolicy::resolvePublicWebHostsInBackground(pendingHosts, itemScope, [self = QPointer(this), seq = position] {
+                    if (self && self->live(seq))
+                        self->frame();
+                });
+                return;
+            }
+            QTimer::singleShot(80, itemScope, [this] { frame(); });
+            return;
+        }
         return complete(denied());
+    }
+    if (!target.frameVerified) {
+        if (!view->captureDisplayedFrameImage().isNull()) {
+            target.frameVerified = true;
+        } else {
+            if (timer.remainingTime() < 250)
+                return complete({ { "ok", false }, { "status", "not_ready" } });
+            target.checkingAsyncFrame = true;
+            view->captureScreenshotAsync([self = QPointer(this), seq = position](QImage asyncImg) {
+                if (!self || !self->live(seq))
+                    return;
+                auto& cur = self->current();
+                cur.checkingAsyncFrame = false;
+                if (!asyncImg.isNull()) {
+                    cur.frameVerified = true;
+                    self->frame();
+                    return;
+                }
+                if (self->timer.remainingTime() < 200) {
+                    self->complete({ { "ok", false }, { "status", "not_ready" } });
+                    return;
+                }
+                QTimer::singleShot(120, self->itemScope, [self, seq] {
+                    if (self && self->live(seq))
+                        self->frame();
+                });
+            });
+            return;
+        }
+    }
     b.document = t->automationDocument;
     // Use the ordinary guarded extraction for challenge and sign-in checks.
     QScopedValueRollback jobScope(automationJob, job);
     QScopedValueRollback clientScope(automationClient, itemScope);
-    service->handleCommand("read", { { "tab_id", QString::number(b.handle) }, { "max_chars", 512 },
-        { "timeout_ms", timer.remainingTime() } }, [self = QPointer(this), seq = position](QJsonObject result) {
+    QJsonObject readCmd { { "tab_id", QString::number(b.handle) }, { "max_chars", 512 },
+        { "timeout_ms", std::max(1, timer.remainingTime()) }, { "_direct_live", true } };
+    if (target.domSettled)
+        readCmd.insert(QStringLiteral("_allow_loading"), true);
+    service->handleCommand("read", readCmd, [self = QPointer(this), seq = position](QJsonObject result) {
         if (!self || !self->live(seq))
             return;
-        auto const& pick = self->current().binding;
+        auto const& cur = self->current();
+        auto const& pick = cur.binding;
         auto const* tab = self->member(pick);
         if (!self->valid() || !tab || !owned(self->tabs, *tab, self->job)
             || !result.value("ok").toBool() || result.value("status") != "ok"
-            || !tab->webView || tab->webView->isLoading() || tab->webView->captureDisplayedFrameImage().isNull())
+            || !tab->webView || tab->webView->crashed() || tab->webView->hasTlsOrLoadError()
+            || tab->webView->committedUrl().isEmpty()
+            || (!cur.domSettled && tab->webView->isLoading())
+            || !AuthReadPolicy::evaluateOpenVisiblePolicy(
+                self->cfg, true, self->space, self->name, tab->webView->committedUrl(),
+                AuthReadPolicy::LiveHostCheck::Syntactic).allowed)
             return self->complete(denied());
         self->picks.append(pick);
         self->complete({ { "status", "ready" }, { "ok", true }, { "mode", "visual" }, { "tab_id", pick.handle } });

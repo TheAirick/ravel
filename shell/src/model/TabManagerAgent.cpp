@@ -179,6 +179,7 @@ QVariantMap TabManager::tabAgentModeInfo(int tabId) const
         { QStringLiteral("inherited"), agentModeName(inherited) },
         { QStringLiteral("inheritedFrom"), inSameSpaceFolder ? QStringLiteral("folder") : QStringLiteral("space") },
         { QStringLiteral("backing"), backing },
+        { QStringLiteral("isLoaded"), tab->isLoaded },
         { QStringLiteral("isAutomationSpace"), inAuto },
         { QStringLiteral("agentManaged"), agentManaged },
         { QStringLiteral("takenOver"), tab->agentTakenOver },
@@ -417,6 +418,62 @@ bool TabManager::prepareAgentMode(int id, QObject* job, std::optional<AgentMode>
         tab->agentModeOverride = mode;
     }
     return !tab->agentPage->stopped;
+}
+
+bool TabManager::updateLightweightTabMetadata(int id, QObject* job, QString const& title, QString const& finalUrl)
+{
+    int const row = findIndexById(id);
+    if (row < 0 || !job)
+        return false;
+    auto& tab = m_tabs[row];
+    if (tab.researchJob != job || !tab.agentOpened || tab.isLoaded || !tab.agentPage
+        || tab.agentPage->backing != AgentMode::Lightweight || tab.agentPaused || tab.agentTakenOver
+        || !isAutomationWorkspace(tab.workspaceId) || !ownsResearchFolder(tab.groupId, job)
+        || effectiveTabAutomationPolicy(id, job) != AutomationAccess::Space)
+        return false;
+
+    QList<int> changedRoles;
+    QString const cleanTitle = AuthReadPolicy::truncateChars(AuthReadPolicy::stripControlChars(title, false), 300);
+    if (!cleanTitle.isEmpty() && tab.title != cleanTitle) {
+        tab.title = cleanTitle;
+        changedRoles.append(TitleRole);
+    }
+    QString const cleanUrl = finalUrl.trimmed();
+    if (!cleanUrl.isEmpty() && !isInternalUrl(cleanUrl) && tab.url != cleanUrl) {
+        tab.url = cleanUrl;
+        tab.initialUrl = cleanUrl;
+        changedRoles.append(UrlRole);
+    }
+    if (!changedRoles.isEmpty()) {
+        emitRowDataChanged(row, changedRoles);
+        emit structureChanged();
+    }
+    return true;
+}
+
+bool TabManager::navigateParkedAgentTab(int id, QObject* job, QString const& url)
+{
+    int const row = findIndexById(id);
+    QString const cleanUrl = url.trimmed();
+    if (row < 0 || !job || cleanUrl.isEmpty() || isInternalUrl(cleanUrl))
+        return false;
+    auto& tab = m_tabs[row];
+    if (tab.researchJob != job || !tab.agentOpened || tab.isLoaded || !tab.agentPage
+        || tab.agentPage->backing != AgentMode::Lightweight || tab.agentPaused || tab.agentTakenOver
+        || !isAutomationWorkspace(tab.workspaceId) || !ownsResearchFolder(tab.groupId, job)
+        || effectiveTabAutomationPolicy(id, job) != AutomationAccess::Space)
+        return false;
+
+    tab.url = cleanUrl;
+    tab.initialUrl = cleanUrl;
+    QString const hostTitle = displayHostForUrl(cleanUrl);
+    tab.title = hostTitle.isEmpty() ? QStringLiteral("New Tab") : hostTitle;
+    tab.agentModeAppliesNextPage = false;
+    ++tab.automationDocument;
+    emitRowDataChanged(row, { UrlRole, TitleRole });
+    publishSharingChange();
+    emit structureChanged();
+    return true;
 }
 
 bool TabManager::handOffResearchTab(int id, QObject* job, quint64 grant, quint64 document)

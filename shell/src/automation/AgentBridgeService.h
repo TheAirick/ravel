@@ -223,7 +223,9 @@ private:
     void ensureTabReadyForOp(
         ResolvedTarget const& target,
         CompletionCallback callback,
-        std::function<void(RavelWebViewItem* view, CompletionCallback wrappedCallback)> onReady, QString const& navigateTo = {});
+        std::function<void(RavelWebViewItem* view, CompletionCallback wrappedCallback)> onReady,
+        QString const& navigateTo = {},
+        bool allowSettledLoading = false);
     QJsonObject finishTask(QJsonObject const& command);
     void markTabAgentDriven(int tabId);
     bool requestCaptchaAttentionForSpace(QString const& spaceId, int tabId);

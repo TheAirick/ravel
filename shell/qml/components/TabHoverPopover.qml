@@ -231,10 +231,13 @@ GlassPopup {
         }
         return String(hoverCard.meterInfo.glyph || IconSet.awake)
     }
+    readonly property bool agentTabLoaded: hoverCard.agentModeInfo && hoverCard.agentModeInfo.isLoaded !== undefined
+        ? Boolean(hoverCard.agentModeInfo.isLoaded)
+        : hoverCard.tabIsLoaded
     readonly property string meterNumber: {
         if (hoverCard.isAgentManagedTab) {
             const b = String(hoverCard.agentModeInfo.backing || "")
-            if (!hoverCard.tabIsLoaded || b === "lightweight")
+            if (!hoverCard.agentTabLoaded || b === "lightweight")
                 return ""
             return hoverCard.meterMemory.known ? String(hoverCard.meterMemory.text || "") : ""
         }
@@ -251,7 +254,7 @@ GlassPopup {
         if (hoverCard.isAgentManagedTab) {
             const b = String(hoverCard.agentModeInfo.backing || "")
             const running = (b.length > 0 && hoverCard.sharing) ? hoverCard.sharing.modeLabel(b) : ""
-            if (!hoverCard.tabIsLoaded)
+            if (!hoverCard.agentTabLoaded)
                 return running.length > 0 ? (qsTr("Unloaded") + " \u00B7 " + running) : qsTr("Unloaded")
             if (!hoverCard.meterMemory.known)
                 return running.length > 0 ? (qsTr("Measuring...") + " \u00B7 " + running) : qsTr("Measuring...")

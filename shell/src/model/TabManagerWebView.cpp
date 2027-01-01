@@ -313,6 +313,13 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
         int const row = findIndexById(tabId);
         if (row < 0)
             return;
+        if (!view->isLoading() && !view->committedUrl().isEmpty() && view->committedUrl() != QStringLiteral("about:blank")) {
+            m_tabs[row].automationLoad = 0;
+            if (m_tabs[row].agentOpeningFullPage) {
+                m_tabs[row].agentOpeningFullPage = false;
+                publishSharingChange();
+            }
+        }
         if (m_tabs[row].isLoading != view->isLoading()) {
             m_tabs[row].isLoading = view->isLoading();
             emitRowDataChanged(row, { IsLoadingRole });

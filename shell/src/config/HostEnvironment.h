@@ -434,6 +434,11 @@ public:
                     program = sibling;
             }
         }
+        if (!QFileInfo::exists(program)) {
+            QString const devDaemon = QDir(QCoreApplication::applicationDirPath()).filePath("../../target/debug/raveld");
+            if (QFileInfo::exists(devDaemon))
+                program = QFileInfo(devDaemon).canonicalFilePath();
+        }
 #endif
         setProgram(program);
         setArguments({ "--signed-out-worker" });
@@ -444,6 +449,10 @@ public:
             if (host.contains(name))
                 env.insert(name, host.value(name));
         }
+#ifdef RAVEL_BUILD_TESTS
+        if (QString const testAllow = qEnvironmentVariable("RAVEL_EGRESS_TEST_ALLOW"); !testAllow.isEmpty())
+            env.insert("RAVEL_EGRESS_TEST_ALLOW", testAllow);
+#endif
         env.insert("RAVEL_SHELL_BIN", QCoreApplication::applicationFilePath());
         setProcessEnvironment(env);
         setStandardErrorFile(nullDevice());

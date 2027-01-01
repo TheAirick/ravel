@@ -54,6 +54,25 @@ fn debug_test_allow_list() -> Vec<SocketAddr> {
     Vec::new()
 }
 
+/// Debug-build-only helper checking whether `host:port` is explicitly listed in
+/// `RAVEL_EGRESS_TEST_ALLOW`. Always returns `false` in release builds.
+#[must_use]
+pub(crate) fn debug_test_allows_authority(host: &str, port: u16) -> bool {
+    #[cfg(debug_assertions)]
+    {
+        if let Ok(ip) = host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>()
+        {
+            return debug_test_allow_list().contains(&SocketAddr::new(ip, port));
+        }
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = (host, port);
+    false
+}
+
 /// What the proxy lets through.
 #[derive(Clone)]
 pub struct EgressPolicy {

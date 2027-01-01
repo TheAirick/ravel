@@ -819,6 +819,10 @@ pub struct AgentResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lifecycle_state: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preference: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_loaded: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left_for_user: Option<bool>,

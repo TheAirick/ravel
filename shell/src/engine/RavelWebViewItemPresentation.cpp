@@ -260,6 +260,10 @@ void RavelWebViewItem::setOverlayCovered(bool covered)
 
 QImage RavelWebViewItem::captureDisplayedFrameImage() const
 {
+#if RAVEL_BUILD_TESTS
+    if (m_forceNullDisplayedFrameForTesting)
+        return {};
+#endif
     if (isVisible() && !m_frameImage.isNull())
         return m_frameImage;
     if (m_pageView)
