@@ -15783,6 +15783,137 @@ struct AutomationGrantTests {
                     && model.tabById(id)->agentPage->backing == AgentMode::Visual, "RAV-566 watching a promoted tab retains control");
             model.pauseAgentOnTab(id);
             check(model.advanceAgentPage(id, &owner, S::Type) == D::Stop, "RAV-566 pause wins over agent input");
+
+            // RAV-568 Slice 3: Space/folder/tab inheritance, folder move recomputation,
+            // cross-Space drop, failed config save rollback, applies-on-next-page, takeover & automation off.
+            {
+                QTemporaryDir cfgDir;
+                QString const cfgPath = cfgDir.filePath("config.toml");
+                QString const themePath = cfgDir.filePath("theme.toml");
+                RavelConfig persistentCfg(false);
+                persistentCfg.loadFromPaths(cfgPath, themePath, false);
+                persistentCfg.setPersistenceEnabled(true);
+                persistentCfg.setAutomationEnabled(true);
+                persistentCfg.setAutomationSpaceEnabled(true);
+                persistentCfg.flushPendingWrites();
+
+                TabManager tm3;
+                tm3.setConfigForTesting(&persistentCfg);
+                auto const autoWs = tm3.ensureAutomationSpace();
+                auto const workWs = tm3.createWorkspace("WorkMode");
+                persistentCfg.setSpaceAutomationTrust(autoWs, "full-control");
+                persistentCfg.addSpaceAutomationDomain(autoWs, "example.com");
+                persistentCfg.flushPendingWrites();
+
+                // Default Space choices: Smart in Automation Space, Visual in user Space.
+                check(persistentCfg.spaceAgentMode(autoWs) == "smart"
+                        && persistentCfg.spaceAgentMode(workWs) == "visual",
+                    "RAV-568 default Space modes are Smart in Automation Space and Visual in user Spaces");
+
+                QObject researchOwner;
+                auto const folderA = tm3.createResearchFolder(autoWs, "FolderA", &researchOwner, "Rune");
+                auto const folderB = tm3.createResearchFolder(autoWs, "FolderB", &researchOwner, "Rune");
+                QString const handleA = tm3.automationFolderHandle(folderA, &researchOwner);
+                int const t1 = tm3.createAgentFolderTab(folderA, handleA, &researchOwner, "https://example.com/a", std::nullopt);
+                int const t2 = tm3.createAgentFolderTab(folderA, handleA, &researchOwner, "https://example.com/b", std::nullopt);
+                check(t1 > 0 && t2 > 0
+                        && tm3.resolvedAgentMode(t1) == AgentMode::Smart
+                        && tm3.tabAgentModeInfo(t1).value("inheritedFrom") == "folder"
+                        && tm3.tabAgentModeInfo(t1).value("inherited") == "smart",
+                    "RAV-568 research tabs inherit Space Smart mode cleanly");
+
+                // Folder A = Lightweight, Folder B = Interactive; moving t1 between folders recomputes immediately.
+                check(tm3.setFolderAgentModeChoice(folderA, "lightweight").value("ok").toBool()
+                        && tm3.setFolderAgentModeChoice(folderB, "interactive").value("ok").toBool()
+                        && tm3.resolvedAgentMode(t1) == AgentMode::Lightweight
+                        && tm3.tabAgentModeInfo(t1).value("inherited") == "lightweight",
+                    "RAV-568 folder override updates child tabs without tab override");
+                tm3.setTabGroup(t1, folderB);
+                check(tm3.resolvedAgentMode(t1) == AgentMode::Interactive
+                        && tm3.tabAgentModeInfo(t1).value("inherited") == "interactive",
+                    "RAV-568 moving tab to another folder recomputes inherited mode");
+                tm3.setTabGroup(t1, {});
+                check(tm3.resolvedAgentMode(t1) == AgentMode::Smart
+                        && tm3.tabAgentModeInfo(t1).value("inheritedFrom") == "space",
+                    "RAV-568 removing tab from folder falls back to Space setting");
+
+                // Per-tab override lasts for life of tab across same-Space folder moves, dropped on cross-Space move.
+                check(tm3.setTabAgentModeChoice(t2, "visual").value("ok").toBool()
+                        && tm3.resolvedAgentMode(t2) == AgentMode::Visual
+                        && tm3.tabAgentModeInfo(t2).value("override") == "visual",
+                    "RAV-568 tab override wins over folder override");
+                tm3.setTabGroup(t2, folderB);
+                check(tm3.resolvedAgentMode(t2) == AgentMode::Visual,
+                    "RAV-568 tab override survives same-Space folder move");
+                check(tm3.moveTabToWorkspace(t2, workWs, { { QStringLiteral("confirmBoundary"), true } }).value("ok").toBool()
+                        && !tm3.tabById(t2)->agentModeOverride.has_value()
+                        && tm3.resolvedAgentMode(t2) == AgentMode::Visual
+                        && tm3.tabAgentModeInfo(t2).value("override").toString().isEmpty(),
+                    "RAV-568 cross-Space move drops per-tab override");
+
+                // Durable Space config save + reload + reset + failed-save rollback with cancellation.
+                check(tm3.setSpaceAgentModeChoice(autoWs, "interactive").value("ok").toBool()
+                        && persistentCfg.spaceAgentMode(autoWs) == "interactive",
+                    "RAV-568 Space choice persists via RavelConfig");
+                RavelConfig reloadedCfg(false);
+                reloadedCfg.loadFromPaths(cfgPath, themePath, false);
+                check(reloadedCfg.spaceAgentMode(autoWs) == "interactive",
+                    "RAV-568 Space choice reloads cleanly from config.toml");
+
+                // Simulate failed save by making config file read-only: preserves prior preference & cancels pending work.
+                int cancelledId = -1;
+                auto cancelConn = QObject::connect(&tm3, &TabManager::automationAccessEnded, [&](int cid) { cancelledId = cid; });
+                quint64 const docBefore = tm3.tabById(t1)->automationDocument;
+                ::chmod(QFile::encodeName(cfgPath).constData(), 0444);
+                auto const failRes = tm3.setSpaceAgentModeChoice(autoWs, "lightweight");
+                ::chmod(QFile::encodeName(cfgPath).constData(), 0644);
+                QObject::disconnect(cancelConn);
+                check(!failRes.value("ok").toBool()
+                        && failRes.value("message").toString() == "Couldn't save this choice."
+                        && persistentCfg.spaceAgentMode(autoWs) == "interactive"
+                        && cancelledId == t1
+                        && tm3.tabById(t1)->automationDocument > docBefore,
+                    "RAV-568 failed config save shows plain error, preserves prior preference, and cancels pending work");
+
+                // Downgrading a live loaded tab sets appliesNextPage without reloading and clears on next navigation.
+                tm3.mutableTabById(t1)->agentPage.emplace().backing = AgentMode::Visual;
+                tm3.setTabLoaded(t1, true);
+                auto const downgradeRes = tm3.setTabAgentModeChoice(t1, "lightweight");
+                check(downgradeRes.value("ok").toBool()
+                        && downgradeRes.value("appliesNextPage").toBool()
+                        && downgradeRes.value("message").toString() == "Applies on the next page."
+                        && tm3.tabAgentModeInfo(t1).value("statusText").toString() == "Applies on the next page."
+                        && tm3.tabById(t1)->isLoaded,
+                    "RAV-568 live tab downgrade keeps page and reports Applies on the next page");
+                tm3.automationPageChanging(t1, "https://example.com/next");
+                check(!tm3.tabAgentModeInfo(t1).value("appliesNextPage").toBool(),
+                    "RAV-568 appliesNextPage clears on next page navigation");
+
+                // Watch-while-working showFullPageForTab refuses cross-Space steal, promotes in-Space, and takeover restores human tiles.
+                tm3.switchWorkspace(workWs);
+                check(!tm3.showFullPageForTab(t1), "RAV-568 showFullPageForTab never steals focus from another Space");
+                tm3.switchWorkspace(autoWs);
+                tm3.mutableTabById(t1)->agentPage.emplace().backing = AgentMode::Lightweight;
+                tm3.setTabLoaded(t1, false);
+                check(tm3.showFullPageForTab(t1)
+                        && tm3.tabById(t1)->agentPage->backing == AgentMode::Visual
+                        && !tm3.isTabAgentPaused(t1) && !tm3.isTabAgentTakenOver(t1)
+                        && tm3.tabAgentModeInfo(t1).value("agentManaged").toBool(),
+                    "RAV-568 showFullPageForTab promotes to Visual while keeping agent live");
+                tm3.takeOverAgentTab(t1);
+                check(tm3.isTabAgentTakenOver(t1)
+                        && !tm3.tabAgentModeInfo(t1).value("agentManaged").toBool()
+                        && tm3.tabAgentModeInfo(t1).value("statusText").toString() == "You're in control",
+                    "RAV-568 post-takeover clears agentManaged (restoring standard tiles) and shows You're in control");
+
+                // Reset automation restores default Space agent_mode, and automation off hides all mode info.
+                persistentCfg.resetCategory("automation");
+                check(persistentCfg.spaceAgentMode(autoWs) == "smart"
+                        && !persistentCfg.automationEnabled()
+                        && tm3.tabAgentModeInfo(t1).isEmpty()
+                        && tm3.folderAgentModeInfo(folderA).isEmpty(),
+                    "RAV-568 reset restores defaults and automation off hides all Agent Mode metadata");
+            }
         }
         RavelConfig cfg(false);
         cfg.setAutomationEnabled(true);
