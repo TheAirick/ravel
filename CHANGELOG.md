@@ -4,6 +4,21 @@ Every Ravel build, newest first, in plain words. Each build names the Ladybird
 engine it was built with, and a build with a newer engine also has highlights
 from the Ladybird team's work on it.
 
+## 0.1.0-nightly.17 · December 31, 2026 · Ladybird engine of December 24, 2026
+
+### New
+
+- **Share tabs, Pinned folders and Essentials with agents for as long as you choose.** Choose Read page to allow scrolling and reading, Browse site to also follow links on that site, or Control site for clicks, typing and keys like Page Down and Delete. Sleeping tabs wake in the background when needed, and you can change access without restarting the timer in Agents or Settings → Automation.
+
+### Fixed
+
+- **Shared tabs can load styles, images and CAPTCHA widgets when an assistant wakes them.** Pages can now fetch these resources and search results from other public sites. The assistant still needs permission to leave the shared site.
+
+### Smaller
+
+- **The Agents menu shows how much sharing time is left.** A soft glow stays on shared folders and tabs while an agent works, and opening a folder puts the orange dot on the tab that needs you. Agents can follow links between a site and its www address and tell you when an overlay blocks a click.
+- **Expand a shared folder to see which tab an agent is using or which one needs your help.** Folder cards show memory use and sharing time in the same places as tab cards, and agents can end the working glow as soon as they finish. Ravel also catches verification prompts on background tabs after they wake and explains when a full-page overlay blocks a click.
+
 ## 0.1.0-nightly.16 · December 30, 2026 · Ladybird engine of December 24, 2026
 
 ### Fixed
