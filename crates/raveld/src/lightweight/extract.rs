@@ -7,6 +7,7 @@ use ravel_ipc::{
     terminal::sanitize_terminal_single_line,
     UntrustedContent,
 };
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use url::Url;
 
@@ -195,6 +196,61 @@ fn is_css_clip_rect_zero(val: &str) -> bool {
             || parts.iter().all(|p| *p == "1px" || is_css_zero_length(p)))
 }
 
+/// Decodes CSS Syntax Level 3 §4.3.7 backslash escapes (`\` + 1–6 hex digits +
+/// optional single whitespace/CRLF, or `\` + single non-newline char).
+/// Fast-paths with `Cow::Borrowed` when no backslash is present.
+fn unescape_css_token(raw: &str) -> Cow<'_, str> {
+    if !raw.contains('\\') {
+        return Cow::Borrowed(raw);
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.peek().copied() {
+            None => out.push('\u{FFFD}'),
+            Some('\n' | '\r' | '\u{000C}') => out.push('\\'),
+            Some(next) if next.is_ascii_hexdigit() => {
+                let mut code: u32 = 0;
+                let mut digits = 0;
+                while digits < 6 {
+                    let Some(&h) = chars.peek() else { break };
+                    let Some(d) = h.to_digit(16) else { break };
+                    code = (code << 4) | d;
+                    chars.next();
+                    digits += 1;
+                }
+                match chars.peek().copied() {
+                    Some('\r') => {
+                        chars.next();
+                        if chars.peek() == Some(&'\n') {
+                            chars.next();
+                        }
+                    }
+                    Some(' ' | '\t' | '\n' | '\u{000C}') => {
+                        chars.next();
+                    }
+                    _ => (),
+                }
+                let decoded = if code == 0 || code > 0x10_FFFF {
+                    '\u{FFFD}'
+                } else {
+                    char::from_u32(code).unwrap_or('\u{FFFD}')
+                };
+                out.push(decoded);
+            }
+            Some(next) => {
+                chars.next();
+                out.push(next);
+            }
+        }
+    }
+    Cow::Owned(out)
+}
+
 fn strip_css_important(raw: &str) -> &str {
     let trimmed = raw.trim();
     if let Some(bang) = trimmed.rfind('!') {
@@ -217,8 +273,11 @@ fn has_hiding_css_declarations(decls: &str) -> bool {
         let Some((raw_prop, raw_val)) = decl.split_once(':') else {
             continue;
         };
-        let prop = raw_prop.trim().to_ascii_lowercase();
-        let val = strip_css_important(raw_val).to_ascii_lowercase();
+        let prop = unescape_css_token(raw_prop.trim())
+            .trim()
+            .to_ascii_lowercase();
+        let val_unesc = unescape_css_token(raw_val);
+        let val = strip_css_important(&val_unesc).to_ascii_lowercase();
         let hides = match prop.as_str() {
             "display" => val == "none",
             "visibility" => matches!(val.as_str(), "hidden" | "collapse"),
@@ -239,14 +298,9 @@ fn record_simple_selector(sel: &str, out: &mut HiddenCss) -> Result<()> {
     if sel.is_empty() {
         return Ok(());
     }
-    if sel
-        .bytes()
-        .any(|b| b.is_ascii_whitespace() || matches!(b, b':' | b'[' | b'>' | b'+' | b'~' | b'*'))
-    {
-        return Ok(());
-    }
-    if let Some(cls) = sel.strip_prefix('.') {
-        if is_css_ident(cls) {
+    if let Some(raw_cls) = sel.strip_prefix('.') {
+        let cls = unescape_css_token(raw_cls);
+        if is_css_ident(&cls) {
             let key = cls.to_ascii_lowercase();
             if !out.classes.contains(&key) {
                 if out.len() >= MAX_CSS_SELECTORS {
@@ -257,8 +311,9 @@ fn record_simple_selector(sel: &str, out: &mut HiddenCss) -> Result<()> {
         }
         return Ok(());
     }
-    if let Some(id) = sel.strip_prefix('#') {
-        if is_css_ident(id) {
+    if let Some(raw_id) = sel.strip_prefix('#') {
+        let id = unescape_css_token(raw_id);
+        if is_css_ident(&id) {
             let key = id.to_ascii_lowercase();
             if !out.ids.contains(&key) {
                 if out.len() >= MAX_CSS_SELECTORS {
@@ -269,8 +324,10 @@ fn record_simple_selector(sel: &str, out: &mut HiddenCss) -> Result<()> {
         }
         return Ok(());
     }
-    if let Some((tag, cls)) = sel.split_once('.') {
-        if is_css_ident(tag) && is_css_ident(cls) {
+    if let Some((raw_tag, raw_cls)) = sel.split_once('.') {
+        let tag = unescape_css_token(raw_tag);
+        let cls = unescape_css_token(raw_cls);
+        if is_css_ident(&tag) && is_css_ident(&cls) {
             let key = (tag.to_ascii_lowercase(), cls.to_ascii_lowercase());
             if !out.tag_classes.contains(&key) {
                 if out.len() >= MAX_CSS_SELECTORS {
@@ -281,8 +338,10 @@ fn record_simple_selector(sel: &str, out: &mut HiddenCss) -> Result<()> {
         }
         return Ok(());
     }
-    if let Some((tag, id)) = sel.split_once('#') {
-        if is_css_ident(tag) && is_css_ident(id) {
+    if let Some((raw_tag, raw_id)) = sel.split_once('#') {
+        let tag = unescape_css_token(raw_tag);
+        let id = unescape_css_token(raw_id);
+        if is_css_ident(&tag) && is_css_ident(&id) {
             let key = (tag.to_ascii_lowercase(), id.to_ascii_lowercase());
             if !out.tag_ids.contains(&key) {
                 if out.len() >= MAX_CSS_SELECTORS {
@@ -300,11 +359,14 @@ fn skip_balanced_braces(bytes: &[u8], mut i: usize) -> usize {
     let mut quote: Option<u8> = None;
     while i < bytes.len() && depth > 0 {
         let b = bytes[i];
-        if let Some(q) = quote {
-            if b == b'\\' && i + 1 < bytes.len() {
-                i += 2;
-                continue;
+        if b == b'\\' && i + 1 < bytes.len() {
+            i += 2;
+            while i < bytes.len() && (bytes[i] & 0xC0) == 0x80 {
+                i += 1;
             }
+            continue;
+        }
+        if let Some(q) = quote {
             if b == q {
                 quote = None;
             }
@@ -376,11 +438,14 @@ fn scan_css_hiding(css: &str, out: &mut HiddenCss) -> Result<()> {
         let mut quote: Option<u8> = None;
         while i < bytes.len() {
             let b = bytes[i];
-            if let Some(q) = quote {
-                if b == b'\\' && i + 1 < bytes.len() {
-                    i += 2;
-                    continue;
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                while i < bytes.len() && (bytes[i] & 0xC0) == 0x80 {
+                    i += 1;
                 }
+                continue;
+            }
+            if let Some(q) = quote {
                 if b == q {
                     quote = None;
                 }
@@ -417,8 +482,8 @@ fn scan_css_hiding(css: &str, out: &mut HiddenCss) -> Result<()> {
                 .bytes()
                 .position(|b| b.is_ascii_whitespace() || b == b'(')
                 .unwrap_or(at_rest.len());
-            let kw = at_rest[..kw_end].to_ascii_lowercase();
-            let cond = at_rest[kw_end..].trim().to_ascii_lowercase();
+            let kw = unescape_css_token(&at_rest[..kw_end]).to_ascii_lowercase();
+            let cond = unescape_css_token(at_rest[kw_end..].trim()).to_ascii_lowercase();
             if matches!(
                 kw.as_str(),
                 "media" | "supports" | "layer" | "container" | "scope"
@@ -1125,11 +1190,11 @@ fn scan_foreign_content(
     hidden: &mut HiddenCss,
 ) -> Result<Option<usize>> {
     let bytes = body.as_bytes();
-    let root_tag: &'static [u8] = match root_ns {
+    let root_tag: &[u8] = match root_ns {
         ForeignNs::Svg => b"svg",
         ForeignNs::Math => b"math",
     };
-    let mut stack: Vec<&'static [u8]> = vec![root_tag];
+    let mut stack: Vec<&[u8]> = vec![root_tag];
     while i < bytes.len() && !stack.is_empty() {
         let Some(rel_lt) = bytes[i..].iter().position(|&b| b == b'<') else {
             return Ok(None);
@@ -1158,6 +1223,11 @@ fn scan_foreign_content(
             let Some((gt, _, _)) = scan_tag(bytes, name_end) else {
                 return Ok(None);
             };
+            // HTML5 §13.2.6.5: `</p>` and `</br>` break out of foreign content, and
+            // any unmatched end tag delegates to the enclosing HTML insertion mode.
+            if tag_name.eq_ignore_ascii_case(b"p") || tag_name.eq_ignore_ascii_case(b"br") {
+                return Err(UNKNOWN);
+            }
             if let Some(pos) = stack
                 .iter()
                 .rposition(|open_tag| tag_name.eq_ignore_ascii_case(open_tag))
@@ -1166,6 +1236,8 @@ fn scan_foreign_content(
                 if stack.is_empty() {
                     return Ok(Some(gt + 1));
                 }
+            } else {
+                return Err(UNKNOWN);
             }
             i = gt + 1;
             continue;
@@ -1184,23 +1256,7 @@ fn scan_foreign_content(
             {
                 return Err(UNKNOWN);
             }
-            if tag_name.eq_ignore_ascii_case(b"svg") {
-                if !self_closing {
-                    if stack.len() >= MAX_DEPTH {
-                        return Err(Refusal::BudgetExceeded);
-                    }
-                    stack.push(b"svg");
-                }
-                i = gt + 1;
-            } else if tag_name.eq_ignore_ascii_case(b"math") {
-                if !self_closing {
-                    if stack.len() >= MAX_DEPTH {
-                        return Err(Refusal::BudgetExceeded);
-                    }
-                    stack.push(b"math");
-                }
-                i = gt + 1;
-            } else if is_plain_text_foreign_integration_tag(tag_name) {
+            if is_plain_text_foreign_integration_tag(tag_name) {
                 if self_closing {
                     i = gt + 1;
                 } else {
@@ -1224,13 +1280,22 @@ fn scan_foreign_content(
                     else {
                         return Err(UNKNOWN);
                     };
-                    if bytes[gt + 1..close_start].contains(&b'<') {
+                    if bytes[gt + 1..close_start]
+                        .iter()
+                        .any(|&b| b == b'<' || b == b'&')
+                    {
                         return Err(UNKNOWN);
                     }
                     scan_css_hiding(&body[gt + 1..close_start], hidden)?;
                     i = close_end + 1;
                 }
             } else {
+                if !self_closing {
+                    if stack.len() >= MAX_DEPTH {
+                        return Err(Refusal::BudgetExceeded);
+                    }
+                    stack.push(tag_name);
+                }
                 i = gt + 1;
             }
             continue;

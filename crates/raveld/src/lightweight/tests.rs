@@ -678,6 +678,113 @@ fn css_and_html5_parser_differential_regressions() {
         ".a{color:red}".repeat(500)
     );
     assert_eq!(page(&deep_css).err(), Some(Refusal::BudgetExceeded));
+
+    // R5-B1: Foreign-content end-tag breakouts (`</p>`, `</br>`, unmatched ancestor end tags)
+    // fail closed with VisibilityUnknown.
+    for (label, html) in [
+        (
+            "svg_end_p",
+            r#"<svg></p><section hidden></svg>INJECTED</section><p>ok</p>"#,
+        ),
+        (
+            "svg_end_br",
+            r#"<svg></br><section hidden></svg>INJECTED</section><p>ok</p>"#,
+        ),
+        (
+            "math_end_p",
+            r#"<math></p><section hidden></math>INJECTED</section><p>ok</p>"#,
+        ),
+        (
+            "math_end_br",
+            r#"<math></br><section hidden></math>INJECTED</section><p>ok</p>"#,
+        ),
+        (
+            "div_svg_end_div",
+            r#"<div><svg></div><section hidden></svg>INJECTED</section><p>ok</p>"#,
+        ),
+        (
+            "sec_svg_end_sec",
+            r#"<section><svg></section><article hidden></svg>INJECTED</article><p>ok</p>"#,
+        ),
+    ] {
+        assert_eq!(
+            page(html).err(),
+            Some(Refusal::VisibilityUnknown),
+            "{label}"
+        );
+    }
+
+    // R5-B2: HTML5 DATA-state character references in foreign `<style>` fail closed.
+    for (label, html) in [
+        (
+            "svg_style_dec_colon",
+            r#"<svg><style>.secret{display&#58;none}</style></svg><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "svg_style_braces",
+            r#"<svg><style>.secret&#123;display:none&#125;</style></svg><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "svg_style_named_colon",
+            r#"<svg><style>.secret{display&colon;none}</style></svg><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "math_style_hex_colon",
+            r#"<math><style>.secret{display&#x3a;none}</style></math><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+    ] {
+        assert_eq!(
+            page(html).err(),
+            Some(Refusal::VisibilityUnknown),
+            "{label}"
+        );
+    }
+
+    // R5-B3: CSS Syntax Level 3 §4.3.7 backslash escapes in inline `style` and `<style>` rules.
+    for (label, html) in [
+        (
+            "inline_hex_prop",
+            r#"<p style="dis\70 lay:none">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "inline_hex_val",
+            r#"<p style="display:\6e one">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "inline_char_escape",
+            r#"<p style="display:\none">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "inline_important_escape",
+            r#"<p style="display:none !\69 mportant">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "style_prop_escape",
+            r#"<style>.secret{\64 isplay:none}</style><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "style_class_escape",
+            r#"<style>.\73 ecret{display:none}</style><p class="secret">INJECTED</p><p>ok</p>"#,
+        ),
+        (
+            "style_id_escape",
+            r#"<style>#\74 rap{display:none}</style><p id="trap">INJECTED</p><p>ok</p>"#,
+        ),
+    ] {
+        let doc = page(html).unwrap();
+        assert_eq!(doc.page.markdown, "ok", "{label}");
+        assert_eq!(
+            doc.page.untrusted_content.hidden_text_filtered, 1,
+            "{label}"
+        );
+    }
+
+    // Tailwind responsive class `.md\:hidden` decodes to `md:hidden`, which fails `is_css_ident`
+    // and must NOT falsely hide elements.
+    let tailwind =
+        page(r#"<style>.md\:hidden{display:none}</style><p class="md:hidden">ok</p>"#).unwrap();
+    assert_eq!(tailwind.page.markdown, "ok");
+    assert_eq!(tailwind.page.untrusted_content.hidden_text_filtered, 0);
 }
 
 #[test]
