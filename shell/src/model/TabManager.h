@@ -793,6 +793,8 @@ public:
     int createAgentFolderTab(QString const& groupId, QString const& handle, QObject* job, QString const& url,
         std::optional<AgentMode> mode = {});
     bool prepareAgentMode(int id, QObject* job, std::optional<AgentMode>);
+    bool updateLightweightTabMetadata(int id, QObject* job, QString const& title, QString const& finalUrl);
+    bool navigateParkedAgentTab(int id, QObject* job, QString const& url);
     bool handOffResearchTab(int id, QObject* job, quint64 grant, quint64 document);
     bool automationRestricted(int tabId) const;
     void finishAutomationSession();
@@ -1254,7 +1256,7 @@ signals:
     void focusWindowChanged();
 
 private:
-    bool m_agentModesEnabled { false };
+    bool m_agentModesEnabled { true };
     struct CreateTabOptions {
         QString url;
         bool activate { true };

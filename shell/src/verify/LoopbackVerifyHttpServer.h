@@ -27,6 +27,7 @@ public:
     std::atomic<int> sharedScripts { 0 };
     std::atomic<int> captionRedirects { 0 };
     std::atomic<int> foreignSecretHits { 0 };
+    std::atomic<int> lightweightJsCanaryHits { 0 };
     int requestCount() const { return m_requestCount.load(std::memory_order_acquire); }
     int rav151StoreHits() const { return m_rav151StoreHits.load(std::memory_order_acquire); }
     int rav151BusyStoreHits() const { return m_rav151BusyStoreHits.load(std::memory_order_acquire); }

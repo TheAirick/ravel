@@ -425,7 +425,7 @@ public:
         auto const wrapper = qEnvironmentVariable("RAVEL_LAUNCH_WRAPPER");
         auto const dir = wrapper.startsWith('/') ? QFileInfo(wrapper).absolutePath() : QCoreApplication::applicationDirPath();
         QString program = dir + "/raveld";
-#ifdef RAVEL_BUILD_TESTS
+#if RAVEL_BUILD_TESTS
         if (!QFileInfo::exists(program)) {
             auto const cli = qEnvironmentVariable("RAVEL_CLI_BIN");
             if (cli.startsWith('/')) {
@@ -433,6 +433,11 @@ public:
                 if (QFileInfo::exists(sibling))
                     program = sibling;
             }
+        }
+        if (!QFileInfo::exists(program)) {
+            QString const devDaemon = QDir(QCoreApplication::applicationDirPath()).filePath("../../target/debug/raveld");
+            if (QFileInfo::exists(devDaemon))
+                program = QFileInfo(devDaemon).canonicalFilePath();
         }
 #endif
         setProgram(program);
@@ -444,6 +449,10 @@ public:
             if (host.contains(name))
                 env.insert(name, host.value(name));
         }
+#if RAVEL_BUILD_TESTS
+        if (QString const testAllow = qEnvironmentVariable("RAVEL_EGRESS_TEST_ALLOW"); !testAllow.isEmpty())
+            env.insert("RAVEL_EGRESS_TEST_ALLOW", testAllow);
+#endif
         env.insert("RAVEL_SHELL_BIN", QCoreApplication::applicationFilePath());
         setProcessEnvironment(env);
         setStandardErrorFile(nullDevice());

@@ -898,6 +898,26 @@ document.addEventListener("click", () => { window.clicks++; ask().then(r => { wi
                     "});"
                     "</script></main></body></html>");
                 resp = httpHtmlResponse(bodyBytes);
+            } else if (req.contains("/lightweight-js-canary")) {
+                lightweightJsCanaryHits.fetch_add(1, std::memory_order_relaxed);
+                resp = httpHtmlResponse(QByteArrayLiteral("<!doctype html><html><body>ok</body></html>"));
+            } else if (req.contains("/lightweight-article")) {
+                resp = httpHtmlResponse(QByteArrayLiteral(
+                    "<!doctype html><html lang=\"en\"><head><title>Lightweight Guide</title></head>"
+                    "<body><main><h1>Lightweight Guide</h1><p>Fast inert extraction without a renderer.</p>"
+                    "<script>fetch('/lightweight-js-canary');</script>"
+                    "<a href=\"/lightweight-next?step=1\">First Hop</a>"
+                    "<a href=\"/lightweight-next?step=2\">Second Hop</a></main></body></html>"));
+            } else if (req.contains("/lightweight-next")) {
+                resp = httpHtmlResponse(QByteArrayLiteral(
+                    "<!doctype html><html lang=\"en\"><head><title>Next Lightweight Page</title></head>"
+                    "<body><main><h1>Reached Lightweight Next</h1><p>Followed link at zero megabytes.</p></main></body></html>"));
+            } else if (req.contains("/lightweight-spa")) {
+                resp = httpHtmlResponse(QByteArrayLiteral(
+                    "<!doctype html><html lang=\"en\"><head><title>SPA Shell</title></head>"
+                    "<body><div id=\"root\"></div>"
+                    "<script>document.getElementById('root').innerHTML='<h1>Hydrated SPA Content</h1><p>Loaded in Interactive mode.</p><a href=\"/lightweight-next\">Continue</a>';</script>"
+                    "</body></html>"));
             } else if (req.contains("/research-index")) {
                 resp = httpHtmlResponse(QByteArrayLiteral(
                     "<!doctype html><html><head><base href='/routes/'><title>Local guide</title></head>"

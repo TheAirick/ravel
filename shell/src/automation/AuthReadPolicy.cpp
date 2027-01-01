@@ -533,6 +533,13 @@ bool AuthReadPolicy::spaceAllowsLiveHost(RavelConfig const* config, QString cons
             return resolvePublicWebHost(host, message) == PublicWebCheck::Ok;
         }
     } else if (!public_live_host(config, spaceId, host, cleanHost)) {
+#if RAVEL_BUILD_TESTS
+        if (!publicLightweightFixtureOrigin.isEmpty()
+            && config->spacePublicWebEffective(spaceId)
+            && (is_logged_out_agent_session(config, spaceId) || config->spaceKeepsLogins(spaceId))
+            && QUrl(publicLightweightFixtureOrigin).host().compare(host, Qt::CaseInsensitive) == 0)
+            return true;
+#endif
         return false;
     }
     if (check == LiveHostCheck::Syntactic) {
@@ -909,8 +916,21 @@ PolicyDecision AuthReadPolicy::evaluateOpenVisiblePolicy(
     QString tmpNorm;
     QString cleanHost;
     QString tmpMsg;
-    bool const isPublicHttps = dec.normalizedUrl.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive)
-        && checkPublicWebUrl(dec.normalizedUrl, tmpNorm, cleanHost, tmpMsg) == PublicWebCheck::Ok;
+    bool const isPublicHttps = (dec.normalizedUrl.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive)
+        && checkPublicWebUrl(dec.normalizedUrl, tmpNorm, cleanHost, tmpMsg) == PublicWebCheck::Ok)
+#if RAVEL_BUILD_TESTS
+        || (!publicLightweightFixtureOrigin.isEmpty()
+            && originFromUrl(dec.normalizedUrl) == publicLightweightFixtureOrigin)
+#endif
+        ;
+#if RAVEL_BUILD_TESTS
+    if (config->spacePublicWebEffective(spaceId) && !publicLightweightFixtureOrigin.isEmpty()
+        && originFromUrl(dec.normalizedUrl) == publicLightweightFixtureOrigin) {
+        dec.allowed = true;
+        dec.status = QStringLiteral("ok");
+        return dec;
+    }
+#endif
 
     if (allowlisted) {
         bool pending = false;

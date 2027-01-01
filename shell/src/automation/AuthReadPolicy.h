@@ -83,6 +83,8 @@ public:
     // The in-process bridge and login gates use an explicitly listed local server.
     static inline QString sharedFixtureOrigin;
     static inline QString sharedAssetFixtureOrigin;
+    // Test-only origin treated as public HTTPS for exercising the real SignedOutWorker.
+    static inline QString publicLightweightFixtureOrigin;
 #endif
     // Only for a resource of an already admitted document. Never authorizes a navigation.
     static bool allowSharedSubresource(RavelConfig const*, QString const& spaceId, QString const& url, QString& pendingHost);

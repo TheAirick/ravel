@@ -445,7 +445,8 @@ void AutomationServer::dispatchRequestLine(PendingClient* client, QByteArray con
 
     QJsonObject cmdObj = cmdVal.toObject();
     QString cmdType = cmdObj.value(QStringLiteral("type")).toString().trimmed();
-    if (cmdObj.contains("_indexed") || cmdObj.contains("_mode") || cmdObj.contains("_follow")) {
+    if (cmdObj.contains("_indexed") || cmdObj.contains("_mode") || cmdObj.contains("_follow")
+        || cmdObj.contains("_allow_loading") || cmdObj.contains("_direct_live")) {
         writeResponseAndDestroy(client, encodeErrorEnvelope(reqId, "invalid_request", "Unsupported option."));
         return;
     }
@@ -680,16 +681,21 @@ void AutomationServer::dispatchRequestLine(PendingClient* client, QByteArray con
 
             quint64 const targetClientId = client->clientId;
             QPointer<AutomationServer> safeThis(this);
+            QPointer<QObject> const callJob = automationJob;
             m_agentBridgeService->handleCommand(
                 QStringLiteral("read"),
                 cmdObj,
-                [safeThis, targetClientId, reqId](QJsonObject const& result) {
+                [safeThis, targetClientId, reqId, callJob](QJsonObject const& result) {
                     if (!safeThis)
                         return;
                     QJsonObject payload = result;
-                    if (auto* pending = safeThis->findClientById(targetClientId); pending && safeThis->m_agentBridgeService)
+                    if (auto* pending = safeThis->findClientById(targetClientId); pending && safeThis->m_agentBridgeService) {
+                        QScopedValueRollback jobScope(automationJob, automationJob ? automationJob : callJob);
                         pending->canDeliver = safeThis->m_agentBridgeService->deliveryGuard(result);
-                    payload.insert(QStringLiteral("type"), QStringLiteral("auth_read"));
+                        pending->afterWrite = automationAfterWrite;
+                    }
+                    if (payload.value(QStringLiteral("type")).toString() != QStringLiteral("agent_mode_v1"))
+                        payload.insert(QStringLiteral("type"), QStringLiteral("auth_read"));
                     safeThis->respondToClientId(targetClientId, encodeOkEnvelope(reqId, payload));
                 });
             return;

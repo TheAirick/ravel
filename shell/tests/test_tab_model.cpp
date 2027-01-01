@@ -15817,10 +15817,31 @@ struct AutomationGrantTests {
                 int const t1 = tm3.createAgentFolderTab(folderA, handleA, &researchOwner, "https://example.com/a", std::nullopt);
                 int const t2 = tm3.createAgentFolderTab(folderA, handleA, &researchOwner, "https://example.com/b", std::nullopt);
                 check(t1 > 0 && t2 > 0
+                        && tm3.isTabUnloaded(t1) && !tm3.tabById(t1)->isLoaded && tm3.tabById(t1)->webView == nullptr
+                        && tm3.tabById(t1)->agentPage.has_value()
+                        && tm3.tabById(t1)->agentPage->backing == AgentMode::Lightweight
+                        && tm3.tabById(t1)->lifecycleState == LifecycleState::Discarded
+                        && !tm3.tabAgentModeInfo(t1).value("isLoaded").toBool()
                         && tm3.resolvedAgentMode(t1) == AgentMode::Smart
                         && tm3.tabAgentModeInfo(t1).value("inheritedFrom") == "folder"
                         && tm3.tabAgentModeInfo(t1).value("inherited") == "smart",
-                    "RAV-568 research tabs inherit Space Smart mode cleanly");
+                    "RAV-568/RAV-572 research tabs park unloaded at 0 MB by default and inherit Space Smart mode cleanly");
+
+                // RAV-572: Lightweight metadata updates and parked navigations preserve 0-MB unloaded state.
+                {
+                    quint64 const docBeforeMeta = tm3.tabById(t1)->automationDocument;
+                    check(tm3.updateLightweightTabMetadata(t1, &researchOwner, "Article Title", "https://example.com/a-final")
+                            && tm3.isTabUnloaded(t1) && !tm3.tabById(t1)->isLoaded && tm3.tabById(t1)->webView == nullptr
+                            && tm3.tabById(t1)->title == "Article Title"
+                            && tm3.tabById(t1)->url == "https://example.com/a-final"
+                            && tm3.tabById(t1)->automationDocument == docBeforeMeta
+                            && tm3.navigateParkedAgentTab(t1, &researchOwner, "https://example.com/next-page")
+                            && tm3.isTabUnloaded(t1) && !tm3.tabById(t1)->isLoaded && tm3.tabById(t1)->webView == nullptr
+                            && tm3.tabById(t1)->url == "https://example.com/next-page"
+                            && tm3.tabById(t1)->automationDocument == docBeforeMeta + 1,
+                        "RAV-572 Lightweight metadata update and parked navigation keep tab unloaded at 0 MB");
+                    tm3.navigateParkedAgentTab(t1, &researchOwner, "https://example.com/a");
+                }
 
                 // Folder A = Lightweight, Folder B = Interactive; moving t1 between folders recomputes immediately.
                 check(tm3.setFolderAgentModeChoice(folderA, "lightweight").value("ok").toBool()

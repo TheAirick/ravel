@@ -1075,6 +1075,260 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         Q_UNUSED(sidebarObj);
                     }
 
+                    // ---- RAV-572: Live Automation Space Lightweight reads, 0-MB parking, Wayland present & tab status ----
+                    {
+                        AuthReadPolicy::publicLightweightFixtureOrigin = AuthReadPolicy::originFromUrl(baseUrl);
+                        qputenv("RAVEL_EGRESS_TEST_ALLOW",
+                            QByteArrayLiteral("127.0.0.1:") + QByteArray::number(verifyPeekHttpServer.port()));
+                        auto cleanupFixture = [&] {
+                            AuthReadPolicy::publicLightweightFixtureOrigin.clear();
+                            qunsetenv("RAVEL_EGRESS_TEST_ALLOW");
+                            config->setSpaceAgentMode(space, std::nullopt);
+                            config->setSpaceWebMode(space, QStringLiteral("allowed-only"));
+                            config->setSpaceLoginsMode(space, QStringLiteral("own"));
+                            config->setSpaceAutomationAllowedDomains(space, { QStringLiteral("127.0.0.1") });
+                            config->flushPendingWrites();
+                        };
+
+                        // Configure Automation Space like a real user PC: web = "public", no allowed_domains, default Smart mode.
+                        config->setSpaceAgentMode(space, std::nullopt);
+                        config->setSpaceWebMode(space, QStringLiteral("public"));
+                        config->setSpaceLoginsMode(space, QStringLiteral("own"));
+                        config->setSpaceAutomationAllowedDomains(space, {});
+                        config->flushPendingWrites();
+
+                        auto const rav572Folder = call({ { "type", "create_folder" }, { "name", "RAV-572 Live" }, { "space", space } })
+                            .value("folder_id").toString();
+
+                        // 30a. Default 0-MB tab parking WITHOUT passing explicit `mode` (Smart and Lightweight) + honest ravel_tabs
+                        auto const openNoModeSmart = call({ { "type", "open_folder_tab" },
+                            { "folder_id", rav572Folder }, { "url", baseUrl + QStringLiteral("/lightweight-article?smart=1") } });
+                        int const smartHandle = openNoModeSmart.value("tab_id").toInt(-1);
+                        int const smartId = find(smartHandle);
+                        config->setSpaceAgentMode(space, AgentMode::Lightweight);
+                        config->flushPendingWrites();
+                        auto const openNoModeLight = call({ { "type", "open_folder_tab" },
+                            { "folder_id", rav572Folder }, { "url", baseUrl + QStringLiteral("/lightweight-article?light=1") } });
+                        int const lightHandle = openNoModeLight.value("tab_id").toInt(-1);
+                        int const lightId = find(lightHandle);
+                        config->setSpaceAgentMode(space, std::nullopt);
+                        config->flushPendingWrites();
+
+                        auto const* smartTab = smartId > 0 ? tabMgr->tabById(smartId) : nullptr;
+                        auto const* lightTab = lightId > 0 ? tabMgr->tabById(lightId) : nullptr;
+                        bool const parkedZeroMb = smartTab && !smartTab->isLoaded && !smartTab->webView
+                            && smartTab->agentPage && smartTab->agentPage->backing == AgentMode::Lightweight
+                            && smartTab->lifecycleState == LifecycleState::Discarded
+                            && lightTab && !lightTab->isLoaded && !lightTab->webView
+                            && lightTab->agentPage && lightTab->agentPage->backing == AgentMode::Lightweight
+                            && openNoModeSmart.value("mode") == QStringLiteral("lightweight")
+                            && openNoModeSmart.value("preference") == QStringLiteral("smart");
+
+                        // Verify ravel_tabs reports ready: true, auto_wake: false, mode: "lightweight", preference: "smart"
+                        tabMgr->setTabAgentMode(lightId, AgentMode::Lightweight);
+                        auto const listedTabs = call({ { "type", "tabs" }, { "space", space } }).value("tabs").toArray();
+                        bool tabsSmartOk = false;
+                        bool tabsLightOk = false;
+                        for (auto const& tv : listedTabs) {
+                            auto const obj = tv.toObject();
+                            if (obj.value("tab_id").toInt(-1) == smartHandle) {
+                                tabsSmartOk = obj.value("ready").toBool()
+                                    && !obj.value("auto_wake").toBool(true)
+                                    && obj.value("mode") == QStringLiteral("lightweight")
+                                    && obj.value("preference") == QStringLiteral("smart");
+                            } else if (obj.value("tab_id").toInt(-1) == lightHandle) {
+                                tabsLightOk = obj.value("ready").toBool()
+                                    && !obj.value("auto_wake").toBool(true)
+                                    && obj.value("mode") == QStringLiteral("lightweight")
+                                    && obj.value("preference") == QStringLiteral("lightweight");
+                            }
+                        }
+                        reportStep("30.default-park-and-tabs", parkedZeroMb && tabsSmartOk && tabsLightOk,
+                            QStringLiteral("parked=%1 tabsSmart=%2 tabsLight=%3 open=%4")
+                                .arg(parkedZeroMb).arg(tabsSmartOk).arg(tabsLightOk).arg(detail(openNoModeSmart)));
+
+                        // 30b. Public Automation tab Lightweight read (plain `read` without flags AND indexed `read`),
+                        // zero WebContent, zero JS executed, follow + read_batch all at 0 MB!
+                        int const canaryBefore = verifyPeekHttpServer.lightweightJsCanaryHits.load();
+                        QString const smartRef = QString::number(smartHandle);
+                        QString const lightRef = QString::number(lightHandle);
+                        auto const plainRead = call({ { "type", "read" }, { "tab_id", smartRef } });
+                        auto const indexedLightRead = call({ { "type", "read" }, { "tab_id", lightRef }, { "indexed", true } });
+                        QString const smartReadId = plainRead.value("read_id").toString();
+                        QString const smartCursor = plainRead.value("cursor").toString();
+                        auto const batchLight = call({ { "type", "read_batch" }, { "space", space }, { "items", QJsonArray {
+                            QJsonObject { { "tab_id", smartRef }, { "since", smartCursor } },
+                            QJsonObject { { "tab_id", lightRef } } } } });
+                        auto const followLight = call({ { "type", "follow" }, { "tab_id", smartRef },
+                            { "read_id", smartReadId }, { "index", 2 } });
+                        auto const afterFollowRead = call({ { "type", "read" }, { "tab_id", smartRef } });
+
+                        smartTab = smartId > 0 ? tabMgr->tabById(smartId) : nullptr;
+                        lightTab = lightId > 0 ? tabMgr->tabById(lightId) : nullptr;
+                        bool const zeroRendererAndJs = smartTab && !smartTab->isLoaded && !smartTab->webView
+                            && lightTab && !lightTab->isLoaded && !lightTab->webView
+                            && verifyPeekHttpServer.lightweightJsCanaryHits.load() == canaryBefore;
+                        bool const publicLightOk = plainRead.value("ok").toBool()
+                            && plainRead.value("mode") == QStringLiteral("lightweight")
+                            && plainRead.value("preference") == QStringLiteral("smart")
+                            && plainRead.value("links").toArray().size() == 2
+                            && plainRead.value("markdown").toString().contains(QStringLiteral("Fast inert extraction"))
+                            && smartReadId.size() == 32
+                            && indexedLightRead.value("ok").toBool()
+                            && indexedLightRead.value("mode") == QStringLiteral("lightweight")
+                            && indexedLightRead.value("preference") == QStringLiteral("lightweight")
+                            && lightTab && lightTab->title == QStringLiteral("Lightweight Guide")
+                            && batchLight.value("ok").toBool()
+                            && batchLight.value("items").toArray().at(0).toObject().value("change") == QStringLiteral("unchanged")
+                            && batchLight.value("items").toArray().at(1).toObject().value("mode") == QStringLiteral("lightweight")
+                            && followLight.value("ok").toBool()
+                            && followLight.value("navigated").toBool()
+                            && followLight.value("mode") == QStringLiteral("lightweight")
+                            && afterFollowRead.value("ok").toBool()
+                            && afterFollowRead.value("mode") == QStringLiteral("lightweight")
+                            && afterFollowRead.value("markdown").toString().contains(QStringLiteral("Reached Lightweight Next"))
+                            && zeroRendererAndJs;
+                        reportStep("30.public-lightweight-read-follow-batch", publicLightOk,
+                            QStringLiteral("plain=%1 light=%2 batch=%3 follow=%4 after=%5 zero=%6 canary=%7")
+                                .arg(detail(plainRead).left(140), detail(indexedLightRead).left(120),
+                                    detail(batchLight).left(120), detail(followLight).left(100),
+                                    detail(afterFollowRead).left(120))
+                                .arg(zeroRendererAndJs)
+                                .arg(verifyPeekHttpServer.lightweightJsCanaryHits.load() - canaryBefore));
+
+                        // 30c. Smart auto-escalation on JS-only SPA shell vs strict Lightweight refusal,
+                        // AND signed-in allowed_domains separation (Smart -> Interactive, Lightweight -> lightweight_unavailable).
+                        auto const openSpaLight = call({ { "type", "open_folder_tab" },
+                            { "folder_id", rav572Folder }, { "url", baseUrl + QStringLiteral("/lightweight-spa?strict=1") },
+                            { "mode", "lightweight" } });
+                        int const spaLightHandle = openSpaLight.value("tab_id").toInt(-1);
+                        int const spaLightId = find(spaLightHandle);
+                        auto const spaLightRead = call({ { "type", "read" }, { "tab_id", QString::number(spaLightHandle) } });
+                        bool const spaStrictRefused = !spaLightRead.value("ok").toBool()
+                            && spaLightRead.value("reason") == QStringLiteral("interactive_required")
+                            && spaLightId > 0 && tabMgr->isTabUnloaded(spaLightId) && !tabMgr->webViewForTab(spaLightId);
+
+                        auto const openSpaSmart = call({ { "type", "open_folder_tab" },
+                            { "folder_id", rav572Folder }, { "url", baseUrl + QStringLiteral("/lightweight-spa?smart=1") } });
+                        int const spaSmartHandle = openSpaSmart.value("tab_id").toInt(-1);
+                        int const spaSmartId = find(spaSmartHandle);
+                        auto const spaSmartRead = call({ { "type", "read" }, { "tab_id", QString::number(spaSmartHandle) } });
+                        auto* spaSmartView = spaSmartId > 0 ? tabMgr->webViewForTab(spaSmartId) : nullptr;
+                        bool const spaSmartEscalated = spaSmartRead.value("ok").toBool()
+                            && spaSmartRead.value("mode") == QStringLiteral("interactive")
+                            && spaSmartRead.value("preference") == QStringLiteral("smart")
+                            && spaSmartRead.value("markdown").toString().contains(QStringLiteral("Hydrated SPA Content"))
+                            && spaSmartView && spaSmartView->interactiveAgentPage();
+
+                        // Signed-in allowed_domains separation: never call Rust worker; Smart -> Interactive, Lightweight -> lightweight_unavailable.
+                        config->setSpaceAutomationAllowedDomains(space, { QStringLiteral("127.0.0.1") });
+                        config->flushPendingWrites();
+                        auto const openSignedSmart = call({ { "type", "open_folder_tab" },
+                            { "folder_id", rav572Folder }, { "url", baseUrl + QStringLiteral("/lightweight-article?signed-smart=1") } });
+                        int const signedSmartHandle = openSignedSmart.value("tab_id").toInt(-1);
+                        int const signedSmartId = find(signedSmartHandle);
+                        auto const signedSmartRead = call({ { "type", "read" }, { "tab_id", QString::number(signedSmartHandle) } });
+                        auto* signedSmartView = signedSmartId > 0 ? tabMgr->webViewForTab(signedSmartId) : nullptr;
+                        bool const signedSmartOk = signedSmartRead.value("ok").toBool()
+                            && signedSmartRead.value("mode") == QStringLiteral("interactive")
+                            && signedSmartRead.value("preference") == QStringLiteral("smart")
+                            && signedSmartView && signedSmartView->interactiveAgentPage();
+
+                        auto const openSignedLight = call({ { "type", "open_folder_tab" },
+                            { "folder_id", rav572Folder }, { "url", baseUrl + QStringLiteral("/lightweight-article?signed-light=1") },
+                            { "mode", "lightweight" } });
+                        int const signedLightHandle = openSignedLight.value("tab_id").toInt(-1);
+                        int const signedLightId = find(signedLightHandle);
+                        auto const signedLightRead = call({ { "type", "read" }, { "tab_id", QString::number(signedLightHandle) } });
+                        bool const signedLightRefused = !signedLightRead.value("ok").toBool()
+                            && signedLightRead.value("reason") == QStringLiteral("lightweight_unavailable")
+                            && signedLightId > 0 && tabMgr->isTabUnloaded(signedLightId);
+
+                        reportStep("30.smart-auto-escalation-and-signed-in-separation",
+                            spaStrictRefused && spaSmartEscalated && signedSmartOk && signedLightRefused,
+                            QStringLiteral("spaStrict=%1(%2) spaSmart=%3(%4) signedSmart=%5(%6) signedLight=%7(%8)")
+                                .arg(spaStrictRefused).arg(detail(spaLightRead).left(90))
+                                .arg(spaSmartEscalated).arg(detail(spaSmartRead).left(90))
+                                .arg(signedSmartOk).arg(detail(signedSmartRead).left(90))
+                                .arg(signedLightRefused).arg(detail(signedLightRead).left(90)));
+
+                        // 30d. Wayland-safe ravel_present: captureScreenshotAsync fallback when captureDisplayedFrameImage() is null
+                        ctx.authReadService->resetOpenVisibleRateLimitForTesting();
+                        auto const openWayland = call({ { "type", "open_folder_tab" },
+                            { "folder_id", rav572Folder }, { "url", baseUrl + QStringLiteral("/agent-split?wayland-present=1") },
+                            { "mode", "interactive" } });
+                        int const waylandHandle = openWayland.value("tab_id").toInt(-1);
+                        int const waylandId = find(waylandHandle);
+                        bool const waylandLoaded = waylandId > 0 && waitTabReady(waylandId, QStringLiteral("wayland-present=1"));
+                        if (auto* wv = waylandId > 0 ? tabMgr->webViewForTab(waylandId) : nullptr)
+                            wv->setForceNullDisplayedFrameForTesting(true);
+                        auto const waylandPresented = call({ { "type", "present" },
+                            { "tab_ids", QJsonArray { QString::number(waylandHandle) } } });
+                        bool const waylandPresentOk = waylandLoaded
+                            && waylandPresented.value("ok").toBool()
+                            && waylandPresented.value("items").toArray().size() == 1
+                            && waylandPresented.value("items").toArray().at(0).toObject().value("status") == QStringLiteral("ready")
+                            && waylandPresented.value("items").toArray().at(0).toObject().value("mode") == QStringLiteral("visual");
+                        reportStep("30.wayland-present-async-fallback", waylandPresentOk,
+                            QStringLiteral("loaded=%1 resp=%2").arg(waylandLoaded).arg(detail(waylandPresented)));
+
+                        // 30e. Shared Personal tab reports real resolved preference alongside mode: "visual"
+                        tabMgr->switchWorkspace(priorSpace);
+                        QString const origPriorTrust = config->spaceAutomationTrust(priorSpace);
+                        bool const origPriorSharedOnly = config->spaceSharedOnly(priorSpace);
+                        bool const origPriorAllowAuth = config->spaceAutomationAllowAuth(priorSpace);
+                        QString const origPriorLogins = config->spaceLoginsMode(priorSpace);
+                        QStringList const origPriorDomains = config->spaceAutomationAllowedDomains(priorSpace);
+                        config->setSpaceAutomationTrust(priorSpace, QStringLiteral("read-only"));
+                        config->setSpaceSharedOnly(priorSpace, true);
+                        config->setSpaceAutomationAllowAuth(priorSpace, true);
+                        config->setSpaceLoginsMode(priorSpace, QStringLiteral("shared"));
+                        config->setSpaceAutomationAllowedDomains(priorSpace, { QStringLiteral("127.0.0.1") });
+                        config->flushPendingWrites();
+                        int const personalPrefTab = tabMgr->createTabInWorkspace(priorSpace, baseUrl + QStringLiteral("/agent-split?pref=1"), false);
+                        bool const personalPrefLoaded = personalPrefTab > 0
+                            && tabMgr->wakeTabInBackground(personalPrefTab)
+                            && waitTabReady(personalPrefTab, QStringLiteral("pref=1"));
+                        bool const personalGranted = personalPrefLoaded
+                            && tabMgr->grantAutomation(QStringLiteral("tab:") + QString::number(personalPrefTab), QStringLiteral("read-only"), QStringLiteral("5m"));
+                        bool const prefSet = personalGranted
+                            && tabMgr->setTabAgentModeChoice(personalPrefTab, QStringLiteral("lightweight")).value("ok").toBool();
+                        int const personalHandle = (personalPrefTab > 0 && tabMgr->tabById(personalPrefTab))
+                            ? tabMgr->tabById(personalPrefTab)->automationHandle : -1;
+                        auto const personalRead = call({ { "type", "read" }, { "tab_id", QString::number(personalHandle) }, { "indexed", true } });
+                        auto const personalTabs = call({ { "type", "tabs" }, { "space", priorSpace } }).value("tabs").toArray();
+                        bool personalTabListedOk = false;
+                        for (auto const& tv : personalTabs) {
+                            auto const obj = tv.toObject();
+                            if (obj.value("tab_id").toInt(-1) == personalHandle) {
+                                personalTabListedOk = obj.value("mode") == QStringLiteral("visual")
+                                    && obj.value("preference") == QStringLiteral("lightweight");
+                            }
+                        }
+                        bool const personalPrefOk = prefSet
+                            && personalRead.value("ok").toBool()
+                            && personalRead.value("mode") == QStringLiteral("visual")
+                            && personalRead.value("preference") == QStringLiteral("lightweight")
+                            && personalTabListedOk;
+                        reportStep("30.personal-tab-preference", personalPrefOk,
+                            QStringLiteral("loaded=%1 granted=%2 set=%3 listed=%4 resp=%5")
+                                .arg(personalPrefLoaded).arg(personalGranted).arg(prefSet).arg(personalTabListedOk)
+                                .arg(detail(personalRead).left(180)));
+
+                        if (personalPrefTab > 0 && tabMgr->tabById(personalPrefTab))
+                            tabMgr->closeTab(personalPrefTab);
+                        config->setSpaceAutomationTrust(priorSpace, origPriorTrust);
+                        config->setSpaceSharedOnly(priorSpace, origPriorSharedOnly);
+                        config->setSpaceAutomationAllowAuth(priorSpace, origPriorAllowAuth);
+                        config->setSpaceLoginsMode(priorSpace, origPriorLogins);
+                        config->setSpaceAutomationAllowedDomains(priorSpace, origPriorDomains);
+                        for (int tid : { smartId, lightId, spaLightId, spaSmartId, signedSmartId, signedLightId, waylandId }) {
+                            if (tid > 0 && tabMgr->tabById(tid))
+                                tabMgr->closeTab(tid);
+                        }
+                        cleanupFixture();
+                    }
+
                     for (auto tid : ids) {
                         if (tid > 0)
                             tabMgr->closeTab(tid);
@@ -9112,18 +9366,21 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             && tabMgr->ownsResearchFolder(tab.groupId, tab.researchJob))
                             internal = tab.id;
                     }
-                    bool const ready = handle >= 1100000000 && internal > 0 && waitTabReady(internal, "/agent-split");
+                    bool const parked = handle >= 1100000000 && internal > 0
+                        && tabMgr->isTabUnloaded(internal) && !tabMgr->webViewForTab(internal);
                     auto const tabs = run({ "tabs", "--space", space }).value("tabs").toArray();
                     bool linked = false;
                     for (auto const& tab : tabs)
-                        linked |= tab.toObject().value("folder_id") == id && tab.toObject().value("tab_id").toInt(-1) == handle;
-                    bool const read = ready && run({ "read", "--tab", QString::number(handle) }).value("ok").toBool();
+                        linked |= tab.toObject().value("folder_id") == id && tab.toObject().value("tab_id").toInt(-1) == handle
+                            && tab.toObject().value("ready").toBool() && !tab.toObject().value("auto_wake").toBool(true);
+                    bool const read = parked && run({ "read", "--tab", QString::number(handle) }).value("ok").toBool();
+                    bool const ready = read && waitTabReady(internal, "/agent-split");
                     auto const after = run({ "folder", "list" });
                     auto const updated = after.value("folders").toArray().at(0).toObject();
-                    reportStep("27.cli-open-and-read", ready && linked && read && opened.value("folder_id") == id
+                    reportStep("27.cli-open-and-read", parked && ready && linked && read && opened.value("folder_id") == id
                         && inserted == 1 && firstFolder == id && updated.value("folder_id") == id && updated.value("tab_count").toInt(-1) == 1,
-                        QStringLiteral("ready=%1 linked=%2 read=%3 inserted=%4 pinned=%5 returned=%6 listed=%7 count=%8 reason=%9")
-                            .arg(ready).arg(linked).arg(read).arg(inserted).arg(firstFolder == id).arg(opened.value("folder_id") == id)
+                        QStringLiteral("parked=%1 ready=%2 linked=%3 read=%4 inserted=%5 pinned=%6 returned=%7 listed=%8 count=%9 reason=%10")
+                            .arg(parked).arg(ready).arg(linked).arg(read).arg(inserted).arg(firstFolder == id).arg(opened.value("folder_id") == id)
                             .arg(updated.value("folder_id") == id).arg(updated.value("tab_count").toInt(-1)).arg(after.value("reason").toString()));
                     auto const otherTabs = tool("ravel_list_tabs", {}).value("tabs").toArray();
                     bool isolated = true;
@@ -9150,7 +9407,8 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         && !run({ "navigate", "--tab", QString::number(handle), agentAppUrl }).value("ok").toBool(),
                         QStringLiteral("read=%1 paused=%2 count=%3").arg(loginRead).arg(paused).arg(filtered.value("tab_count").toInt(-1)));
                     auto const starts = verifyPeekHttpServer.redirectStarts.load();
-                    auto const trap = tool("ravel_open", { { "folder_id", other }, { "url", baseUrl + "/prewire-redirect" } });
+                    auto const trap = tool("ravel_open", { { "folder_id", other }, { "url", baseUrl + "/prewire-redirect" },
+                        { "mode", "interactive" } });
                     bool const requested = trap.value("ok").toBool()
                         && waitUntil([&] { return verifyPeekHttpServer.redirectStarts.load() == starts + 1; }, 8000);
                     waitUntil([] { return false; }, 350);

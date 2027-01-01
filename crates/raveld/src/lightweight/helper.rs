@@ -29,9 +29,15 @@ pub(super) async fn parse(
         .and_then(|p| p.parent())
         .ok_or(UNAVAILABLE)?
         .join("raveld");
-    let mut child = Command::new(exe)
-        .env_clear()
-        .env("RAVEL_DOCUMENT_PIPE", "1")
+    let mut cmd = Command::new(exe);
+    cmd.env_clear().env("RAVEL_DOCUMENT_PIPE", "1");
+    #[cfg(debug_assertions)]
+    if let Ok(allow) = std::env::var(crate::egress::TEST_ALLOW_ENV) {
+        if !allow.is_empty() {
+            cmd.env(crate::egress::TEST_ALLOW_ENV, allow);
+        }
+    }
+    let mut child = cmd
         .current_dir("/")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

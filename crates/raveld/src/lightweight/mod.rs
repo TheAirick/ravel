@@ -32,6 +32,22 @@ struct Document {
     targets: Vec<String>,
 }
 
+#[cfg(debug_assertions)]
+fn debug_test_allows_url(url: &Url) -> bool {
+    url.scheme() == "http"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url
+            .host_str()
+            .zip(url.port_or_known_default())
+            .is_some_and(|(host, port)| crate::egress::debug_test_allows_authority(host, port))
+}
+
+#[cfg(not(debug_assertions))]
+fn debug_test_allows_url(_url: &Url) -> bool {
+    false
+}
+
 fn checked(base: &Url, raw: &str) -> Result<Url> {
     if raw.len() > 8192
         || raw.contains('\\')
@@ -50,7 +66,13 @@ fn checked(base: &Url, raw: &str) -> Result<Url> {
         return Err(DENY);
     }
     let url = base.join(raw).map_err(|_| DENY)?;
-    if url.scheme() != "https" || url.as_str().len() > 8192 || url.port() == Some(0) {
+    if url.as_str().len() > 8192 || url.port() == Some(0) {
+        return Err(DENY);
+    }
+    if debug_test_allows_url(&url) {
+        return Ok(url);
+    }
+    if url.scheme() != "https" {
         return Err(DENY);
     }
     check_public_web_url(url.as_str()).map_err(|_| DENY)?;
@@ -92,11 +114,28 @@ impl Engine {
         }
         let path = std::env::var_os("SSL_CERT_FILE")
             .unwrap_or_else(|| "/etc/ssl/certs/ca-certificates.crt".into());
-        let pem = std::fs::read(path).map_err(|_| UNAVAILABLE)?;
-        let roots = reqwest::Certificate::from_pem_bundle(&pem).map_err(|_| UNAVAILABLE)?;
-        if roots.is_empty() {
-            return Err(UNAVAILABLE);
-        }
+        let roots = match std::fs::read(path)
+            .ok()
+            .and_then(|pem| reqwest::Certificate::from_pem_bundle(&pem).ok())
+        {
+            Some(bundle) if !bundle.is_empty() => bundle,
+            _ => {
+                #[cfg(debug_assertions)]
+                {
+                    if std::env::var_os(crate::egress::TEST_ALLOW_ENV)
+                        .is_some_and(|v| !v.is_empty())
+                    {
+                        Vec::new()
+                    } else {
+                        return Err(UNAVAILABLE);
+                    }
+                }
+                #[cfg(not(debug_assertions))]
+                {
+                    return Err(UNAVAILABLE);
+                }
+            }
+        };
         Ok(Self {
             policy: EgressPolicy::public_only(),
             roots,
@@ -177,13 +216,15 @@ impl Engine {
             return Ok((url, doc));
         }
         let operation = async {
-            let initial = check_public_web_url(read.url).map_err(|_| DENY)?;
             let url = Url::parse(read.url).map_err(|_| DENY)?;
             let url = checked(&url, read.url)?;
-            if url.host_str() != Some(initial.host.as_str())
-                || url.port_or_known_default() != Some(initial.port)
-            {
-                return Err(DENY);
+            if !debug_test_allows_url(&url) {
+                let initial = check_public_web_url(read.url).map_err(|_| DENY)?;
+                if url.host_str() != Some(initial.host.as_str())
+                    || url.port_or_known_default() != Some(initial.port)
+                {
+                    return Err(DENY);
+                }
             }
             let mut seen = HashSet::new();
             let mut current = url;
@@ -345,8 +386,14 @@ impl Engine {
         } else {
             request
         };
-        #[cfg(not(test))]
+        #[cfg(all(not(test), not(debug_assertions)))]
         let builder = builder.https_only(true);
+        #[cfg(all(debug_assertions, not(test)))]
+        let builder = if debug_test_allows_url(&request) {
+            builder
+        } else {
+            builder.https_only(true)
+        };
         let client = builder.build().map_err(|_| UNAVAILABLE)?;
         if !permits(url) {
             return Err(DENY);

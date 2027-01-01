@@ -380,6 +380,10 @@ public:
     // Diagnostic-only frame capture (zero-copy presentation never copies frames during normal painting;
     // --render-check calls this once at the end to verify pixel variance on wayland-dmabuf frames).
     QImage captureDisplayedFrameImage() const;
+#if RAVEL_BUILD_TESTS
+    // Simulate a zero-copy Wayland DMA-BUF hidden tab where captureDisplayedFrameImage() is null.
+    void setForceNullDisplayedFrameForTesting(bool force) { m_forceNullDisplayedFrameForTesting = force; }
+#endif
     // Async fallback screenshot via Ladybird's take_screenshot(Visible) -> did_receive_screenshot
     // for offscreen/background agent tabs when no CPU backing store is cached.
     void captureScreenshotAsync(std::function<void(QImage)> callback);
@@ -1269,6 +1273,9 @@ private:
     QTimer m_vimProbeTimeoutTimer;
     std::deque<BufferedVimKey> m_vimBufferedKeys;
     QSet<int> m_swallowNextVimKeyUps;
+#if RAVEL_BUILD_TESTS
+    bool m_forceNullDisplayedFrameForTesting { false };
+#endif
 };
 
 }
