@@ -713,6 +713,7 @@ void RavelConfig::resetCategory(QString const& category)
             keys.append({ sec, QStringLiteral("allowed_domains") });
             keys.append({ sec, QStringLiteral("logins") });
             keys.append({ sec, QStringLiteral("web") });
+            keys.append({ sec, QStringLiteral("agent_mode") });
         }
     } else {
         return;

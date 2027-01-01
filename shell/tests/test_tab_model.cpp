@@ -15906,13 +15906,45 @@ struct AutomationGrantTests {
                         && tm3.tabAgentModeInfo(t1).value("statusText").toString() == "You're in control",
                     "RAV-568 post-takeover clears agentManaged (restoring standard tiles) and shows You're in control");
 
-                // Reset automation restores default Space agent_mode, and automation off hides all mode info.
+                // Blocker #2 regression: userInteracted on a watched research tab sets both agentPaused &
+                // agentTakenOver; clearAgentTakeOver ("Allow assistant on this tab again") clears both.
+                {
+                    int const watchedTab = tm3.createAgentFolderTab(folderA, handleA, &researchOwner, "https://example.com/watch", std::nullopt);
+                    RavelWebViewItem watchView;
+                    tm3.attachWebView(watchedTab, &watchView);
+                    tm3.mutableTabById(watchedTab)->agentPage.emplace().backing = AgentMode::Visual;
+                    bool pausedSignalCleared = false;
+                    auto pauseConn = QObject::connect(&tm3, &TabManager::tabAgentPausedChanged, [&](int pid, bool paused) {
+                        if (pid == watchedTab && !paused)
+                            pausedSignalCleared = true;
+                    });
+                    emit watchView.userInteracted();
+                    bool const takenAndPaused = tm3.isTabAgentTakenOver(watchedTab) && tm3.isTabAgentPaused(watchedTab);
+                    tm3.clearAgentTakeOver(watchedTab);
+                    QObject::disconnect(pauseConn);
+                    auto const afterClearInfo = tm3.tabAgentModeInfo(watchedTab);
+                    check(takenAndPaused
+                            && !tm3.isTabAgentTakenOver(watchedTab)
+                            && !tm3.isTabAgentPaused(watchedTab)
+                            && pausedSignalCleared
+                            && !afterClearInfo.value("takenOver").toBool()
+                            && !afterClearInfo.value("paused").toBool(),
+                        "RAV-568 clearAgentTakeOver clears both agentTakenOver and agentPaused after watched userInteracted");
+                    tm3.closeTab(watchedTab);
+                }
+
+                // Reset automation removes agent_mode from config.toml on disk and automation off hides all mode info.
                 persistentCfg.resetCategory("automation");
+                persistentCfg.flushPendingWrites();
+                RavelConfig afterResetCfg(false);
+                afterResetCfg.loadFromPaths(cfgPath, themePath, false);
                 check(persistentCfg.spaceAgentMode(autoWs) == "smart"
+                        && afterResetCfg.rawSpaceAgentMode(autoWs).isEmpty()
+                        && afterResetCfg.spaceAgentMode(autoWs) == "smart"
                         && !persistentCfg.automationEnabled()
                         && tm3.tabAgentModeInfo(t1).isEmpty()
                         && tm3.folderAgentModeInfo(folderA).isEmpty(),
-                    "RAV-568 reset restores defaults and automation off hides all Agent Mode metadata");
+                    "RAV-568 reset removes agent_mode from disk and automation off hides all Agent Mode metadata");
             }
         }
         RavelConfig cfg(false);

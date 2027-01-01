@@ -40,6 +40,8 @@ GlassPopup {
     readonly property bool showAgentStatusRow: Boolean(RavelConfig.automationEnabled && !details
         && agentModeInfo && String(agentModeInfo.statusText || "").length > 0)
     property bool modePickerOpen: false
+    readonly property bool agentTileFocused: agentTilesRow.visible
+        && (showFullPageTile.activeFocus || agentModeTile.activeFocus || agentControlTile.activeFocus)
     readonly property real agentStatusExtraH: showAgentStatusRow ? (Theme.hoverMeterH + 4) : 0
     readonly property real modePickerExtraH: (!details && modePickerOpen && tabModePickerLoader.active)
         ? (tabModePickerLoader.implicitHeight + Theme.glassPad) : 0
@@ -59,6 +61,27 @@ GlassPopup {
     function enterDetails() {
         if (shareLoader.item)
             shareLoader.item.focusFirst()
+    }
+    function closeModePicker() {
+        hoverCard.modePickerOpen = false
+        if (hoverCard.folderDetails) {
+            if (shareLoader.item)
+                shareLoader.item.focusModeToggle()
+        } else if (agentModeTile.visible) {
+            agentModeTile.forceActiveFocus(Qt.BacktabFocusReason)
+        }
+    }
+    function chooseAgentMode(target, value, isFolder) {
+        if (!hoverCard.sharing)
+            return
+        hoverCard.modePickerOpen = false
+        if (isFolder) {
+            if (shareLoader.item)
+                shareLoader.item.focusModeToggle()
+        } else if (agentModeTile.visible) {
+            agentModeTile.forceActiveFocus(Qt.BacktabFocusReason)
+        }
+        hoverCard.sharing.applyMode(target, value)
     }
     function reveal(thread) {
         const fresh = details ? sharing.summary(detailKey) : sharing.tab(tabId)
@@ -107,12 +130,20 @@ GlassPopup {
         onPressed: pressedFor = card.actionIdentity + text
         onCanceled: pressedFor = ""
         onClicked: {
-            if (card.visible && card.sharing && pressedFor === card.actionIdentity + text)
-                chosen()
+            const ok = card.visible && card.sharing && pressedFor === card.actionIdentity + text
             pressedFor = ""
+            if (ok)
+                chosen()
         }
-        Keys.onReturnPressed: event => { if (!event.isAutoRepeat) click() }
-        Keys.onEnterPressed: event => { if (!event.isAutoRepeat) click() }
+        function activateFromKey() {
+            if (!card.visible || !card.sharing)
+                return
+            pressedFor = card.actionIdentity + text
+            click()
+        }
+        Keys.onReturnPressed: event => { if (!event.isAutoRepeat) { activateFromKey(); event.accepted = true } }
+        Keys.onEnterPressed: event => { if (!event.isAutoRepeat) { activateFromKey(); event.accepted = true } }
+        Keys.onSpacePressed: event => { if (!event.isAutoRepeat) { activateFromKey(); event.accepted = true } }
         contentItem: Text {
             id: label
             text: action.text
@@ -913,7 +944,8 @@ GlassPopup {
         interval: Motion.tabHoverGraceDelay
         repeat: false
         onTriggered: {
-            if (hoverCard.stateName === "grace" && !shareLoader.activeFocus && !hoverCard._pointerInsideCard && !cardHover.hovered)
+            if (hoverCard.stateName === "grace" && !shareLoader.activeFocus && !tabModePickerLoader.activeFocus
+                    && !hoverCard.agentTileFocused && !hoverCard._pointerInsideCard && !cardHover.hovered)
                 hoverCard.dismiss(false)
         }
     }
@@ -923,7 +955,8 @@ GlassPopup {
         interval: Motion.tabHoverBridgeMaxDelay
         repeat: false
         onTriggered: {
-            if (hoverCard.stateName === "grace" && !shareLoader.activeFocus && !hoverCard._pointerInsideCard && !cardHover.hovered)
+            if (hoverCard.stateName === "grace" && !shareLoader.activeFocus && !tabModePickerLoader.activeFocus
+                    && !hoverCard.agentTileFocused && !hoverCard._pointerInsideCard && !cardHover.hovered)
                 hoverCard.dismiss(false)
         }
     }
@@ -950,12 +983,22 @@ GlassPopup {
         ignoreUnknownSignals: true
         function onKeyPressed(key, modifiers) {
             if (hoverCard.modePickerOpen && key === Qt.Key_Escape) {
+                if (shareLoader.activeFocus || tabModePickerLoader.activeFocus)
+                    return
                 hoverCard.modePickerOpen = false
-                if (agentModeTile.visible)
-                    agentModeTile.forceActiveFocus(Qt.BacktabFocusReason)
+                if (hoverCard.folderDetails && shareLoader.item)
+                    Qt.callLater(shareLoader.item.focusModeToggle)
+                else if (agentModeTile.visible)
+                    Qt.callLater(function() {
+                        if (hoverCard.visible && agentModeTile.visible)
+                            agentModeTile.forceActiveFocus(Qt.BacktabFocusReason)
+                    })
                 return
             }
             if ((shareLoader.activeFocus || tabModePickerLoader.activeFocus) && key !== Qt.Key_Escape)
+                return
+            if (hoverCard.agentTileFocused && (key === Qt.Key_Return || key === Qt.Key_Enter
+                    || key === Qt.Key_Space || key === Qt.Key_Tab || key === Qt.Key_Backtab))
                 return
             // Only an explicit Tab over the card moves focus away from the page.
             if (hoverCard.visible && key === Qt.Key_Tab && !modifiers && miniButton.enabled
@@ -1103,10 +1146,28 @@ GlassPopup {
                 readonly property bool full: hoverCard.details
                 readonly property bool showReply: hoverCard.reply && (full || !hoverCard.waiting)
                 function focusFirst() {
-                    const first = [jump, thread, manage, levels.itemAt(0), extend, pause, stop, archive].find(b => b && b.visible)
+                    const first = [jump, thread, manage, levels.itemAt(0), folderModeToggle, extend, pause, stop, archive].find(b => b && b.visible)
                     if (first) first.forceActiveFocus(Qt.TabFocusReason)
                 }
-                Keys.onEscapePressed: hoverCard.dismiss(true)
+                function focusModeToggle() {
+                    if (folderModeToggle && folderModeToggle.visible)
+                        folderModeToggle.forceActiveFocus(Qt.BacktabFocusReason)
+                }
+                function focusFirstModeOption() {
+                    const firstOpt = folderModeRepeater.itemAt(0)
+                    if (firstOpt && firstOpt.visible)
+                        firstOpt.forceActiveFocus(Qt.TabFocusReason)
+                }
+                Keys.onEscapePressed: function(event) {
+                    if (hoverCard.modePickerOpen) {
+                        hoverCard.modePickerOpen = false
+                        scroll.focusModeToggle()
+                        event.accepted = true
+                        return
+                    }
+                    hoverCard.dismiss(true)
+                    event.accepted = true
+                }
                 Column {
                     id: column
                     width: scroll.width
@@ -1220,7 +1281,13 @@ GlassPopup {
                             text: hoverCard.sharing && hoverCard.folderModeInfo
                                 ? qsTr("Agent mode · %1").arg(hoverCard.sharing.modeLabel(hoverCard.folderModeInfo.resolved))
                                 : qsTr("Agent mode")
-                            onChosen: hoverCard.modePickerOpen = !hoverCard.modePickerOpen
+                            onChosen: {
+                                hoverCard.modePickerOpen = !hoverCard.modePickerOpen
+                                if (hoverCard.modePickerOpen)
+                                    Qt.callLater(scroll.focusFirstModeOption)
+                                else
+                                    scroll.focusModeToggle()
+                            }
                         }
 
                         Column {
@@ -1232,7 +1299,8 @@ GlassPopup {
                             spacing: 2
 
                             Repeater {
-                                model: visible && hoverCard.sharing ? [
+                                id: folderModeRepeater
+                                model: folderModePicker.visible && hoverCard.sharing ? [
                                     { value: "", label: qsTr("Use Space setting (%1)").arg(hoverCard.sharing.modeLabel(hoverCard.folderModeInfo.inherited)),
                                       checked: !hoverCard.folderModeInfo.override },
                                     { value: "smart", label: qsTr("Smart"), checked: hoverCard.folderModeInfo.override === "smart" },
@@ -1246,10 +1314,7 @@ GlassPopup {
                                     objectName: "folderHoverModeOption_" + (modelData.value || "inherit")
                                     width: folderModePicker.width
                                     text: (modelData.checked ? "\u2713 " : "") + modelData.label
-                                    onChosen: {
-                                        hoverCard.sharing.applyMode(hoverCard.detailKey, String(modelData.value))
-                                        hoverCard.modePickerOpen = false
-                                    }
+                                    onChosen: hoverCard.chooseAgentMode(hoverCard.detailKey, String(modelData.value), true)
                                 }
                             }
 
@@ -2083,6 +2148,10 @@ GlassPopup {
             id: tabModePickerLoader
             objectName: "tabHoverModePickerLoader"
             active: hoverCard.isAgentManagedTab && hoverCard.modePickerOpen
+            onLoaded: Qt.callLater(function() {
+                if (hoverCard.visible && hoverCard.modePickerOpen && tabModePickerLoader.item)
+                    tabModePickerLoader.item.focusFirst()
+            })
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
@@ -2101,10 +2170,9 @@ GlassPopup {
                         first.forceActiveFocus(Qt.TabFocusReason)
                 }
 
-                Keys.onEscapePressed: {
-                    hoverCard.modePickerOpen = false
-                    if (agentModeTile.visible)
-                        agentModeTile.forceActiveFocus(Qt.BacktabFocusReason)
+                Keys.onEscapePressed: function(event) {
+                    event.accepted = true
+                    hoverCard.closeModePicker()
                 }
 
                 Repeater {
@@ -2126,10 +2194,7 @@ GlassPopup {
                         objectName: "tabHoverModeOption_" + (modelData.value || "inherit")
                         width: tabModeCol.width
                         text: (modelData.checked ? "\u2713 " : "") + modelData.label
-                        onChosen: {
-                            hoverCard.sharing.applyMode("tab:" + hoverCard.tabId, String(modelData.value))
-                            hoverCard.modePickerOpen = false
-                        }
+                        onChosen: hoverCard.chooseAgentMode("tab:" + hoverCard.tabId, String(modelData.value), false)
                     }
                 }
 

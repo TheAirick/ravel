@@ -964,6 +964,107 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         reportStep("29.folder-hover-and-picks-notice", folderCardOk && picksNoticeOk,
                             QStringLiteral("folderCard=%1 noSteal=%2 revealed=%3").arg(folderCardOk).arg(noFocusSteal).arg(clickedRevealed));
 
+                        // 29e. Blocker #3 regression: keyboard Enter/Space/Escape + focus restoration on tab & folder mode pickers
+                        bool tabPickerKbOk = false;
+                        bool folderPickerKbOk = false;
+                        QString kbDiag;
+                        auto sendKey = [&](Qt::Key key) {
+                            if (!qwin)
+                                return;
+                            QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier);
+                            QKeyEvent release(QEvent::KeyRelease, key, Qt::NoModifier);
+                            QCoreApplication::sendEvent(qwin, &press);
+                            QCoreApplication::sendEvent(qwin, &release);
+                            waitUntil([] { return false; }, 60);
+                        };
+                        tabMgr->switchWorkspace(space);
+                        tabMgr->activateTab(restingAutoTab);
+                        tabMgr->setGroupExpanded(slice3GroupId, true);
+                        waitUntil([&] {
+                            lightRowItem = findRowForTab(lightS3Id);
+                            folderRowItem = findRowForGroup(slice3GroupId);
+                            return lightRowItem && folderRowItem;
+                        }, 2000);
+                        if (!lightRowItem || !folderRowItem) {
+                            kbDiag += QStringLiteral("rows(light=%1 folder=%2) ")
+                                .arg(lightRowItem != nullptr).arg(folderRowItem != nullptr);
+                        }
+                        if (hoverCard && qwin && lightRowItem) {
+                            QMetaObject::invokeMethod(hoverCard, "openForRow",
+                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(lightRowItem))));
+                            waitUntil([] { return false; }, 100);
+                            hoverContent = itemProp(hoverCard, "contentItem");
+                            auto* modeTile = findVisualItem(hoverContent, QStringLiteral("tabHoverTile_agentMode"));
+                            if (modeTile)
+                                modeTile->forceActiveFocus();
+                            waitUntil([] { return false; }, 40);
+                            sendKey(Qt::Key_Return);
+                            bool const tabOpened = hoverCard->property("visible").toBool()
+                                && hoverCard->property("modePickerOpen").toBool();
+                            auto* tabFirstOpt = findVisualItem(hoverContent, QStringLiteral("tabHoverModeOption_inherit"));
+                            bool const tabOptFocused = tabFirstOpt && tabFirstOpt->hasActiveFocus();
+                            sendKey(Qt::Key_Escape);
+                            bool const tabEscRestored = hoverCard->property("visible").toBool()
+                                && !hoverCard->property("modePickerOpen").toBool()
+                                && modeTile && modeTile->hasActiveFocus();
+                            sendKey(Qt::Key_Space);
+                            bool const tabReopened = hoverCard->property("visible").toBool()
+                                && hoverCard->property("modePickerOpen").toBool();
+                            auto* lightOpt = findVisualItem(hoverContent, QStringLiteral("tabHoverModeOption_lightweight"));
+                            if (lightOpt) {
+                                lightOpt->forceActiveFocus();
+                                waitUntil([] { return false; }, 30);
+                                sendKey(Qt::Key_Return);
+                            }
+                            bool const tabSelectedRestored = hoverCard->property("visible").toBool()
+                                && !hoverCard->property("modePickerOpen").toBool()
+                                && tabMgr->tabAgentModeInfo(lightS3Id).value("override").toString() == QStringLiteral("lightweight")
+                                && modeTile && modeTile->hasActiveFocus();
+                            tabPickerKbOk = tabOpened && tabOptFocused && tabEscRestored && tabReopened && tabSelectedRestored;
+                            kbDiag += QStringLiteral("tab(open=%1 opt=%2 esc=%3 reopen=%4 sel=%5) ")
+                                .arg(tabOpened).arg(tabOptFocused).arg(tabEscRestored).arg(tabReopened).arg(tabSelectedRestored);
+                            tabMgr->setTabAgentModeChoice(lightS3Id, QString());
+                            QMetaObject::invokeMethod(hoverCard, "dismiss", Q_ARG(bool, true));
+                            waitUntil([] { return false; }, 60);
+                        }
+                        if (hoverCard && qwin && folderRowItem) {
+                            QMetaObject::invokeMethod(hoverCard, "openForRow",
+                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(folderRowItem))));
+                            waitUntil([] { return false; }, 100);
+                            QMetaObject::invokeMethod(hoverCard, "enterDetails");
+                            waitUntil([] { return false; }, 50);
+                            hoverContent = itemProp(hoverCard, "contentItem");
+                            auto* folderToggle = findVisualItem(hoverContent, QStringLiteral("folderHoverAgentMode"));
+                            bool const toggleFocused = folderToggle && folderToggle->hasActiveFocus();
+                            sendKey(Qt::Key_Return);
+                            bool const folderOpened = hoverCard->property("visible").toBool()
+                                && hoverCard->property("modePickerOpen").toBool();
+                            auto* firstOpt = findVisualItem(hoverContent, QStringLiteral("folderHoverModeOption_inherit"));
+                            bool const optFocused = firstOpt && firstOpt->hasActiveFocus();
+                            sendKey(Qt::Key_Escape);
+                            bool const folderEscRestored = hoverCard->property("visible").toBool()
+                                && !hoverCard->property("modePickerOpen").toBool()
+                                && folderToggle && folderToggle->hasActiveFocus();
+                            sendKey(Qt::Key_Space);
+                            auto* interOpt = findVisualItem(hoverContent, QStringLiteral("folderHoverModeOption_interactive"));
+                            if (interOpt) {
+                                interOpt->forceActiveFocus();
+                                waitUntil([] { return false; }, 30);
+                                sendKey(Qt::Key_Return);
+                            }
+                            bool const folderSelectedRestored = hoverCard->property("visible").toBool()
+                                && !hoverCard->property("modePickerOpen").toBool()
+                                && tabMgr->folderAgentModeInfo(slice3GroupId).value("override").toString() == QStringLiteral("interactive")
+                                && folderToggle && folderToggle->hasActiveFocus();
+                            folderPickerKbOk = toggleFocused && folderOpened && optFocused && folderEscRestored && folderSelectedRestored;
+                            kbDiag += QStringLiteral("folder(foc=%1 open=%2 opt=%3 esc=%4 sel=%5)")
+                                .arg(toggleFocused).arg(folderOpened).arg(optFocused).arg(folderEscRestored).arg(folderSelectedRestored);
+                            tabMgr->setFolderAgentModeChoice(slice3GroupId, QString());
+                            QMetaObject::invokeMethod(hoverCard, "dismiss", Q_ARG(bool, true));
+                            waitUntil([] { return false; }, 60);
+                        }
+                        reportStep("29.hover-mode-picker-keyboard", tabPickerKbOk && folderPickerKbOk, kbDiag);
+
                         // Cleanup Slice 3 tabs/folder
                         for (int tid : { lightS3Id, interS3Id, pick3S3Id, restingAutoTab }) {
                             if (tid > 0 && tabMgr->tabById(tid))

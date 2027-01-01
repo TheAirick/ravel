@@ -260,12 +260,15 @@ QVariantMap TabManager::setFolderAgentModeChoice(QString const& groupId, QString
     }
 
     if (m_sessionWriteProtected) {
+        QList<int> notifyIds;
         for (auto& tab : m_tabs) {
             if (tab.groupId == groupId && !tab.agentModeOverride) {
                 ++tab.automationDocument;
-                emit automationAccessEnded(tab.id);
+                notifyIds.append(tab.id);
             }
         }
+        for (int id : notifyIds)
+            emit automationAccessEnded(id);
         return { { QStringLiteral("ok"), false }, { QStringLiteral("message"), tr("Couldn't save this choice.") } };
     }
 
@@ -273,9 +276,11 @@ QVariantMap TabManager::setFolderAgentModeChoice(QString const& groupId, QString
     scheduleSessionSave();
 
     bool anyAppliesNextPage = false;
+    QList<int> notifyIds;
+    QString const groupWorkspace = group->workspaceId;
     for (int i = 0; i < m_tabs.size(); ++i) {
         auto& tab = m_tabs[i];
-        if (tab.groupId != groupId || tab.workspaceId != group->workspaceId || tab.agentModeOverride)
+        if (tab.groupId != groupId || tab.workspaceId != groupWorkspace || tab.agentModeOverride)
             continue;
         AgentMode const nextResolved = resolvedAgentMode(tab.id);
         bool const hasLivePage = tab.isLoaded || (tab.agentPage && tab.agentPage->backing != AgentMode::Lightweight);
@@ -286,11 +291,13 @@ QVariantMap TabManager::setFolderAgentModeChoice(QString const& groupId, QString
             || tabHasUnsentWorkForModeChange(tab.webView) || incompatible;
         if (tab.agentPage || incompatible) {
             ++tab.automationDocument;
-            emit automationAccessEnded(tab.id);
+            notifyIds.append(tab.id);
         }
         tab.agentModeAppliesNextPage = incompatible && keepCurrent;
         anyAppliesNextPage |= tab.agentModeAppliesNextPage;
     }
+    for (int id : notifyIds)
+        emit automationAccessEnded(id);
 
     publishSharingChange();
     emit structureChanged();
@@ -310,16 +317,20 @@ QVariantMap TabManager::setSpaceAgentModeChoice(QString const& spaceKey, QString
         return { { QStringLiteral("ok"), false } };
     if (!cfg->setSpaceAgentModeName(spaceKey, modeName)) {
         // Cancel any pending automation work under the failed change while keeping prior preference.
+        QList<int> notifyIds;
         for (auto& tab : m_tabs) {
             if (tab.workspaceId == spaceKey) {
                 ++tab.automationDocument;
-                emit automationAccessEnded(tab.id);
+                notifyIds.append(tab.id);
             }
         }
+        for (int id : notifyIds)
+            emit automationAccessEnded(id);
         return { { QStringLiteral("ok"), false }, { QStringLiteral("message"), tr("Couldn't save this choice.") } };
     }
 
     bool anyAppliesNextPage = false;
+    QList<int> notifyIds;
     for (int i = 0; i < m_tabs.size(); ++i) {
         auto& tab = m_tabs[i];
         if (tab.workspaceId != spaceKey || tab.agentModeOverride)
@@ -335,11 +346,13 @@ QVariantMap TabManager::setSpaceAgentModeChoice(QString const& spaceKey, QString
             || tabHasUnsentWorkForModeChange(tab.webView) || incompatible;
         if (tab.agentPage || incompatible) {
             ++tab.automationDocument;
-            emit automationAccessEnded(tab.id);
+            notifyIds.append(tab.id);
         }
         tab.agentModeAppliesNextPage = incompatible && keepCurrent;
         anyAppliesNextPage |= tab.agentModeAppliesNextPage;
     }
+    for (int id : notifyIds)
+        emit automationAccessEnded(id);
 
     publishSharingChange();
     return {
@@ -846,7 +859,15 @@ void TabManager::clearAgentTakeOver(int tabId)
     int const row = findIndexById(tabId);
     if (row < 0 || !m_tabs[row].agentTakenOver)
         return;
+    bool const wasPaused = std::exchange(m_tabs[row].agentPaused, false);
     m_tabs[row].agentTakenOver = false;
+    if (wasPaused) {
+        emitRowDataChanged(row, { AgentPausedRole });
+        emit tabAgentPausedChanged(tabId, false);
+        if (m_activeTabId == tabId)
+            emit activeTabStateChanged();
+    }
+    publishSharingChange();
     emit structureChanged();
 }
 

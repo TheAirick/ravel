@@ -214,7 +214,7 @@ Item {
             objectName: "settingsControl_space_agent_mode_" + spaceCard.workspaceId
             clampContainer: spaceCard.host.clampContainer
             currentValue: spaceCard.currentAgentMode
-            popupMinWidth: 300
+            popupMinWidth: 340
             detailLines: 2
             Accessible.name: qsTr("Agent mode")
             Accessible.ignored: !RavelConfig.automationEnabled || !visible
