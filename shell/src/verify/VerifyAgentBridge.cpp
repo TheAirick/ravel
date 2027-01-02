@@ -3270,6 +3270,45 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         seen += QStringLiteral("away=%1 near=%2").arg(away).arg(near);
                     }
                     reportStep("36.resume-keeps-the-limits", ok, QStringLiteral("page=%1 ").arg(page) + seen);
+
+                    // The person takes a shared page to another site. The request that leaves is refused and no
+                    // assistant gets the page back, but from then on it opens whatever the person asks for.
+                    int const single = tabMgr->createAgentTab(space, baseUrl + "/agent-split?single");
+                    bool const opened = waitTabReady(single, "/agent-split?single");
+                    bool left = opened && tabMgr->grantAutomation("tab:" + QString::number(single), "full-control", "1h");
+                    QString told = QStringLiteral("single=%1 opened=%2 shared=%3 ").arg(single).arg(opened).arg(left);
+                    for (int tab : { page, single }) {
+                        QPointer<RavelWebViewItem> const view(tabMgr->webViewForTab(tab));
+                        if (!view || tabMgr->effectiveTabAutomationPolicy(tab, job.get()) != TabManager::AutomationAccess::Control) {
+                            left = false;
+                            told += QStringLiteral("tab=%1 not shared ").arg(tab);
+                            continue;
+                        }
+                        auto const elsewhere = QString(baseUrl).replace("127.0.0.1", "localhost");
+                        auto const shut = [&] {
+                            return tabMgr->tabById(tab)->automationUserOnly
+                                && tabMgr->effectiveTabAutomationPolicy(tab, job.get()) == TabManager::AutomationAccess::Denied
+                                && tabMgr->effectiveTabAutomationPolicy(tab) == TabManager::AutomationAccess::Denied;
+                        };
+                        int const hits = verifyPeekHttpServer.leavingHits.load();
+                        view->loadUrlFromPerson(elsewhere + "/agent-split?left");
+                        auto const early = askNetworkPolicy(view->pageViewPtr(), elsewhere + "/x.js", "script");
+                        bool const held = tabMgr->tabById(tab)->agentOpened && shut() && early->answered(false, true);
+                        bool const given = waitUntil([&] { return !tabMgr->tabById(tab)->agentOpened; }, 4000);
+                        waitUntil([] { return false; }, 300);
+                        bool const refused = !view->committedUrl().contains("?left") && verifyPeekHttpServer.leavingHits.load() == hits;
+                        auto const visit = [&](QString const& url, QString const& end) {
+                            view->loadUrlFromPerson(url + end);
+                            return waitUntil([&] { return view->committedUrl() == url + end; }, 4000) && shut();
+                        };
+                        bool const again = visit(elsewhere, "/agent-split?left-again");
+                        bool const home = visit(baseUrl, "/agent-split?home-again");
+                        left = left && held && given && refused && again && home;
+                        told += QStringLiteral("tab=%1 held=%2 given=%3 refused=%4 again=%5 home=%6 ").arg(tab).arg(held).arg(given)
+                                    .arg(refused).arg(again).arg(home);
+                    }
+                    reportStep("36.leaving-the-shared-site", left, told);
+                    tabMgr->closeTab(single);
                     tabMgr->closeGroup(group);
                     tabMgr->switchWorkspace(priorSpace);
                     tabMgr->activateTab(prior);

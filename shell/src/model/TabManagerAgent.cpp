@@ -571,8 +571,10 @@ bool TabManager::navigateParkedAgentTab(int id, QObject* job, QString const& url
             return false;
         if (shared) {
             automationPageChanging(id, cleanUrl);
-            if (findIndexById(id) != row || effectiveTabAutomationPolicy(id, job) != access)
+            if (findIndexById(id) != row || effectiveTabAutomationPolicy(id, job) != access) {
+                releaseLeftPage(id); // It stays asleep at its own address, so no request will follow.
                 return false;
+            }
         }
         tab.faviconSource.clear();
         scheduleSessionSave();

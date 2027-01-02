@@ -304,6 +304,9 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
             exitReaderMode(tabId, QStringLiteral("navigation"));
     });
 
+    connectProp(&RavelWebViewItem::mainFrameDecided, [this, tabId](QString const& url) { mainFrameDecided(tabId, url); });
+    connectProp(&RavelWebViewItem::navigationCommitted, [this, tabId](QString const& url) { leftPageCommitted(tabId, url); });
+
     connectProp(&RavelWebViewItem::loadFinished, [this, tabId](QString const& url) {
         if (!url.isEmpty() && url != "about:blank") {
             if (auto* current = mutableTabById(tabId)) {
@@ -318,6 +321,7 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
             current->agentPageRefresh = PageRefresh::None;
         // A page opened in full while it was still loading.
         refreshAgentPage(tabId);
+        leftPageCommitted(tabId, url); // The address can change after the page opened.
     });
 
     // A split or a Mini Ravel can show a page without making its tab active.

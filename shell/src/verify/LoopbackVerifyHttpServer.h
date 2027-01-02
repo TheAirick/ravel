@@ -20,6 +20,7 @@ public:
 
     uint16_t port() const { return m_port; }
     std::atomic<int> redirectStarts { 0 };
+    std::atomic<int> leavingHits { 0 };
     std::atomic<int> forbiddenHits { 0 };
     std::atomic<int> forbiddenCookies { 0 };
     std::atomic<uint16_t> sharedAssetPort { 0 };

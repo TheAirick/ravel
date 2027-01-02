@@ -735,6 +735,8 @@ signals:
     void closeRequested();
     void navigationStarted();
     void navigationCommitted(QString const& url);
+    // The page's own request for `url` was allowed or refused.
+    void mainFrameDecided(QString const& url);
     void userInteracted();
     void pointerPressed();
     // RAV-57 M6: the user left-clicked, or pressed Enter or Space outside a text field, in this view

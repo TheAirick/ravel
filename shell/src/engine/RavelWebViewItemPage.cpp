@@ -721,6 +721,9 @@ void RavelWebViewItem::ensurePageView()
                         self->applyUrlChange(asked);
                 }
                 decide(allowed);
+                // Later, because whoever listens may change the tab while the engine is still in this call.
+                if (self)
+                    QMetaObject::invokeMethod(self, [self, asked] { emit self->mainFrameDecided(asked); }, Qt::QueuedConnection);
             };
         }
         if (m_interactiveAgentPage && (type == "image"sv || type == "font"sv || type == "media"sv)) {

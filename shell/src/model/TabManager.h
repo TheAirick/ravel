@@ -195,6 +195,9 @@ struct TabEntry {
     quint64 releasedGeneration { 0 }; // The admission an assistant had when the page became the person's.
     quint64 automationLoad { 0 }; // Bound to the admission that started this background load.
     quint64 automationDocument { 0 };
+    // Its address left the site it was shared for. No assistant has it any more, but
+    // their limits stay until the request for that address is decided.
+    bool leavingSharedSite { false };
     bool automationWoke { false };
     bool agentActive { false };
     bool agentPaused { false };
@@ -823,6 +826,9 @@ public:
     bool releaseResearchTab(int id, QObject const* job);
     bool automationRestricted(int tabId) const;
     void finishAutomationSession();
+    // A page on its way out of its shared site: the request for it was answered, or the new page opened.
+    void mainFrameDecided(int tabId, QString const& url);
+    void leftPageCommitted(int tabId, QString const& url);
     void revokeAutomationShares(QString const& spaceId = {});
     Q_INVOKABLE void setTabAgentActive(int tabId, bool active);
     Q_INVOKABLE bool isTabAgentActive(int tabId) const;
@@ -1725,7 +1731,7 @@ private:
     void refreshAutomationShares();
     // What becomes of a tab an assistant opened, once its admission is retired.
     enum class AutomationEnd {
-        Keep, // A pause, a new grant, a move into a share, or a page leaving its site. Nothing changes hands.
+        Keep, // A pause, a new grant, a move into a share, or a page still leaving its site. Nothing changes hands.
         Release, // No assistant has the tab any more: it is the person's.
         ReleaseFolder, // The same for an assistant's own folder, where nobody is left to resume a pause.
     };
@@ -1734,6 +1740,8 @@ private:
     void withdrawAutomationMembers(QVector<int> const& members, bool userOnly = false, AutomationEnd end = AutomationEnd::Release);
     void revokeAutomationTarget(QString const& target, bool expired = false);
     void automationPageChanging(int tabId, QString const& nextUrl);
+    void leaveSharedSite(int tabId);
+    void releaseLeftPage(int tabId);
     void publishSharingChange();
     void restoreAutomationShares(QByteArray const& bytes, QByteArray const& session);
     StableList<TabEntry> m_tabs;

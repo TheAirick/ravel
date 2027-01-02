@@ -464,6 +464,8 @@ void TabManager::invalidateAutomation(QSet<int> const& ids, AutomationEnd end)
             if (tab->agentPage && tab->researchJob)
                 tab->agentPage->stopped = true;
             tab->researchJob.clear();
+            if (end != AutomationEnd::Keep)
+                tab->leavingSharedSite = false;
             auto const grant = m_grants.constFind(automationTarget(*tab));
             if (end != AutomationEnd::Keep && tab->agentOpened && !tab->leftForUser) {
                 released.append(id);
@@ -540,7 +542,12 @@ void TabManager::revokeAutomationTarget(QString const& target, bool expired)
     if (!m_grants.contains(target))
         return;
     auto const grant = m_grants.take(target);
-    invalidateAutomation(QSet<int>(grant.origins.keyBegin(), grant.origins.keyEnd()), AutomationEnd::Release);
+    QSet<int> ids(grant.origins.keyBegin(), grant.origins.keyEnd());
+    for (auto const& tab : m_tabs) {
+        if (tab.leavingSharedSite && automationTarget(tab) == target)
+            ids.insert(tab.id);
+    }
+    invalidateAutomation(ids, AutomationEnd::Release);
     publishSharingChange();
     if (expired) {
         auto const* group = target.startsWith("folder:") ? groupById(target.mid(7)) : nullptr;
@@ -559,7 +566,11 @@ void TabManager::revokeAutomationShares(QString const& spaceId)
             revokeAutomationTarget("folder:" + id);
     }
     QSet<int> ids;
-    bool changed = false;
+    for (auto const& tab : m_tabs) {
+        if (tab.leavingSharedSite && (spaceId.isEmpty() || tab.workspaceId == spaceId))
+            ids.insert(tab.id);
+    }
+    bool changed = !ids.isEmpty();
     for (auto it = m_grants.begin(); it != m_grants.end();) {
         if (spaceId.isEmpty() || it->space == spaceId) {
             ids.unite(QSet<int>(it->origins.keyBegin(), it->origins.keyEnd()));
@@ -588,7 +599,8 @@ void TabManager::withdrawAutomationMembers(QVector<int> const& members, bool use
     QSet<int> affected;
     for (int id : members) {
         auto const* tab = tabById(id);
-        if (tab && (tab->researchJob || (userOnly && !tab->automationUserOnly)))
+        if (tab && (tab->researchJob || (userOnly && !tab->automationUserOnly)
+                || (end != AutomationEnd::Keep && tab->leavingSharedSite)))
             affected.insert(id);
         for (auto it = m_grants.begin(); it != m_grants.end(); ++it) {
             if (!it->origins.remove(id))
@@ -647,8 +659,7 @@ void TabManager::automationPageChanging(int id, QString const& nextUrl)
     }
     auto const nextOrigin = AuthReadPolicy::originFromUrl(nextUrl);
     if (!grant->matchesOrigin(id, nextOrigin)) {
-        // The request that leaves the site is still to be checked against the assistant's limits.
-        withdrawAutomation(id, false, AutomationEnd::Keep);
+        leaveSharedSite(id);
         return;
     }
     // Pin scripts, a later Read page downgrade and session receipts to the
@@ -656,6 +667,49 @@ void TabManager::automationPageChanging(int id, QString const& nextUrl)
     grant->origins[id] = nextOrigin;
     if (!tab->automationLoad)
         ++tab->automationDocument; // Retire old replies, not the admission to this origin.
+}
+
+// The request that leaves the site is still to be checked against the assistant's limits.
+// The tab may have no share left to stop, so that request's answer is what gives it back.
+void TabManager::leaveSharedSite(int id)
+{
+    if (auto* tab = mutableTabById(id))
+        tab->leavingSharedSite = tab->agentOpened && !tab->leftForUser;
+    withdrawAutomation(id, false, AutomationEnd::Keep);
+}
+
+void TabManager::releaseLeftPage(int id)
+{
+    auto const* tab = tabById(id);
+    if (!tab || !tab->leavingSharedSite || !tab->agentOpened)
+        return;
+    QScopedValueRollback guard(m_changingAuthority, true);
+    invalidateAutomation({ id }, AutomationEnd::Release);
+    publishSharingChange();
+}
+
+void TabManager::mainFrameDecided(int id, QString const& url)
+{
+    auto const* tab = tabById(id);
+    if (!tab || !tab->leavingSharedSite)
+        return;
+    // An older request of the page can be answered late. Only the one for the new
+    // address counts, though HTTPS may have replaced HTTP in it.
+    QUrl const asked(url);
+    QUrl const next(tab->url);
+    if (asked.host() == next.host() && asked.port() == next.port())
+        releaseLeftPage(id);
+}
+
+// Some addresses open without asking, such as an empty page.
+void TabManager::leftPageCommitted(int id, QString const& url)
+{
+    auto const* tab = tabById(id);
+    if (!tab || !tab->leavingSharedSite)
+        return;
+    auto const origin = AuthReadPolicy::originFromUrl(url);
+    if (url == tab->url || (!origin.isEmpty() && origin == AuthReadPolicy::originFromUrl(tab->url)))
+        releaseLeftPage(id);
 }
 
 void TabManager::refreshAutomationShares()
@@ -677,8 +731,13 @@ void TabManager::refreshAutomationShares()
             auto const* tab = tabById(id);
             if (!tab || tab->agentTakenOver || automationTarget(*tab) != target || tab->stackId != grant.stacks.value(id))
                 withdrawAutomation(id);
-            else if (admittedOrigin(*tab, grant.space, !grant.freshFolderPages.contains(id)) != grant.origins.value(id))
-                withdrawAutomation(id, false, AutomationEnd::Keep);
+            else if (admittedOrigin(*tab, grant.space, !grant.freshFolderPages.contains(id)) != grant.origins.value(id)) {
+                // Without a new address there is no request to wait for.
+                if (AuthReadPolicy::originFromUrl(tab->url) == grant.origins.value(id))
+                    withdrawAutomation(id);
+                else
+                    leaveSharedSite(id);
+            }
         }
     }
 }
@@ -743,6 +802,10 @@ bool TabManager::grantAutomation(QString const& target, QString const& requested
     if (!currentGrant(target, grant))
         return false;
     m_grants.insert(target, grant);
+    for (int id : grant.origins.keys()) {
+        if (auto* tab = mutableTabById(id))
+            tab->leavingSharedSite = false; // Shared again, at the address it was going to.
+    }
     publishSharingChange();
     return true;
 }
@@ -833,6 +896,8 @@ bool TabManager::moveTabIntoSharedFolder(int id, QString const& groupId, quint64
     it->origins.insert(id, origin);
     it->stacks.insert(id, {});
     it->generation = ++m_nextAuthorityGeneration;
+    if (auto* moved = mutableTabById(id))
+        moved->leavingSharedSite = false;
     publishSharingChange();
     return true;
 }

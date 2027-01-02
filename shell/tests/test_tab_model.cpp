@@ -15958,6 +15958,112 @@ struct AutomationGrantTests {
                     "RAV-599 the person can share that page again");
             }
 
+            // RAV-599: a shared page whose address leaves its site. The assistant loses it at once, but its limits
+            // stay for the request that leaves. Then the page is the person's, and a restart keeps it.
+            {
+                QTemporaryDir dir;
+                auto const path = dir.filePath("session.json");
+                QObject job;
+                TabManager tabs;
+                tabs.setConfigForTesting(&settings);
+                tabs.setSessionPathForTesting(path);
+                auto const shareSpace = tabs.ensureAutomationSpace();
+                int const own = tabs.createTabInWorkspace(shareSpace, "https://example.com/own", false);
+                auto const shared = tabs.addTabToNewGroup(own, "Shared");
+                tabs.setGroupPinned(shared, true);
+                auto const target = "folder:" + shared;
+                check(tabs.grantAutomation(target, "full-control", "indefinite"), "RAV-599 a folder is shared until the person stops");
+                auto const openPage = [&](bool inFolder) {
+                    if (inFolder)
+                        return tabs.createAgentFolderTab(shared, tabs.automationFolderHandle(shared, &job), &job, "https://example.com/page");
+                    int const tab = tabs.createAgentTab(shareSpace, "https://example.com/page");
+                    return tabs.grantAutomation("tab:" + QString::number(tab), "full-control", "indefinite") ? tab : -1;
+                };
+                auto const denied = [&](int tab) {
+                    auto const* entry = tabs.tabById(tab);
+                    return entry && entry->automationUserOnly && tabs.effectiveTabAutomationPolicy(tab, &job) == Access::Denied
+                        && tabs.effectiveTabAutomationPolicy(tab) == Access::Denied;
+                };
+                auto const leaving = [&](int tab) { return denied(tab) && tabs.tabById(tab)->agentOpened; };
+                auto const given = [&](int tab) { return denied(tab) && !tabs.tabById(tab)->agentOpened; };
+                for (bool const inFolder : { true, false }) {
+                    int const page = openPage(inFolder);
+                    bool const ready = page > 0 && tabs.effectiveTabAutomationPolicy(page, &job) == Access::Control;
+                    tabs.setTabUrlForTesting(page, "https://elsewhere.example/next");
+                    check(ready && leaving(page), "RAV-599 leaving the shared site ends access and keeps the limits for that request");
+                    tabs.mainFrameDecided(page, "https://example.com/late");
+                    check(leaving(page), "RAV-599 an earlier request's answer doesn't end the limits");
+                    tabs.pauseAgentOnTab(page);
+                    tabs.mainFrameDecided(page, "https://elsewhere.example/next");
+                    check(given(page) && tabs.tabById(page)->agentPaused, "RAV-599 once that request is decided the page is the person's, with their pause");
+
+                    // An address that needs no request. The page that opens there is the answer.
+                    int const blank = openPage(inFolder);
+                    tabs.setTabUrlForTesting(blank, "about:blank");
+                    bool const held = leaving(blank);
+                    tabs.leftPageCommitted(blank, "https://example.com/page");
+                    bool const waited = leaving(blank);
+                    tabs.leftPageCommitted(blank, "about:blank");
+                    check(held && waited && given(blank), "RAV-599 a page that opens without a request is given back too");
+
+                    // Shared again before the request was decided: the assistant's page once more, limits and all.
+                    int const again = openPage(inFolder);
+                    tabs.setTabUrlForTesting(again, "https://elsewhere.example/again");
+                    bool const shareAgain = leaving(again)
+                        && tabs.grantAutomation(inFolder ? target : "tab:" + QString::number(again), "full-control", "indefinite");
+                    tabs.mainFrameDecided(again, "https://elsewhere.example/again");
+                    check(shareAgain && tabs.effectiveTabAutomationPolicy(again, &job) == Access::Control && tabs.tabById(again)->agentOpened,
+                        "RAV-599 a page shared again keeps its limits");
+                }
+                check(tabs.effectiveTabAutomationPolicy(own, &job) == Access::Control, "RAV-599 the rest of the folder is still shared");
+
+                int const unpinned = openPage(true);
+                tabs.setTabPinned(unpinned, false);
+                check(given(unpinned), "RAV-599 a page that loses its share without going anywhere is given back at once");
+
+                // Asked to leave while it sleeps, the page stays at its own address. No request follows.
+                int const asleep = tabs.createAgentFolderTab(shared, tabs.automationFolderHandle(shared, &job), &job, "https://example.com/asleep",
+                    std::nullopt, AgentMode::Lightweight);
+                check(asleep > 0 && tabs.isTabUnloaded(asleep) && !tabs.navigateParkedAgentTab(asleep, &job, "https://elsewhere.example/asleep")
+                        && given(asleep) && tabs.tabById(asleep)->url == "https://example.com/asleep",
+                    "RAV-599 a sleeping page that was asked to leave is given back where it is");
+
+                // Nothing decided yet: stopping the share, or quitting, ends the wait.
+                int const stopped = openPage(true);
+                tabs.setTabUrlForTesting(stopped, "https://elsewhere.example/stopped");
+                bool const wasLeaving = leaving(stopped);
+                check(wasLeaving && tabs.manageAutomation(target, "stop", tabs.automationSummary(target).value("generation").toULongLong())
+                        && given(stopped),
+                    "RAV-599 stopping the share gives back a page that left its site");
+                check(tabs.grantAutomation(target, "full-control", "indefinite"), "RAV-599 the folder is shared again");
+                QVector<int> restarted;
+                for (bool const inFolder : { true, false }) {
+                    for (bool const decided : { true, false }) {
+                        int const page = openPage(inFolder);
+                        tabs.setTabUrlForTesting(page, "https://elsewhere.example/quit");
+                        if (decided)
+                            tabs.mainFrameDecided(page, "https://elsewhere.example/quit");
+                        check(decided ? given(page) : leaving(page), "RAV-599 a page has left its site, or is leaving it, as Ravel quits");
+                        restarted.append(page);
+                    }
+                }
+                tabs.finishAutomationSession();
+
+                TabManager after;
+                after.setConfigForTesting(&settings);
+                after.setSessionPathForTesting(path);
+                check(after.loadSession(true) && after.effectiveTabAutomationPolicy(own, &job) == Access::Control,
+                    "RAV-599 the folder is still shared after that restart");
+                after.switchWorkspace(shareSpace);
+                for (int tab : restarted) {
+                    auto const* entry = after.tabById(tab);
+                    bool const back = entry && !entry->agentOpened && entry->automationUserOnly && entry->url.startsWith("https://elsewhere.example/")
+                        && after.activateTab(tab) && !after.isTabUnloaded(tab);
+                    check(back && after.effectiveTabAutomationPolicy(tab, &job) == Access::Denied && after.effectiveTabAutomationPolicy(tab) == Access::Denied,
+                        "RAV-599 a page that left its shared site comes back for the person only");
+                }
+            }
+
             // RAV-568 Slice 3: Space/folder/tab inheritance, folder move recomputation,
             // cross-Space drop, failed config save rollback, applies-on-next-page, takeover & automation off.
             {
