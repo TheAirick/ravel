@@ -1723,9 +1723,15 @@ private:
     QString admittedOrigin(TabEntry const& tab, QString const& space, bool humanShare = true) const;
     bool currentGrant(QString const& target, AutomationGrant const&) const;
     void refreshAutomationShares();
-    void invalidateAutomation(QSet<int> const& ids);
-    void withdrawAutomation(int tabId, bool userOnly = false);
-    void withdrawAutomationMembers(QVector<int> const& members, bool userOnly = false);
+    // What becomes of a tab an assistant opened, once its admission is retired.
+    enum class AutomationEnd {
+        Keep, // A pause, a new grant, a move into a share, or a page leaving its site. Nothing changes hands.
+        Release, // No assistant has the tab any more: it is the person's.
+        ReleaseFolder, // The same for an assistant's own folder, where nobody is left to resume a pause.
+    };
+    void invalidateAutomation(QSet<int> const& ids, AutomationEnd end = AutomationEnd::Keep);
+    void withdrawAutomation(int tabId, bool userOnly = false, AutomationEnd end = AutomationEnd::Release);
+    void withdrawAutomationMembers(QVector<int> const& members, bool userOnly = false, AutomationEnd end = AutomationEnd::Release);
     void revokeAutomationTarget(QString const& target, bool expired = false);
     void automationPageChanging(int tabId, QString const& nextUrl);
     void publishSharingChange();

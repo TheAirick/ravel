@@ -15848,6 +15848,116 @@ struct AutomationGrantTests {
                     "RAV-599 other assistants keep their own folders");
             }
 
+            // RAV-599: a tab changes hands only when its access has really ended. Pause, Resume and
+            // sharing are not an end: the assistant's mark carries the limits on where its page may go.
+            {
+                TabManager tabs;
+                tabs.setConfigForTesting(&settings);
+                auto const shareSpace = tabs.ensureAutomationSpace();
+                QObject job;
+                int const own = tabs.createTabInWorkspace(shareSpace, "https://example.com/own", false);
+                auto const shared = tabs.addTabToNewGroup(own, "Shared");
+                tabs.setGroupPinned(shared, true);
+                auto const target = "folder:" + shared;
+                auto const generation = [&] { return tabs.automationSummary(target).value("generation").toULongLong(); };
+                auto const access = [&](int tab) { return tabs.effectiveTabAutomationPolicy(tab, &job); };
+                check(tabs.grantAutomation(target, "full-control", "1h"), "RAV-599 the person shares a folder");
+
+                int const loose = tabs.createAgentTab(shareSpace, "https://example.com/loose");
+                tabs.pauseAgentOnTab(loose);
+                check(tabs.grantAutomation("tab:" + QString::number(loose), "full-control", "1h") && access(loose) == Access::Denied
+                        && tabs.tabById(loose)->agentPaused && tabs.tabById(loose)->agentOpened,
+                    "RAV-599 sharing a paused assistant tab leaves it paused");
+                tabs.resumeAgentOnTab(loose);
+                check(access(loose) == Access::Control && tabs.tabById(loose)->agentOpened, "RAV-599 only Resume ends that pause");
+
+                int const dropped = tabs.createAgentTab(shareSpace, "https://example.com/dropped");
+                tabs.pauseAgentOnTab(dropped);
+                check(tabs.moveTabIntoSharedFolder(dropped, shared, generation()) && access(dropped) == Access::Denied
+                        && tabs.tabById(dropped)->agentPaused && tabs.tabById(dropped)->agentOpened,
+                    "RAV-599 dropping a paused assistant tab into a shared folder leaves it paused");
+                tabs.resumeAgentOnTab(dropped);
+                check(access(dropped) == Access::Control && tabs.tabById(dropped)->agentOpened, "RAV-599 only Resume ends the dropped tab's pause");
+
+                int const page = tabs.createAgentFolderTab(shared, tabs.automationFolderHandle(shared, &job), &job, "https://example.com/new");
+                check(page > 0 && access(page) == Access::Control && tabs.tabById(page)->agentOpened, "RAV-599 an assistant opens a page in the shared folder");
+                for (bool const forAttention : { false, true }) {
+                    if (forAttention)
+                        tabs.pauseAgentForAttention(page);
+                    else
+                        tabs.pauseAgentOnTab(page);
+                    bool const held = access(page) == Access::Denied && tabs.tabById(page)->agentPaused && tabs.tabById(page)->agentOpened;
+                    tabs.resumeAgentOnTab(page);
+                    check(held && access(page) == Access::Control && tabs.tabById(page)->agentOpened,
+                        "RAV-599 pausing and resuming an assistant's page keeps its mark");
+                }
+                bool const held = tabs.manageAutomation(target, "pause", generation()) && access(page) == Access::Denied
+                    && tabs.tabById(page)->agentOpened && tabs.tabById(dropped)->agentOpened;
+                check(held && tabs.manageAutomation(target, "resume", generation()) && access(page) == Access::Control
+                        && tabs.tabById(page)->agentOpened && tabs.tabById(dropped)->agentOpened,
+                    "RAV-599 pausing and resuming a shared folder keeps the marks");
+
+                // A sleeping page from the assistant's own folder, dropped into the share by the person.
+                auto const research = tabs.createResearchFolder(shareSpace, "Research", &job, "Rune");
+                tabs.enableAgentModes();
+                int const moved = tabs.createAgentFolderTab(research, tabs.automationFolderHandle(research, &job), &job, "https://example.com/moved");
+                tabs.pauseAgentOnTab(moved);
+                check(moved > 0 && tabs.isTabUnloaded(moved) && tabs.moveTabIntoSharedFolder(moved, shared, generation())
+                        && access(moved) == Access::Denied && tabs.tabById(moved)->agentPaused && !tabs.tabById(moved)->researchJob,
+                    "RAV-599 a paused research tab stays paused in a shared folder");
+                tabs.switchWorkspace(shareSpace);
+                check(tabs.activateTab(moved) && !tabs.isTabUnloaded(moved), "RAV-599 that tab still opens for the person");
+
+                tabs.pauseAgentOnTab(dropped);
+                bool stopped = tabs.manageAutomation(target, "stop", generation());
+                for (int tab : { page, dropped }) {
+                    auto const* entry = tabs.tabById(tab);
+                    stopped = stopped && entry && !entry->agentOpened && entry->automationUserOnly && access(tab) == Access::Denied;
+                }
+                check(stopped && !tabs.tabById(page)->agentPaused && tabs.tabById(dropped)->agentPaused,
+                    "RAV-599 stopping the share gives its pages to the person and keeps the person's pause");
+                check(tabs.grantAutomation(target, "full-control", "1h") && access(page) == Access::Control && access(dropped) == Access::Denied,
+                    "RAV-599 sharing again is the person's choice and doesn't end a pause");
+            }
+
+            // RAV-599: a "Forever" share survives a clean restart, but not for what an assistant opened in it.
+            {
+                QTemporaryDir dir;
+                auto const path = dir.filePath("session.json");
+                QObject job;
+                TabManager before;
+                before.setConfigForTesting(&settings);
+                before.setSessionPathForTesting(path);
+                auto const shareSpace = before.ensureAutomationSpace();
+                int const own = before.createTabInWorkspace(shareSpace, "https://example.com/own", false);
+                auto const shared = before.addTabToNewGroup(own, "Shared");
+                before.setGroupPinned(shared, true);
+                bool const ready = before.grantAutomation("folder:" + shared, "full-control", "indefinite");
+                int const page = before.createAgentFolderTab(shared, before.automationFolderHandle(shared, &job), &job, "https://example.com/new");
+                int const single = before.createAgentTab(shareSpace, "https://example.com/single");
+                check(ready && page > 0 && before.effectiveTabAutomationPolicy(page, &job) == Access::Control
+                        && before.grantAutomation("tab:" + QString::number(single), "full-control", "indefinite"),
+                    "RAV-599 two assistant pages are shared until the person stops");
+                before.finishAutomationSession();
+
+                TabManager after;
+                after.setConfigForTesting(&settings);
+                after.setSessionPathForTesting(path);
+                check(after.loadSession(true) && after.effectiveTabAutomationPolicy(own, &job) == Access::Control,
+                    "RAV-599 the person's own shared tab is still shared after a restart");
+                for (int tab : { page, single }) {
+                    auto const* entry = after.tabById(tab);
+                    bool theirs = entry && !entry->agentOpened && entry->automationUserOnly
+                        && after.effectiveTabAutomationPolicy(tab, &job) == Access::Denied && after.effectiveTabAutomationPolicy(tab) == Access::Denied;
+                    after.switchWorkspace(shareSpace);
+                    theirs = theirs && after.activateTab(tab) && !after.isTabUnloaded(tab);
+                    check(theirs && after.effectiveTabAutomationPolicy(tab, &job) == Access::Denied,
+                        "RAV-599 an assistant's page comes back for the person only");
+                }
+                check(after.grantAutomation("folder:" + shared, "full-control", "1h") && after.effectiveTabAutomationPolicy(page, &job) == Access::Control,
+                    "RAV-599 the person can share that page again");
+            }
+
             // RAV-568 Slice 3: Space/folder/tab inheritance, folder move recomputation,
             // cross-Space drop, failed config save rollback, applies-on-next-page, takeover & automation off.
             {

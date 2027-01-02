@@ -446,10 +446,11 @@ void TabManager::issueAutomationHandle(TabEntry& tab)
     m_issuedAutomationHandles.insert(tab.automationHandle);
 }
 
-// Access only ever ends here. automationUserOnly keeps every assistant out until
-// the person grants access again. A tab an assistant opened is then the person's
-// like any other: it loads, sleeps, plays sound and is saved by the normal rules.
-void TabManager::invalidateAutomation(QSet<int> const& ids)
+// Retires every admission. automationUserOnly then keeps out all assistants without
+// a grant. A released tab is the person's like any other: it loads, sleeps, plays
+// sound and is saved by the normal rules. Any other keeps its agentOpened mark,
+// because that also limits where a page an assistant may still use can go.
+void TabManager::invalidateAutomation(QSet<int> const& ids, AutomationEnd end)
 {
     QList<int> released;
     QList<int> resumed;
@@ -459,9 +460,12 @@ void TabManager::invalidateAutomation(QSet<int> const& ids)
         if (auto* tab = mutableTabById(id)) {
             m_activity.remove(id);
             tab->automationUserOnly = true;
+            // A page opened for a shared tab is the person's tab and can wake again.
+            if (tab->agentPage && tab->researchJob)
+                tab->agentPage->stopped = true;
             tab->researchJob.clear();
             auto const grant = m_grants.constFind(automationTarget(*tab));
-            if (tab->agentOpened && !tab->leftForUser) {
+            if (end != AutomationEnd::Keep && tab->agentOpened && !tab->leftForUser) {
                 released.append(id);
                 tab->releasedGeneration = tab->automationGeneration;
                 tab->agentOpened = false;
@@ -473,8 +477,8 @@ void TabManager::invalidateAutomation(QSet<int> const& ids)
                 tab->unmuteWhenShown = tab->isMuted;
                 if (tab->webView)
                     tab->webView->setInteractiveAgentPage(false);
-                // Nobody is left to resume. A paused share keeps its own pause.
-                if (grant == m_grants.cend() && !tab->agentTakenOver && std::exchange(tab->agentPaused, false)) {
+                // Any other pause is the person's to end, even if they share the tab again.
+                if (end == AutomationEnd::ReleaseFolder && !tab->agentTakenOver && std::exchange(tab->agentPaused, false)) {
                     tab->agentPausedForAttention = false;
                     resumed.append(id);
                 }
@@ -530,13 +534,13 @@ void TabManager::revokeAutomationTarget(QString const& target, bool expired)
             if (automationTarget(tab) == target)
                 ids.insert(tab.id);
         }
-        invalidateAutomation(ids);
+        invalidateAutomation(ids, AutomationEnd::ReleaseFolder);
         publishSharingChange();
     }
     if (!m_grants.contains(target))
         return;
     auto const grant = m_grants.take(target);
-    invalidateAutomation(QSet<int>(grant.origins.keyBegin(), grant.origins.keyEnd()));
+    invalidateAutomation(QSet<int>(grant.origins.keyBegin(), grant.origins.keyEnd()), AutomationEnd::Release);
     publishSharingChange();
     if (expired) {
         auto const* group = target.startsWith("folder:") ? groupById(target.mid(7)) : nullptr;
@@ -566,17 +570,17 @@ void TabManager::revokeAutomationShares(QString const& spaceId)
         }
     }
     if (changed) {
-        invalidateAutomation(ids);
+        invalidateAutomation(ids, AutomationEnd::Release);
         publishSharingChange();
     }
 }
 
-void TabManager::withdrawAutomation(int id, bool userOnly)
+void TabManager::withdrawAutomation(int id, bool userOnly, AutomationEnd end)
 {
-    withdrawAutomationMembers({ id }, userOnly);
+    withdrawAutomationMembers({ id }, userOnly, end);
 }
 
-void TabManager::withdrawAutomationMembers(QVector<int> const& members, bool userOnly)
+void TabManager::withdrawAutomationMembers(QVector<int> const& members, bool userOnly, AutomationEnd end)
 {
     if (!userOnly && m_grants.isEmpty() && m_researchOwners.isEmpty())
         return;
@@ -600,7 +604,7 @@ void TabManager::withdrawAutomationMembers(QVector<int> const& members, bool use
         }
     }
     if (!affected.isEmpty()) {
-        invalidateAutomation(affected);
+        invalidateAutomation(affected, end);
         publishSharingChange();
     }
 }
@@ -643,7 +647,8 @@ void TabManager::automationPageChanging(int id, QString const& nextUrl)
     }
     auto const nextOrigin = AuthReadPolicy::originFromUrl(nextUrl);
     if (!grant->matchesOrigin(id, nextOrigin)) {
-        withdrawAutomation(id);
+        // The request that leaves the site is still to be checked against the assistant's limits.
+        withdrawAutomation(id, false, AutomationEnd::Keep);
         return;
     }
     // Pin scripts, a later Read page downgrade and session receipts to the
@@ -670,9 +675,10 @@ void TabManager::refreshAutomationShares()
         }
         for (int id : grant.origins.keys()) {
             auto const* tab = tabById(id);
-            if (!tab || tab->agentTakenOver || automationTarget(*tab) != target || tab->stackId != grant.stacks.value(id)
-                || admittedOrigin(*tab, grant.space, !grant.freshFolderPages.contains(id)) != grant.origins.value(id))
+            if (!tab || tab->agentTakenOver || automationTarget(*tab) != target || tab->stackId != grant.stacks.value(id))
                 withdrawAutomation(id);
+            else if (admittedOrigin(*tab, grant.space, !grant.freshFolderPages.contains(id)) != grant.origins.value(id))
+                withdrawAutomation(id, false, AutomationEnd::Keep);
         }
     }
 }
@@ -810,7 +816,7 @@ bool TabManager::moveTabIntoSharedFolder(int id, QString const& groupId, quint64
     if (grant.origins.contains(id))
         return true;
     auto const oldGeneration = tab->automationGeneration;
-    withdrawAutomation(id, true);
+    withdrawAutomation(id, true, AutomationEnd::Keep);
     if (!moveTabIntoGroup(id, groupId))
         return false;
     // Restores, imports and copies are already user-only. In that case the
@@ -1016,6 +1022,13 @@ void TabManager::finishAutomationSession()
     refreshAutomationShares();
     m_automationSessionFinished = true;
     auto const grants = m_grants;
+    // Saved as the person's. A share that outlives Ravel leaves these out, and a
+    // restart never gives an assistant back a page it opened.
+    QSet<int> opened;
+    for (auto const& tab : m_tabs) {
+        if (tab.agentOpened)
+            opened.insert(tab.id);
+    }
     revokeAutomationShares();
     if (!saveSessionNow() || m_sessionWriteProtected || m_untouchedSession
         || (m_sessionPathOverride.isEmpty() && SessionStore::isSessionDisabledByEnvironment()))
@@ -1027,7 +1040,7 @@ void TabManager::finishAutomationSession()
         QJsonObject members;
         for (auto id = it->origins.cbegin(); id != it->origins.cend(); ++id) {
             auto const* tab = tabById(id.key());
-            if (!tab || tab->agentTakenOver)
+            if (!tab || tab->agentTakenOver || opened.contains(id.key()))
                 continue;
             members.insert(QString::number(id.key()), id.value());
         }

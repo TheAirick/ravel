@@ -262,7 +262,7 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
                 current->agentBusy = false;
                 m_activity.remove(tabId);
                 current->agentAttention.clear();
-                invalidateAutomation({ tabId });
+                invalidateAutomation({ tabId }, AutomationEnd::Release);
                 if (auto* after = mutableTabById(tabId)) {
                     after->researchJob.clear();
                     after->agentPage.reset();

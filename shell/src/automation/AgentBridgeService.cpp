@@ -3563,8 +3563,11 @@ void AgentBridgeService::endResearchTab(TabEntry const& tab, bool close, QJsonOb
         if (!m_tabManager->closeTabFromAgent(id))
             return callback(unavailableTab());
     } else {
+        // Assistants' folders never use the person's logins, so no site is noted, as for closing.
+        QString const spaceId = tab.workspaceId;
         if (!m_tabManager->releaseResearchTab(id, automationJob))
             return callback(unavailableTab());
+        recordAgentActivity(QStringLiteral("leave_for_user"), handle, spaceId, {}, 0, true);
         done.insert(QStringLiteral("left_for_user"), true);
     }
     QScopedValueRollback delivery(automationReleasedHandles, QSet<int> { handle });

@@ -3017,7 +3017,16 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     auto const closed = end("close_tab", closingHandle, "Automation");
                     auto const left = end("leave_for_user", leavingHandle, "Automation");
                     auto const* mine = tabMgr->tabById(leaving);
-                    bool const given = closed.value("ok").toBool() && !tabMgr->tabById(closing) && left.value("ok").toBool() && mine
+                    QFile log(QStandardPaths::writableLocation(QStandardPaths::StateLocation) + "/agent-activity.jsonl");
+                    bool const logged = log.open(QIODevice::ReadOnly) && [&] {
+                        for (auto const& line : log.readAll().split('\n')) {
+                            auto const entry = QJsonDocument::fromJson(line).object();
+                            if (entry.value("action") == "leave_for_user" && entry.value("tab_id").toInt() == leavingHandle)
+                                return true;
+                        }
+                        return false;
+                    }();
+                    bool const given = logged && closed.value("ok").toBool() && !tabMgr->tabById(closing) && left.value("ok").toBool() && mine
                         && !mine->researchJob && !mine->agentOpened && mine->automationUserOnly && tabMgr->isTabUnloaded(leaving)
                         && !call({ { "type", "read" }, { "tab_id", leavingHandle } }).value("ok").toBool();
                     int const loose = call({ { "type", "open_tab" }, { "space", space }, { "url", baseUrl + "/agent-split?loose" } }).value("tab_id").toInt(-1);
@@ -3198,10 +3207,78 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     tabMgr->switchWorkspace(priorSpace);
                     tabMgr->activateTab(prior);
                 };
+                // RAV-599: Pause and Resume must not turn an assistant's page into the person's while the
+                // assistant can still use it. The person's pages may go anywhere.
+                auto verifyLimitsAfterResume = [&] {
+                    auto const priorSpace = tabMgr->activeWorkspaceId();
+                    auto const prior = tabMgr->activeTabId();
+                    config->setAutomationSpaceEnabled(true);
+                    auto const space = tabMgr->ensureAutomationSpace();
+                    config->setSpaceSharedOnly(space, false);
+                    config->setSpaceAutomationTrust(space, "full-control");
+                    config->setSpaceLoginsMode(space, "own");
+                    config->setSpaceAutomationAllowedDomains(space, { "127.0.0.1" });
+                    config->flushPendingWrites();
+                    std::unique_ptr<QObject> const job(automationJobForTesting(nullptr));
+                    int const own = tabMgr->createTabInWorkspace(space, baseUrl + "/agent-split?own", false);
+                    auto const group = tabMgr->addTabToNewGroup(own, "Shared 599");
+                    tabMgr->setGroupPinned(group, true);
+                    auto const target = "folder:" + group;
+                    bool ok = tabMgr->grantAutomation(target, "full-control", "1h");
+                    int const page = tabMgr->createAgentFolderTab(group, tabMgr->automationFolderHandle(group, job.get()), job.get(), baseUrl + "/agent-split?limits");
+                    ok = ok && page > 0 && waitTabReady(page, "/agent-split?limits");
+                    QString seen;
+                    auto const limited = [&](QString const& when, bool assistant) {
+                        auto const* view = tabMgr->webViewForTab(page) ? tabMgr->webViewForTab(page)->pageViewPtr() : nullptr;
+                        bool refused = (tabMgr->effectiveTabAutomationPolicy(page, job.get()) != TabManager::AutomationAccess::Denied) == assistant
+                            && tabMgr->tabById(page) && tabMgr->tabById(page)->agentOpened && !tabMgr->tabById(page)->agentActive;
+                        seen += QStringLiteral("%1:%2").arg(when).arg(refused);
+                        for (auto const& [url, type] : std::initializer_list<std::pair<char const*, ByteString>> {
+                                 { "http://192.168.1.1/", "main_frame" }, { "http://192.168.1.1/x.js", "script" },
+                                 { "https://unlisted.example/", "main_frame" }, { "https://unlisted.example/x.js", "script" } }) {
+                            auto const answer = askNetworkPolicy(view, url, type);
+                            waitUntil([&] { return answer->calls != 0; }, 4000);
+                            refused &= answer->calls == 1 && !answer->allowed;
+                            seen += QString::number(answer->allowed);
+                        }
+                        // The refusals mean something only if the page may still load its own site.
+                        auto const home = askNetworkPolicy(view, baseUrl + "/agent-split?home", "main_frame");
+                        waitUntil([&] { return home->calls != 0; }, 4000);
+                        seen += QStringLiteral("/%1 ").arg(home->allowed);
+                        return refused && (!assistant || home->allowed);
+                    };
+                    if (ok) {
+                        ok &= limited("new", true);
+                        tabMgr->pauseAgentOnTab(page);
+                        ok &= limited("paused", false);
+                        tabMgr->resumeAgentOnTab(page);
+                        ok &= limited("resumed", true);
+                        for (char const* action : { "pause", "resume" }) {
+                            ok &= tabMgr->manageAutomation(target, action, tabMgr->automationSummary(target).value("generation").toULongLong());
+                            ok &= limited(QStringLiteral("folder-") + action, qstrcmp(action, "resume") == 0);
+                        }
+                    }
+                    // The page's own script can't take it off the site either, though it may move around in it.
+                    if (auto* view = ok ? tabMgr->webViewForTab(page) : nullptr) {
+                        auto const go = [&](QString const& url, QString const& end) {
+                            view->evaluateJavaScriptIsolated("location.href = '" + url + end + "'", [](QString const&) { });
+                            return waitUntil([&] { return view->committedUrl().endsWith(end); }, 2000);
+                        };
+                        bool const away = go(QString(baseUrl).replace("127.0.0.1", "localhost"), "/agent-split?away");
+                        bool const near = go(baseUrl, "/agent-split?near");
+                        ok = !away && near && limited("after", true);
+                        seen += QStringLiteral("away=%1 near=%2").arg(away).arg(near);
+                    }
+                    reportStep("36.resume-keeps-the-limits", ok, QStringLiteral("page=%1 ").arg(page) + seen);
+                    tabMgr->closeGroup(group);
+                    tabMgr->switchWorkspace(priorSpace);
+                    tabMgr->activateTab(prior);
+                };
                 if (qEnvironmentVariableIsSet("RAVEL_TEST_RESEARCH_ONLY")) {
                     for (char const* ending : { "finished", "disconnected", "crashed" })
                         verifyLeftBehind(QString::fromLatin1(ending));
                     verifyFolderHonesty();
+                    verifyLimitsAfterResume();
                     if (qgetenv("RAVEL_TEST_RESEARCH_ONLY") != "left-behind")
                         verifyResearch();
                     config->setAutomationEnabled(false);
@@ -11406,6 +11483,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                 for (char const* ending : { "finished", "disconnected", "crashed" })
                     verifyLeftBehind(QString::fromLatin1(ending));
                 verifyFolderHonesty();
+                verifyLimitsAfterResume();
                 verifyResearch();
                 // Check 7: Disable automation -> socket unlinked, 0 QML warnings, 0 pending/busy ops, real XDG/runtime untouched
                 config->setAutomationEnabled(false);
