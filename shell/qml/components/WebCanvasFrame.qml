@@ -469,7 +469,7 @@ Item {
                 property bool problemCardEverShown: false
                 property bool reparentingView: false
                 readonly property bool pageProblem: Boolean(paneBody.webViewItem
-                    && (paneBody.webViewItem.crashed || paneBody.webViewItem.unresponsive))
+                    && (paneBody.webViewItem.crashed || paneBody.webViewItem.unresponsive || paneBody.webViewItem.openRefused))
                 onPageProblemChanged: {
                     if (pageProblem) {
                         problemCardEverShown = true
@@ -980,7 +980,8 @@ Item {
                                         || paneBody.pipReturning
                                         || paneBody.pipReturnCoverOpacity > 0.005
                                         || tabWebView.crashed
-                                        || tabWebView.unresponsive))
+                                        || tabWebView.unresponsive
+                                        || tabWebView.openRefused))
 
                             // While the page is in Mini Ravel, that window shows its menus and lists.
                             onContextMenuRequested: function(ctx) {
@@ -1226,7 +1227,7 @@ Item {
                 }
 
                 // RAV-56: crash card / "not responding" notice over a page whose renderer crashed,
-                // was ended for its memory use, or stopped answering.
+                // was ended for its memory use, stopped answering, or was refused.
                 Loader {
                     id: pageProblemLoader
                     anchors.fill: parent

@@ -173,6 +173,8 @@ class RavelWebViewItem : public QQuickItem {
     Q_PROPERTY(QString crashedUrl READ crashedUrl NOTIFY crashStateChanged)
     Q_PROPERTY(QString crashDetails READ crashDetails NOTIFY crashStateChanged)
     Q_PROPERTY(bool unresponsive READ unresponsive NOTIFY unresponsiveChanged)
+    // RAV-599: Ravel's own rules for assistants refused the page, so there is nothing on show.
+    Q_PROPERTY(bool openRefused READ openRefused NOTIFY openRefusedChanged)
 
 public:
     explicit RavelWebViewItem(QQuickItem* parent = nullptr);
@@ -423,6 +425,7 @@ public:
     QString crashedUrl() const { return m_crashedUrl; }
     QString crashDetails() const { return m_crashDetails; }
     bool unresponsive() const { return m_unresponsive; }
+    bool openRefused() const { return m_openRefused; }
     Q_INVOKABLE void reloadAfterProblem();
     Q_INVOKABLE void waitForUnresponsivePage();
     Q_INVOKABLE QString crashLogId() const { return m_lastCrashLogId; }
@@ -715,6 +718,9 @@ signals:
     void webContentPidChanged();
     void crashStateChanged();
     void unresponsiveChanged();
+    void openRefusedChanged();
+    // The person pressed Reload on a refused page: it has to be theirs before it loads.
+    void refusedPageWanted();
     // The set of processes hosting this tab's pages changed (process swap on cross-site navigation,
     // a new cross-site iframe process, a crash).
     void processSetChanged();
@@ -1108,6 +1114,8 @@ private:
     QTimer m_hangProbeTimer;
     bool m_interactiveAgentPage { false };
     bool m_lacksPageAssets { false };
+    bool m_openRefused { false };
+    void setOpenRefused(bool refused);
     AgentNetworkPolicy m_agentNetworkPolicy;
     QElapsedTimer m_consoleWindow;
     int m_consoleCount { 0 };

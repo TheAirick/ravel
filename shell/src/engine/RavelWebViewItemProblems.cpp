@@ -413,11 +413,25 @@ void RavelWebViewItem::hangProbeTick()
     scheduleNextHangProbe();
 }
 
+void RavelWebViewItem::setOpenRefused(bool refused)
+{
+    if (m_openRefused == refused)
+        return;
+    m_openRefused = refused;
+    emit openRefusedChanged();
+}
+
 void RavelWebViewItem::reloadAfterProblem()
 {
     clearPeekLoadStartSwallow();
     if (!m_pageView)
         return;
+    if (m_openRefused) {
+        QString const target = m_url;
+        emit refusedPageWanted();
+        loadUrlFromPerson(target);
+        return;
+    }
     if (m_unresponsive && !m_crashed) {
         // The stuck renderer can't run a reload: end it (upstream replaces it like after a crash),
         // then reload the page in the new one.

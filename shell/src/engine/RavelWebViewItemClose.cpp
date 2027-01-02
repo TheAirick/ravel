@@ -262,6 +262,7 @@ void RavelWebViewItem::unloadPageViewInternal(OwnPtr<RavelPageView>* handover)
         } else {
             m_pageView.clear();
         }
+        setOpenRefused(false);
         emit captureChanged();
         emit pageViewUnloaded();
     } else if (m_htmlFullscreen) {

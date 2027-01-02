@@ -279,6 +279,15 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
             promoteDraftTab(tabId);
     });
 
+    connectProp(&RavelWebViewItem::refusedPageWanted, [this, tabId]() {
+        // The limits are the assistant's. Taking the tab over ends its access for good.
+        auto const* tab = tabById(tabId);
+        if (tab && (tab->agentOpened || tab->agentActive || tab->agentBusy || tab->automationLoad))
+            takeOverAgentTab(tabId);
+        if (auto* current = mutableTabById(tabId))
+            current->automationLoad = 0;
+    });
+
     connectProp(&RavelWebViewItem::aboutToNavigate, [this, tabId]() {
         // Going anywhere else brings the pictures by itself.
         if (auto* current = mutableTabById(tabId); current && current->agentPageRefresh == PageRefresh::Wanted)

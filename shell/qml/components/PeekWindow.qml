@@ -77,7 +77,7 @@ Window {
         || downloadPromptVisible || downloadNoticeVisible || noticeToast.visible
         || peekPageQuestions.beforeUnloadVisible
         || peekPageQuestions.externalAppVisible
-        || (peekWin.activeWebView && (peekWin.activeWebView.crashed || peekWin.activeWebView.unresponsive)))
+        || (peekWin.activeWebView && (peekWin.activeWebView.crashed || peekWin.activeWebView.unresponsive || peekWin.activeWebView.openRefused)))
     readonly property bool pageCovered: Boolean(peekWin.spacePickerOpen || spacePickerPopover.visible
         || miniRavelNumber.list.visible
         || peekWebContextMenu.visible || peekWin.downloadPromptVisible || peekWin.downloadNoticeVisible
@@ -2058,7 +2058,7 @@ Window {
             readonly property bool pageProblem: Boolean(peekWin.peekActive
                 && peekWin.internalPage === ""
                 && peekWin.activeWebView
-                && (peekWin.activeWebView.crashed || peekWin.activeWebView.unresponsive))
+                && (peekWin.activeWebView.crashed || peekWin.activeWebView.unresponsive || peekWin.activeWebView.openRefused))
             onPageProblemChanged: {
                 if (pageProblem)
                     problemCardEverShown = true

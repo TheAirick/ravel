@@ -4,8 +4,9 @@ import QtQuick.Controls
 import Ravel.Shell
 
 // RAV-56: calm per-pane notice for a page whose renderer crashed, was ended for its memory use,
-// or stopped answering. A soft scrim hides the stale last frame (lighter for a hang, since the
-// page may still come back) and a small frosted card offers Reload (and Wait for a hang).
+// or stopped answering, and (RAV-599) for one the limits on assistants kept from opening. A soft
+// scrim hides the stale last frame (lighter for a hang, since the page may still come back) and a
+// small frosted card offers Reload (and Wait for a hang).
 Item {
     id: problemRoot
 
@@ -18,8 +19,9 @@ Item {
     readonly property bool crashed: Boolean(webView && webView.crashed)
     readonly property bool forMemory: Boolean(webView && webView.crashedForMemory)
     readonly property bool hung: Boolean(webView && webView.unresponsive && !crashed)
-    readonly property bool showing: crashed || hung
-    readonly property string kind: crashed ? (forMemory ? "memory" : "crash") : (hung ? "hang" : "")
+    readonly property bool refused: Boolean(webView && webView.openRefused && !crashed && !hung)
+    readonly property bool showing: crashed || hung || refused
+    readonly property string kind: crashed ? (forMemory ? "memory" : "crash") : (hung ? "hang" : (refused ? "refused" : ""))
     property bool copiedFeedback: false
 
     onShowingChanged: {
@@ -37,11 +39,14 @@ Item {
 
     readonly property string titleText: kind === "memory"
         ? qsTr("This page used too much memory")
-        : (kind === "crash" ? qsTr("This page crashed") : qsTr("This page isn’t responding"))
+        : (kind === "crash" ? qsTr("This page crashed")
+            : (kind === "refused" ? qsTr("This page didn’t open") : qsTr("This page isn’t responding")))
     readonly property string bodyText: kind === "memory"
         ? qsTr("Ravel stopped it to keep everything else running. Reload to try again.")
         : (kind === "crash"
             ? qsTr("Something went wrong while showing it. Reload to bring it back.")
+            : kind === "refused"
+            ? qsTr("An assistant opened this tab, and Ravel limits where assistants can go. Reload to open it yourself.")
             : qsTr("It may be busy. Wait a little longer, or reload it. Other tabs from this site may need a reload too."))
 
     visible: showing || fadeAnim.running

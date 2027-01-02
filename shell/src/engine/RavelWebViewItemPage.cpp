@@ -111,6 +111,11 @@ void clearAllPageViewCallbacks(RavelPageView& view)
 
 namespace {
 
+bool isBlankAddress(QString const& url)
+{
+    return url.isEmpty() || url == QStringLiteral("about:blank");
+}
+
 WebView::CanonicalTraversable* s_pendingParentTraversable = nullptr;
 std::optional<bool> s_pendingParentIsPrivate;
 bool s_pendingParentHadUserGesture = false;
@@ -458,6 +463,10 @@ void RavelWebViewItem::flushPageTitle()
 
 void RavelWebViewItem::queuePageUrl(QString const& url)
 {
+    // The empty page left by a refusal has no address. The tab keeps the one it
+    // was opened with, for Reload and for the saved session.
+    if (m_openRefused && isBlankAddress(url))
+        return;
     // An origin change must revoke the old page's authority immediately.
     auto const origin = normalizedOriginKey(url);
     if (origin.isEmpty() || origin != normalizedOriginKey(m_url)) {
@@ -703,6 +712,17 @@ void RavelWebViewItem::ensurePageView()
     // Clearing or replacing the page callbacks invalidates pending decisions,
     // including during a close or a handover to a different item.
     m_pageView->on_allow_network_request = [this, binding = std::make_shared<QObject>()](URL::URL const& url, ByteString const& type, Function<void(bool)> decide) {
+        if (type == "main_frame"sv) {
+            // A refused page leaves an empty one behind. Say so instead of showing nothing.
+            decide = [self = QPointer(this), asked = qstring_from_ak_string(url.serialize()), decide = move(decide)](bool allowed) {
+                if (self && self->m_pageView && !allowed && isBlankAddress(self->committedUrl())) {
+                    self->setOpenRefused(true);
+                    if (isBlankAddress(self->m_url))
+                        self->applyUrlChange(asked);
+                }
+                decide(allowed);
+            };
+        }
         if (m_interactiveAgentPage && (type == "image"sv || type == "font"sv || type == "media"sv)) {
             // Every page asks for a site icon. Leaving that out leaves nothing out of the page,
             // so it is no reason to load the page again when a person looks at it.
@@ -800,7 +820,7 @@ void RavelWebViewItem::ensurePageView()
 
     m_pageView->on_title_change = [this](Utf16String const& new_title) {
         noteHangRendererMessage();
-        if (m_blockingAboutWebUi)
+        if (m_blockingAboutWebUi || m_openRefused)
             return;
         QString address;
         if (m_pageView && m_pageView->has_traversable()) {
@@ -845,6 +865,7 @@ void RavelWebViewItem::ensurePageView()
             VimHintController::instance()->dismiss();
         ++m_navigationGeneration;
         m_lacksPageAssets = false;
+        setOpenRefused(false);
         m_agentOnlyEdits = false;
         m_userInteractedSinceLoadStart = false;
         m_lastLinkGestureTimer.invalidate();
@@ -900,7 +921,7 @@ void RavelWebViewItem::ensurePageView()
         if (m_pageView)
             m_pageView->has_committed_document = true;
         m_pendingNavigationUnverified = false;
-        if (!applyUrlChange(serialized)) {
+        if ((m_openRefused && isBlankAddress(serialized)) || !applyUrlChange(serialized)) {
             clearFaviconIfCrossSite(m_url, serialized);
             updateConnectionSecure();
         }
@@ -954,6 +975,8 @@ void RavelWebViewItem::ensurePageView()
                 "__S.state.observe(document); return ''; })()"));
         safeCommitThis->m_zoomCameWithPage = false;
         safeCommitThis->updateConnectionSecure();
+        if (!isBlankAddress(committed))
+            safeCommitThis->setOpenRefused(false);
         if (!committed.isEmpty())
             emit safeCommitThis->navigationCommitted(committed);
     };
