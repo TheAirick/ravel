@@ -7,7 +7,7 @@ description = "Core browser daemon for Ravel"
 
 [dependencies]
 clap.workspace = true
-base64 = "0.22"
+base64 = "0.23"
 getrandom = "0.4"
 libc.workspace = true
 ravel-ipc.workspace = true
