@@ -10,7 +10,7 @@ members = [
 version = "0.1.0"
 edition = "2021"
 license = "BSD-2-Clause"
-repository = "https://github.com/ravelbrowser/ravel"
+repository = "https://github.com/TheAirick/ravel"
 homepage = "https://ravelbrowser.com"
 
 [workspace.dependencies]
