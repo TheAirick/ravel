@@ -15784,6 +15784,70 @@ struct AutomationGrantTests {
             model.pauseAgentOnTab(id);
             check(model.advanceAgentPage(id, &owner, S::Type) == D::Stop, "RAV-566 pause wins over agent input");
 
+            // RAV-599: what an assistant leaves in its folder is the person's, and no assistant's, once it is gone.
+            for (bool const vanished : { false, true }) {
+                TabManager left;
+                left.setConfigForTesting(&settings);
+                auto const leftSpace = left.ensureAutomationSpace();
+                auto rune = std::make_unique<QObject>();
+                QObject other;
+                auto const gifts = left.createResearchFolder(leftSpace, "Gift ideas", rune.get(), "Rune");
+                auto const kept = left.createResearchFolder(leftSpace, "Other work", &other, "Bird");
+                left.enableAgentModes();
+                auto const giftHandle = left.automationFolderHandle(gifts, rune.get());
+                int const loaded = left.createAgentFolderTab(gifts, giftHandle, rune.get(), "https://example.com/loaded");
+                int const asleep = left.createAgentFolderTab(gifts, giftHandle, rune.get(), "https://example.com/asleep");
+                int const others = left.createAgentFolderTab(kept, left.automationFolderHandle(kept, &other), &other, "https://example.com/other");
+                check(left.advanceAgentPage(loaded, rune.get(), S::ScriptShell) == D::LoadInteractive && left.isTabUnloaded(asleep)
+                        && left.effectiveTabAutomationPolicy(loaded, rune.get()) == Access::Space,
+                    "RAV-599 an assistant at work has one open and one sleeping tab");
+
+                QString reason;
+                check(!left.handOffResearchTab(asleep, rune.get(), left.tabById(asleep)->automationGeneration,
+                          left.tabById(asleep)->automationDocument, &reason)
+                        && reason == "page_not_ready" && left.tabById(asleep)->agentOpened && left.tabById(asleep)->researchJob == rune.get(),
+                    "RAV-599 a hand-over that fails says why and changes nothing");
+
+                // Ravel can be killed at any time, so the saved session already has the tabs as the person's.
+                TabManager after;
+                after.setConfigForTesting(&settings);
+                after.enableAgentModes();
+                bool saved = after.restoreSessionFromJson(left.serializeSessionToJson(), true);
+                for (int tab : { loaded, asleep }) {
+                    auto const* entry = after.tabById(tab);
+                    saved = saved && entry && !entry->agentOpened && !entry->researchJob && entry->automationUserOnly
+                        && after.effectiveTabAutomationPolicy(tab, rune.get()) == Access::Denied
+                        && after.effectiveTabAutomationPolicy(tab) == Access::Denied;
+                }
+                check(saved, "RAV-599 a restart gives the tabs to the person and to no assistant");
+
+                check(!left.releaseResearchTab(loaded, &other) && !left.releaseResearchFolders(&other, gifts)
+                        && left.effectiveTabAutomationPolicy(loaded, rune.get()) == Access::Space,
+                    "RAV-599 one assistant can't end another's work");
+                QObject* const gone = rune.get();
+                if (vanished)
+                    rune.reset();
+                else
+                    check(left.releaseResearchFolders(rune.get()) == 1 && left.releaseResearchFolders(rune.get()) == 0,
+                        "RAV-599 finishing ends the assistant's own folders once");
+                for (int tab : { loaded, asleep }) {
+                    auto const* entry = left.tabById(tab);
+                    bool theirs = entry && entry->groupId == gifts && !entry->agentOpened && !entry->agentPage && !entry->researchJob
+                        && entry->automationUserOnly && !entry->agentLive && !entry->agentPaused && entry->isMuted;
+                    left.switchWorkspace(leftSpace);
+                    theirs = theirs && left.activateTab(tab);
+                    entry = left.tabById(tab);
+                    check(theirs && entry && !left.isTabUnloaded(tab) && !entry->isMuted && !entry->agentOpened
+                            && left.effectiveTabAutomationPolicy(tab) == Access::Denied
+                            && left.effectiveTabAutomationPolicy(tab, &other) == Access::Denied
+                            && (vanished || left.effectiveTabAutomationPolicy(tab, gone) == Access::Denied),
+                        "RAV-599 a left tab opens with sound for the person and stays closed to assistants");
+                }
+                check(!left.ownsResearchFolder(gifts, &other) && left.ownsResearchFolder(kept, &other) && left.tabById(others)->agentOpened
+                        && left.effectiveTabAutomationPolicy(others, &other) == Access::Space,
+                    "RAV-599 other assistants keep their own folders");
+            }
+
             // RAV-568 Slice 3: Space/folder/tab inheritance, folder move recomputation,
             // cross-Space drop, failed config save rollback, applies-on-next-page, takeover & automation off.
             {
