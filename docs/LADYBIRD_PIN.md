@@ -6,15 +6,11 @@ Ravel **pins upstream `LadybirdBrowser/ladybird` — never forks `LibWeb` or `Li
 
 ## 1. Current Pinned Engine
 
-The canonical pin metadata lives in [`pins/ladybird.json`](../pins/ladybird.json) and is enforced at evaluation time in [`flake.nix`](../flake.nix) (`packages.<system>.ladybird-engine` and `packages.<system>.ladybird-sdk`).
+[`pins/ladybird.json`](../pins/ladybird.json) is the only record of the current pin: commit, date, version, hashes,
+`nixpkgs` revision and strategy. Read it with `./scripts/ravel-doctor.sh --json pins/ladybird.json` (add `rev` or
+`commit_date` for one value). It is enforced at evaluation time in [`flake.nix`](../flake.nix) (`packages.<system>.ladybird-engine` and `packages.<system>.ladybird-sdk`).
 
-| Field | Value |
-| --- | --- |
-| Upstream repository | `https://github.com/LadybirdBrowser/ladybird` |
-| Pin strategy | `override` (post-Public-Alpha upstream `master`, built hermetically in Nix sandbox) |
-| Pinned commit SHA | `c782d38f29d7943bede92d3d2aed36dff49ac18d` |
-| Commit date | `2026-12-23T07:49:02Z` (`0-unstable-2026-12-23`) |
-| `nixpkgs` locked rev | `aa994752b26810444f71141fd14eb427c0748824` (`nixpkgs-unstable` still ships Nov 1, 2026 `7ec8a4e3`) |
+The strategy today is `override`: upstream `master` after the Public Alpha, built hermetically in the Nix sandbox.
 
 ### Why `strategy = "override"` Right Now (and Switching Back to `nixpkgs-cached`)
 
