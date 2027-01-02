@@ -277,6 +277,7 @@ private:
     void handleOpenTab(QJsonObject const& cmdObj, CompletionCallback callback);
     void handleNavigate(QJsonObject const& cmdObj, CompletionCallback callback);
     QString whereToOpenInstead(QString const& url) const;
+    void endResearchTab(TabEntry const& tab, bool close, QJsonObject const& cmdObj, CompletionCallback callback);
     void handleCloseTab(QJsonObject const& cmdObj, CompletionCallback callback);
     void handleRead(QJsonObject const& cmdObj, CompletionCallback callback);
     void readLiveTab(QJsonObject const& cmdObj, CompletionCallback callback);

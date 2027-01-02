@@ -192,6 +192,7 @@ struct TabEntry {
     quint64 automationGeneration { 0 };
     int automationHandle { -1 };
     int pausedAutomationHandle { -1 }; // Only for explaining a pause, never grants access.
+    quint64 releasedGeneration { 0 }; // The admission an assistant had when the page became the person's.
     quint64 automationLoad { 0 }; // Bound to the admission that started this background load.
     quint64 automationDocument { 0 };
     bool automationWoke { false };
@@ -209,6 +210,7 @@ struct TabEntry {
     bool agentModeAppliesNextPage { false };
     QString agentActivityStatus;
     QString agentAttention; // Session only, for Space access without a grant.
+    bool unmuteWhenShown { false }; // An assistant's page is quiet until the person it now belongs to opens it.
     // RAV-146 / RAV-176: Agent tab marked "left for you" stays saved and asleep in its Space
     // until the user selects, pins, moves, or closes it.
     bool leftForUser { false };
@@ -813,7 +815,12 @@ public:
     bool updateLightweightTabMetadata(int id, QObject* job, QString const& title, QString const& finalUrl);
     bool canParkAgentNavigation(int id) const;
     bool navigateParkedAgentTab(int id, QObject* job, QString const& url);
-    bool handOffResearchTab(int id, QObject* job, quint64 grant, quint64 document);
+    // Gives a pick to the person. On failure the tab stays as it was and `reason` says why.
+    bool handOffResearchTab(int id, QObject* job, quint64 grant, quint64 document, QString* reason = nullptr);
+    // The assistant is done: its folders (or only `groupId`) and every tab in them
+    // belong to the person. Returns how many folders changed hands.
+    int releaseResearchFolders(QObject const* job, QString const& groupId = {});
+    bool releaseResearchTab(int id, QObject const* job);
     bool automationRestricted(int tabId) const;
     void finishAutomationSession();
     void revokeAutomationShares(QString const& spaceId = {});

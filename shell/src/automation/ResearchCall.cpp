@@ -76,6 +76,28 @@ bool owned(TabManager* tabs, TabEntry const& tab, QObject* job)
         && !AuthReadPolicy::isLoginOrSsoUrl(tab.url);
 }
 
+// What keeps the caller's own tab from being handed to the person right now.
+QString pickObstacle(TabEntry const* tab, QObject const* job)
+{
+    if (!tab || !job || tab->researchJob != job)
+        return QStringLiteral("unavailable");
+    if (tab->agentPaused)
+        return tab->agentPausedForAttention ? QStringLiteral("needs_attention") : QStringLiteral("paused_by_user");
+    if (tab->isActive)
+        return QStringLiteral("user_active_tab");
+    if (tab->agentBusy)
+        return QStringLiteral("tab_busy");
+    return tab->agentAttention.isEmpty() ? QStringLiteral("unavailable") : QStringLiteral("needs_attention");
+}
+
+QJsonObject notReady(RavelWebViewItem const* view)
+{
+    auto const reason = view && view->crashed() ? QStringLiteral("page_crashed")
+        : view && view->openRefused() ? QStringLiteral("domain_not_allowed")
+        : view && view->hasTlsOrLoadError() ? QStringLiteral("load_failed") : QStringLiteral("page_not_ready");
+    return { { "ok", false }, { "status", "not_ready" }, { "reason", reason } };
+}
+
 struct Target {
     Binding binding;
     QString url;
@@ -239,6 +261,7 @@ private:
     void stopItem();
     void stop();
     void finish(QJsonObject);
+    QSet<int> handOffPicks(QJsonObject& response);
     void next();
     void complete(QJsonObject);
     void startItem();
@@ -482,51 +505,64 @@ void ResearchCall::finish(QJsonObject response)
     bool allowed = valid();
     for (auto const& check : guards)
         allowed &= check();
-    for (auto const& b : picks) {
-        auto const* t = member(b);
-        allowed &= t && owned(tabs, *t, job);
-    }
     if (!allowed) {
         response = denied();
         picks.clear();
     }
-    if (picks.size() == 3)
-        response.insert("notice", "Three picks ready");
     response.insert("type", "agent_mode_v1");
     QScopedValueRollback scope(automationJob, job);
-    std::function<void()> delivered;
-    if (!picks.isEmpty()) {
-        QString folderId;
-        QString folderName;
-        int firstTabId = -1;
-        if (tabs) {
-            if (auto const* firstTab = tabs->tabById(picks.first().tab)) {
-                firstTabId = firstTab->id;
-                folderId = firstTab->groupId;
-                if (auto const* grp = tabs->groupById(folderId))
-                    folderName = AuthReadPolicy::stripControlChars(grp->name, false).left(120);
-            }
-        }
-        delivered = [job = job, tabs = tabs, picks = picks, folderId, folderName, firstTabId] {
-            int count = 0;
-            int firstReady = -1;
-            for (auto const& b : picks) {
-                if (tabs && automationJobAlive(job) && tabs->handOffResearchTab(b.tab, job, b.grant, b.document)) {
-                    if (firstReady < 0)
-                        firstReady = b.tab;
-                    ++count;
-                }
-            }
-            if (tabs && count) {
-                emit tabs->visualPicksReady(count);
-                emit tabs->visualPicksNoticeReady(count, folderId, folderName, firstReady >= 0 ? firstReady : firstTabId);
-            }
-        };
-    }
-    QScopedValueRollback delivery(automationAfterWrite, delivered);
     stop();
-    if (client)
-        callback(response);
+    // Nobody would hear that the tabs changed hands. They stay the assistant's
+    // until its process ends, and go to the person then.
+    if (!client)
+        return;
+    QScopedValueRollback delivery(automationReleasedHandles, picks.isEmpty() ? QSet<int> {} : handOffPicks(response));
+    callback(response);
+}
+
+// The person gets the tabs first. The assistant then hears what happened to each
+// one, and never that a tab is ready when it is not.
+QSet<int> ResearchCall::handOffPicks(QJsonObject& response)
+{
+    QSet<int> handed;
+    QString folderId;
+    QString folderName;
+    int firstReady = -1;
+    auto items = response.value("items").toArray();
+    for (auto const& b : picks) {
+        auto const* t = tabs ? tabs->tabById(b.tab) : nullptr;
+        QString const group = t ? t->groupId : QString();
+        QString reason = pickObstacle(t, job);
+        // The last three have a reason of their own, which the hand-off gives.
+        bool const ready = t && member(b, false)
+            && (owned(tabs, *t, job) || t->isActive || t->agentBusy || !t->agentAttention.isEmpty())
+            && tabs->handOffResearchTab(b.tab, job, b.grant, b.document, &reason);
+        if (ready) {
+            handed.insert(b.handle);
+            if (firstReady < 0) {
+                firstReady = b.tab;
+                folderId = group;
+                if (auto const* entry = tabs->groupById(group))
+                    folderName = AuthReadPolicy::stripControlChars(entry->name, false).left(120);
+            }
+            continue;
+        }
+        for (auto&& item : items) {
+            auto const row = item.toObject();
+            if (row.value("ok").toBool() && row.value("tab_id").toInt(-1) == b.handle)
+                item = QJsonObject { { "ok", false }, { "status", "not_ready" }, { "reason", reason } };
+        }
+    }
+    response.insert("items", items);
+    response.insert("ok", !handed.isEmpty());
+    response.insert("status", handed.isEmpty() ? "denied" : handed.size() == items.size() ? "ok" : "partial");
+    if (handed.size() == 3)
+        response.insert("notice", "Three picks ready");
+    if (tabs && !handed.isEmpty()) {
+        emit tabs->visualPicksReady(static_cast<int>(handed.size()));
+        emit tabs->visualPicksNoticeReady(static_cast<int>(handed.size()), folderId, folderName, firstReady);
+    }
+    return handed;
 }
 
 void ResearchCall::next()
@@ -1060,7 +1096,9 @@ void ResearchCall::present()
 {
     auto const& b = current().binding;
     auto const* t = member(b);
-    if (!t || !owned(tabs, *t, job) || !service->m_authReads || !service->isTabAuthAllowed(b.tab, space)
+    if (!t || !owned(tabs, *t, job))
+        return complete(denied(pickObstacle(tabs->tabById(b.tab), job)));
+    if (!service->m_authReads || !service->isTabAuthAllowed(b.tab, space)
         || tabs->leftForUserTabCount() + picks.size() >= AgentBridgeService::kMaxLeftForUserTabs
         || (!t->isLoaded && service->checkAgentOpenCaps(space, name))
         || (t->webView && t->webView->crashed()))
@@ -1119,15 +1157,15 @@ void ResearchCall::frame()
     if (target.sentElsewhere)
         return complete(denied());
     if (!valid() || !t || !owned(tabs, *t, job) || !t->agentPage || t->agentPage->backing != AgentMode::Visual)
-        return complete(denied());
+        return complete(denied(pickObstacle(tabs->tabById(b.tab), job)));
     auto* view = tabs->webViewForTab(b.tab);
     if (view && view->crashed())
-        return complete({ { "ok", false }, { "status", "not_ready" } });
+        return complete(notReady(view));
     if (!view || !view->hasLivePageView() || view->hasTlsOrLoadError()
         || view->committedUrl().isEmpty() || view->committedUrl() == QStringLiteral("about:blank")
         || t->agentPageRefresh != PageRefresh::None) {
         if (timer.remainingTime() < 150)
-            return complete({ { "ok", false }, { "status", "not_ready" } });
+            return complete(notReady(view));
         QTimer::singleShot(80, itemScope, [this] { frame(); });
         return;
     }
@@ -1149,7 +1187,7 @@ void ResearchCall::frame()
                         return;
                     }
                     if (self->timer.remainingTime() < 150) {
-                        self->complete({ { "ok", false }, { "status", "not_ready" } });
+                        self->complete(notReady(self->tabs->webViewForTab(cur.binding.tab)));
                         return;
                     }
                     QTimer::singleShot(120, self->itemScope, [self, seq] {
@@ -1161,7 +1199,7 @@ void ResearchCall::frame()
             return;
         }
         if (timer.remainingTime() < 150)
-            return complete({ { "ok", false }, { "status", "not_ready" } });
+            return complete(notReady(view));
         QTimer::singleShot(80, itemScope, [this] { frame(); });
         return;
     }
@@ -1186,7 +1224,7 @@ void ResearchCall::frame()
             target.frameVerified = true;
         } else {
             if (timer.remainingTime() < 250)
-                return complete({ { "ok", false }, { "status", "not_ready" } });
+                return complete(notReady(view));
             target.checkingAsyncFrame = true;
             view->captureScreenshotAsync([self = QPointer(this), seq = position](QImage asyncImg) {
                 if (!self || !self->live(seq))
@@ -1199,7 +1237,7 @@ void ResearchCall::frame()
                     return;
                 }
                 if (self->timer.remainingTime() < 200) {
-                    self->complete({ { "ok", false }, { "status", "not_ready" } });
+                    self->complete(notReady(self->tabs->webViewForTab(cur.binding.tab)));
                     return;
                 }
                 QTimer::singleShot(120, self->itemScope, [self, seq] {

@@ -1626,6 +1626,8 @@ bool TabManager::activateTab(int tabId)
     // Watching is not a transfer of authority. Keep the same view and
     // leave the userInteracted and Pause paths responsible for stopping work.
     showAgentPageInFull(tabId);
+    if (auto const* shown = tabById(tabId); shown && shown->unmuteWhenShown)
+        setTabMuted(tabId, false);
 
     // Synchronously thaw the tab's WebContent PID BEFORE waking/showing it (< 5 ms wake).
     notifyBeforeTabWake(tabId);

@@ -64,6 +64,27 @@ QJsonObject unavailableTab()
     return AuthReadPolicy::buildDeniedOrErrorJson("denied", "tab_not_found", "This tab is unavailable.");
 }
 
+QString spaceLabel(TabManager const& tabs, TabEntry const& tab)
+{
+    auto const* ws = tabs.workspaceById(tab.workspaceId);
+    return ws && !ws->name.trimmed().isEmpty() ? ws->name.trimmed() : tab.workspaceId;
+}
+
+// The right Space is named only for a tab this caller may use. Any other tab
+// must look exactly like one that does not exist.
+QJsonObject wrongSpace(TabManager const& tabs, RavelConfig const& config, TabEntry const& tab, int number, QString const& asked,
+    QString const& reason = QStringLiteral("tab_space_mismatch"))
+{
+    if (config.spaceAutomationTrust(tab.workspaceId) == QStringLiteral("off")
+        || tabs.effectiveTabAutomationPolicy(tab.id, automationJob) == TabManager::AutomationAccess::Denied)
+        return unavailableTab();
+    QString const space = spaceLabel(tabs, tab);
+    return AuthReadPolicy::buildDeniedOrErrorJson(QStringLiteral("denied"), reason,
+        asked.isEmpty() ? QStringLiteral("Tab %1 is in a folder in the Space '%2'. Send this again with space '%2'.").arg(QString::number(number), space)
+                        : QStringLiteral("Tab %1 is in the Space '%2', not '%3'. Send this again with space '%2'.").arg(QString::number(number), space, asked),
+        space);
+}
+
 QJsonObject pausedShare()
 {
     return AuthReadPolicy::buildDeniedOrErrorJson("denied", "share_paused", "Sharing is paused for this tab.");
@@ -1744,7 +1765,11 @@ void AgentBridgeService::syncConsoleCaptureForTab(int tabId)
             return false;
         bool const network = kind == Request::Network || kind == Request::MainFrame || kind == Request::Subresource;
         bool const retry = kind == Request::NetworkRetry || kind == Request::SubresourceRetry;
-        if (retry && (admission != t->automationGeneration || document != t->automationDocument))
+        // The page became the person's while an address was being checked. Let the
+        // page finish, but only to an address that passes the check it waits for.
+        bool const released = retry && admission && admission == t->releasedGeneration && document == t->automationDocument
+            && t->automationUserOnly && !t->agentOpened && !t->agentActive && !t->agentBusy && !t->automationLoad;
+        if (retry && !released && (admission != t->automationGeneration || document != t->automationDocument))
             return false;
         if (network || kind == Request::AwaitCommit) {
             admission = t->automationGeneration;
@@ -1756,11 +1781,13 @@ void AgentBridgeService::syncConsoleCaptureForTab(int tabId)
             return !t->agentTakenOver && (t->automationLoad || t->agentActive || t->agentBusy)
                 && !tabs->sharedAutomationOrigin(tabId, admission).isEmpty()
                 && AuthReadPolicy::originFromUrl(t->url) != AuthReadPolicy::originFromUrl(url);
-        if (t->agentTakenOver)
+        if (t->agentTakenOver && !released)
             return !t->automationLoad && network;
-        if (!t->automationLoad && !t->agentActive && !t->agentOpened && !t->agentBusy && kind != Request::Screenshot)
+        if (!released && !t->automationLoad && !t->agentActive && !t->agentOpened && !t->agentBusy && kind != Request::Screenshot)
             return network;
-        if (tabs->automationRestricted(tabId)) {
+        if (released) {
+            // The destination check below decides.
+        } else if (tabs->automationRestricted(tabId)) {
             // A fresh folder page may load, including a deferred DNS retry.
             // Only a human Browse or Control grant admits the www counterpart.
             // No popup, upload, read-only share or new folder page inherits it.
@@ -2278,11 +2305,7 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
             return out;
         }
         if (!resolvedSpaceId.isEmpty() && tab->workspaceId != resolvedSpaceId) {
-            out.errorJson = AuthReadPolicy::buildDeniedOrErrorJson(
-                QStringLiteral("denied"),
-                QStringLiteral("tab_space_mismatch"),
-                QStringLiteral("Tab %1 does not belong to Space '%2'.").arg(requestedTabId).arg(resolvedSpaceName),
-                resolvedSpaceName);
+            out.errorJson = wrongSpace(*m_tabManager, *cfg, *tab, requestedTabId, resolvedSpaceName);
             return out;
         }
         if (auto const* ws = m_tabManager->workspaceById(tab->workspaceId)) {
@@ -3371,6 +3394,9 @@ std::function<bool()> AgentBridgeService::deliveryGuard(QJsonObject const& resul
         if (item.contains("folder_id"))
             folders.insert(item.value("folder_id").toString());
         int const handle = item.value("tab_id").toInt(-1);
+        // This reply says only that the assistant no longer has the tab.
+        if (automationReleasedHandles.contains(handle))
+            return;
         if (handle > 0 && handle < 1100000000 && m_tabManager) {
             if (auto* tab = m_tabManager->tabById(handle); tab)
                 ordinary.insert(handle, { tab->automationGeneration, tab->automationDocument,
@@ -3448,8 +3474,9 @@ std::function<bool()> AgentBridgeService::deliveryGuard(QJsonObject const& resul
     };
 }
 
-// No navigation, wake, permission or attention changes. Resolve only live
-// public handles and clear only this caller's contribution to each cue.
+// No navigation, wake or new permission. Resolve only live public handles and
+// clear only this caller's contribution to each cue. Finishing a research folder,
+// or the whole session, also gives what is left in it to the person.
 QJsonObject AgentBridgeService::finishTask(QJsonObject const& command)
 {
     bool hasTab = false;
@@ -3497,7 +3524,51 @@ QJsonObject AgentBridgeService::finishTask(QJsonObject const& command)
     if (hasTab && ids.isEmpty())
         return unavailableTab();
     int const cleared = m_tabManager->finishSharedActivity(ids, automationJob);
-    return { { "ok", true }, { "status", "ok" }, { "cleared", cleared } };
+    QJsonObject done { { "ok", true }, { "status", "ok" }, { "cleared", cleared } };
+    if (!hasTab && m_tabManager->releaseResearchFolders(automationJob, groupId))
+        done.insert("message", "The tabs left in your folder belong to the person now. You can't use them again.");
+    return done;
+}
+
+// close_tab and leave_for_user for a tab in the caller's own research folder. Its
+// number was given out for that folder's Space, so the caller must name that Space.
+void AgentBridgeService::endResearchTab(TabEntry const& tab, bool close, QJsonObject const& cmdObj, CompletionCallback callback)
+{
+    QString const spaceName = spaceLabel(*m_tabManager, tab);
+    int const handle = tab.automationHandle;
+    auto const refuse = [&](QString const& reason, QString const& message) {
+        auto answer = AuthReadPolicy::buildDeniedOrErrorJson(QStringLiteral("denied"), reason, message, spaceName);
+        answer.insert(QStringLiteral("tab_id"), handle);
+        callback(answer);
+    };
+    bool const exactId = !cmdObj.value(QStringLiteral("space_id")).toString().trimmed().isEmpty();
+    QString const asked = cmdObj.value(exactId ? QStringLiteral("space_id") : QStringLiteral("space")).toString().trimmed();
+    QString askedId;
+    QString askedName;
+    if (asked.isEmpty() || resolveCommandSpace(*m_config, asked, askedId, askedName, exactId) || askedId != tab.workspaceId)
+        return callback(wrongSpace(*m_tabManager, *m_config, tab, handle, asked, QStringLiteral("wrong_space")));
+
+    bool const visible = tab.workspaceId == m_tabManager->activeWorkspaceId()
+        && (tab.isActive || m_tabManager->activeTabId() == tab.id || m_tabManager->isTabInActiveSplit(tab.id));
+    if (visible)
+        return refuse(QStringLiteral("user_active_tab"), QStringLiteral("The person is looking at this tab, so it was left alone."));
+    if (close && (!tab.splitGroupId.isEmpty() || !tab.stackId.isEmpty() || (tab.webView && wouldLoseUnsentWork(*tab.webView))))
+        return refuse(QStringLiteral("unsaved_work"), QStringLiteral("This tab has unsent work or is shown with another tab, so only the person can close it."));
+
+    int const id = tab.id;
+    QJsonObject done { { "ok", true }, { "status", "ok" }, { "tab_id", handle }, { "space", spaceName } };
+    if (close) {
+        clearTabAgentTimer(id);
+        cancelOpsForTab(id, QStringLiteral("tab_closed"), QStringLiteral("Tab was closed."), false);
+        if (!m_tabManager->closeTabFromAgent(id))
+            return callback(unavailableTab());
+    } else {
+        if (!m_tabManager->releaseResearchTab(id, automationJob))
+            return callback(unavailableTab());
+        done.insert(QStringLiteral("left_for_user"), true);
+    }
+    QScopedValueRollback delivery(automationReleasedHandles, QSet<int> { handle });
+    callback(done);
 }
 
 void AgentBridgeService::handleCommand(QString const& cmdType, QJsonObject const& cmdObj, CompletionCallback callback)
@@ -3603,8 +3674,17 @@ void AgentBridgeService::handleCommand(QString const& cmdType, QJsonObject const
                 }
             }
         }
+        auto const verb = cmdType.trimmed().toLower();
+        bool const endsUse = verb == QStringLiteral("close_tab") || verb == QStringLiteral("leave_for_user");
+        // The number, the Space and the reason would each give away a tab in a
+        // Space that assistants cannot use.
+        if (tab && !m_tabManager->isAutomationWorkspace(tab->workspaceId)
+            && (m_tabManager->jarForTab(*tab) == TabManager::SessionJar::PrivateSandbox
+                || (endsUse && m_config->spaceAutomationTrust(tab->workspaceId) == QStringLiteral("off")))) {
+            callback(unavailableTab());
+            return;
+        }
         if (!tab || m_tabManager->automationRestricted(tab->id)) {
-            auto const verb = cmdType.trimmed().toLower();
             using Access = TabManager::AutomationAccess;
             bool paused = false;
             auto const access = tab ? m_tabManager->effectiveTabAutomationPolicy(tab->id, automationJob, false, &paused) : Access::Denied;
@@ -3633,6 +3713,10 @@ void AgentBridgeService::handleCommand(QString const& cmdType, QJsonObject const
             if (!tab || handle != tab->automationHandle || access == Access::Denied
                 || !currentAdmission(m_tabManager, tab->id, tab->automationGeneration, false)) {
                 callback(unavailableTab());
+                return;
+            }
+            if (endsUse && tab->researchJob && tab->researchJob == automationJob) {
+                endResearchTab(*tab, verb == QStringLiteral("close_tab"), cmdObj, callback);
                 return;
             }
             bool const human = !m_tabManager->sharedAutomationOrigin(tab->id, tab->automationGeneration).isEmpty();
@@ -4694,11 +4778,7 @@ void AgentBridgeService::handleCloseTab(QJsonObject const& cmdObj, CompletionCal
     }
 
     if (!filterSpaceId.isEmpty() && tab->workspaceId != filterSpaceId) {
-        callback(AuthReadPolicy::buildDeniedOrErrorJson(
-            QStringLiteral("denied"),
-            QStringLiteral("tab_space_mismatch"),
-            QStringLiteral("Tab %1 does not belong to Space '%2'.").arg(tabId).arg(filterSpaceName),
-            filterSpaceName));
+        callback(wrongSpace(*m_tabManager, *cfg, *tab, tabId, filterSpaceName));
         return;
     }
 
@@ -7604,11 +7684,7 @@ void AgentBridgeService::handleLeaveForUser(QJsonObject const& cmdObj, Completio
             return;
         }
         if (tab->workspaceId != filterSpaceId) {
-            callback(AuthReadPolicy::buildDeniedOrErrorJson(
-                QStringLiteral("denied"),
-                QStringLiteral("tab_space_mismatch"),
-                QStringLiteral("Tab %1 does not belong to Space '%2'.").arg(tabId).arg(filterSpaceName),
-                filterSpaceName));
+            callback(wrongSpace(*m_tabManager, *cfg, *tab, tabId, filterSpaceName));
             return;
         }
     }

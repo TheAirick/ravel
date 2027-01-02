@@ -42,7 +42,6 @@ struct AutomationServer::PendingClient : UnixSocket::Client {
     QSocketNotifier* writeNotifier { nullptr };
     QByteArray writeBuffer;
     std::function<bool()> canDeliver;
-    std::function<void()> afterWrite;
     qsizetype writeOffset { 0 };
     bool inFlight { false };
     bool writing { false };
@@ -183,6 +182,14 @@ bool automationJobAlive(QObject const* job)
     pollfd descriptor { process->fd, POLLIN, 0 };
     return ::poll(&descriptor, 1, 0) == 0;
 }
+
+#if RAVEL_BUILD_TESTS
+QObject* automationJobForTesting(QObject* parent)
+{
+    int const fd = static_cast<int>(::syscall(SYS_pidfd_open, ::getpid(), 0));
+    return fd < 0 ? nullptr : new ProcessJob(fd, parent);
+}
+#endif
 
 bool AutomationServer::isUnsafeParentJobComm(QByteArray const& comm)
 {
@@ -673,7 +680,6 @@ void AutomationServer::dispatchRequestLine(PendingClient* client, QByteArray con
             if (auto* pending = safeThis->findClientById(targetClientId); pending && safeThis->m_agentBridgeService) {
                 QScopedValueRollback jobScope(automationJob, automationJob ? automationJob : callJob);
                 pending->canDeliver = safeThis->m_agentBridgeService->deliveryGuard(result);
-                pending->afterWrite = automationAfterWrite;
             }
             if (!payload.contains(QStringLiteral("type")))
                 payload.insert(QStringLiteral("type"), QStringLiteral("agent"));
@@ -761,7 +767,6 @@ void AutomationServer::dispatchRequestLine(PendingClient* client, QByteArray con
                     if (auto* pending = safeThis->findClientById(targetClientId); pending && safeThis->m_agentBridgeService) {
                         QScopedValueRollback jobScope(automationJob, automationJob ? automationJob : callJob);
                         pending->canDeliver = safeThis->m_agentBridgeService->deliveryGuard(result);
-                        pending->afterWrite = automationAfterWrite;
                     }
                     if (payload.value(QStringLiteral("type")).toString() != QStringLiteral("agent_mode_v1"))
                         payload.insert(QStringLiteral("type"), QStringLiteral("auth_read"));
@@ -948,10 +953,7 @@ void AutomationServer::flushClientWrite(PendingClient* client)
         return;
     }
 
-    auto const delivered = std::move(client->afterWrite);
     destroyClient(client);
-    if (delivered)
-        delivered();
 }
 
 void AutomationServer::destroyClient(PendingClient* client)

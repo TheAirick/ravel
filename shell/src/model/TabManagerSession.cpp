@@ -202,7 +202,10 @@ std::shared_ptr<SessionSnapshot> TabManager::captureSessionSnapshot() const
         // runs, which leaves the saved session alone.
         bool const miniRavelNotSaved = (tab.miniRavelLink && (isTabSandboxedSession(tab) || m_standaloneStart))
             || m_standaloneLinks.contains(tab.id);
-        if ((tab.agentOpened && !tab.leftForUser) || tab.isDraftTab || miniRavelNotSaved) {
+        // RAV-599: tabs in an assistant's folder are saved with it, as the person's. No
+        // assistant outlives Ravel, so after a restart nobody else could want them.
+        bool const inResearchFolder = m_researchOwners.contains(tab.groupId);
+        if ((tab.agentOpened && !tab.leftForUser && !inResearchFolder) || tab.isDraftTab || miniRavelNotSaved) {
             snap->agentOpenedTabIds.insert(tab.id);
             continue;
         }

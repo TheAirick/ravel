@@ -11,6 +11,7 @@
 #include <QRandomGenerator>
 #include <QUuid>
 #include <ctime>
+#include <utility>
 
 namespace Ravel {
 
@@ -445,19 +446,39 @@ void TabManager::issueAutomationHandle(TabEntry& tab)
     m_issuedAutomationHandles.insert(tab.automationHandle);
 }
 
+// Access only ever ends here. automationUserOnly keeps every assistant out until
+// the person grants access again. A tab an assistant opened is then the person's
+// like any other: it loads, sleeps, plays sound and is saved by the normal rules.
 void TabManager::invalidateAutomation(QSet<int> const& ids)
 {
+    QList<int> released;
+    QList<int> resumed;
     // Retire the entire batch before the first synchronous cancellation callback.
     QScopedValueRollback barrier(m_retiringAutomation, m_retiringAutomation | ids);
     for (int id : ids) {
         if (auto* tab = mutableTabById(id)) {
             m_activity.remove(id);
             tab->automationUserOnly = true;
-            // A page opened for a shared tab is the person's tab and can wake again.
-            if (tab->agentPage && tab->researchJob)
-                tab->agentPage->stopped = true;
             tab->researchJob.clear();
             auto const grant = m_grants.constFind(automationTarget(*tab));
+            if (tab->agentOpened && !tab->leftForUser) {
+                released.append(id);
+                tab->releasedGeneration = tab->automationGeneration;
+                tab->agentOpened = false;
+                tab->agentPage.reset();
+                tab->agentOpeningFullPage = false;
+                tab->agentModeAppliesNextPage = false;
+                tab->agentActivityStatus.clear();
+                tab->agentAttention.clear();
+                tab->unmuteWhenShown = tab->isMuted;
+                if (tab->webView)
+                    tab->webView->setInteractiveAgentPage(false);
+                // Nobody is left to resume. A paused share keeps its own pause.
+                if (grant == m_grants.cend() && !tab->agentTakenOver && std::exchange(tab->agentPaused, false)) {
+                    tab->agentPausedForAttention = false;
+                    resumed.append(id);
+                }
+            }
             tab->pausedAutomationHandle = grant != m_grants.cend() && grant->origins.contains(id) && (grant->paused || tab->agentPaused)
                 ? tab->automationHandle : -1;
             issueAutomationHandle(*tab);
@@ -465,6 +486,39 @@ void TabManager::invalidateAutomation(QSet<int> const& ids)
     }
     for (int id : ids)
         emit automationAccessEnded(id);
+    if (released.isEmpty())
+        return;
+    for (int id : resumed)
+        emit tabAgentPausedChanged(id, false);
+    for (int id : released) {
+        setTabAgentActive(id, false);
+        setTabAgentLive(id, false);
+        if (int const row = findIndexById(id); row >= 0)
+            emitRowDataChanged(row, { AgentOpenedRole, AgentPausedRole });
+    }
+    emit structureChanged();
+    scheduleSessionSave();
+}
+
+int TabManager::releaseResearchFolders(QObject const* job, QString const& groupId)
+{
+    int released = 0;
+    for (auto const& id : m_researchOwners.keys()) {
+        if (!job || m_researchOwners.value(id).job != job || (!groupId.isEmpty() && id != groupId))
+            continue;
+        revokeAutomationTarget("folder:" + id);
+        ++released;
+    }
+    return released;
+}
+
+bool TabManager::releaseResearchTab(int id, QObject const* job)
+{
+    auto const* tab = tabById(id);
+    if (!job || !tab || tab->researchJob != job)
+        return false;
+    withdrawAutomation(id);
+    return true;
 }
 
 void TabManager::revokeAutomationTarget(QString const& target, bool expired)

@@ -6,6 +6,7 @@
 #include <QMetaObject>
 #include <QObject>
 #include <QPointer>
+#include <QSet>
 #include <QString>
 
 #include <cstddef>
@@ -20,9 +21,14 @@ inline thread_local QPointer<QObject> automationClient;
 // The authenticated process spans individual one-request sockets.
 inline thread_local QPointer<QObject> automationJob;
 inline thread_local qint64 automationEnvelopeId {};
-// Set only during the synchronous delivery of a presentation receipt.
-inline thread_local std::function<void()> automationAfterWrite;
+// Set only while the reply to the assistant that just gave these tabs to the
+// person, or closed them, is delivered. Their public numbers no longer exist.
+inline thread_local QSet<int> automationReleasedHandles;
 bool automationJobAlive(QObject const* job);
+#if RAVEL_BUILD_TESTS
+// An assistant that is at work for as long as this process runs.
+QObject* automationJobForTesting(QObject* parent);
+#endif
 
 namespace UnixSocket {
 class Listener;
