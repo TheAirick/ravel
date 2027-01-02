@@ -224,11 +224,6 @@ editor = []         # the command Settings uses to open the file (see above)
 
 These live in `config.toml`, never in the rules file, so a rules file can't turn on its own powers.
 
-Write them as a `[rules]` table, as above. The browser's `config.toml` reader doesn't yet understand
-the other TOML spellings (`rules = { enabled = false }` or a top-level `rules.enabled = false`),
-while `ravel rules` does, so with those spellings the command line says rules are off while the
-browser still applies them. The new config reader fixes this for every section.
-
 ## The command line
 
 Both commands read the files directly, so they work whether or not Ravel is running, and with

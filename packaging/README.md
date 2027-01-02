@@ -102,14 +102,14 @@ git clone ssh://aur@aur.archlinux.org/ravel-browser-bin.git
 git clone ssh://aur@aur.archlinux.org/ravel-browser.git
 ```
 
-For each GitHub release (replace `0.1.0-nightly.9` with the new version; pass `--asset /path/to/pkg.tar.zst` if you have the release package locally):
+For each GitHub release (replace `0.2.0` with the new version, without the `v` of its tag; pass `--asset /path/to/pkg.tar.zst` if you have the release package locally):
 
 ```sh
-scripts/aur-update.sh 0.1.0-nightly.9
+scripts/aur-update.sh 0.2.0
 scripts/aur-update.sh --check
 ```
 
-The script drops the hyphen from pre-release versions (for example `0.1.0-nightly.9` becomes `0.1.0nightly.9`) so nightlies sort older than stable `0.1.0` in `vercmp`, reads Ladybird and EasyList pins from the local git tag `v<version>` (failing if the tag is missing), updates `pkgrel=1`, release URL, and SHA-256 checksum, regenerates both `.SRCINFO` files, and prints the exact files to copy into each AUR git repo. It never commits or pushes anywhere. Copy `PKGBUILD` and `.SRCINFO` from `packaging/aur/ravel-browser-bin/` and `packaging/aur/ravel-browser/` into their matching AUR clones, commit, and `git push`.
+The script leaves a plain version such as `0.2.0` as it is (it drops the hyphen of a pre-release version, so that one sorts older than the stable release in `vercmp`), reads Ladybird and EasyList pins from the local git tag `v<version>` (failing if the tag is missing), updates `pkgrel=1`, release URL, and SHA-256 checksum, regenerates both `.SRCINFO` files, and prints the exact files to copy into each AUR git repo. It never commits or pushes anywhere. Copy `PKGBUILD` and `.SRCINFO` from `packaging/aur/ravel-browser-bin/` and `packaging/aur/ravel-browser/` into their matching AUR clones, commit, and `git push`.
 
 ---
 
@@ -246,7 +246,7 @@ desktop-file-validate packaging/com.ravelbrowser.ravel.desktop
 # Flatpak manifest & pin freshness
 nix shell nixpkgs#flatpak-builder -c flatpak-builder --show-manifest packaging/flatpak/com.ravelbrowser.ravel.yml >/dev/null
 python3 -I packaging/flatpak/generate-cargo-sources.py --check
-test "$(cat packaging/flatpak/ladybird/PIN)" = "$(jq -r .rev pins/ladybird.json)"
+test "$(cat packaging/flatpak/ladybird/PIN)" = "$(./scripts/ravel-doctor.sh --json pins/ladybird.json rev)"
 
 # Flake & Home-Manager module check
 nix flake check --no-build

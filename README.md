@@ -149,15 +149,15 @@ Ravel is a standalone, open-source web browser made to work across Linux distros
 - **Symlink-Aware Native Updates** — Detects both in-place binary updates and atomic `/nix/store` symlink switches cleanly.
 
 ### Unix-Scriptable First, AI Opt-In
-- **Off by Default (`automation.enabled = false`)** — The automation socket stays off. A running browser still listens locally on `shell-handoff.sock` for links and window requests, and on `palette.sock` for launcher search by default.
-- **Local Unix Socket, CLI & MCP** — Talk to Ravel over `$XDG_RUNTIME_DIR/ravel/socket` (`0700` dir / `0600` socket) via the `ravel` CLI or `ravel mcp` (18 MCP tools for reading, snapshotting, interacting, and managing tabs).
+- **Off by Default (`automation.enabled = false`)** — The automation socket stays off. A running browser still listens locally on `shell-handoff.sock` for links and window requests. Launcher search (`palette.sock`) has its own switch, also off by default.
+- **Local Unix Socket, CLI & MCP** — Talk to Ravel over `$XDG_RUNTIME_DIR/ravel/socket` (`0700` dir / `0600` socket) via the `ravel` CLI or `ravel mcp` (28 MCP tools for reading, snapshotting, interacting, and managing tabs).
 - **Simultaneous Background Agent Space** — Run offscreen live agent tabs with zero focus or Space theft:
   - Toggleable **Dedicated Automation Space** (ON/OFF)
   - **Agents have their own logins** in the Automation Space, apart from yours, and stay signed in after Ravel closes (encrypted, key in your system keyring); *Sign out agents* wipes them
   - Per-Space **Sandboxed vs. Shared** login controls and strict **domain allowlists**
     - Sandboxed Spaces separate logins. Treat media titles and desktop controls (MPRIS) as potentially visible outside the Space. Private browsing cannot guarantee erasure of all site data, including files stored through OPFS.
   - Per-Space **public web** switch (`web = "public"`): agents may read any public website, always signed out in a fresh private session, with network filtering as described below
-  - **Live Peek** with instant **Pause** and **Take Over** controls
+  - **Watch an agent's tab live**, with instant **Pause** and **Take Over** controls on the page
   - True live-tab DOM reads with **prompt-injection guardrails** (hidden-text filtering and random-nonce content fencing)
 
 ---
@@ -340,8 +340,8 @@ allowed_sites = []
 enabled = false # flip to true to enable $XDG_RUNTIME_DIR/ravel/socket
 ```
 
-Turning automation off leaves link handoff and desktop launcher search available.
-Disable launcher search separately under **Settings → General → Command Palette**.
+Turning automation off leaves link handoff, and desktop launcher search if you turned it on.
+Launcher search has its own switch under **Settings → General → Command Palette**.
 Nix sets the bundled filter list directory at launch. Keep upload folders small
 and private. A file in a writable shared folder can change after it is checked.
 
@@ -353,7 +353,7 @@ ravel open https://example.com --visible
 ravel tabs --json
 ravel read --tab tab_1
 ravel snapshot --tab tab_1
-ravel mcp                     # stdio MCP server (18 tools)
+ravel mcp                     # stdio MCP server (28 tools)
 ```
 
 Working in a tab of the browser you have open (`ravel tabs` lists them with their numbers):
@@ -374,7 +374,7 @@ ravel close-tab --tab 5
 
 `ravel report-problem` (also `ravel bug-report`) prints a local draft and a GitHub link. Use `--title`, `--summary` and `--steps` for your own words. Leave out private details. Add `--include-latest-crash` for a short summary if a crash is saved, or `--json` for structured output. Only `--open` asks a running Ravel to open the draft on GitHub. You choose whether to post it. No automation setup is needed.
 
-`ravel --version`, `raveld --version`, and `ravel-shell --version` print the source commit's short hash and UTC date (`0.1.0 (<hash>, <YYYY-MM-DD>)`) when known. `ravel status --json` includes the same `build_rev` (ending in `-dirty` for Nix builds of an uncommitted tree) and `build_date` (UTC `YYYY-MM-DD`) fields, omitting either when unknown.
+`ravel --version`, `raveld --version`, and `ravel-shell --version` print the source commit's short hash and UTC date (`<version> (<hash>, <YYYY-MM-DD>)`) when known. `<version>` is the release number, such as `0.2.0`. `ravel status --json` includes the same `build_rev` (ending in `-dirty` for Nix builds of an uncommitted tree) and `build_date` (UTC `YYYY-MM-DD`) fields, omitting either when unknown.
 
 ### Agent web access per Space
 
@@ -443,7 +443,8 @@ External launchers (Walker, Rofi, Fuzzel, Runic Palette, …) search Ravel over
 isn't AI, so this is not local automation:
 
 - it follows only the launcher switch, `[palette] enabled` (Settings: *Let your desktop launcher
-  search Ravel*), which is on by default; `automation.enabled` and agent trust don't affect it;
+  search Ravel*), which is off until you choose a launcher in Welcome or turn it on in Settings;
+  `automation.enabled` and agent trust don't affect it;
 - a launcher can list open tabs, Spaces, archived tabs, recent history and actions, and switch to
   or open them; it gets titles and site names only and can never read page content;
 - **anyone running as you can use it:** while the switch is on, any program running as your user,
@@ -500,7 +501,7 @@ Ravel keeps three layers cleanly decoupled:
 ├── packaging/                  # Home-Manager module, AUR, Omarchy, Flatpak, icons & AppStream
 ├── pins/ladybird.json          # Canonical pinned upstream Ladybird metadata
 ├── scripts/                    # Pin verification & build helpers
-├── docs/                       # Vision, Ladybird pin guide, and screenshots
+├── docs/                       # Guides, Ladybird pin notes, design notes, and screenshots
 └── flake.nix                   # Reproducible Nix dev shell, packages & Home-Manager module
 ```
 
@@ -524,7 +525,7 @@ QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --smoke-test
 ./scripts/verify-ladybird-pin.sh
 ```
 
-See [docs/VISION.md](docs/VISION.md) for the full product architecture, [AGENTS.md](AGENTS.md) for the full headless verification suite, and [CONTRIBUTING.md](CONTRIBUTING.md) for how to send a change.
+See [docs/VISION.md](docs/VISION.md) for where Ravel's product vision and design live, [AGENTS.md](AGENTS.md) for the full headless verification suite, and [CONTRIBUTING.md](CONTRIBUTING.md) for how to send a change.
 
 For coding agents, start with [the quick start](CLAUDE.md). The repository includes guides for
 [working on Ravel](.agents/skills/ravel-workflow/SKILL.md) and [choosing checks](.agents/skills/ravel-verify/SKILL.md).

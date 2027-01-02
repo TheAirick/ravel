@@ -14,7 +14,8 @@ ravel launchers disconnect fuzzel   # remove exactly what connect wrote
 What a launcher can do: list tabs, Spaces, archived tabs, history and actions (titles and
 addresses only), and switch to or open them. It never reads pages. Sandboxed Spaces never show
 up. The switch is Settings > General > Command Palette > "Let your desktop launcher search
-Ravel" (`[palette] enabled`, on by default). It is separate from local automation (agents).
+Ravel" (`palette.enabled = true` in `config.toml`). It is off by default. Choosing a launcher in
+Welcome turns it on too. It is separate from local automation (agents).
 
 | Launcher | How it plugs in | What `connect` writes |
 |---|---|---|

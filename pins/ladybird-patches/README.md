@@ -8,12 +8,20 @@ an API Ravel uses (like `0001-download-request-hook.patch`) doesn't: without it 
 so the nightly stops with `build-broke`, and someone moves Ravel to upstream's way and deletes the
 patch by hand.
 
-Today the queue holds two patches:
+The queue is whatever `NNNN-*.patch` files are in this folder, and each patch's header says why it is there:
+
+```sh
+grep -H '^Why:' pins/ladybird-patches/*.patch
+```
+
+Background on individual patches:
 
 - `0001-download-request-hook.patch` (RAV-57: the engine asks Ravel before it writes a download a page started, naming the view, so a flood of files can be held behind one prompt). Checked again on 2026-12-23 against Ladybird's newly reworked downloads: the engine still tells the embedder only a file name before it writes, so the patch stays, but smaller. It now notes which page a download is from in one place, just before the engine's own download steps, instead of passing it through every call, so 2 upstream lines change instead of 13.
 - `0002-getter-only-message.patch` (RAV-339: the error for setting a property that has only a getter says so, as in every other browser. console.hetzner.com reads that message, and without it never lists servers or load balancers). Only the words of that one error change. It drops away by itself once Ladybird names the reason in its own words.
 
-Besides it there is the NixOS packaging patch in `pins/patches/`, which is a distro packaging change, not an engine fix.
+- `0003-webview-isolated-world-eval.patch` and `0004-webview-prewire-redirect-veto.patch` also add engine hooks that Ravel calls, so like `0001` they don't drop away by themselves. `0003` still needs its header lines (RAV-596), so the command above doesn't show it.
+
+Besides the queue there is the NixOS packaging patch in `pins/patches/`, which is a distro packaging change, not an engine fix.
 
 ## Rules
 
@@ -82,7 +90,8 @@ A run never passes with a patch left out of the build that wasn't dropped by thi
 To see what would happen without building anything:
 
 ```sh
-scripts/ladybird-nightly.sh --check-patches --source "$(nix flake prefetch --json github:LadybirdBrowser/ladybird/<rev> | jq -r .storePath)"
+scripts/ladybird-nightly.sh --check-patches --source "$(nix flake prefetch --json github:LadybirdBrowser/ladybird/<rev> |
+  python3 -c 'import json, sys; print(json.load(sys.stdin)["storePath"])')"
 ```
 
 Add `--ravel P --engine P` (built without the patches that don't apply) to run their tests, and

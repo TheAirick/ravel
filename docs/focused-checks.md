@@ -46,14 +46,14 @@ When multiple small, related shell fixes are ready at the same time on the same 
 
 ## Exact invocation counts and projected time (saved public-safe totals)
 
-Build and gate counts below are exact against `AGENTS.md` section 4 (42 offscreen gates). Cloud-time savings are **projected from saved public-safe totals, not measured live**.
+The full list of offscreen gates is in `AGENTS.md` section 4, and `scripts/cloud-test.sh` reads it from there. The preset counts below are exact. Cloud-time savings are **projected from saved public-safe totals, not measured live**.
 
 | Workflow | Shell build invocations | Offscreen `--verify-*` gates run | Other full-pass steps |
 | --- | --- | --- | --- |
-| `scripts/focused-check.sh split-view` | 1 (`ravel-shell` + helper) | 3 of 42 | None (partial) |
-| `scripts/focused-check.sh mini-ravel` | 1 (`ravel-shell` + helper) | 4 of 42 | None (partial) |
-| `scripts/focused-check.sh mini-ravel split-view` | 1 (`ravel-shell` + helper) | 7 of 42 | None (partial) |
-| `scripts/cloud-test.sh` (full gate) | Full Nix `.#ravel` + `.#ravel-tests` | 42 of 42 + `--verify-resume` | AVX-512, C++ tests, smoke, render, desktop/OpenGL/Vulkan/MPRIS, patch test, Python checks, Cargo tests |
+| `scripts/focused-check.sh split-view` | 1 (`ravel-shell` + helper) | 3 | None (partial) |
+| `scripts/focused-check.sh mini-ravel` | 1 (`ravel-shell` + helper) | 4 | None (partial) |
+| `scripts/focused-check.sh mini-ravel split-view` | 1 (`ravel-shell` + helper) | 7 | None (partial) |
+| `scripts/cloud-test.sh` (full gate) | Full Nix `.#ravel` + `.#ravel-tests` | Every gate in section 4, including `--verify-resume` | AVX-512, C++ tests, smoke, render, desktop/OpenGL/Vulkan/MPRIS, patch test, Python checks, Cargo tests |
 
 - **Saved recent back-to-back full cloud runs:** `74d376a` (`fix(RAV-305)` Mini Ravel) took **73m36s** (4,416 s), followed by `dcbb888` (`RAV-399` Split View title fix + 4 split assertions combined with `RAV-305`) at **74m37s** (4,477 s) — **148m13s** (8,893 s) total.
 - **Projected savings (not measured live):** Iterating locally with `scripts/focused-check.sh` and running one final exact-tree `scripts/cloud-test.sh` on the combined commit (`dcbb888`) avoids 1 full cloud run — a **projected** reduction of **~73m36s (~49.7% of the two-run cloud total)**.
