@@ -1,4 +1,5 @@
 #include "automation/AuthReadPolicy.h"
+#include "automation/AutomationServer.h"
 #include "config/OnboardingManager.h"
 #include "config/RavelConfig.h"
 #include "engine/RavelWebApplication.h"
@@ -468,6 +469,89 @@ void childPrivate(Child& c)
     c.check(QStringLiteral("signed-in-until-exit"), agent == kAgentSignedIn, agent);
     pump(AgentSessionStore::kDebounceMs + 500);
     c.config->flushPendingWrites();
+    c.finish();
+}
+
+QString giftPath(int n) { return QStringLiteral("/who?as=agent&gift=%1").arg(n); }
+
+QString describeTabs(Child& c, QList<int> const& ids)
+{
+    QStringList lines;
+    for (int id : ids) {
+        auto const* tab = c.tabs->tabById(id);
+        auto const* view = c.tabs->webViewForTab(id);
+        lines += QStringLiteral("%1: open=%2 page=%3 refused=%4 loading=%5 at=%6").arg(id).arg(tab && tab->isLoaded)
+                     .arg(view && view->hasLivePageView()).arg(view && view->openRefused()).arg(view && view->isLoading())
+                     .arg(view ? view->committedUrl() : QString());
+    }
+    return lines.join(QStringLiteral(" | "));
+}
+
+// RAV-599: an assistant is still at work in its folder when Ravel quits (or is killed).
+void childGiftFolder(Child& c, bool crash)
+{
+    c.config->addSpaceAutomationDomain(kAutomation, QStringLiteral("127.0.0.1"));
+    c.config->flushPendingWrites();
+    AuthReadPolicy::sharedFixtureOrigin = AuthReadPolicy::originFromUrl(c.site);
+    c.tabs->switchWorkspace(c.personSpace);
+    auto* job = automationJobForTesting(qApp);
+    QString const folder = c.tabs->createResearchFolder(kAutomation, QStringLiteral("Gift ideas"), job, QStringLiteral("Rune"));
+    QString const handle = c.tabs->automationFolderHandle(folder, job);
+    QList<int> ids;
+    for (int n = 1; n <= 4; ++n) {
+        ids.append(c.tabs->createAgentFolderTab(folder, handle, job, c.site + giftPath(n), {}, AgentMode::Lightweight));
+        if (n <= 2)
+            c.tabs->advanceAgentPage(ids.last(), job, AgentPage::Signal::ScriptShell);
+    }
+    c.check(QStringLiteral("two-open-two-asleep"), c.loaded(ids.at(0), giftPath(1)) && c.loaded(ids.at(1), giftPath(2))
+            && c.tabs->isTabUnloaded(ids.at(2)) && c.tabs->isTabUnloaded(ids.at(3)),
+        describeTabs(c, ids));
+    // The person was shown one of each.
+    bool shown = true;
+    for (int id : { ids.at(1), ids.at(3) }) {
+        shown &= c.tabs->advanceAgentPage(id, job, AgentPage::Signal::Present) == AgentPage::Decision::ShowVisual
+            && c.loaded(id, giftPath(static_cast<int>(ids.indexOf(id)) + 1));
+        auto const* tab = c.tabs->tabById(id);
+        shown &= tab && c.tabs->handOffResearchTab(id, job, tab->automationGeneration, tab->automationDocument);
+    }
+    c.check(QStringLiteral("two-shown"), shown, describeTabs(c, ids));
+    if (crash) {
+        c.tabs->saveSessionNow();
+        // Nobody is killed, and the crash check fails, unless the folder was really set up.
+        if (c.failures == 0)
+            std::cout << kReadyMarker.constData() << '\n'
+                      << std::flush;
+        QTimer::singleShot(25000, qApp, []() { QCoreApplication::exit(2); });
+        return;
+    }
+    c.finish();
+}
+
+void childGiftsAfterRestart(Child& c)
+{
+    AuthReadPolicy::sharedFixtureOrigin = AuthReadPolicy::originFromUrl(c.site);
+    QObject job;
+    for (int n = 1; n <= 4; ++n) {
+        TabEntry const* gift = nullptr;
+        for (auto const& tab : c.tabs->tabs()) {
+            if (tab.url.endsWith(giftPath(n)))
+                gift = &tab;
+        }
+        int const id = gift ? gift->id : -1;
+        auto const* folder = gift ? c.tabs->groupById(gift->groupId) : nullptr;
+        bool const theirs = gift && folder && folder->name == QStringLiteral("Gift ideas") && !gift->agentOpened && !gift->researchJob
+            && gift->automationUserOnly && !c.tabs->ownsResearchFolder(gift->groupId, &job);
+        bool shut = theirs && c.tabs->effectiveTabAutomationPolicy(id, &job) == TabManager::AutomationAccess::Denied;
+        if (gift) {
+            c.tabs->switchWorkspace(kAutomation);
+            c.tabs->activateTab(id);
+        }
+        QString const said = c.who(id, giftPath(n));
+        shut = shut && c.tabs->effectiveTabAutomationPolicy(id, &job) == TabManager::AutomationAccess::Denied
+            && c.tabs->effectiveTabAutomationPolicy(id) == TabManager::AutomationAccess::Denied;
+        c.check(QStringLiteral("gift-%1-opens-for-the-person-only").arg(n), theirs && shut && said.startsWith(QStringLiteral("agentCookie=")),
+            QStringLiteral("found=%1 theirs=%2 shut=%3 said=%4").arg(gift != nullptr).arg(theirs).arg(shut).arg(said));
+    }
     c.finish();
 }
 
@@ -1429,6 +1513,20 @@ void crash(Scenario& s)
         answer.exitFailures == 0 && answer.said.value(QStringLiteral("agent")) == kAgentSignedIn, describe(answer));
 }
 
+// RAV-599: what an assistant left in its folder is the person's after a restart.
+void giftFolder(Scenario& s)
+{
+    s.report(QStringLiteral("23.assistant-at-work"), s.run(QStringLiteral("gift-folder")).exitFailures == 0);
+    s.report(QStringLiteral("23.every-tab-opens-after-a-restart"), s.run(QStringLiteral("gifts-after-restart")).exitFailures == 0);
+}
+
+void giftFolderAfterCrash(Scenario& s)
+{
+    Answer const answer = s.run(QStringLiteral("gift-folder-then-crash"), [](QProcess& child) { ::kill(static_cast<pid_t>(child.processId()), SIGKILL); });
+    s.report(QStringLiteral("24.killed-while-an-assistant-works"), answer.killed);
+    s.report(QStringLiteral("24.every-tab-opens-after-a-crash"), s.run(QStringLiteral("gifts-after-restart")).exitFailures == 0);
+}
+
 void noKeyring(Scenario& s)
 {
     s.sandbox.keyring.setMode(FakeSecretService::Mode::Absent);
@@ -1511,6 +1609,10 @@ void runVerifyAgentLoginsPhase(QQmlApplicationEngine& engine, QString const& pha
         childSignOut(child);
     else if (phase == QStringLiteral("private"))
         childPrivate(child);
+    else if (phase == QStringLiteral("gift-folder") || phase == QStringLiteral("gift-folder-then-crash"))
+        childGiftFolder(child, phase != QStringLiteral("gift-folder"));
+    else if (phase == QStringLiteral("gifts-after-restart"))
+        childGiftsAfterRestart(child);
     else if (phase == QStringLiteral("other-space"))
         childOtherSpace(child);
     else if (phase == QStringLiteral("settings"))
@@ -1546,6 +1648,8 @@ int runVerifyAgentLogins()
         { QStringLiteral("mini"), miniRavelAndSettings },
         { QStringLiteral("aside"), setAsideLogins },
         { QStringLiteral("limit"), tooManySetAside },
+        { QStringLiteral("gifts"), giftFolder },
+        { QStringLiteral("gifts-crash"), giftFolderAfterCrash },
     };
     std::atomic<int> checks { 0 };
     std::atomic<int> failures { 0 };

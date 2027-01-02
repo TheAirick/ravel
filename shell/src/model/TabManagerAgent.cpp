@@ -571,8 +571,10 @@ bool TabManager::navigateParkedAgentTab(int id, QObject* job, QString const& url
             return false;
         if (shared) {
             automationPageChanging(id, cleanUrl);
-            if (findIndexById(id) != row || effectiveTabAutomationPolicy(id, job) != access)
+            if (findIndexById(id) != row || effectiveTabAutomationPolicy(id, job) != access) {
+                releaseLeftPage(id); // It stays asleep at its own address, so no request will follow.
                 return false;
+            }
         }
         tab.faviconSource.clear();
         scheduleSessionSave();
@@ -589,23 +591,38 @@ bool TabManager::navigateParkedAgentTab(int id, QObject* job, QString const& url
     return true;
 }
 
-bool TabManager::handOffResearchTab(int id, QObject* job, quint64 grant, quint64 document)
+bool TabManager::handOffResearchTab(int id, QObject* job, quint64 grant, quint64 document, QString* reason)
 {
     auto* tab = mutableTabById(id);
-    if (!tab || !job || tab->researchJob != job || !tab->agentOpened || tab->isActive || tab->agentBusy
-        || tab->automationGeneration != grant || tab->automationDocument != document
-        || !tab->agentPage || tab->agentPage->backing != AgentMode::Visual || !tab->webView
-        || !tab->webView->hasLivePageView() || !tab->agentAttention.isEmpty()
-        || effectiveTabAutomationPolicy(id, job) != AutomationAccess::Space)
+    auto const refuse = [reason](char const* why) {
+        if (reason)
+            *reason = QString::fromLatin1(why);
         return false;
+    };
+    if (!tab || !job || tab->researchJob != job || !tab->agentOpened || tab->automationGeneration != grant
+        || effectiveTabAutomationPolicy(id, job) != AutomationAccess::Space)
+        return refuse("unavailable");
+    if (tab->isActive)
+        return refuse("user_active_tab");
+    if (tab->agentBusy)
+        return refuse("tab_busy");
+    if (!tab->agentAttention.isEmpty())
+        return refuse("needs_attention");
+    if (tab->automationDocument != document)
+        return refuse("page_changed");
+    if (!tab->agentPage || tab->agentPage->backing != AgentMode::Visual || !tab->webView
+        || !tab->webView->hasLivePageView())
+        return refuse("page_not_ready");
     // Retire one admission without activation or changes to other grants.
     tab->automationUserOnly = true;
     tab->agentTakenOver = true;
     tab->researchJob.clear();
     tab->agentPage.reset();
     tab->automationHandle = -1;
+    tab->releasedGeneration = tab->automationGeneration;
     ++tab->automationGeneration;
     tab->agentOpened = false;
+    tab->unmuteWhenShown = tab->isMuted;
     tab->agentOpeningFullPage = false;
     tab->agentModeAppliesNextPage = false;
     tab->agentActivityStatus.clear();

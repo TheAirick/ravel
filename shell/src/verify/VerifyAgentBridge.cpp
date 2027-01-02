@@ -2800,8 +2800,526 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     }
                     tabMgr->switchWorkspace(priorSpace);
                 };
+                // RAV-599: what an assistant leaves in its folder belongs to the person once the
+                // assistant is gone. Every tab opens, and no assistant can use one again.
+                auto verifyLeftBehind = [&](QString const& ending) {
+                    auto const step = [&](QString const& name, bool ok, QString const& detail) {
+                        reportStep(QStringLiteral("35.%1-%2").arg(name, ending), ok, detail);
+                    };
+                    auto const detail = [](QJsonObject const& obj) { return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)).left(500); };
+                    auto const priorSpace = tabMgr->activeWorkspaceId();
+                    auto const prior = tabMgr->activeTabId();
+                    config->setAutomationSpaceEnabled(true);
+                    auto const space = tabMgr->ensureAutomationSpace();
+                    config->setSpaceSharedOnly(space, false);
+                    config->setSpaceAutomationTrust(space, "full-control");
+                    config->setSpaceLoginsMode(space, "own");
+                    config->setSpaceAutomationAllowedDomains(space, { "127.0.0.1" });
+                    config->flushPendingWrites();
+                    ctx.authReadService->resetOpenVisibleRateLimitForTesting();
+                    agentBridgeService.resetFolderCapForTesting();
+                    agentBridgeService.resetReadCapForTesting();
+
+                    QString cli = qEnvironmentVariable("RAVEL_CLI_BIN");
+                    if (cli.isEmpty())
+                        cli = QDir(QCoreApplication::applicationDirPath()).filePath("../../target/debug/ravel");
+                    QTemporaryDir home;
+                    QFile settings(home.filePath("config.toml"));
+                    if (settings.open(QIODevice::WriteOnly))
+                        settings.write("[automation]\nenabled=true\n");
+                    settings.close();
+                    BridgeCliProcess session(cliEnvironment(), cli, { "--config", settings.fileName(), "mcp" });
+                    auto& mcp = session.process;
+                    auto const tool = [&](QString const& method, QJsonObject args) {
+                        mcp.write(QJsonDocument(QJsonObject { { "jsonrpc", "2.0" }, { "id", nextReqId++ }, { "method", "tools/call" },
+                            { "params", QJsonObject { { "name", method }, { "arguments", args } } } }).toJson(QJsonDocument::Compact) + '\n');
+                        waitUntil([&] { return mcp.canReadLine(); }, 40000);
+                        auto const blocks = QJsonDocument::fromJson(mcp.readLine()).object().value("result").toObject().value("content").toArray();
+                        return QJsonDocument::fromJson(blocks.at(1).toObject().value("text").toString().split('\n').value(1).toUtf8()).object();
+                    };
+                    struct Page {
+                        QString path;
+                        QString mode;
+                        QString text;
+                        bool presented;
+                        int handle { -1 };
+                        int id { -1 };
+                    };
+                    QList<Page> pages {
+                        { "/smart-gallery?left=1", "interactive", "Gallery Text", false },
+                        { "/agent-split?left=2", "interactive", "Split Pane Ready", true },
+                        { "/agent-split?left=3", "lightweight", "Split Pane Ready", false },
+                        { "/agent-split?left=4", "lightweight", "Split Pane Ready", true },
+                    };
+                    auto const folder = tool("ravel_create_folder", { { "name", "Gift ideas" } }).value("folder_id").toString();
+                    QString opened;
+                    QJsonArray picks;
+                    bool ready = folder.size() == 32;
+                    for (auto& page : pages) {
+                        auto const made = tool("ravel_open", { { "folder_id", folder }, { "url", baseUrl + page.path }, { "mode", page.mode } });
+                        page.handle = made.value("tab_id").toInt(-1);
+                        for (auto const& tab : tabMgr->tabs()) {
+                            if (page.handle > 0 && tab.automationHandle == page.handle)
+                                page.id = tab.id;
+                        }
+                        ready &= page.id > 0 && (page.mode == "interactive" ? waitTabReady(page.id, page.path) : tabMgr->isTabUnloaded(page.id));
+                        opened += detail(made).left(200);
+                        if (page.presented)
+                            picks.append(QString::number(page.handle));
+                    }
+                    auto const shown = tool("ravel_present", { { "tab_ids", picks } });
+                    int told = 0;
+                    for (auto const& item : shown.value("items").toArray())
+                        told += item.toObject().value("status") == "ready";
+                    bool handed = told == 2;
+                    for (auto const& page : pages) {
+                        auto const* tab = tabMgr->tabById(page.id);
+                        handed &= tab && tab->agentTakenOver == page.presented && tab->agentOpened != page.presented;
+                    }
+                    step("opened-and-presented", ready && handed && prior == tabMgr->activeTabId(), opened + detail(shown));
+
+                    QJsonObject finished;
+                    if (ending == QStringLiteral("finished")) {
+                        finished = tool("ravel_finish_task", {});
+                    } else {
+                        if (ending == QStringLiteral("crashed"))
+                            mcp.kill();
+                        else
+                            mcp.closeWriteChannel();
+                        waitUntil([&] { return mcp.state() == QProcess::NotRunning; }, 3000);
+                    }
+                    bool released = waitUntil([&] {
+                        return std::all_of(pages.cbegin(), pages.cend(), [&](Page const& page) {
+                            auto const* tab = tabMgr->tabById(page.id);
+                            return tab && !tab->researchJob && !tab->agentOpened && tab->automationUserOnly && !tab->agentPage;
+                        });
+                    }, 3000);
+
+                    // The person opens all four.
+                    tabMgr->switchWorkspace(space);
+                    QStringList blank;
+                    for (auto const& page : pages) {
+                        int const pictures = verifyPeekHttpServer.smartPictures.load();
+                        tabMgr->activateTab(page.id);
+                        bool const loaded = waitTabReady(page.id, page.path);
+                        QString said;
+                        auto* view = tabMgr->webViewForTab(page.id);
+                        if (loaded && view) {
+                            waitUntil([&] {
+                                bool done = false;
+                                view->evaluateJavaScript(QStringLiteral("document.body.innerText"), [&](QString const& raw) { said = raw; done = true; });
+                                waitUntil([&] { return done; }, 1500);
+                                return said.contains(page.text);
+                            }, 3000);
+                        }
+                        bool const drawn = page.text != QStringLiteral("Gallery Text")
+                            || waitUntil([&] { return verifyPeekHttpServer.smartPictures.load() > pictures; }, 3000);
+                        auto const next = askNetworkPolicy(view ? view->pageViewPtr() : nullptr, baseUrl + QStringLiteral("/agent-split?next"), "main_frame");
+                        if (!said.contains(page.text) || !drawn || !next->answered(true, true))
+                            blank += QStringLiteral("%1 loaded=%2 drawn=%3 next=%4 said=%5").arg(page.path).arg(loaded).arg(drawn).arg(next->allowed).arg(said.simplified().left(40));
+                    }
+                    step("person-opens-every-tab", ready && blank.isEmpty(), blank.join(" | "));
+
+                    // Nobody else does: not the assistant that left, and not the next one.
+                    QStringList kept;
+                    auto const listed = QString::fromUtf8(QJsonDocument(sendAutomationJson({ { "type", "tabs" }, { "space", space } })).toJson());
+                    for (auto const& page : pages) {
+                        auto const* tab = tabMgr->tabById(page.id);
+                        if (!tab)
+                            continue;
+                        if (tabMgr->effectiveTabAutomationPolicy(page.id) != TabManager::AutomationAccess::Denied)
+                            kept += QStringLiteral("policy %1").arg(page.path);
+                        for (int const number : { page.handle, tab->automationHandle, page.id }) {
+                            auto const key = QString::number(number);
+                            if (number > 0 && (sendAutomationJson({ { "type", "read" }, { "tab_id", key } }).value("ok").toBool()
+                                    || (mcp.state() == QProcess::Running && tool("ravel_read", { { "tab_id", key } }).value("ok").toBool())))
+                                kept += QStringLiteral("read %1 %2").arg(key, page.path);
+                            if (number > 0 && listed.contains(key))
+                                kept += QStringLiteral("listed %1 %2").arg(key, page.path);
+                        }
+                    }
+                    bool const shut = mcp.state() != QProcess::Running
+                        || (!tool("ravel_open", { { "folder_id", folder }, { "url", baseUrl + "/agent-split?again" } }).value("ok").toBool()
+                            && tool("ravel_list_folders", {}).value("folders").toArray().isEmpty());
+                    step("no-assistant-keeps-access", released && shut && kept.isEmpty(),
+                        QStringLiteral("released=%1 shut=%2 ").arg(released).arg(shut) + kept.join(" | ") + detail(finished));
+                    auto const* first = tabMgr->tabById(pages.first().id);
+                    auto const group = first ? first->groupId : QString();
+                    for (auto const& page : pages)
+                        tabMgr->closeTab(page.id);
+                    tabMgr->closeGroup(group);
+                    tabMgr->switchWorkspace(priorSpace);
+                    tabMgr->activateTab(prior);
+                };
+                // RAV-599: what an assistant hears about the tabs it ends, and what the person sees
+                // when the limits on assistants keep a page from opening.
+                auto verifyFolderHonesty = [&] {
+                    auto const call = [&](QJsonObject cmd) { return sendAutomationJson(cmd, 33000); };
+                    auto const text = [](QJsonObject obj) {
+                        obj.remove("fetched_at");
+                        return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+                    };
+                    auto const reason = [](QJsonObject const& obj) { return obj.value("reason").toString(); };
+                    auto const priorSpace = tabMgr->activeWorkspaceId();
+                    auto const prior = tabMgr->activeTabId();
+                    config->setAutomationSpaceEnabled(true);
+                    auto const space = tabMgr->ensureAutomationSpace();
+                    config->setSpaceSharedOnly(space, false);
+                    config->setSpaceAutomationTrust(space, "full-control");
+                    config->setSpaceLoginsMode(space, "own");
+                    config->setSpaceAutomationAllowedDomains(space, { "127.0.0.1", "rav599.example" });
+                    config->flushPendingWrites();
+                    ctx.authReadService->resetOpenVisibleRateLimitForTesting();
+                    agentBridgeService.resetFolderCapForTesting();
+                    agentBridgeService.resetReadCapForTesting();
+                    auto const newFolder = [&] {
+                        return call({ { "type", "create_folder" }, { "name", "Gift ideas" }, { "space", space } }).value("folder_id");
+                    };
+                    auto folder = newFolder();
+                    int made = 0;
+                    auto const open = [&](QString const& mode) {
+                        auto const path = QStringLiteral("/agent-split?honest=%1").arg(++made);
+                        int const handle = call({ { "type", "open_folder_tab" }, { "url", baseUrl + path }, { "folder_id", folder }, { "mode", mode } })
+                                               .value("tab_id").toInt(-1);
+                        int id = -1;
+                        for (auto const& tab : tabMgr->tabs()) {
+                            if (handle > 0 && tab.automationHandle == handle)
+                                id = tab.id;
+                        }
+                        if (mode == QStringLiteral("interactive") && !waitTabReady(id, path))
+                            id = -1;
+                        return std::pair(id, handle);
+                    };
+                    QStringList const verbs { "close_tab", "leave_for_user" };
+                    auto const end = [&](QString const& verb, int number, QString const& where = {}) {
+                        QJsonObject cmd { { "type", verb }, { "tab_id", number } };
+                        if (!where.isEmpty())
+                            cmd.insert("space", where);
+                        return call(cmd);
+                    };
+
+                    // ---- The right Space is named for a tab the caller may use ----
+                    auto const [closing, closingHandle] = open("interactive");
+                    auto const [leaving, leavingHandle] = open("lightweight");
+                    auto const* other = tabMgr->workspaceById(priorSpace);
+                    QString const otherName = other ? other->name : QString();
+                    QString hints;
+                    bool hinted = closing > 0 && leaving > 0;
+                    for (auto const& verb : verbs) {
+                        for (auto const& where : { QString(), otherName }) {
+                            auto const said = end(verb, verb == verbs.first() ? closingHandle : leavingHandle, where);
+                            hinted &= !said.value("ok").toBool() && reason(said) == "wrong_space" && said.value("space") == "Automation"
+                                && said.value("message").toString().contains("space 'Automation'");
+                            hints += text(said);
+                        }
+                    }
+                    hinted &= tabMgr->tabById(closing) && tabMgr->tabById(leaving) && tabMgr->tabById(leaving)->researchJob;
+                    auto const closed = end("close_tab", closingHandle, "Automation");
+                    auto const left = end("leave_for_user", leavingHandle, "Automation");
+                    auto const* mine = tabMgr->tabById(leaving);
+                    QFile log(QStandardPaths::writableLocation(QStandardPaths::StateLocation) + "/agent-activity.jsonl");
+                    bool const logged = log.open(QIODevice::ReadOnly) && [&] {
+                        for (auto const& line : log.readAll().split('\n')) {
+                            auto const entry = QJsonDocument::fromJson(line).object();
+                            if (entry.value("action") == "leave_for_user" && entry.value("tab_id").toInt() == leavingHandle)
+                                return true;
+                        }
+                        return false;
+                    }();
+                    bool const given = logged && closed.value("ok").toBool() && !tabMgr->tabById(closing) && left.value("ok").toBool() && mine
+                        && !mine->researchJob && !mine->agentOpened && mine->automationUserOnly && tabMgr->isTabUnloaded(leaving)
+                        && !call({ { "type", "read" }, { "tab_id", leavingHandle } }).value("ok").toBool();
+                    int const loose = call({ { "type", "open_tab" }, { "space", space }, { "url", baseUrl + "/agent-split?loose" } }).value("tab_id").toInt(-1);
+                    auto const looseWrong = end("close_tab", loose, otherName);
+                    auto const looseClosed = end("close_tab", loose);
+                    reportStep("36.ending-names-the-space", hinted && given && reason(looseWrong) == "tab_space_mismatch"
+                            && looseWrong.value("message").toString().contains("space 'Automation'") && looseClosed.value("ok").toBool(),
+                        hints + text(closed) + text(left) + text(looseWrong) + text(looseClosed));
+
+                    // ---- Any other tab looks exactly like one that does not exist ----
+                    QString const secret = tabMgr->createWorkspace("Secret 599");
+                    config->setSpaceLoginsMode(secret, "sandboxed");
+                    config->setSpaceAutomationTrust(secret, "full-control");
+                    QString const quiet = tabMgr->createWorkspace("Quiet 599");
+                    config->setSpaceSharedOnly(quiet, true);
+                    config->setSpaceAutomationTrust(quiet, "full-control");
+                    QString const off = tabMgr->createWorkspace("Off 599");
+                    config->setSpaceSharedOnly(off, false);
+                    config->setSpaceAutomationTrust(off, "off");
+                    for (auto const& hidden : { secret, quiet, off })
+                        config->addSpaceAutomationDomain(hidden, "127.0.0.1");
+                    config->flushPendingWrites();
+                    QStringList leaks;
+                    for (auto const& hidden : { secret, quiet, off }) {
+                        int const id = tabMgr->createTabInWorkspace(hidden, baseUrl + "/agent-split?hidden", false);
+                        auto const name = tabMgr->workspaceById(hidden)->name;
+                        for (auto const& verb : verbs) {
+                            for (auto const& where : { QString(), QStringLiteral("Automation"), name }) {
+                                auto const said = text(end(verb, id, where));
+                                if (said != text(end(verb, 999999998, where)) || !said.contains("tab_not_found"))
+                                    leaks += verb + ' ' + name + ' ' + where + ' ' + said;
+                            }
+                        }
+                        if (hidden == secret) {
+                            auto const said = text(call({ { "type", "snapshot" }, { "tab_id", id } }));
+                            if (said.contains(name) || !said.contains("tab_not_found"))
+                                leaks += said;
+                        }
+                        if (!tabMgr->tabById(id))
+                            leaks += "closed " + name;
+                        tabMgr->closeTab(id);
+                        tabMgr->deleteWorkspace(hidden);
+                    }
+                    reportStep("36.hidden-tabs-look-missing", leaks.isEmpty(), leaks.join(" | "));
+
+                    // ---- Present gives the tab away first, then says what happened to each ----
+                    // A Private Space ends every assistant's folder, so this needs a new one. Its logins
+                    // go with it: Ravel does that itself, except in a profile that saves none, like this.
+                    tabMgr->closeGroup(mine->groupId);
+                    tabMgr->replaceSandboxLogins();
+                    folder = newFolder();
+                    auto const [first, firstHandle] = open("interactive");
+                    auto const [second, secondHandle] = open("lightweight");
+                    QPointer<QObject> const job = first > 0 ? tabMgr->tabById(first)->researchJob : nullptr;
+                    auto const present = [&](std::initializer_list<int> handles) {
+                        QJsonArray numbers;
+                        for (int handle : handles)
+                            numbers.append(QString::number(handle));
+                        struct Heard {
+                            QJsonObject reply;
+                            QHash<int, bool> theirs;
+                            bool deliverable { false };
+                        };
+                        auto heard = std::make_shared<Heard>();
+                        QObject client;
+                        QScopedValueRollback jobScope(automationJob, job);
+                        QScopedValueRollback clientScope(automationClient, QPointer<QObject>(&client));
+                        agentBridgeService.handleCommand("agent_mode_v1", { { "type", "agent_mode_v1" }, { "operation", "present" }, { "tab_ids", numbers } },
+                            [&, heard](QJsonObject const& reply) {
+                                heard->reply = reply;
+                                for (int id : { first, second })
+                                    heard->theirs.insert(id, tabMgr->tabById(id) && tabMgr->tabById(id)->agentTakenOver);
+                                auto const guard = agentBridgeService.deliveryGuard(reply);
+                                heard->deliverable = guard && guard();
+                            });
+                        waitUntil([&] { return !heard->reply.isEmpty(); }, 33000);
+                        return *heard;
+                    };
+                    // The person opens the first pick while the second is still on its way.
+                    bool looked = false;
+                    auto const look = QObject::connect(tabMgr, &TabManager::tabLifecycleStateChanged, [&](int id, QString const& state) {
+                        if (id == second && state == "awake" && !looked) {
+                            looked = true;
+                            QTimer::singleShot(0, tabMgr, [&] { tabMgr->activateTab(first); });
+                        }
+                    });
+                    auto const mixed = present({ firstHandle, secondHandle });
+                    QObject::disconnect(look);
+                    auto const rows = mixed.reply.value("items").toArray();
+                    auto const refused = rows.at(0).toObject();
+                    reportStep("36.present-tells-the-truth", looked && mixed.reply.value("status") == "partial" && mixed.deliverable
+                            && !refused.value("ok").toBool() && refused.value("status") != "ready" && reason(refused) == "user_active_tab"
+                            && !mixed.theirs.value(first) && rows.at(1).toObject().value("status") == "ready" && mixed.theirs.value(second),
+                        text(mixed.reply));
+                    auto const watched = present({ firstHandle });
+                    int const elsewhere = tabMgr->createTabInWorkspace(priorSpace, baseUrl + "/agent-split?elsewhere", false);
+                    tabMgr->switchWorkspace(priorSpace);
+                    tabMgr->activateTab(elsewhere);
+                    auto const whole = present({ firstHandle });
+                    reportStep("36.present-hands-over-before-replying", reason(watched.reply.value("items").toArray().at(0).toObject()) == "user_active_tab"
+                            && !watched.reply.value("ok").toBool() && !watched.theirs.value(first) && whole.reply.value("status") == "ok" && whole.theirs.value(first) && whole.deliverable
+                            && whole.reply.value("items").toArray().at(0).toObject().value("status") == "ready",
+                        text(watched.reply) + text(whole.reply));
+
+                    // ---- A page still waiting for an address check when it changes hands goes on loading ----
+                    auto const [busy, busyHandle] = open("interactive");
+                    auto const [parting, partingHandle] = open("interactive");
+                    AuthReadPolicy::setHostResolverForTesting([](QString const& host) {
+                        QThread::msleep(300);
+                        AuthReadPolicy::ResolvedAddress a;
+                        a.v4 = host.startsWith("private.") ? 0x7f000001u : 0x5db8d822u;
+                        return std::optional(std::vector<AuthReadPolicy::ResolvedAddress> { a });
+                    });
+                    bool picked = busy > 0 && parting > 0
+                        && tabMgr->advanceAgentPage(busy, job, AgentPage::Signal::Present) == AgentPage::Decision::ShowVisual;
+                    waitUntil([] { return false; }, 200);
+                    struct Asked {
+                        std::shared_ptr<RequestAnswer> page, script, local;
+                    };
+                    auto const ask = [&](int id, QString const& name) {
+                        auto const* view = tabMgr->webViewForTab(id) ? tabMgr->webViewForTab(id)->pageViewPtr() : nullptr;
+                        return Asked { askNetworkPolicy(view, "https://" + name + "-page.rav599.example/", "main_frame"),
+                            askNetworkPolicy(view, "https://" + name + "-script.rav599.example/app.js", "script"),
+                            askNetworkPolicy(view, "https://private." + name + ".rav599.example/", "script") };
+                    };
+                    auto const pickAsked = ask(busy, "pick");
+                    auto const leftAsked = ask(parting, "left");
+                    if (auto const* tab = tabMgr->tabById(busy))
+                        picked &= tabMgr->handOffResearchTab(busy, job, tab->automationGeneration, tab->automationDocument);
+                    bool const parted = end("leave_for_user", partingHandle, "Automation").value("ok").toBool();
+                    QString answers;
+                    bool kept = picked && parted;
+                    for (auto const& asked : { pickAsked, leftAsked }) {
+                        waitUntil([&] { return asked.page->calls && asked.script->calls && asked.local->calls; }, 4000);
+                        kept &= asked.page->answered(true, false) && asked.script->answered(true, false) && asked.local->answered(false, false);
+                        answers += QStringLiteral("page=%1 script=%2 private=%3 ").arg(asked.page->allowed).arg(asked.script->allowed).arg(asked.local->allowed);
+                    }
+                    AuthReadPolicy::setHostResolverForTesting({});
+                    reportStep("36.waiting-page-survives-handover", kept, QStringLiteral("picked=%1 parted=%2 ").arg(picked).arg(parted) + answers);
+
+                    // ---- A page the limits kept from opening says so, and Reload makes it the person's ----
+                    auto const [blocked, blockedHandle] = open("lightweight");
+                    config->setSpaceAutomationAllowedDomains(space, { "rav599.example" });
+                    config->flushPendingWrites();
+                    tabMgr->switchWorkspace(space);
+                    tabMgr->activateTab(blocked);
+                    auto const cardOf = [&] { return findVisualItem(webCanvas, "pageProblemCard_" + QString::number(blocked)); };
+                    bool const noticed = waitUntil([&] {
+                        auto const* view = tabMgr->webViewForTab(blocked);
+                        return view && view->openRefused() && cardOf() && cardOf()->isVisible();
+                    }, 5000);
+                    waitUntil([] { return false; }, 400); // Nothing later may take the notice away.
+                    auto* card = cardOf();
+                    auto const title = card ? card->property("titleText").toString() : QString();
+                    auto const body = card ? card->property("bodyText").toString() : QString();
+                    bool const stays = card && card->isVisible() && card->property("kind") == "refused";
+                    bool const agentStill = tabMgr->tabById(blocked) && tabMgr->tabById(blocked)->agentOpened;
+                    auto const address = tabMgr->tabById(blocked) ? tabMgr->tabById(blocked)->url : QString();
+                    auto* reload = card ? findVisualItem(card, "pageProblemReloadButton") : nullptr;
+                    bool const pressed = reload && QMetaObject::invokeMethod(reload, "trigger");
+                    bool const shown = waitTabReady(blocked, "/agent-split?honest=");
+                    auto const* owner = tabMgr->tabById(blocked);
+                    bool const gone = waitUntil([&] { return !cardOf() || !cardOf()->isVisible(); }, 2000);
+                    reportStep("36.refused-page-says-so-and-reloads", noticed && stays && agentStill && pressed && shown && gone && owner
+                            && owner->agentTakenOver && !owner->agentOpened && !owner->researchJob && owner->automationUserOnly
+                            && !title.isEmpty() && !body.isEmpty() && address.contains("/agent-split?honest=")
+                            && !call({ { "type", "read" }, { "tab_id", blockedHandle } }).value("ok").toBool(),
+                        QStringLiteral("noticed=%1 stays=%2 agent=%3 pressed=%4 shown=%5 gone=%6 title=%7 address=%8").arg(noticed).arg(stays).arg(agentStill)
+                            .arg(pressed).arg(shown).arg(gone).arg(title, address));
+                    auto const group = owner ? owner->groupId : QString();
+                    for (int id : { leaving, first, second, busy, parting, blocked, elsewhere }) {
+                        if (id > 0 && tabMgr->tabById(id))
+                            tabMgr->closeTab(id);
+                    }
+                    tabMgr->closeGroup(group);
+                    config->setSpaceAutomationAllowedDomains(space, { "127.0.0.1" });
+                    config->flushPendingWrites();
+                    tabMgr->switchWorkspace(priorSpace);
+                    tabMgr->activateTab(prior);
+                };
+                // RAV-599: Pause and Resume must not turn an assistant's page into the person's while the
+                // assistant can still use it. The person's pages may go anywhere.
+                auto verifyLimitsAfterResume = [&] {
+                    auto const priorSpace = tabMgr->activeWorkspaceId();
+                    auto const prior = tabMgr->activeTabId();
+                    config->setAutomationSpaceEnabled(true);
+                    auto const space = tabMgr->ensureAutomationSpace();
+                    config->setSpaceSharedOnly(space, false);
+                    config->setSpaceAutomationTrust(space, "full-control");
+                    config->setSpaceLoginsMode(space, "own");
+                    config->setSpaceAutomationAllowedDomains(space, { "127.0.0.1" });
+                    config->flushPendingWrites();
+                    std::unique_ptr<QObject> const job(automationJobForTesting(nullptr));
+                    int const own = tabMgr->createTabInWorkspace(space, baseUrl + "/agent-split?own", false);
+                    auto const group = tabMgr->addTabToNewGroup(own, "Shared 599");
+                    tabMgr->setGroupPinned(group, true);
+                    auto const target = "folder:" + group;
+                    bool ok = tabMgr->grantAutomation(target, "full-control", "1h");
+                    int const page = tabMgr->createAgentFolderTab(group, tabMgr->automationFolderHandle(group, job.get()), job.get(), baseUrl + "/agent-split?limits");
+                    ok = ok && page > 0 && waitTabReady(page, "/agent-split?limits");
+                    QString seen;
+                    auto const limited = [&](QString const& when, bool assistant) {
+                        auto const* view = tabMgr->webViewForTab(page) ? tabMgr->webViewForTab(page)->pageViewPtr() : nullptr;
+                        bool refused = (tabMgr->effectiveTabAutomationPolicy(page, job.get()) != TabManager::AutomationAccess::Denied) == assistant
+                            && tabMgr->tabById(page) && tabMgr->tabById(page)->agentOpened && !tabMgr->tabById(page)->agentActive;
+                        seen += QStringLiteral("%1:%2").arg(when).arg(refused);
+                        for (auto const& [url, type] : std::initializer_list<std::pair<char const*, ByteString>> {
+                                 { "http://192.168.1.1/", "main_frame" }, { "http://192.168.1.1/x.js", "script" },
+                                 { "https://unlisted.example/", "main_frame" }, { "https://unlisted.example/x.js", "script" } }) {
+                            auto const answer = askNetworkPolicy(view, url, type);
+                            waitUntil([&] { return answer->calls != 0; }, 4000);
+                            refused &= answer->calls == 1 && !answer->allowed;
+                            seen += QString::number(answer->allowed);
+                        }
+                        // The refusals mean something only if the page may still load its own site.
+                        auto const home = askNetworkPolicy(view, baseUrl + "/agent-split?home", "main_frame");
+                        waitUntil([&] { return home->calls != 0; }, 4000);
+                        seen += QStringLiteral("/%1 ").arg(home->allowed);
+                        return refused && (!assistant || home->allowed);
+                    };
+                    if (ok) {
+                        ok &= limited("new", true);
+                        tabMgr->pauseAgentOnTab(page);
+                        ok &= limited("paused", false);
+                        tabMgr->resumeAgentOnTab(page);
+                        ok &= limited("resumed", true);
+                        for (char const* action : { "pause", "resume" }) {
+                            ok &= tabMgr->manageAutomation(target, action, tabMgr->automationSummary(target).value("generation").toULongLong());
+                            ok &= limited(QStringLiteral("folder-") + action, qstrcmp(action, "resume") == 0);
+                        }
+                    }
+                    // The page's own script can't take it off the site either, though it may move around in it.
+                    if (auto* view = ok ? tabMgr->webViewForTab(page) : nullptr) {
+                        auto const go = [&](QString const& url, QString const& end) {
+                            view->evaluateJavaScriptIsolated("location.href = '" + url + end + "'", [](QString const&) { });
+                            return waitUntil([&] { return view->committedUrl().endsWith(end); }, 2000);
+                        };
+                        bool const away = go(QString(baseUrl).replace("127.0.0.1", "localhost"), "/agent-split?away");
+                        bool const near = go(baseUrl, "/agent-split?near");
+                        ok = !away && near && limited("after", true);
+                        seen += QStringLiteral("away=%1 near=%2").arg(away).arg(near);
+                    }
+                    reportStep("36.resume-keeps-the-limits", ok, QStringLiteral("page=%1 ").arg(page) + seen);
+
+                    // The person takes a shared page to another site. The request that leaves is refused and no
+                    // assistant gets the page back, but from then on it opens whatever the person asks for.
+                    int const single = tabMgr->createAgentTab(space, baseUrl + "/agent-split?single");
+                    bool const opened = waitTabReady(single, "/agent-split?single");
+                    bool left = opened && tabMgr->grantAutomation("tab:" + QString::number(single), "full-control", "1h");
+                    QString told = QStringLiteral("single=%1 opened=%2 shared=%3 ").arg(single).arg(opened).arg(left);
+                    for (int tab : { page, single }) {
+                        QPointer<RavelWebViewItem> const view(tabMgr->webViewForTab(tab));
+                        if (!view || tabMgr->effectiveTabAutomationPolicy(tab, job.get()) != TabManager::AutomationAccess::Control) {
+                            left = false;
+                            told += QStringLiteral("tab=%1 not shared ").arg(tab);
+                            continue;
+                        }
+                        auto const elsewhere = QString(baseUrl).replace("127.0.0.1", "localhost");
+                        auto const shut = [&] {
+                            return tabMgr->tabById(tab)->automationUserOnly
+                                && tabMgr->effectiveTabAutomationPolicy(tab, job.get()) == TabManager::AutomationAccess::Denied
+                                && tabMgr->effectiveTabAutomationPolicy(tab) == TabManager::AutomationAccess::Denied;
+                        };
+                        int const hits = verifyPeekHttpServer.leavingHits.load();
+                        view->loadUrlFromPerson(elsewhere + "/agent-split?left");
+                        auto const early = askNetworkPolicy(view->pageViewPtr(), elsewhere + "/x.js", "script");
+                        bool const held = tabMgr->tabById(tab)->agentOpened && shut() && early->answered(false, true);
+                        bool const given = waitUntil([&] { return !tabMgr->tabById(tab)->agentOpened; }, 4000);
+                        waitUntil([] { return false; }, 300);
+                        bool const refused = !view->committedUrl().contains("?left") && verifyPeekHttpServer.leavingHits.load() == hits;
+                        auto const visit = [&](QString const& url, QString const& end) {
+                            view->loadUrlFromPerson(url + end);
+                            return waitUntil([&] { return view->committedUrl() == url + end; }, 4000) && shut();
+                        };
+                        bool const again = visit(elsewhere, "/agent-split?left-again");
+                        bool const home = visit(baseUrl, "/agent-split?home-again");
+                        left = left && held && given && refused && again && home;
+                        told += QStringLiteral("tab=%1 held=%2 given=%3 refused=%4 again=%5 home=%6 ").arg(tab).arg(held).arg(given)
+                                    .arg(refused).arg(again).arg(home);
+                    }
+                    reportStep("36.leaving-the-shared-site", left, told);
+                    tabMgr->closeTab(single);
+                    tabMgr->closeGroup(group);
+                    tabMgr->switchWorkspace(priorSpace);
+                    tabMgr->activateTab(prior);
+                };
                 if (qEnvironmentVariableIsSet("RAVEL_TEST_RESEARCH_ONLY")) {
-                    verifyResearch();
+                    for (char const* ending : { "finished", "disconnected", "crashed" })
+                        verifyLeftBehind(QString::fromLatin1(ending));
+                    verifyFolderHonesty();
+                    verifyLimitsAfterResume();
+                    if (qgetenv("RAVEL_TEST_RESEARCH_ONLY") != "left-behind")
+                        verifyResearch();
                     config->setAutomationEnabled(false);
                     QCoreApplication::exit(abFailures ? 1 : 0);
                     return;
@@ -3910,7 +4428,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     { QStringLiteral("tab_id"), personalTabId },
                 });
                 bool const closePersonalDenied = !closePersonal.value(QStringLiteral("ok")).toBool(true)
-                    && closePersonal.value(QStringLiteral("reason")).toString() == QStringLiteral("user_active_tab");
+                    && closePersonal.value(QStringLiteral("reason")).toString() == QStringLiteral("tab_not_found");
 
                 QVector<int> capTabs;
                 bool capFillOk = true;
@@ -4034,11 +4552,22 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                 // RAV-42 review fix #1 (visible non-active split pane refusal): create a temporary visible split
                 // in Personal (active Space) and verify close_tab refuses the non-active visible sibling pane.
                 int const personalSplitSibling = tabMgr->createSplitWithNewTab(personalTabId, personalUrl, /*activate=*/false);
+                // RAV-599: with access Off, the answer must not say that such a tab exists.
+                QJsonObject const closeHiddenSibling = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("close_tab") },
+                    { QStringLiteral("tab_id"), personalSplitSibling },
+                });
+                auto const splitSpace = tabMgr->tabById(personalSplitSibling)->workspaceId;
+                auto const splitTrust = config->spaceAutomationTrust(splitSpace);
+                config->setSpaceAutomationTrust(splitSpace, QStringLiteral("full-control"));
                 QJsonObject const closeVisibleSibling = sendAutomationJson(QJsonObject {
                     { QStringLiteral("type"), QStringLiteral("close_tab") },
                     { QStringLiteral("tab_id"), personalSplitSibling },
                 });
+                config->setSpaceAutomationTrust(splitSpace, splitTrust);
                 bool const closeVisibleSiblingDenied = personalSplitSibling >= 0
+                    && closeHiddenSibling.value(QStringLiteral("reason")).toString() == QStringLiteral("tab_not_found")
+                    && !closeHiddenSibling.contains(QStringLiteral("space"))
                     && !closeVisibleSibling.value(QStringLiteral("ok")).toBool(true)
                     && closeVisibleSibling.value(QStringLiteral("reason")).toString() == QStringLiteral("user_active_tab")
                     && tabMgr->tabById(personalSplitSibling) != nullptr;
@@ -6134,7 +6663,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     tabMgr->closeTab(essAutoResearch);
                     bool const essDenied = essR.value(QStringLiteral("reason")).toString() == QStringLiteral("essential_tab")
                         && essN.value(QStringLiteral("reason")).toString() == QStringLiteral("essential_tab")
-                        && essC.value(QStringLiteral("reason")).toString() == QStringLiteral("essential_tab");
+                        && essC.value(QStringLiteral("reason")).toString() == QStringLiteral("tab_not_found");
 
                     bool const step18bOk = pubHttps.value(QStringLiteral("ok")).toBool(false)
                         && pubHttpRefused
@@ -7883,7 +8412,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         && !offPersonalOpenLeave.value(QStringLiteral("ok")).toBool(true)
                         && offPersonalOpenLeave.value(QStringLiteral("reason")).toString() == QStringLiteral("space_trust_off")
                         && !offPersonalLeave.value(QStringLiteral("ok")).toBool(true)
-                        && offPersonalLeave.value(QStringLiteral("reason")).toString() == QStringLiteral("space_trust_off")
+                        && offPersonalLeave.value(QStringLiteral("reason")).toString() == QStringLiteral("tab_not_found")
                         && !leavePinned.value(QStringLiteral("ok")).toBool(true)
                         && leavePinned.value(QStringLiteral("reason")).toString() == QStringLiteral("not_agent_tab")
                         && !leaveFoldered.value(QStringLiteral("ok")).toBool(true)
@@ -9187,7 +9716,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         && !offOpenP.value(QStringLiteral("ok")).toBool(true)
                         && offOpenP.value(QStringLiteral("reason")).toString() == QStringLiteral("space_trust_off")
                         && !offLeaveP.value(QStringLiteral("ok")).toBool(true)
-                        && offLeaveP.value(QStringLiteral("reason")).toString() == QStringLiteral("space_trust_off");
+                        && offLeaveP.value(QStringLiteral("reason")).toString() == QStringLiteral("tab_not_found");
 
                     // 8. An assistant cannot leave a tab in the person's Private Space.
                     QString const wsSb176 = tabMgr->createWorkspace(QStringLiteral("Sandbox 176"));
@@ -10990,6 +11519,10 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     tabMgr->switchWorkspace(personalId);
                 }
 
+                for (char const* ending : { "finished", "disconnected", "crashed" })
+                    verifyLeftBehind(QString::fromLatin1(ending));
+                verifyFolderHonesty();
+                verifyLimitsAfterResume();
                 verifyResearch();
                 // Check 7: Disable automation -> socket unlinked, 0 QML warnings, 0 pending/busy ops, real XDG/runtime untouched
                 config->setAutomationEnabled(false);

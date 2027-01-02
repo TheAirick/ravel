@@ -994,6 +994,8 @@ document.addEventListener("click", () => { window.clicks++; ask().then(r => { wi
                     "<a hidden href='/forbidden'>Hidden</a><a download href='/download'>Download</a>"
                     "<a href='../agent-split?chosen=2'>Express</a></main></body></html>"));
             } else if (req.contains("/agent-split")) {
+                if (req.contains("/agent-split?left "))
+                    ++leavingHits;
                 QByteArray const bodyBytes = QByteArrayLiteral(
                     "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Split Pane Target</title></head>"
                     "<body><main><h1>Split Pane Ready</h1></main></body></html>");

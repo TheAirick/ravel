@@ -262,7 +262,7 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
                 current->agentBusy = false;
                 m_activity.remove(tabId);
                 current->agentAttention.clear();
-                invalidateAutomation({ tabId });
+                invalidateAutomation({ tabId }, AutomationEnd::Release);
                 if (auto* after = mutableTabById(tabId)) {
                     after->researchJob.clear();
                     after->agentPage.reset();
@@ -277,6 +277,15 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
         }
         if (auto const* tab = tabById(tabId); tab && tab->isDraftTab)
             promoteDraftTab(tabId);
+    });
+
+    connectProp(&RavelWebViewItem::refusedPageWanted, [this, tabId]() {
+        // The limits are the assistant's. Taking the tab over ends its access for good.
+        auto const* tab = tabById(tabId);
+        if (tab && (tab->agentOpened || tab->agentActive || tab->agentBusy || tab->automationLoad))
+            takeOverAgentTab(tabId);
+        if (auto* current = mutableTabById(tabId))
+            current->automationLoad = 0;
     });
 
     connectProp(&RavelWebViewItem::aboutToNavigate, [this, tabId]() {
@@ -295,6 +304,9 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
             exitReaderMode(tabId, QStringLiteral("navigation"));
     });
 
+    connectProp(&RavelWebViewItem::mainFrameDecided, [this, tabId](QString const& url) { mainFrameDecided(tabId, url); });
+    connectProp(&RavelWebViewItem::navigationCommitted, [this, tabId](QString const& url) { leftPageCommitted(tabId, url); });
+
     connectProp(&RavelWebViewItem::loadFinished, [this, tabId](QString const& url) {
         if (!url.isEmpty() && url != "about:blank") {
             if (auto* current = mutableTabById(tabId)) {
@@ -309,6 +321,7 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
             current->agentPageRefresh = PageRefresh::None;
         // A page opened in full while it was still loading.
         refreshAgentPage(tabId);
+        leftPageCommitted(tabId, url); // The address can change after the page opened.
     });
 
     // A split or a Mini Ravel can show a page without making its tab active.

@@ -192,8 +192,12 @@ struct TabEntry {
     quint64 automationGeneration { 0 };
     int automationHandle { -1 };
     int pausedAutomationHandle { -1 }; // Only for explaining a pause, never grants access.
+    quint64 releasedGeneration { 0 }; // The admission an assistant had when the page became the person's.
     quint64 automationLoad { 0 }; // Bound to the admission that started this background load.
     quint64 automationDocument { 0 };
+    // Its address left the site it was shared for. No assistant has it any more, but
+    // their limits stay until the request for that address is decided.
+    bool leavingSharedSite { false };
     bool automationWoke { false };
     bool agentActive { false };
     bool agentPaused { false };
@@ -209,6 +213,7 @@ struct TabEntry {
     bool agentModeAppliesNextPage { false };
     QString agentActivityStatus;
     QString agentAttention; // Session only, for Space access without a grant.
+    bool unmuteWhenShown { false }; // An assistant's page is quiet until the person it now belongs to opens it.
     // RAV-146 / RAV-176: Agent tab marked "left for you" stays saved and asleep in its Space
     // until the user selects, pins, moves, or closes it.
     bool leftForUser { false };
@@ -813,9 +818,17 @@ public:
     bool updateLightweightTabMetadata(int id, QObject* job, QString const& title, QString const& finalUrl);
     bool canParkAgentNavigation(int id) const;
     bool navigateParkedAgentTab(int id, QObject* job, QString const& url);
-    bool handOffResearchTab(int id, QObject* job, quint64 grant, quint64 document);
+    // Gives a pick to the person. On failure the tab stays as it was and `reason` says why.
+    bool handOffResearchTab(int id, QObject* job, quint64 grant, quint64 document, QString* reason = nullptr);
+    // The assistant is done: its folders (or only `groupId`) and every tab in them
+    // belong to the person. Returns how many folders changed hands.
+    int releaseResearchFolders(QObject const* job, QString const& groupId = {});
+    bool releaseResearchTab(int id, QObject const* job);
     bool automationRestricted(int tabId) const;
     void finishAutomationSession();
+    // A page on its way out of its shared site: the request for it was answered, or the new page opened.
+    void mainFrameDecided(int tabId, QString const& url);
+    void leftPageCommitted(int tabId, QString const& url);
     void revokeAutomationShares(QString const& spaceId = {});
     Q_INVOKABLE void setTabAgentActive(int tabId, bool active);
     Q_INVOKABLE bool isTabAgentActive(int tabId) const;
@@ -1716,11 +1729,19 @@ private:
     QString admittedOrigin(TabEntry const& tab, QString const& space, bool humanShare = true) const;
     bool currentGrant(QString const& target, AutomationGrant const&) const;
     void refreshAutomationShares();
-    void invalidateAutomation(QSet<int> const& ids);
-    void withdrawAutomation(int tabId, bool userOnly = false);
-    void withdrawAutomationMembers(QVector<int> const& members, bool userOnly = false);
+    // What becomes of a tab an assistant opened, once its admission is retired.
+    enum class AutomationEnd {
+        Keep, // A pause, a new grant, a move into a share, or a page still leaving its site. Nothing changes hands.
+        Release, // No assistant has the tab any more: it is the person's.
+        ReleaseFolder, // The same for an assistant's own folder, where nobody is left to resume a pause.
+    };
+    void invalidateAutomation(QSet<int> const& ids, AutomationEnd end = AutomationEnd::Keep);
+    void withdrawAutomation(int tabId, bool userOnly = false, AutomationEnd end = AutomationEnd::Release);
+    void withdrawAutomationMembers(QVector<int> const& members, bool userOnly = false, AutomationEnd end = AutomationEnd::Release);
     void revokeAutomationTarget(QString const& target, bool expired = false);
     void automationPageChanging(int tabId, QString const& nextUrl);
+    void leaveSharedSite(int tabId);
+    void releaseLeftPage(int tabId);
     void publishSharingChange();
     void restoreAutomationShares(QByteArray const& bytes, QByteArray const& session);
     StableList<TabEntry> m_tabs;

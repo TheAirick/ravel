@@ -360,6 +360,7 @@ bool TabManager::setTabMuted(int tabId, bool muted)
     int const row = findIndexById(tabId);
     if (row < 0 || !m_tabs[row].internalPage.isEmpty())
         return false;
+    m_tabs[row].unmuteWhenShown = false;
     if (m_tabs[row].isMuted == muted) {
         if (m_tabs[row].webView)
             m_tabs[row].webView->setMuted(muted);
